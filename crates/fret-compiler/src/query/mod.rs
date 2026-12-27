@@ -6,7 +6,7 @@ mod compile;
 mod frontend;
 pub(crate) mod import_suggestions;
 mod library;
-#[allow(unused_imports)] // The public dispatch switches at Freeze A.
+pub(crate) use library::LoadedCatalogs;
 pub(crate) use library::resolve_packages;
 mod summary;
 mod surface;

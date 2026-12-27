@@ -22,6 +22,62 @@ fn property(b: &BodyHir, stmt: HirStmt) -> Option<&str> {
 }
 
 impl ExprChecker<'_> {
+    pub(super) fn catalog_property(
+        &mut self,
+        control: &crate::catalog::Control,
+        aid: Handle<HirAttr>,
+        key: &str,
+        e: ExprId,
+        env: &LocalEnv,
+    ) -> TypeId {
+        let Some(p) = control.property(key) else {
+            if !crate::model::nodes::NodeProperties::STYLES.accepts_with(key, || false) {
+                self.resolver.error_at(
+                    self.owner,
+                    aid,
+                    "E205",
+                    format!("unknown property `{key}`"),
+                );
+            }
+            return self.check_property(key, e, env);
+        };
+        let kind = &p.ty.kind;
+        if !p.modes.contains(&crate::catalog::Mode::Read)
+            && self
+                .resolver
+                .eval_const_expr(self.owner, self.body, e, &BTreeMap::new(), None)
+                .is_none()
+        {
+            self.resolver.error_at(
+                self.owner,
+                aid,
+                "E205",
+                format!("`{key}` requires a fixed value"),
+            );
+        }
+        if let Some(variant) = control.variants.iter().find(|v| v.id == *kind)
+            && let Some(member) = crate::sema::dot_member_name(self.body, e)
+            && !variant.cases.iter().any(|case| case.name == member)
+        {
+            self.resolver
+                .error_at(self.owner, aid, "E205", format!("unknown `{kind}` case"));
+        }
+        if kind == "Duration" && domains::number(self.body, e).is_some_and(|(v, _)| v < 0.) {
+            self.resolver
+                .error_at(self.owner, aid, "E205", format!("`{key}` expects Duration"));
+        }
+        if let Some(abi) = crate::model::types::builtin(kind) {
+            let expected = self.type_from_abi_id(
+                abi | if p.ty.nullable {
+                    fret_loader::NULLABLE_TYPE_BIT
+                } else {
+                    0
+                },
+            );
+            return self.check_expr_assigned(e, env, expected);
+        }
+        self.check_expr(e, env, None)
+    }
     pub(super) fn controller_output(
         &mut self,
         sym: crate::hir::Symbol,
@@ -34,6 +90,26 @@ impl ExprChecker<'_> {
                 .handle
                 .is_some_and(|h| matches!(b.exprs().get(h),Some(HirExpr::HandleRef(n)) if *n==sym))
             {
+                if let Some(control) = nominal_name(b, node.tag)
+                    .and_then(|t| self.universe.control(self.owner.file, &t))
+                {
+                    if let Some(out) = control
+                        .outputs
+                        .iter()
+                        .find(|o| o.key == member && o.usage == "value" && o.visibility == "public")
+                    {
+                        if let Some(abi) = crate::model::types::builtin(&out.kind) {
+                            return self.type_from_abi_id(abi);
+                        }
+                    } else {
+                        self.resolver.error_at(
+                            self.owner,
+                            id,
+                            "E205",
+                            format!("unknown output `{member}`"),
+                        );
+                    }
+                }
                 let controller = env
                     .wrapped
                     .as_ref()
@@ -163,7 +239,31 @@ impl ExprChecker<'_> {
         use PrimitiveType as P;
         let b = self.body;
         let node = b.nodes().get(env.native_node?)?;
-        let ctrl = Controller::for_tag(&env.property_target.as_ref()?.tag)?;
+        let tag = &env.property_target.as_ref()?.tag;
+        if let Some(control) = self.universe.control(self.owner.file, tag) {
+            let event = control.events.iter().find(|e| e.key == event)?;
+            return Some(
+                event
+                    .payload
+                    .fields()
+                    .into_iter()
+                    .map(|(name, t)| {
+                        let ty = crate::model::types::builtin(&t.kind)
+                            .map(|abi| self.type_from_abi_id(abi))
+                            .unwrap_or_else(|| self.resolver.types.unknown());
+                        (
+                            name.map(str::to_owned),
+                            if t.nullable {
+                                self.resolver.types.option(ty)
+                            } else {
+                                ty
+                            },
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        let ctrl = Controller::for_tag(tag)?;
         let prop = |k| node_prop_expr(b, node, k);
         let mode = |k| prop(k).and_then(|v| flag(b, v, env));
         let value = prop("value").or_else(|| prop("default_value"));

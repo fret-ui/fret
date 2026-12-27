@@ -138,6 +138,9 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
 impl Owner<'_, '_> {
     pub(super) fn expr(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         let value = self.expr_inner(id, want)?;
+        if want == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID {
+            return Ok(as_size(value));
+        }
         if let Some(ty) = want.map(crate::model::types::base)
             && self.image.types.secret_inner(ty) == Some(value.ty)
         {
@@ -180,8 +183,28 @@ impl Owner<'_, '_> {
                                     _ => {}
                                 }
                             }
-                            let v = self.expr(value.ok_or(INVALID)?, hint)?;
-                            self.locals.insert(name.ok_or(INVALID)?.to_owned(), v);
+                            let mut v = self.expr(value.ok_or(INVALID)?, hint)?;
+                            let name = name.ok_or(INVALID)?;
+                            if self.kind == DagOwnerKind::AppComponent
+                                && v.preorder_with_branch_depth().any(|(_, depth)| depth >= 16)
+                            {
+                                let slot = self.image.next_state;
+                                self.image.next_state = slot.checked_add(1).ok_or(CAP)?;
+                                let ty = v.ty;
+                                let record = self.start(Tag::Let, None);
+                                self.binder(name)?;
+                                self.bind(record, "let", v, Some(slot))?;
+                                self.end(record)?;
+                                v = Expr {
+                                    ty,
+                                    kind: E::Load {
+                                        opcode: OP_LOAD_STATE,
+                                        a: slot,
+                                        b: 0,
+                                    },
+                                };
+                            }
+                            self.locals.insert(name.to_owned(), v);
                         }
                         _ => return Err(INVALID),
                     }
@@ -189,6 +212,15 @@ impl Owner<'_, '_> {
                 let value = self.expr(tail.ok_or(INVALID)?, want);
                 self.locals = parent;
                 return value;
+            }
+            HirExpr::Literal(Literal::Int(n)) if want == Some(TY_NUMBER_ID) => {
+                let value = b
+                    .text(n)
+                    .ok_or(INVALID)?
+                    .replace('_', "")
+                    .parse::<f64>()
+                    .map_err(|_| INVALID)?;
+                return Ok(bits(TY_NUMBER_ID, value.to_bits()));
             }
             HirExpr::HandleRef(k) => {
                 return Ok(bits(
@@ -267,7 +299,9 @@ impl Owner<'_, '_> {
                     let outer = self.locals.clone();
                     let condition = self.pattern(p, &value)?;
                     let arm = self.expr(e, want)?;
-                    let arm = if want == Some(TY_SIZE_SPEC_ID) {
+                    let arm = if want == Some(TY_TRACK_SIZE_ID) {
+                        as_track_size(arm)
+                    } else if want == Some(TY_SIZE_SPEC_ID) {
                         as_size(arm)
                     } else {
                         arm
@@ -276,12 +310,20 @@ impl Owner<'_, '_> {
                     self.locals = outer;
                 }
                 let (_, mut result) = choices.pop().ok_or(INVALID)?;
-                for (cond, yes) in choices.into_iter().rev() {
+                for (cond, mut yes) in choices.into_iter().rev() {
+                    self.compatible_layers(&mut yes, &mut result)?;
                     result = branch(cond, yes, result);
                 }
                 return Ok(result);
             }
             HirExpr::Record(args) => {
+                let want = self
+                    .image
+                    .layouts
+                    .get(&(self.origin, id))
+                    .copied()
+                    .filter(|_| want == Some(TY_LENGTH_ID))
+                    .or(want);
                 let args = args.get(b.args()).ok_or(INVALID)?;
                 if let Some(ty) = want {
                     return self.record(args, ty);
@@ -768,12 +810,17 @@ impl Owner<'_, '_> {
                 let hint = want;
                 let mut yes = self.expr(then_expr, hint)?;
                 let mut no = self.expr(else_expr, hint)?;
-                if want == Some(TY_SIZE_SPEC_ID)
-                    && (yes.ty == TY_SIZE_SPEC_ID || no.ty == TY_SIZE_SPEC_ID)
+                if want == Some(TY_TRACK_SIZE_ID) {
+                    yes = as_track_size(yes);
+                    no = as_track_size(no);
+                } else if want == Some(TY_SIZE_SPEC_ID)
+                    || yes.ty == TY_SIZE_SPEC_ID
+                    || no.ty == TY_SIZE_SPEC_ID
                 {
                     yes = as_size(yes);
                     no = as_size(no);
                 }
+                self.compatible_layers(&mut yes, &mut no)?;
                 let ty = match (yes.ty, no.ty) {
                     (TY_NULL_LITERAL, t) | (t, TY_NULL_LITERAL) => t | NULLABLE_TYPE_BIT,
                     (a, b) if a & !NULLABLE_TYPE_BIT == b & !NULLABLE_TYPE_BIT => a | b,
@@ -938,9 +985,131 @@ impl Owner<'_, '_> {
         .expr(e, ty)
     }
 
+    // A single layer and a list can share a conditional. Project named records
+    // into the same six-field layout as literals before merging the branches.
+    fn shadow_layers(&mut self, value: Expr, list_ty: u16, layer_ty: u16) -> Result<Expr> {
+        let Some(elem) = self.image.types.list_elem(value.ty) else {
+            return Ok(Expr {
+                ty: list_ty,
+                kind: E::Composite {
+                    slots: vec![(0, value)],
+                },
+            });
+        };
+        let mut slots = Vec::new();
+        let members = self
+            .image
+            .types
+            .get(layer_ty)
+            .ok_or(INVALID)?
+            .members
+            .clone();
+        let len = Expr {
+            ty: TY_INT_ID,
+            kind: E::Unary {
+                opcode: OP_LIST_LEN,
+                mode: 0,
+                value: Box::new(value.clone()),
+            },
+        };
+        for i in 0..4u16 {
+            let index = bits(TY_INT_ID, u64::from(i));
+            let exists = Expr {
+                ty: TY_BOOL_ID,
+                kind: E::Binary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_GT,
+                    left: Box::new(len.clone()),
+                    right: Box::new(index.clone()),
+                },
+            };
+            let receiver = Expr {
+                ty: elem,
+                kind: E::Index {
+                    receiver: Box::new(value.clone()),
+                    index: Box::new(index),
+                    optional: false,
+                },
+            };
+            let mut fields = Vec::new();
+            for (idx, (name, t)) in members.iter().enumerate() {
+                let field = if let Some((n, ty)) = self.image.types.field(elem, name) {
+                    Expr {
+                        ty,
+                        kind: E::Field {
+                            receiver: Box::new(receiver.clone()),
+                            index: n,
+                            optional: false,
+                        },
+                    }
+                } else if *t == TY_BOOL_ID {
+                    bits(*t, 0)
+                } else if *t == TY_LENGTH_ID {
+                    bits(*t, length_bits(LEN_TAG_PX, 0.))
+                } else {
+                    return Err(INVALID);
+                };
+                fields.push((short(idx)?, field));
+            }
+            let layer = Expr {
+                ty: layer_ty,
+                kind: E::Composite { slots: fields },
+            };
+            slots.push((i, branch(exists, layer, bits(TY_NULL_LITERAL, 0))));
+        }
+        Ok(Expr {
+            ty: list_ty,
+            kind: E::Composite { slots },
+        })
+    }
+
+    fn compatible_layers(&mut self, yes: &mut Expr, no: &mut Expr) -> Result<()> {
+        if yes.ty == no.ty || yes.ty == TY_NULL_LITERAL || no.ty == TY_NULL_LITERAL {
+            return Ok(());
+        }
+        for target in [yes.ty, no.ty] {
+            if let Some(elem) = self.image.types.list_elem(target)
+                && elem & NULLABLE_TYPE_BIT != 0
+                && self.image.types.field(elem, "blur").is_some()
+                && self.image.types.field(elem, "inset").is_some()
+            {
+                let other = if yes.ty == target { &*no } else { &*yes };
+                let layers =
+                    self.shadow_layers(other.clone(), target, elem & !NULLABLE_TYPE_BIT)?;
+                if yes.ty == target {
+                    *no = layers;
+                } else {
+                    *yes = layers;
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn inline_record(&mut self, args: &[HirArg], material: bool) -> Result<Expr> {
         let mut evaluated = Vec::with_capacity(args.len());
         for &arg in args {
+            if let HirArg::Spread(e) = arg
+                && !material
+            {
+                let source = self.expr(e, None)?;
+                let fields = &self.image.types.get(source.ty).ok_or(INVALID)?.members;
+                for (index, (name, ty)) in fields.iter().enumerate() {
+                    evaluated.push((
+                        name.clone(),
+                        Expr {
+                            ty: *ty,
+                            kind: E::Field {
+                                receiver: Box::new(source.clone()),
+                                index: short(index)?,
+                                optional: false,
+                            },
+                        },
+                    ));
+                }
+                continue;
+            }
             let HirArg::Named(k, e) = arg else {
                 return Err(INVALID);
             };
@@ -950,12 +1119,14 @@ impl Owner<'_, '_> {
                 self.material_value(e)?
             } else {
                 let hint = match name.as_str() {
+                    "cols" | "rows" => None,
                     "src" => Some(TY_ASSET_IMAGE_ID),
                     "tint" | "color" => Some(TY_COLOR_ID),
                     _ => property_type(&name),
                 };
                 self.expr(e, hint)?
             };
+            evaluated.retain(|(k, _)| k != &name);
             evaluated.push((name, val));
         }
         evaluated.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1016,6 +1187,28 @@ impl Owner<'_, '_> {
         }
         let nominal = self.image.types.get(ty).ok_or(INVALID)?;
         let text_style = nominal.name == "TextStyle";
+        let anonymous = !self.image.origins.contains_key(&ty);
+        let insets = anonymous
+            && nominal
+                .members
+                .iter()
+                .map(|m| m.0.as_str())
+                .eq(["bottom", "end", "start", "top"]);
+        let split = anonymous && nominal.members.iter().any(|m| m.0 == "max_split");
+        if insets {
+            for (alias, targets) in [
+                ("left", &["start"][..]),
+                ("right", &["end"]),
+                ("x", &["start", "end"]),
+                ("y", &["top", "bottom"]),
+            ] {
+                if let Some(e) = fields.remove(alias) {
+                    for &key in targets {
+                        fields.entry(key).or_insert(e);
+                    }
+                }
+            }
+        }
         let shadow = nominal.members.iter().any(|(name, _)| name == "blur");
         let mut slots = Vec::new();
         for (idx, (name, t)) in nominal.members.clone().into_iter().enumerate() {
@@ -1023,6 +1216,8 @@ impl Owner<'_, '_> {
                 fields
                     .remove(name.as_str())
                     .or_else(|| match name.as_str() {
+                        "max_split" if split => fields.remove("max"),
+                        "min_split" if split => fields.remove("min"),
                         "x" if shadow => fields.remove("offset_x"),
                         "y" if shadow => fields.remove("offset_y"),
                         _ => None,
@@ -1030,6 +1225,18 @@ impl Owner<'_, '_> {
                 self.expr(e, Some(t))?
             } else if let Some(value) = spread.remove(&name) {
                 value
+            } else if split && t == TY_RATIO_ID {
+                bits(t, 0.5_f64.to_bits())
+            } else if insets || split {
+                bits(
+                    t,
+                    length_bits(LEN_TAG_PX, if name == "max_split" { f32::MAX } else { 0. }),
+                )
+            } else if shadow && t == TY_COLOR_ID && !self.image.origins.contains_key(&ty) {
+                Expr {
+                    ty: t,
+                    kind: E::Constant(Constant::Color([0, 0, 0, 1.0_f32.to_bits()])),
+                }
             } else if shadow && t == TY_LENGTH_ID && !self.image.origins.contains_key(&ty) {
                 bits(TY_LENGTH_ID, length_bits(LEN_TAG_PX, 0.))
             } else if shadow
@@ -1220,14 +1427,14 @@ impl Owner<'_, '_> {
                     kind: E::Unary {
                         opcode: OP_IS_VARIANT,
                         mode,
-                        value: Box::new(receiver),
+                        value: Box::new(receiver.clone()),
                     },
                 };
                 if let Some(ty) = payload {
                     let extracted = Expr {
                         ty,
                         kind: E::VariantPayload {
-                            value: Box::new(value.clone()),
+                            value: Box::new(receiver),
                             variant: mode,
                             index: 0,
                         },
@@ -1479,7 +1686,18 @@ impl Owner<'_, '_> {
                 ] if name == "find_key" => (*list, Some(*field), *target),
                 _ => return Err(INVALID),
             };
-            let list = self.expr(list, None)?;
+            let list_hint = if matches!(self.body.exprs().get(list),Some(HirExpr::List(slice)) if slice.is_empty())
+            {
+                let elem = if field.is_some() {
+                    want.ok_or(INVALID)?
+                } else {
+                    self.expr(target, None)?.ty
+                };
+                Some(self.image.types.list(elem).map_err(|_| CAP)?)
+            } else {
+                None
+            };
+            let list = self.expr(list, list_hint)?;
             let element = self.image.types.list_elem(list.ty).ok_or(INVALID)?;
             let (ty, mode, key) = if let Some(field) = field {
                 let (slot, t) = self
@@ -1672,6 +1890,12 @@ impl Owner<'_, '_> {
             let mut fields = vec![None; keys.len()];
             for a in args {
                 let (index, e) = match *a {
+                    HirArg::Value(e)
+                        if name == "conic_gradient"
+                            && matches!(self.body.exprs().get(e), Some(HirExpr::Tuple(_))) =>
+                    {
+                        (Some(2), e)
+                    }
                     HirArg::Value(e) => (fields.iter().position(Option::is_none), e),
                     HirArg::Named(k, e) => (
                         keys.iter().position(|&key| Some(key) == self.body.text(k)),
@@ -1754,11 +1978,7 @@ impl Owner<'_, '_> {
                 "repeat" if idx == 0 => Some(TY_INT_ID),
                 "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
                 "clamp" if matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
-                    if matches!(self.body.exprs().get(e), Some(HirExpr::Ternary { .. })) {
-                        Some(TY_LENGTH_ID)
-                    } else {
-                        Some(TY_SIZE_SPEC_ID)
-                    }
+                    Some(TY_SIZE_SPEC_ID)
                 }
                 "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => Some(TY_NUMBER_ID),
                 "oklch" if idx < 2 => Some(TY_NUMBER_ID),

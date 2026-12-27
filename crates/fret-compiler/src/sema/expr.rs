@@ -984,6 +984,11 @@ impl<'a> ExprChecker<'a> {
                 || (env.wrapped.is_none()
                     && crate::sema::component::node_has_root_spread(self.body, node)),
         };
+        let control = if callee_owner.is_none() {
+            self.universe.control(self.owner.file, &tag)
+        } else {
+            None
+        };
         self.forwarded_modes(nid, node, contract, env);
         // Prepare callee parameter info & generic substitution.
         let mut callee_params: BTreeMap<String, (Option<Handle<HirType>>, bool, bool)> =
@@ -1075,6 +1080,7 @@ impl<'a> ExprChecker<'a> {
                         HirAttr::Property(key_sym, eid) => {
                             let k = key_sym
                                 .and_then(|s| self.body.text(s))
+                                .or_else(|| control?.positional.as_deref())
                                 .unwrap_or_else(|| positional_prop_name(&tag))
                                 .to_owned();
                             let ty =
@@ -1134,8 +1140,11 @@ impl<'a> ExprChecker<'a> {
                                 } else if k == "skin" {
                                     self.check_skin_prop_expr(eid, env)
                                 } else {
-                                    let ty =
-                                        self.check_domain(Some(&target), aid, &k, eid, env, false);
+                                    let ty = if let Some(control) = control {
+                                        self.catalog_property(control, aid, &k, eid, env)
+                                    } else {
+                                        self.check_domain(Some(&target), aid, &k, eid, env, false)
+                                    };
                                     TaintFirewall::check_sink(
                                         &self.resolver.types,
                                         ty,
@@ -1194,6 +1203,33 @@ impl<'a> ExprChecker<'a> {
             }
         }
 
+        if let Some(control) = control {
+            for prop in &control.properties {
+                if prop.required
+                    && !seen_props
+                        .keys()
+                        .any(|k| control.property(k).is_some_and(|p| p.key == prop.key))
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        nid,
+                        "E205",
+                        format!("`{tag}` requires property `{}`", prop.key),
+                    );
+                }
+            }
+            for part in &control.parts {
+                let count=crate::sema::component::structure::node_items(self.body,node).filter_map(|s|match s { HirStmt::Node(id)=>self.body.nodes().get(id),_=>None }).flat_map(|n|crate::sema::component::structure::node_items(self.body,n)).filter(|s|matches!(*s,HirStmt::Part(id) if self.body.parts().get(id).and_then(|p|self.body.text(p.name))==Some(part.id.as_str()))).count();
+                if count < part.min || part.max.is_some_and(|max| count > max) {
+                    self.resolver.error_at(
+                        self.owner,
+                        nid,
+                        "E205",
+                        format!("`{tag}` requires part `{}`", part.id),
+                    );
+                }
+            }
+        }
         // Compute axes of this node for child/secret-text containment.
         let (parent_w, parent_h) = env.parent_axes;
         let axis_for = |prop_key: &str, parent: Axis, this: &ExprChecker<'_>| -> Axis {
@@ -2328,7 +2364,7 @@ impl<'a> ExprChecker<'a> {
                     })
                 {
                     self.resolver
-                        .error_owner(self.owner, "E205", "unknown payload field");
+                        .error_owner(self.owner, "E205", "unknown event payload field");
                 }
                 let ty = if let Some(k) = key {
                     fields
@@ -3265,7 +3301,8 @@ impl<'a> ExprChecker<'a> {
             );
             return bool_ty;
         }
-        let left_ty = self.check_expr(lhs, env, want);
+        // A quotient's result hint need not describe either operand.
+        let left_ty = self.check_expr(lhs, env, if op == Op::Divide { None } else { want });
         let left_inner = self
             .resolver
             .types
@@ -3401,7 +3438,10 @@ impl<'a> ExprChecker<'a> {
         let yes = self.check_expr(then_expr, &branch, want);
         branch.clone_from(env);
         self.assume(cond, false, &mut branch);
-        let no = self.check_expr(else_expr, &branch, want);
+        let hint = want.or_else(|| {
+            (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
+        });
+        let no = self.check_expr(else_expr, &branch, hint);
         self.join_values(expr_id, yes, no)
     }
 
@@ -3754,17 +3794,19 @@ impl<'a> ExprChecker<'a> {
                 if !self.resolver.types.is_unknown(ty) {
                     let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
                     let prim = self.resolver.types.as_primitive(inner);
-                    let valid_scalar = matches!(
-                        prim,
-                        Some(
-                            PrimitiveType::String
-                                | PrimitiveType::Int
-                                | PrimitiveType::U64
-                                | PrimitiveType::Number
-                                | PrimitiveType::Ratio
-                                | PrimitiveType::Bool
-                        )
-                    );
+                    let valid_scalar =
+                        matches!(self.resolver.types.get(inner), TypeKind::TypeParam { .. })
+                            || matches!(
+                                prim,
+                                Some(
+                                    PrimitiveType::String
+                                        | PrimitiveType::Int
+                                        | PrimitiveType::U64
+                                        | PrimitiveType::Number
+                                        | PrimitiveType::Ratio
+                                        | PrimitiveType::Bool
+                                )
+                            );
                     let valid_prec = precision.is_none()
                         || matches!(prim, Some(PrimitiveType::Number | PrimitiveType::Ratio));
                     if self.resolver.types.is_option(ty)
@@ -4249,8 +4291,11 @@ impl<'a> ExprChecker<'a> {
         // Preserve the Size context down to the operands. This keeps nested
         // length expressions visible to the host payload portability check.
         let operand = want.filter(|&ty| {
-            matches!(name, "min" | "max")
-                && self.resolver.types.as_primitive(ty) == Some(PrimitiveType::Size)
+            matches!(name, "min" | "max" | "clamp")
+                && matches!(
+                    self.resolver.types.as_primitive(ty),
+                    Some(PrimitiveType::Size | PrimitiveType::NonPercentLength)
+                )
         });
         let mut val_tys = Vec::new();
         for arg in args {

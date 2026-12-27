@@ -1,5 +1,4 @@
 //! Bounded component import discovery for unresolved node diagnostics.
-#![allow(dead_code)] // Wired into semantic diagnostics at Freeze A.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

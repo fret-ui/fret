@@ -55,7 +55,7 @@ impl Image {
     fn list(&mut self, t: u16) -> Result<u16> {
         self.types.list(t).map_err(|_| CAP)
     }
-    fn record_layout(&mut self, key: &str, mut fields: Vec<(&str, u16)>) -> Result<u16> {
+    pub(super) fn record_layout(&mut self, key: &str, mut fields: Vec<(&str, u16)>) -> Result<u16> {
         let nullable = |t| t | NULLABLE_TYPE_BIT;
         let l = TY_LENGTH_ID;
         let color = TY_COLOR_ID;
@@ -69,6 +69,13 @@ impl Image {
             "pad" | "padding" | "margin" | "inset" | "hit_slop" => {
                 self.structure(&[("bottom", l), ("end", l), ("start", l), ("top", l)])
             }
+            "split_scope" => self.structure(&[
+                ("leaf_min", l),
+                ("max_split", l),
+                ("min_field", l),
+                ("min_split", l),
+                ("ratio", TY_RATIO_ID),
+            ]),
             "text_shadow" | "drop_shadow" => {
                 self.structure(&[("blur", l), ("color", color), ("x", l), ("y", l)])
             }
@@ -182,6 +189,17 @@ impl Image {
                             keys.insert(e, key);
                         }
                     }
+                    HirExpr::Match { arms, .. } => {
+                        for &s in b.block(arms).unwrap_or_default() {
+                            if let HirStmt::ValueArm(arm) = s {
+                                for &s in b.block(arm).unwrap_or_default() {
+                                    if let HirStmt::Expr(e) = s {
+                                        keys.insert(sema::unwrap_group(b, e), key);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     HirExpr::Ternary {
                         then_expr,
                         else_expr,
@@ -287,6 +305,27 @@ impl Image {
                 }
                 HirExpr::Record(args) => {
                     let args = args.get(b.args()).ok_or(INVALID)?;
+                    if matches!(
+                        key,
+                        "pad"
+                            | "padding"
+                            | "margin"
+                            | "inset"
+                            | "hit_slop"
+                            | "split_scope"
+                            | "text_shadow"
+                            | "drop_shadow"
+                            | "border"
+                            | "border_start"
+                            | "border_end"
+                            | "border_top"
+                            | "border_bottom"
+                    ) {
+                        let ty = self.record_layout(key, Vec::new())?;
+                        self.layouts.insert((origin, id), ty);
+                        known.insert(id, ty);
+                        continue;
+                    }
                     if let Some(fields) = label(id)
                         .and_then(|s| s.strip_prefix('{'))
                         .and_then(|s| s.strip_suffix('}'))
@@ -482,7 +521,9 @@ impl Image {
                 HirExpr::List(args) => {
                     let args = args.get(b.args()).ok_or(INVALID)?;
                     match key {
-                        "cols" | "rows" => self.list(TY_TRACK_SIZE_ID)?,
+                        "cols" | "rows" if label(id) != Some("List<Int>") => {
+                            self.list(TY_TRACK_SIZE_ID)?
+                        }
                         "skin" => self.tuple(
                             args.iter()
                                 .filter_map(operand)
@@ -508,8 +549,9 @@ impl Image {
                             self.list(element)?
                         }
                         "shadow" | "box_shadow" => {
-                            let Some(t) = args.first().and_then(operand).and_then(infer) else {
-                                continue;
+                            let t = match args.first().and_then(operand).and_then(infer) {
+                                Some(t) => t,
+                                None => self.record_layout(key, Vec::new())?,
                             };
                             self.list(t | NULLABLE_TYPE_BIT)?
                         }

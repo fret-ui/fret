@@ -333,6 +333,7 @@ pub(crate) fn source_assets(
                 let owner = OwnerId::new(file, header.key);
                 let typed = inputs.typed.get(&owner);
                 let mut targets = BTreeMap::new();
+                let mut invalid_sources = BTreeSet::new();
                 for &stmt in body.stmts() {
                     if let HirStmt::Motion(Motion::Cue, block) = stmt {
                         for &s in body.block(block).unwrap_or_default() {
@@ -358,6 +359,11 @@ pub(crate) fn source_assets(
                             Some(HirAttr::Property(key, e)) => {
                                 let name = key.and_then(|k| body.text(k)).unwrap_or(&tag);
                                 match name {
+                                    "src" if !matches!(tag.as_str(), "image" | "icon") => {
+                                        // An invalid container property already has a name diagnostic.
+                                        // Its contextual type alone does not establish an asset reference.
+                                        invalid_sources.insert(sema::unwrap_group(body, e));
+                                    }
                                     "image" | "texture" | "fallback_texture" | "src" => {
                                         targets.insert(e, if tag == "icon" { 1 } else { 2 });
                                     }
@@ -477,9 +483,10 @@ pub(crate) fn source_assets(
                             }
                         }
                         HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) => {
-                            if let Some(label) = typed
-                                .and_then(|t| t.expr_type_labels.get(id.index()))
-                                .and_then(Option::as_deref)
+                            if !invalid_sources.contains(&id)
+                                && let Some(label) = typed
+                                    .and_then(|t| t.expr_type_labels.get(id.index()))
+                                    .and_then(Option::as_deref)
                                 && let Some(kind) = asset_label(label)
                             {
                                 targets.entry(id).or_insert(kind);

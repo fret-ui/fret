@@ -1,7 +1,6 @@
 //! Checked package and component interfaces shared by source tools and ABI snapshots.
 
 mod hir;
-#[allow(unused_imports)] // The editor dispatch switches at Freeze A.
 pub(crate) use hir::root_prop_interfaces_hir;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -367,20 +366,7 @@ impl crate::MemoryPackageFs {
     /// The result describes structurally checked spread chains and can be queried by source location.
     #[must_use]
     pub fn root_prop_interfaces(&self, package_root: &str) -> Option<PublicInterfaceModel> {
-        let program = crate::linker::link_for_editor(self, package_root)?;
-        program.packages.get(program.root)?;
-        let (catalogs, mut diagnostics) =
-            crate::catalog::PackageCatalogs::load(self, &program, None, &[]);
-        let structure = crate::typecheck::structure::check_structure(
-            &program,
-            &catalogs,
-            &mut diagnostics,
-            false,
-            crate::CompiledPackageCache::shared_default(),
-        );
-        let mut model = PublicInterfaceModel::for_program(&program);
-        model.record_forwarding(&program, &structure);
-        Some(model)
+        root_prop_interfaces_hir(self, package_root)
     }
 }
 

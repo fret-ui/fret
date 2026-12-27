@@ -115,11 +115,26 @@ impl Walk<'_> {
                     );
                 }
                 complete |= matches!(pattern, HirPattern::Bind(_));
-                if let HirPattern::Variant(path, _, _) = *pattern {
+                if let HirPattern::Variant(path, payload, _) = *pattern {
                     let name = sema::dot_member_name(b, path)
                         .map(str::to_owned)
                         .or_else(|| sema::body_path_string(b, path));
-                    if name.is_some_and(|name| !seen_variants.insert(name)) {
+                    let Some(name) = name else { continue };
+                    let covered = seen_variants.contains(&name);
+                    if b.block(payload)
+                        .unwrap_or_default()
+                        .iter()
+                        .all(|s| match *s {
+                            HirStmt::Pattern(id) => matches!(
+                                b.patterns().get(id),
+                                Some(HirPattern::Bind(_) | HirPattern::Rest)
+                            ),
+                            _ => true,
+                        })
+                    {
+                        seen_variants.insert(name);
+                    }
+                    if covered {
                         self.lint(
                             p,
                             "unreachable_match_arm",

@@ -9,6 +9,8 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct Inputs {
+    pub catalogs: Option<LoadedCatalogs>,
+    pub host_tags: Arc<[String]>,
     // Source-only assets and host extents have no PackageSpec revision. Keep them
     // request-local, and never memoize a product that depends on these inputs.
     pub asset_paths: BTreeMap<(PackageId, String, u8), String>,
@@ -33,6 +35,7 @@ pub(crate) struct Inputs {
 impl Inputs {
     pub fn universe(&self) -> SemaUniverse<'_> {
         SemaUniverse {
+            catalogs: self.catalogs.as_ref(),
             function_reads: Default::default(),
             snapshots: &self.snapshots,
             scopes: &self.scopes,
@@ -63,6 +66,8 @@ fn collect_binding_owners(binding: &crate::sema::ResolvedBinding, out: &mut Vec<
 impl QueryDb {
     pub(super) fn build_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
         let mut data = Inputs {
+            catalogs: self.catalogs(root).cloned(),
+            host_tags: self.host_tags.0.clone(),
             mount_profile: self.mount_profile(),
             ..Inputs::default()
         };
@@ -529,6 +534,13 @@ impl QueryDb {
             return Ok(extract!(v, Product));
         }
         let mut inputs = self.build_inputs(pkg)?;
+        let errors: Vec<_> = sema::tags::unresolved(&inputs)
+            .into_iter()
+            .map(|(_, _, e)| e)
+            .collect();
+        if !errors.is_empty() {
+            return Err(QueryError::PackageLoad(errors));
+        }
         let lut = self.specialize(pkg, &inputs)?;
         let report = self.lint_package_inner(pkg, &inputs, &lut)?;
 

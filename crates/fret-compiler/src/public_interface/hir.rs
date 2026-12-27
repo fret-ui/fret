@@ -99,7 +99,6 @@ pub(super) fn build(inputs: &Inputs, root: PackageId) -> PublicInterfaceModel {
 }
 
 /// Recovers the source locations and terminal nodes of verified root spreads.
-#[allow(dead_code)] // The editor dispatch switches at Freeze A.
 pub(crate) fn root_prop_interfaces_hir(
     fs: &dyn crate::PackageFs,
     root: &str,

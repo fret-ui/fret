@@ -1255,7 +1255,7 @@ fn delegated_controller(
     inherited
 }
 
-fn extract_wraps(body: &BodyHir) -> Option<WrappedControllerSummary> {
+pub(super) fn extract_wraps(body: &BodyHir) -> Option<WrappedControllerSummary> {
     for stmt in body.block(body.root().fields).unwrap_or_default() {
         if let HirStmt::Wraps(expr_id, wire_role) = *stmt {
             let path = body_path_string(body, expr_id).unwrap_or_default();
@@ -1421,7 +1421,7 @@ impl SlotWalkCtx<'_, '_> {
     fn walk_stmt(&mut self, stmt: HirStmt, _exclusive: bool) {
         match stmt {
             HirStmt::Node(nid) => self.walk_node(nid),
-            HirStmt::Slot(sid) => self.record_slot_decl(sid),
+            HirStmt::Slot(sid) => self.record_slot_decl(sid, None),
             HirStmt::Control(Control::If, b) => self.walk_if(b),
             HirStmt::Control(Control::Match, b) => self.walk_match(b),
             HirStmt::Control(Control::For, b) => {
@@ -1814,22 +1814,8 @@ impl SlotWalkCtx<'_, '_> {
                 if is_legacy_relay && let Some(dest) = dest {
                     // Legacy relay forwards inner slot constraints onto nested `slot` declarations.
                     for inner in self.body.block(body_b).unwrap_or_default() {
-                        if let HirStmt::Slot(sid) = *inner
-                            && let Some(slot) = self.body.slots().get(sid)
-                        {
-                            let sname = slot
-                                .name
-                                .and_then(|n| self.body.text(n))
-                                .unwrap_or_default()
-                                .to_owned();
-                            self.record_slot_decl(sid);
-                            if let Some(acc) = self.slots.get_mut(&sname) {
-                                acc.exact |= dest.cardinality == SlotCardinality::ExactOne;
-                                acc.anchored |= dest.anchored;
-                                acc.repeatable |= dest.repeatable;
-                                acc.parts.extend(dest.parts.iter().cloned());
-                                acc.capability_mask |= dest.capability_mask;
-                            }
+                        if let HirStmt::Slot(sid) = *inner {
+                            self.record_slot_decl(sid, Some(dest));
                             continue;
                         }
                         self.walk_stmt(*inner, false);
@@ -1842,7 +1828,7 @@ impl SlotWalkCtx<'_, '_> {
         self.in_repeated = prev_rep;
     }
 
-    fn record_slot_decl(&mut self, sid: SlotId) {
+    fn record_slot_decl(&mut self, sid: SlotId, relay: Option<&SlotContractSummary>) {
         let Some(slot) = self.body.slots().get(sid) else {
             return;
         };
@@ -1893,6 +1879,13 @@ impl SlotWalkCtx<'_, '_> {
             acc.capability_mask |= self.ancestor_part_cap_mask(part);
         }
 
+        if let Some(dest) = relay {
+            acc.exact |= dest.cardinality == SlotCardinality::ExactOne;
+            acc.anchored |= dest.anchored;
+            acc.repeatable |= dest.repeatable;
+            acc.parts.extend(dest.parts.iter().cloned());
+            acc.capability_mask |= dest.capability_mask;
+        }
         self.host_branches
             .entry(slot_name.clone())
             .or_default()
@@ -2159,7 +2152,7 @@ fn build_host_projection(
     }
 }
 
-fn is_flow_stmt(stmt: HirStmt) -> bool {
+pub(super) fn is_flow_stmt(stmt: HirStmt) -> bool {
     matches!(
         stmt,
         HirStmt::Node(_)

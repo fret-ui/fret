@@ -121,6 +121,7 @@ pub(crate) struct PackageCatalogs {
 }
 
 impl PackageCatalogs {
+    #[allow(dead_code)] // Legacy program adapter.
     pub(crate) fn load(
         fs: &dyn PackageFs,
         program: &LinkedProgram,
@@ -448,4 +449,17 @@ pub(crate) enum Placement {
     Child,
     DescendantOf,
     ChildOrChildOf,
+}
+
+impl Payload {
+    pub(crate) fn fields(&self) -> Vec<(Option<&str>, &ValueType)> {
+        match self {
+            Self::None {} => Vec::new(),
+            Self::Value(t) => vec![(None, t)],
+            Self::Fields { fields } => fields
+                .iter()
+                .map(|f| (Some(f.name.as_str()), &f.ty))
+                .collect(),
+        }
+    }
 }

@@ -297,6 +297,7 @@ pub struct LoadedProject {
     pub load_diagnostics: Vec<CompilerDiagnostic>,
 }
 
+#[derive(Clone)]
 pub(crate) struct LoadedCatalogs {
     catalogs: Arc<crate::catalog::PackageCatalogs>,
     indices: BTreeMap<PackageId, usize>,
@@ -323,7 +324,6 @@ impl std::fmt::Debug for LoadedCatalogs {
     }
 }
 
-#[allow(dead_code)] // Available to semantic and emission consumers at cutover.
 impl LoadedCatalogs {
     pub(crate) fn get(
         &self,
@@ -333,7 +333,7 @@ impl LoadedCatalogs {
     }
 }
 
-#[allow(dead_code)] // Backend assembly stays independent of host data until cutover.
+#[cfg(test)]
 impl Inputs {
     pub(crate) fn catalogs<'a>(
         &self,
@@ -1386,7 +1386,6 @@ struct PackageGraphLoader<'a> {
 
 /// Resolve only manifests. Invalid edges still discover packages but never
 /// enter the directory map exposed to source tooling.
-#[allow(dead_code)] // The public dispatch switches at Freeze A.
 pub(crate) fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> PackageResolution {
     let Ok(loader) = PackageGraphLoader::new(fs, package_root, None, true) else {
         return PackageResolution::default();

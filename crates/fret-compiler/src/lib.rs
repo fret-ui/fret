@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+#[allow(dead_code)] // Legacy pipeline retained until the deletion gate.
 mod cache;
 pub mod catalog;
 pub mod diagnostics;
@@ -234,10 +235,13 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
 }
 
 mod component_contracts;
+#[allow(dead_code)] // Legacy pipeline retained until the deletion gate.
 mod emit;
+#[allow(dead_code)] // Legacy pipeline retained until the deletion gate.
 mod linker;
 mod model;
 pub mod semver_check;
+#[allow(dead_code)] // Legacy pipeline retained until the deletion gate.
 mod typecheck;
 
 pub use component_contracts::{
@@ -383,7 +387,7 @@ pub struct PackageResolution {
 /// Resolves packages for source tools without loading or validating their modules.
 #[must_use]
 pub fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> PackageResolution {
-    linker::resolve_packages(fs, package_root)
+    query::resolve_packages(fs, package_root)
 }
 
 /// A lexically resolved `row_template` reference from an authored module to a ROM entry name.
@@ -597,166 +601,17 @@ fn compile_package_inner(
     catalog: Option<&catalog::ControlCatalog>,
     host_tags: &[&str],
     collect_contracts: bool,
-    cache: &CompiledPackageCache,
+    _cache: &CompiledPackageCache,
 ) -> CompileOutput {
-    let linked = linker::link_with_cache(fs, package_root, workspace, cache);
-    let mut output = CompileOutput {
-        diagnostics: linked.diagnostics,
-        ..CompileOutput::default()
-    };
-    let Some(program) = linked.program else {
-        return output;
-    };
-    let Some(root) = program.packages.get(program.root) else {
-        return output;
-    };
-    output.usage = root.usage.clone();
-    output.lints = root.manifest.lints.clone();
-    if collect_contracts {
-        output.source_links = program.source_links();
-    }
-    let (catalogs, diagnostics) = catalog::PackageCatalogs::load(fs, &program, catalog, host_tags);
-    output.diagnostics.extend(diagnostics);
-    let mut checked = typecheck::check(
+    query::QueryDb::new(65_536).compile_package_output(
         fs,
-        &program,
-        program.emission_modules().to_vec(),
-        typecheck::CheckConfig {
-            role: root.manifest.role,
-            profile: &opts.mount_profile,
-            catalogs: &catalogs,
-            collect_contracts,
-            cache,
-        },
-    );
-    output.diagnostics.extend(checked.diagnostics);
-    if let Some(usage) = checked.usage.get(program.root) {
-        output.usage = usage.clone();
-    }
-    for (index, (package, usage)) in program.packages.iter().zip(&checked.usage).enumerate() {
-        let path = manifest_path(&package.root);
-        if package.manifest.role != PackageRole::App || root.manifest.role != PackageRole::Mod {
-            // An omitted host subpath or partially imported dependency library can reference
-            // package-wide asset globs or i18n keys.
-            let is_dependency_library =
-                index != program.root && package.manifest.role == PackageRole::Library;
-            let partial_app_library = is_dependency_library
-                && root.manifest.role == PackageRole::App
-                && program.modules.iter().enumerate().any(|(id, module)| {
-                    module.package == index && !program.emission_modules().contains(&id)
-                });
-            let check_unused_asset_globs =
-                !program.partial_host_libraries.contains(&index) && !partial_app_library;
-            output.diagnostics.extend(
-                lint_manifest(&package.manifest, usage, &path)
-                    .into_iter()
-                    .filter(|d| {
-                        (check_unused_asset_globs || d.code != "unused_asset_glob")
-                            && (!is_dependency_library || d.code != "unused_i18n_key")
-                    }),
-            );
-        }
-    }
-    if output
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == Severity::Error)
-    {
-        return output;
-    }
-    if root.manifest.role != PackageRole::Library {
-        output.diagnostics.extend(typecheck::projection::project(
-            &program,
-            &mut checked.checked,
-            root.manifest.role,
-            &opts.mount_profile,
-        ));
-        if output
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == Severity::Error)
-        {
-            return output;
-        }
-    }
-    let Some((font_bytes, texture_bytes)) = checked.checked.resources.atlas_bytes() else {
-        output.diagnostics.push(CompilerDiagnostic::error(
-            "W603",
-            manifest_path(&root.root),
-            None,
-            "decoded assets exceed the ABI atlas byte limit",
-        ));
-        return output;
-    };
-    checked.checked.admission.font_atlas_bytes = font_bytes;
-    checked.checked.admission.texture_atlas_bytes = texture_bytes;
-    output.component_contracts = checked.component_contracts;
-    output.public_interface = checked.public_interface;
-    output.asset_paths = checked.checked.resources.asset_paths(&program);
-    output.material_shaders = std::mem::take(&mut checked.checked.material_shaders)
-        .into_values()
-        .collect();
-    if root.manifest.role == PackageRole::Library {
-        output.library_api_snapshot = output
-            .public_interface
-            .as_ref()
-            .map(PublicInterfaceModel::library_snapshot);
-        return output;
-    }
-    match emit::encode(
-        &program,
-        checked.checked,
-        output.public_interface.as_ref(),
-        &root.manifest,
+        package_root,
+        workspace,
         opts,
-    ) {
-        Ok(artifacts) => {
-            if !artifacts.mod_near_quota.is_empty() {
-                output.diagnostics.extend(CompilerDiagnostic::from_lint(
-                    &root.manifest.lints,
-                    "mod_quota_near_default_profile",
-                    manifest_path(&root.root),
-                    None,
-                    format!(
-                        "Mod exceeds 80% of the default limits for {}",
-                        artifacts.mod_near_quota.join(", ")
-                    ),
-                ));
-            }
-            if output
-                .diagnostics
-                .iter()
-                .all(|d| d.severity != Severity::Error)
-            {
-                output.fretb = Some(artifacts.fretb);
-                output.fretpak = artifacts.fretpak;
-                output.abi_snapshot = artifacts.snapshot;
-                output.host_types = artifacts.host_types;
-                output.node_sources = artifacts.node_sources;
-                output.global_sources = artifacts.global_sources;
-                output.projected_sources = artifacts.projected_sources;
-                output.emit_sources = artifacts.emit_sources;
-                output.row_templates = artifacts.row_templates;
-                output.internal_row_entries = artifacts.internal_row_entries;
-                output.icon_assets = artifacts.icon_assets;
-            }
-        }
-        Err(emit::EncodeError::Load(error)) => output.diagnostics.push(CompilerDiagnostic::error(
-            error.diagnostic_code(),
-            manifest_path(&root.root),
-            None,
-            format!("failed to encode ABI v1 bundle: {error}"),
-        )),
-        Err(emit::EncodeError::AtlasReference(path)) => {
-            output.diagnostics.push(CompilerDiagnostic::error(
-                "E606",
-                manifest_path(&root.root),
-                None,
-                format!("packing atlas sprite `{path}` requires a standalone encoded image"),
-            ))
-        }
-    }
-    output
+        catalog,
+        host_tags,
+        collect_contracts,
+    )
 }
 
 fn manifest_path(package: &str) -> String {

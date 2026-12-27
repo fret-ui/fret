@@ -9,7 +9,7 @@ use crate::{
     ProjectedSource, PublicInterfaceModel, Severity, SourceModuleLink, WorkspaceManifest,
     catalog::ControlCatalog,
     hir::{HirArg, HirAttr, HirExpr, HirStmt, OwnerId},
-    lint_manifest,
+    lint_manifest, manifest_path,
     model::resources::{asset_glob_matches, asset_kind, asset_size},
     sema::{self, ConstValue as V, HirResolver},
 };
@@ -30,14 +30,6 @@ impl QueryDb {
         host_tags: &[&str],
         collect_contracts: bool,
     ) -> CompileOutput {
-        let discovered = workspace
-            .is_none()
-            .then(|| enclosing_workspace(fs, package_root))
-            .flatten();
-        let resolved_workspace = workspace
-            .or(discovered.as_ref())
-            .map(|ws| workspace_members(fs, package_root, ws));
-        let workspace = resolved_workspace.as_ref();
         let loaded = match self.load_package_graph_with_options(
             fs,
             package_root,
@@ -120,6 +112,16 @@ impl QueryDb {
             }
         };
 
+        let mut suggestions = super::import_suggestions::ImportSuggestions::default();
+        for (file, tag, mut error) in sema::tags::unresolved(&inputs) {
+            if let Some(suggestion) =
+                fs.and_then(|fs| suggestions.suggest(fs, self, &inputs, file, &tag))
+            {
+                error.message.push_str(&suggestion.detail);
+                error.suggestion = suggestion.edit;
+            }
+            output.diagnostics.push(error);
+        }
         let lut = match self.request(|db| db.specialize(root, &inputs)) {
             Ok(lut) => lut,
             Err(error) => {
@@ -663,14 +665,6 @@ impl QueryDb {
     }
 }
 
-fn manifest_path(package_root: &str) -> String {
-    if package_root.is_empty() {
-        MANIFEST_FILENAME.to_owned()
-    } else {
-        format!("{package_root}/{MANIFEST_FILENAME}")
-    }
-}
-
 fn emission_file_closure(inputs: &Inputs, pkg: PackageId) -> BTreeSet<FileId> {
     let mut reached = BTreeSet::new();
     let Some(spec) = inputs.specs.get(&pkg) else {
@@ -876,6 +870,7 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
             continue;
         };
         let mut usage = ManifestUsageReport::default();
+        usage.used_dependencies.clone_from(&spec.used_dependencies);
 
         // 1. Mod target counts as used dependency when listed in [dependencies].
         if let Some(target) = &manifest.mod_target
@@ -1233,55 +1228,4 @@ fn package_name_from_import(spec: &str) -> Option<&str> {
         let pkg = spec.split('/').next()?;
         (!pkg.is_empty()).then_some(pkg)
     }
-}
-
-fn enclosing_workspace(fs: &dyn PackageFs, mut root: &str) -> Option<WorkspaceManifest> {
-    while !root.is_empty() && root != "/" {
-        root = root.rsplit_once('/').map_or(
-            "",
-            |(parent, _)| if parent.is_empty() { "/" } else { parent },
-        );
-        let manifest = manifest_path(root);
-        if !fs.is_symlink_escape(&manifest)
-            && let Some(text) = fs.read_utf8(&manifest)
-            && let (_, Some(workspace), _) = crate::parse_manifest(fs, root, &text, None)
-        {
-            return Some(workspace);
-        }
-    }
-    None
-}
-
-// A Mod names its target by package name, which may differ from the workspace directory.
-fn workspace_members(
-    fs: &dyn PackageFs,
-    root: &str,
-    workspace: &WorkspaceManifest,
-) -> WorkspaceManifest {
-    use crate::model::resources::join_path;
-    let mut resolved = workspace.clone();
-    let Some(parent) = workspace.members.iter().find_map(|member| {
-        root.strip_suffix(member)
-            .filter(|prefix| prefix.is_empty() || prefix.ends_with('/'))
-    }) else {
-        return resolved;
-    };
-    for member in &workspace.members {
-        let path = join_path(parent.trim_end_matches('/'), member);
-        let manifest = manifest_path(&path);
-        if !fs.is_symlink_escape(&manifest)
-            && let Some(text) = fs.read_utf8(&manifest)
-            && let (Some(pkg), _, _) = crate::parse_manifest(fs, &path, &text, Some(workspace))
-        {
-            resolved
-                .dependencies
-                .entry(pkg.name)
-                .or_insert(crate::DependencySpec {
-                    version: None,
-                    path: Some(path),
-                    workspace: false,
-                });
-        }
-    }
-    resolved
 }

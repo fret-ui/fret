@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{FileId, MemoKey, QueryDb, QueryError, QueryKind as Q, Value, extract};
+use super::{FileId, LoadedCatalogs, MemoKey, QueryDb, QueryError, QueryKind as Q, Value, extract};
 use crate::{
     CompilerDiagnostic,
     hir::{ItemKind, ModuleSnapshot, OwnerId, Visibility},
@@ -27,6 +27,12 @@ type UniverseFiles = (
 );
 
 impl QueryDb {
+    fn catalogs_for_file(&self, file: FileId) -> Option<&LoadedCatalogs> {
+        let package = self.package(file);
+        self.catalogs(package)
+            .or_else(|| self.catalogs.values().find(|c| c.contains(package)))
+    }
+
     // Replay reads from the last successful evaluation before checking stamps.
     // A recomputation replaces this suffix, including when a call disappeared.
     fn previous_functions(
@@ -336,6 +342,7 @@ impl QueryDb {
                         let empty_contracts = BTreeMap::new();
                         let empty_skins = BTreeMap::new();
                         let universe = SemaUniverse {
+                            catalogs: self.catalogs_for_file(f),
                             function_reads: Default::default(),
                             snapshots: &snapshots,
                             scopes: &scopes,
@@ -378,6 +385,7 @@ impl QueryDb {
         let _ = self.module_scope_inner(file)?;
         let _ = self.module_item_table_inner(file)?;
         let mut edges = vec![
+            MemoKey::Global(Q::ControlCatalog),
             MemoKey::File(Q::ItemTree, file),
             MemoKey::File(Q::ModuleScope, file),
             MemoKey::File(Q::ModuleItemTable, file),
@@ -402,6 +410,7 @@ impl QueryDb {
             let (snapshots, scopes, paths, skins) = self.collect_reachable_files(file)?;
             let empty_contracts = BTreeMap::new();
             let universe = SemaUniverse {
+                catalogs: self.catalogs_for_file(file),
                 function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
@@ -489,6 +498,7 @@ impl QueryDb {
         let scope = self.module_scope_inner(file)?;
         let items = self.module_item_table_inner(file)?;
         let mut edges = vec![
+            MemoKey::Global(Q::ControlCatalog),
             MemoKey::File(Q::ItemTree, file),
             MemoKey::File(Q::Hir, file),
             MemoKey::File(Q::ModuleScope, file),
@@ -526,6 +536,7 @@ impl QueryDb {
                 }
             }
             let universe = SemaUniverse {
+                catalogs: self.catalogs_for_file(file),
                 function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
@@ -701,6 +712,7 @@ impl QueryDb {
         let mut callee_contracts = BTreeMap::new();
         let mut callee_summaries = BTreeMap::new();
         let mut contract_edges = vec![
+            MemoKey::Global(Q::ControlCatalog),
             MemoKey::Item(Q::ItemBody, owner),
             MemoKey::File(Q::ModuleScope, owner.file),
             MemoKey::File(Q::ModuleItemTable, owner.file),
@@ -742,6 +754,7 @@ impl QueryDb {
             let (snapshots, scopes, paths, skins) =
                 self.collect_component_universe_files(owner, callees)?;
             let universe = SemaUniverse {
+                catalogs: self.catalogs_for_file(owner.file),
                 function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
@@ -788,7 +801,7 @@ impl QueryDb {
         need_summary: &BTreeSet<OwnerId>,
     ) -> Result<(), QueryError> {
         let group_set: BTreeSet<OwnerId> = group.iter().copied().collect();
-        let mut shared_edges = Vec::new();
+        let mut shared_edges = vec![MemoKey::Global(Q::ControlCatalog)];
         let mut files = BTreeSet::new();
         let mut ext_callees = BTreeSet::new();
         let mut ext_contracts = BTreeMap::new();
@@ -879,6 +892,7 @@ impl QueryDb {
             let mut scc_diags: BTreeMap<OwnerId, Vec<CompilerDiagnostic>> = BTreeMap::new();
             {
                 let universe = SemaUniverse {
+                    catalogs: self.catalogs_for_file(group[0].file),
                     function_reads: Default::default(),
                     snapshots: &snapshots,
                     scopes: &scopes,
@@ -908,6 +922,7 @@ impl QueryDb {
             while let Some(member) = pending.pop_front() {
                 queued.remove(&member);
                 let universe = SemaUniverse {
+                    catalogs: self.catalogs_for_file(member.file),
                     function_reads: Default::default(),
                     snapshots: &snapshots,
                     scopes: &scopes,

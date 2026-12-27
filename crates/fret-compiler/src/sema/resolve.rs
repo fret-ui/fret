@@ -634,6 +634,22 @@ pub struct BusMemberSummary {
     pub readonly: bool,
 }
 
+impl BusMemberSummary {
+    // Top-level actions and externs have independent namespaces. A bus member
+    // reserves its qualified host key across both namespaces.
+    pub(super) fn reserve_wire<'a>(
+        &'a self,
+        owner: OwnerId,
+        wires: &mut BTreeSet<(bool, &'a str)>,
+    ) -> bool {
+        let fresh = wires.insert((self.is_action, &self.host_key));
+        if owner.local.kind == ItemKind::Bus {
+            return wires.insert((!self.is_action, &self.host_key)) && fresh;
+        }
+        fresh
+    }
+}
+
 /// Contract-level non-component item summaries for one module.
 ///
 /// Deliberately excludes private component body layout styles so edits to private
@@ -700,6 +716,7 @@ pub struct ModuleSemantics {
 /// Read-only view over pre-fetched module snapshots and scopes for HIR resolution.
 #[derive(Debug)]
 pub struct SemaUniverse<'a> {
+    pub(crate) catalogs: Option<&'a crate::query::LoadedCatalogs>,
     pub(crate) function_reads: std::cell::RefCell<BTreeSet<OwnerId>>,
     /// Module snapshots indexed by `FileId`.
     pub(crate) snapshots: &'a BTreeMap<FileId, ModuleSnapshot>,
@@ -715,6 +732,10 @@ pub struct SemaUniverse<'a> {
 }
 
 impl<'a> SemaUniverse<'a> {
+    pub(crate) fn control(&self, file: FileId, tag: &str) -> Option<&'a crate::catalog::Control> {
+        let (catalogs, index) = self.catalogs?.get(self.scopes.get(&file)?.package)?;
+        catalogs.get(catalogs.resolve_tag(index, tag)?)
+    }
     /// Returns the diagnostic path label for `file`.
     pub fn path(&self, file: FileId) -> &str {
         self.paths.get(&file).map_or("", String::as_str)
@@ -1123,6 +1144,11 @@ impl<'a> HirResolver<'a> {
             (_, []) => {
                 if let Some(&ty) = subst.get(name) {
                     return Ok(ty);
+                }
+                if name == "RowKey"
+                    && let Some(sym) = self.universe.resolve(file, name)
+                {
+                    return self.resolve_nominal_decl(&sym, args);
                 }
                 if let Some(prim) = PrimitiveType::from_name(name) {
                     return Ok(self.types.primitive(prim));
@@ -2288,7 +2314,7 @@ impl<'a> HirResolver<'a> {
             .chain(&table.actions)
             .chain(table.bus_members.iter().map(|((o, _), m)| (o, m)))
         {
-            if !wires.insert(&m.host_key) {
+            if !m.reserve_wire(owner, &mut wires) {
                 self.error_owner(
                     owner,
                     "E207",

@@ -24,7 +24,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
     let u = i.universe();
     validate_symbols(i, &mut errors);
     let mut targets = BTreeSet::new();
-    let mut wires = BTreeMap::new();
+    let mut wires = BTreeSet::new();
     let catalog = manifest.i18n.as_ref().and_then(|m| {
         use crate::model::resources::join_path;
         let read = |file: &str, errors: &mut Vec<CompilerDiagnostic>| {
@@ -95,10 +95,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                 .chain(&table.actions)
                 .chain(table.bus_members.iter().map(|((o, _), m)| (o, m)))
             {
-                if wires
-                    .insert(&m.host_key, owner.file)
-                    .is_some_and(|f| f != owner.file)
-                {
+                if !m.reserve_wire(owner, &mut wires) {
                     errors.push(CompilerDiagnostic::error(
                         "E207",
                         path,
@@ -142,7 +139,6 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                 ))
             };
             for (_, node) in b.nodes().iter() {
-                let tag = crate::sema::nominal_name(b, node.tag);
                 for s in crate::sema::component::structure::node_items(b, node) {
                     if let HirStmt::Attr(id) = s
                         && let Some(HirAttr::Property(key, e)) = b.attrs().get(id)
@@ -158,12 +154,6 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                                     ),
                                 )
                             }
-                            Some("src") | None
-                                if tag.as_deref() == Some("image")
-                                    && !spec.resources.contains_key(&value) =>
-                            {
-                                error(*e, "E606", format!("missing image asset {value}"))
-                            }
                             _ => {}
                         }
                     }
@@ -176,7 +166,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                 let Some(name) = body_path_string(b, callee) else {
                     continue;
                 };
-                if name != "t" && name != "asset" {
+                if name != "t" {
                     continue;
                 }
                 let args = args.get(b.args()).unwrap_or_default();
@@ -186,12 +176,6 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                 let Some(key) = string(b, *k) else {
                     continue;
                 };
-                if name == "asset" {
-                    if !spec.resources.contains_key(&key) {
-                        error(*k, "E606", format!("missing asset {key}"));
-                    }
-                    continue;
-                }
                 let Some(msg) = catalog.as_ref().and_then(|c| c.get(&key)) else {
                     error(
                         *k,
@@ -220,7 +204,11 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                         }
                     }
                 }
-                if vars != msg.variables || inline != msg.inline {
+                if !vars.is_disjoint(&inline)
+                    || !msg.inline.is_subset(&inline)
+                    || !msg.selectors.is_subset(&vars)
+                    || !vars.union(&inline).eq(msg.variables.union(&msg.inline))
+                {
                     error(
                         id,
                         "E607",

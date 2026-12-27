@@ -300,7 +300,7 @@ impl StyleUse {
                 {
                     let mask = match d.name() {
                         "transition" | "animation" | "flip" => CAP_MOTION,
-                        "material" => CAP_PAINT,
+                        "material" => CAP_COMPOSITE,
                         _ => 0,
                     };
                     self.push(format!("directive `@{}`", d.name()), mask);
@@ -481,7 +481,14 @@ impl SlotWalkCtx<'_, '_> {
                                 allowed,
                             ));
                         }
-                        self.check_ancestor(name, requested.or(allowed));
+                        self.check_ancestor(
+                            name,
+                            if callee.is_some() {
+                                requested.or(allowed)
+                            } else {
+                                None
+                            },
+                        );
                     }
                 }
                 HirStmt::Control(Control::Override, sc) => {

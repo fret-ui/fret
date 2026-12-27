@@ -71,7 +71,13 @@ fn unlabelled(
             b.nodes()
                 .get(h)
                 .and_then(|n| sema::nominal_name(b, n.tag))
-                .is_some_and(|tag| Controller::for_node_tag(&tag).is_some())
+                .is_some_and(|tag| {
+                    Controller::for_node_tag(&tag).is_some()
+                        || u.resolve(owner.file, &tag).is_some_and(|sym| {
+                            u.component_contract(sym.owner)
+                                .is_some_and(|c| c.wraps.is_some())
+                        })
+                })
         });
     }
     u.resolve(owner.file, &tag)
@@ -257,6 +263,10 @@ impl Walk<'_> {
                 stmts.iter().find_map(|s| match *s {
                     HirStmt::Node(h) => Some(b.nodes().get(h).is_some_and(|n| {
                         sema::nominal_name(b, n.tag).as_deref() == Some("text")
+                            && !matches!(
+                                prop(b, n, "text_align").and_then(|e| sema::dot_member_name(b, e)),
+                                Some("center" | "end")
+                            )
                             && ![
                                 "pad_start",
                                 "pad",

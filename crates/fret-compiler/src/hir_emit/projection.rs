@@ -923,8 +923,17 @@ impl Image {
                 let ty = if let Some(ty) = resolved_ty {
                     ty
                 } else {
-                    let output = Controller::for_tag(tag)
-                        .and_then(|c| c.output_type(field_name))
+                    let output = r
+                        .universe
+                        .control(origin.file, tag)
+                        .and_then(|control| {
+                            control.outputs.iter().find(|out| out.key == field_name)
+                        })
+                        .and_then(|out| crate::model::types::builtin(&out.kind))
+                        .map(NativeOutput::Scalar)
+                        .or_else(|| {
+                            Controller::for_tag(tag).and_then(|c| c.output_type(field_name))
+                        })
                         .or_else(|| {
                             wrap.and_then(|w| Controller::for_tag(&w.path))?
                                 .output_type(field_name)

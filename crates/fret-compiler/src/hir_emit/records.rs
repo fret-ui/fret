@@ -39,7 +39,7 @@ impl Owner<'_, '_> {
         self.records.get_mut(idx).ok_or(INVALID)
     }
 
-    fn start(&mut self, tag: Tag, name: Option<&str>) -> usize {
+    pub(super) fn start(&mut self, tag: Tag, name: Option<&str>) -> usize {
         let idx = self.records.len();
         self.records.push(Record {
             tag,
@@ -58,7 +58,7 @@ impl Owner<'_, '_> {
         idx
     }
 
-    fn end(&mut self, idx: usize) -> Result<()> {
+    pub(super) fn end(&mut self, idx: usize) -> Result<()> {
         let size = count(self.records.len().checked_sub(idx).ok_or(INVALID)?)?;
         self.rec_mut(idx)?.size = size;
         Ok(())
@@ -135,7 +135,13 @@ impl Owner<'_, '_> {
         Ok(dag)
     }
 
-    fn bind(&mut self, idx: usize, name: &str, value: Expr, slot: Option<u16>) -> Result<u32> {
+    pub(super) fn bind(
+        &mut self,
+        idx: usize,
+        name: &str,
+        value: Expr,
+        slot: Option<u16>,
+    ) -> Result<u32> {
         self.bind_ex(idx, name, value, slot, None)
     }
 
@@ -651,13 +657,13 @@ impl Owner<'_, '_> {
                     self.fill(block, node.as_ref().map(|v| v.0))?
                 }
                 HirStmt::Slot(id) => self.slot(id)?,
-                HirStmt::Forward(h) => self.forward(h)?,
+                HirStmt::Forward(h) => self.forward(h, node.as_ref().map(|v| v.0))?,
                 HirStmt::Control(Control::ExportGroup(_), block) => {
                     for s in b.block(block).ok_or(INVALID)? {
                         let HirStmt::Forward(h) = *s else {
                             return Err(INVALID);
                         };
-                        self.forward(h)?;
+                        self.forward(h, node.as_ref().map(|v| v.0))?;
                     }
                 }
                 HirStmt::Declare(
@@ -1263,8 +1269,6 @@ impl Owner<'_, '_> {
             let r = self.rec_mut(idx)?;
             r.flags |= ROM_NODE_COMPONENT;
             r.payload.push(u32::from(callee_id));
-        } else if tag.starts_with(|c: char| c.is_ascii_uppercase()) {
-            return Err(INVALID);
         } else {
             let get = |key: &str| values.get(key).copied().unwrap_or(u32::MAX);
             let scalar = |key: &str| match self.image.dags.get(get(key) as usize)?.root.kind {
@@ -1548,20 +1552,54 @@ impl Owner<'_, '_> {
                     _ => return Err(INVALID),
                 };
                 self.start(Tag::Arg, field);
+                let mut payloads = Vec::new();
                 let (name, value) = match i {
                     0 => ("chord", self.expr(e, Some(TY_STRING_ID))?),
                     1 => {
-                        let path = sema::body_path_string(b, e).ok_or(INVALID)?;
+                        let (target, args) = match b.exprs().get(e) {
+                            Some(HirExpr::Call { callee, args }) => {
+                                (*callee, args.get(b.args()).ok_or(INVALID)?)
+                            }
+                            _ => (e, &[][..]),
+                        };
+                        let path = sema::body_path_string(b, target).ok_or(INVALID)?;
                         let sym = self
                             .resolver
                             .universe
                             .resolve(self.origin.file, &path)
                             .ok_or(INVALID)?;
-                        let (host, _) = self
+                        let (host, signature) = self
                             .image
                             .actions
                             .get(&(sym.owner, sym.bus_member.clone()))
+                            .cloned()
                             .ok_or(INVALID)?;
+                        let mut written = BTreeSet::new();
+                        for (pos, arg) in args.iter().enumerate() {
+                            let (index, value) = match *arg {
+                                HirArg::Value(e) => (pos, e),
+                                HirArg::Named(k, e) => (
+                                    signature
+                                        .iter()
+                                        .position(|(n, _)| n.as_deref() == b.text(k))
+                                        .ok_or(INVALID)?,
+                                    e,
+                                ),
+                                _ => return Err(INVALID),
+                            };
+                            if !written.insert(index) {
+                                return Err(INVALID);
+                            }
+                            let (key, ty) = signature.get(index).ok_or(INVALID)?;
+                            let key = key.as_ref().map_or_else(
+                                || "positional".to_owned(),
+                                |k| format!("argument:{k}"),
+                            );
+                            payloads.push((key, self.expr(value, Some(*ty))?));
+                        }
+                        if written.len() != signature.len() {
+                            return Err(INVALID);
+                        }
                         (
                             "action",
                             Expr {
@@ -1576,6 +1614,9 @@ impl Owner<'_, '_> {
                     ),
                 };
                 self.bind(idx, name, value, None)?;
+                for (key, value) in payloads {
+                    self.bind(idx, &key, value, None)?;
+                }
             }
             self.end(payload)?;
             self.end(idx)?;
@@ -2545,7 +2586,7 @@ impl Owner<'_, '_> {
         self.end(root)
     }
 
-    fn forward(&mut self, h: Handle<Forward>) -> Result<()> {
+    fn forward(&mut self, h: Handle<Forward>, tag: Option<&str>) -> Result<()> {
         let b = self.body;
         let f = b.forwards().get(h).ok_or(INVALID)?;
         let inner = f.inner.and_then(|n| b.text(n));
@@ -2568,17 +2609,22 @@ impl Owner<'_, '_> {
                 self.end(r)
             }
             ForwardKind::Slot => {
-                if f.has_binder_list {
-                    return Err(INVALID);
-                }
                 let r = self.start(Tag::FillSlot, inner);
+                let old = self.locals.clone();
+                if f.has_binder_list {
+                    self.fill_args(f.payload, r, inner, tag)?;
+                }
                 let slot = self.start(Tag::Slot, outer);
                 let payload = nested(b, f.payload, Control::Scope)?;
+                if nested(b, payload, Control::Payload(true)).is_ok() {
+                    self.slot_args(payload, outer)?;
+                }
                 if let Ok(body) = nested(b, payload, Control::Scope) {
                     self.block(body, Tag::Body, None)?;
-                } else {
+                } else if !f.has_binder_list {
                     self.rec_mut(r)?.flags = ROM_FILL_RELAY;
                 }
+                self.locals = old;
                 self.end(slot)?;
                 self.end(r)
             }
@@ -2604,6 +2650,20 @@ impl Owner<'_, '_> {
             });
         let r = self.start(Tag::FillSlot, name);
         let outer = self.locals.clone();
+        self.fill_args(block, r, name, tag)?;
+        self.block(nested(b, block, Control::Scope)?, Tag::Body, None)?;
+        self.locals = outer;
+        self.end(r)
+    }
+
+    fn fill_args(
+        &mut self,
+        block: Block,
+        r: usize,
+        name: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<()> {
+        let b = self.body;
         let mut position = 0usize;
         for s in b.block(block).ok_or(INVALID)? {
             let HirStmt::Control(Control::Bind(relay), args) = *s else {
@@ -2666,56 +2726,51 @@ impl Owner<'_, '_> {
             }
             position += 1;
         }
-        self.block(nested(b, block, Control::Scope)?, Tag::Body, None)?;
-        self.locals = outer;
-        self.end(r)
+        Ok(())
     }
-
+    fn slot_args(&mut self, contract: Block, name: Option<&str>) -> Result<()> {
+        let b = self.body;
+        let mut fields = Vec::new();
+        let args = self.start(Tag::SlotArgs, None);
+        let body = nested(b, contract, Control::Payload(true))?;
+        for s in b.block(body).ok_or(INVALID)? {
+            let HirStmt::Control(Control::Payload(false), arg) = *s else {
+                return Err(INVALID);
+            };
+            let mut label = None;
+            let mut expr = None;
+            for part in b.block(arg).ok_or(INVALID)? {
+                match *part {
+                    HirStmt::Binder(k) | HirStmt::Label(k) => label = b.text(k),
+                    HirStmt::Expr(e) => expr = Some(e),
+                    _ => {}
+                }
+            }
+            let rec = self.start(Tag::SlotHeadArg, label);
+            if let Some(&HirExpr::HandleRef(k)) = expr.and_then(|e| b.exprs().get(e)) {
+                self.rec_mut(rec)?.handle = b.text(k).map(str::to_owned);
+            }
+            if !matches!(label, Some("anchor" | "part" | "handle"))
+                && let Some(e) = expr
+            {
+                let v = self.expr(e, None)?;
+                let index = short(fields.len())?;
+                fields.push((label.map(str::to_owned), v.ty));
+                self.bind(rec, "slot", v, Some(index))?;
+            }
+        }
+        self.end(args)?;
+        self.image
+            .slot_fields
+            .insert((self.origin, name.unwrap_or_default().to_owned()), fields);
+        Ok(())
+    }
     fn slot(&mut self, id: SlotId) -> Result<()> {
         let b = self.body;
         let slot = b.slots().get(id).ok_or(INVALID)?;
         let r = self.start(Tag::Slot, slot.name.and_then(|s| b.text(s)));
         if slot.has_argument_list {
-            let mut fields = Vec::new();
-            let args = self.start(Tag::SlotArgs, None);
-            let body = nested(b, slot.contract, Control::Payload(true))?;
-            for s in b.block(body).ok_or(INVALID)? {
-                let HirStmt::Control(Control::Payload(false), arg) = *s else {
-                    return Err(INVALID);
-                };
-                let mut label = None;
-                let mut expr = None;
-                for part in b.block(arg).ok_or(INVALID)? {
-                    match *part {
-                        HirStmt::Binder(k) | HirStmt::Label(k) => label = b.text(k),
-                        HirStmt::Expr(e) => expr = Some(e),
-                        _ => {}
-                    }
-                }
-                let rec = self.start(Tag::SlotHeadArg, label);
-                if let Some(&HirExpr::HandleRef(k)) = expr.and_then(|e| b.exprs().get(e)) {
-                    self.rec_mut(rec)?.handle = b.text(k).map(str::to_owned);
-                }
-                if !matches!(label, Some("anchor" | "part" | "handle"))
-                    && let Some(e) = expr
-                {
-                    let v = self.expr(e, None)?;
-                    let index = short(fields.len())?;
-                    fields.push((label.map(str::to_owned), v.ty));
-                    self.bind(rec, "slot", v, Some(index))?;
-                }
-            }
-            self.end(args)?;
-            self.image.slot_fields.insert(
-                (
-                    self.origin,
-                    slot.name
-                        .and_then(|k| b.text(k))
-                        .unwrap_or_default()
-                        .to_owned(),
-                ),
-                fields,
-            );
+            self.slot_args(slot.contract, slot.name.and_then(|k| b.text(k)))?;
         }
         if slot.has_fallback {
             self.block(nested(b, slot.contract, Control::Scope)?, Tag::Body, None)?;
@@ -2725,7 +2780,7 @@ impl Owner<'_, '_> {
 }
 
 impl Owner<'_, '_> {
-    fn binder(&mut self, name: &str) -> Result<()> {
+    pub(super) fn binder(&mut self, name: &str) -> Result<()> {
         let p = self.start(Tag::LetPattern, None);
         self.start(Tag::LocalBind, Some(name));
         self.end(p)
@@ -2775,7 +2830,22 @@ impl Owner<'_, '_> {
         } else {
             self.expr(expressions.next().ok_or(INVALID)?, None)?
         };
+        let grid = virtual_source
+            .and_then(|a| b.attachments().get(a))
+            .and_then(|a| a.args.get(b.args()))
+            .is_some_and(|args| {
+                args.iter()
+                    .any(|arg| matches!(arg,HirArg::Named(k,_) if b.text(*k)==Some("row_extent")))
+            });
         let elem = self.image.types.list_elem(list.ty).ok_or(INVALID)?;
+        let (elem, index_ty) = if grid {
+            (
+                self.image.types.virtual_cell(elem).map_err(|_| CAP)?,
+                self.image.types.tuple([TY_INT_ID; 2]).map_err(|_| CAP)?,
+            )
+        } else {
+            (elem, TY_INT_ID)
+        };
         let mut slots = [u32::MAX; 2];
         for (idx, p) in b
             .block(block)
@@ -2790,27 +2860,40 @@ impl Owner<'_, '_> {
             })
             .enumerate()
         {
-            let HirPattern::Bind(k) = *b.patterns().get(p).ok_or(INVALID)? else {
-                return Err(INVALID);
-            };
-            let name = b.text(k).ok_or(INVALID)?;
-            self.binder(name)?;
             let slot = self.image.next_slot;
             self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
-            if name != "_" {
-                *slots.get_mut(idx).ok_or(INVALID)? = slot.into();
-            }
-            self.locals.insert(
-                name.into(),
-                Expr {
-                    ty: if idx == 0 { elem } else { TY_INT_ID },
-                    kind: E::Load {
-                        opcode: OP_LOAD_PARAM,
-                        a: slot,
-                        b: 0,
-                    },
+            let value = Expr {
+                ty: if idx == 0 { elem } else { index_ty },
+                kind: E::Load {
+                    opcode: OP_LOAD_PARAM,
+                    a: slot,
+                    b: 0,
                 },
-            );
+            };
+            match *b.patterns().get(p).ok_or(INVALID)? {
+                HirPattern::Bind(k) => {
+                    let name = b.text(k).ok_or(INVALID)?;
+                    self.binder(name)?;
+                    if name == "_" {
+                        continue;
+                    }
+                    self.locals.insert(name.into(), value);
+                }
+                HirPattern::Tuple(fields) => {
+                    let rec = self.start(Tag::LetPattern, None);
+                    for &s in b.block(fields).ok_or(INVALID)? {
+                        if let HirStmt::Pattern(child) = s
+                            && let Some(HirPattern::Bind(n)) = b.patterns().get(child)
+                        {
+                            self.start(Tag::LocalBind, b.text(*n));
+                        }
+                    }
+                    self.end(rec)?;
+                    self.pattern(p, &value)?;
+                }
+                _ => return Err(INVALID),
+            }
+            *slots.get_mut(idx).ok_or(INVALID)? = slot.into();
         }
         let r = self.start(Tag::ForSource, None);
         if let Some(a) = virtual_source {
@@ -3286,6 +3369,24 @@ impl Owner<'_, '_> {
 
         let signature: Option<Payload> = if let Some(c) = callee {
             self.image.events.get(&(c.owner, event.to_owned())).cloned()
+        } else if let Some(event) = tag
+            .and_then(|tag| self.resolver.universe.control(self.origin.file, tag))
+            .and_then(|c| c.events.iter().find(|e| e.key == event))
+        {
+            Some(
+                event
+                    .payload
+                    .fields()
+                    .into_iter()
+                    .map(|(name, t)| {
+                        Ok((
+                            name.map(str::to_owned),
+                            expression::ty(&t.kind)?
+                                | if t.nullable { NULLABLE_TYPE_BIT } else { 0 },
+                        ))
+                    })
+                    .collect::<Result<Payload>>()?,
+            )
         } else if let Some(controller) = tag
             .and_then(Controller::for_node_tag)
             .or_else(|| self.wrapped_controller())

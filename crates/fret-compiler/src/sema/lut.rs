@@ -926,6 +926,8 @@ fn states(
                     })
                     .collect()
             }
+            // Continuous parameters feed property expressions without adding a LUT dimension.
+            TypeKind::Primitive(_) => continue,
             _ => return Err(format!("unresolved discrete skin parameter {pname}")),
         };
         if nullable {

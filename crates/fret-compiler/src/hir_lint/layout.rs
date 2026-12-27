@@ -233,6 +233,7 @@ impl Walk<'_> {
             && !matches!(dot("hit"), Some("none" | "passthrough"))
             && (interactive
                 || choice
+                || control == Some(Controller::Rating)
                 || callee.is_some_and(|c| {
                     component_action(u, c.owner, body_nodes(b, node).is_empty(), 0)
                 }))
@@ -342,7 +343,10 @@ impl Walk<'_> {
             && unaligned
             && (role.is_some()
                 || on_press
-                || styles.get("bg").is_some() && styles.get("radius").is_some())
+                || matches!(tag, "row" | "button" | "base_button")
+                    && get("skin").is_some()
+                    && styles.get("bg").is_some()
+                    && styles.get("radius").is_some())
             && (count == 1 || matches!(tag, "row" | "button" | "base_button"))
             && matches!(
                 real("align_y").or_else(|| real("align")),
@@ -877,7 +881,9 @@ fn slot_placement(
                             .and_then(|w| Controller::for_tag(&w.path)),
                         label,
                     ) || delegated.is_some() && label == delegated;
-                    next.interactive |= action && inner.is_none() || action_role(dot("role"));
+                    next.interactive |= action && inner.is_none()
+                        || action_role(dot("role"))
+                        || action_role(Some(&tag));
                     // A part alias forwards ownership only when it is the action target.
                     let target = inner.filter(|_| action);
                     stack.push((
@@ -912,6 +918,7 @@ fn slot_placement(
                         )
                     {
                         next = p;
+                        next.interactive |= pos.interactive;
                     }
                     stack.push((a, next, None));
                 }
@@ -958,7 +965,10 @@ impl Walk<'_> {
         if let Some(sym) = r.universe.resolve(self.owner.file, &tag)
             && let Some(p) = slot_placement(r.universe, sym.owner, name, None, 0)
         {
-            parent.interactive = p.interactive;
+            parent.interactive = p.interactive || parent.role.is_some() && parent.interactive;
+            if parent.interactive {
+                parent.role = None;
+            }
             parent.trigger = p.trigger;
             parent.scroll = p.scroll;
         }

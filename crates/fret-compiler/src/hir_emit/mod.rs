@@ -472,6 +472,22 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             }
         }
     }
+    for &file in spec.files.keys() {
+        if let Some(snap) = i.snapshots.get(&file) {
+            calls.extend(
+                snap.items()
+                    .items()
+                    .iter()
+                    .filter(|(_, h)| {
+                        matches!(
+                            h.key.kind,
+                            ItemKind::ModOverride | ItemKind::Skin | ItemKind::Keyframes
+                        )
+                    })
+                    .map(|(_, h)| OwnerId::new(file, h.key)),
+            );
+        }
+    }
     while let Some(id) = calls.pop() {
         if !reachable.insert(id) {
             continue;

@@ -7,6 +7,7 @@ pub mod component;
 pub mod expr;
 pub mod lut;
 pub mod resolve;
+pub(crate) mod tags;
 pub mod taint;
 pub mod types;
 
