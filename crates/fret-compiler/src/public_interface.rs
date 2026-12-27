@@ -1,9 +1,10 @@
 //! Checked package and component interfaces shared by source tools and ABI snapshots.
 
 mod hir;
+#[allow(unused_imports)] // The editor dispatch switches at Freeze A.
+pub(crate) use hir::root_prop_interfaces_hir;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -112,7 +113,7 @@ pub struct PublicInterfaceModel {
     pub(crate) entry_parameter_types: crate::semver_check::EntryParameterTypes,
     pub(crate) entry_ports: BTreeMap<(String, String), EntryPortDesc>,
     pub(crate) event_abi: BTreeMap<Origin, crate::semver_check::EventSignatures>,
-    facade_components: OnceLock<Option<FacadeComponents>>,
+    facade_components: Option<FacadeComponents>,
 }
 
 impl PublicInterfaceModel {
@@ -149,6 +150,7 @@ impl PublicInterfaceModel {
         for (origin, root) in structure.root_spreads(program) {
             self.components.entry(origin).or_default().forwarded_root = Some(root);
         }
+        self.index_facades();
     }
 
     fn binding(&self, path: &str, name: &str) -> Option<&InterfaceBinding> {
@@ -220,9 +222,11 @@ impl PublicInterfaceModel {
     }
 
     pub(crate) fn facade_components(&self) -> Option<&FacadeComponents> {
-        self.facade_components
-            .get_or_init(|| self.index_facade_entries())
-            .as_ref()
+        self.facade_components.as_ref()
+    }
+
+    fn index_facades(&mut self) {
+        self.facade_components = self.index_facade_entries();
     }
 
     fn index_facade_entries(&self) -> Option<FacadeComponents> {

@@ -1,7 +1,10 @@
 //! Pure-HIR projection of [`PublicInterfaceModel`] and [`crate::LibraryApiSnapshot`]
 //! without CST walks, `typecheck`, or `CompiledPackageCache`.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use fret_loader::{
     ENTRY_PORT_FLAG_INOUT, ENTRY_PORT_FLAG_REQUIRED, EntryPortDesc, EntryPortKind,
@@ -21,8 +24,8 @@ use crate::{
     ParameterDirection,
     emit::dag::{Constant, Expr, ExprKind},
     hir::{
-        BinaryOp, BodyHir, Declaration, ExactDigest, ExprId, Handle, HirArg, HirExpr, HirStmt,
-        HirType, InoutMode, ItemKind, Literal, OwnerId, UnaryOp, Visibility,
+        BinaryOp, BodyHir, Declaration, ExactDigest, ExprId, Handle, HirArg, HirAttr, HirExpr,
+        HirStmt, HirType, InoutMode, ItemKind, Literal, OwnerId, UnaryOp, Visibility,
     },
     library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
     model::{
@@ -30,7 +33,7 @@ use crate::{
         expr::{length_bits, scalar, text},
         types::{Ty, Types, base, builtin, nullable},
     },
-    query::{FileId, Inputs, PackageId},
+    query::{FileId, Inputs, PackageId, QueryDb},
     sema::{
         self, ConstValue as V, HirResolver, ResolvedBinding, ResolvedSymbol, TypeId, TypeKind,
         types::NominalKind,
@@ -93,6 +96,100 @@ pub(super) fn build(inputs: &Inputs, root: PackageId) -> PublicInterfaceModel {
         active_fns: BTreeSet::new(),
     };
     builder.build_model()
+}
+
+/// Recovers the source locations and terminal nodes of verified root spreads.
+#[allow(dead_code)] // The editor dispatch switches at Freeze A.
+pub(crate) fn root_prop_interfaces_hir(
+    fs: &dyn crate::PackageFs,
+    root: &str,
+) -> Option<PublicInterfaceModel> {
+    use sema::component::{compute_component_summary, direct_component_callees};
+
+    let (mut inputs, root) = QueryDb::editor_inputs(fs, root)?;
+    let mut graph = BTreeMap::new();
+    for (&file, scope) in &inputs.scopes {
+        let snapshot = &inputs.snapshots[&file];
+        for (id, header) in snapshot.items().items().iter() {
+            if header.key.kind == ItemKind::Component
+                && let Some(body) = snapshot.hir().body(id)
+            {
+                graph.insert(
+                    OwnerId::new(file, header.key),
+                    direct_component_callees(body, scope).0,
+                );
+            }
+        }
+    }
+
+    let mut callers = BTreeMap::<_, Vec<_>>::new();
+    let mut ready = BTreeSet::new();
+    for (&owner, callees) in &graph {
+        if callees.is_empty() {
+            ready.insert(owner);
+        }
+        for &callee in callees {
+            callers.entry(callee).or_default().push(owner);
+        }
+    }
+    let mut model = PublicInterfaceModel {
+        package: inputs.specs.get(&root)?.name.clone(),
+        modules: inputs
+            .paths
+            .iter()
+            .map(|(&file, path)| (path.clone(), file.raw() as usize))
+            .collect(),
+        ..PublicInterfaceModel::default()
+    };
+    let mut summaries = BTreeMap::new();
+    while let Some(owner) = ready.pop_first() {
+        for caller in callers.remove(&owner).unwrap_or_default() {
+            if let Some(callees) = graph.get_mut(&caller) {
+                callees.remove(&owner);
+                if callees.is_empty() {
+                    ready.insert(caller);
+                }
+            }
+        }
+        let Some(mut summary) = compute_component_summary(&inputs.universe(), owner, &summaries)
+        else {
+            continue;
+        };
+        let snapshot = &inputs.snapshots[&owner.file];
+        let Some(body) = snapshot.body(owner.local) else {
+            continue;
+        };
+        if body
+            .attrs()
+            .values()
+            .iter()
+            .filter(|attr| matches!(attr, HirAttr::Spread(_)))
+            .count()
+            != 1
+        {
+            summary.contract.forwarded_root = None;
+        }
+        if let Some(root) = &summary.contract.forwarded_root
+            && let Some(path) = inputs.paths.get(&root.file)
+            && let Some(range) = snapshot.item_range(owner.local)
+        {
+            model
+                .components
+                .entry((owner.file.raw() as usize, range.start))
+                .or_default()
+                .forwarded_root = Some(ForwardedRoot {
+                path: path.clone(),
+                tag: root.tag.clone(),
+                capability_mask: root.capability_mask,
+            });
+        }
+        inputs
+            .contracts
+            .insert(owner, Arc::new(summary.contract.clone()));
+        summaries.insert(owner, Arc::new(summary));
+    }
+    model.index_facades();
+    Some(model)
 }
 
 fn compute_package_instances(
@@ -779,6 +876,7 @@ impl<'a> Builder<'a> {
             }
         }
 
+        model.index_facades();
         if self.role == PackageRole::App {
             let mut inputs_map = std::mem::take(&mut model.entry_parameter_types);
             inputs_map.record_facades(&model, &facade_inputs, &self.types);
@@ -3497,5 +3595,55 @@ fn decl_kind_label(kind: ItemKind) -> &'static str {
         ItemKind::Directive => "Directive",
         ItemKind::ModOverride => "ModOverride",
         _ => "Item",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::MemoryPackageFs;
+
+    #[test]
+    fn editor_root_properties_follow_transitive_spreads_and_skip_cycles() {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("fret.toml", "[package]\nname='example'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/main.fret'");
+        fs.insert_text("src/leaf.fret", "@fret(1)\nexport component Leaf(...root: Props<Paint, Typography>) { text_input(value: \"\", ...root) }");
+        let source = "@fret(1)\nimport \"./leaf.fret\" as leaves\nexport component Editor(...root: Props<Paint>) { leaves::Leaf(...root) }";
+        fs.insert_text("src/main.fret", source);
+        let root = root_prop_interfaces_hir(&fs, "").unwrap();
+        let expected = fs.root_prop_interfaces("").unwrap();
+        assert_eq!(
+            root.forwarded_roots().collect::<Vec<_>>(),
+            expected.forwarded_roots().collect::<Vec<_>>()
+        );
+        let (_, start, forwarded) = root
+            .forwarded_roots()
+            .find(|(path, _, _)| *path == "src/main.fret")
+            .unwrap();
+        assert_eq!(
+            root.component("src/main.fret", start)
+                .unwrap()
+                .forwarded_root
+                .as_ref(),
+            Some(forwarded)
+        );
+        assert_eq!(forwarded.capabilities().collect::<Vec<_>>(), ["Paint"]);
+
+        fs.insert_text("src/main.fret", source.replace("leaves::Leaf", "Editor"));
+        let root = root_prop_interfaces_hir(&fs, "").unwrap();
+        assert_eq!(
+            root.forwarded_roots()
+                .map(|(path, _, _)| path)
+                .collect::<Vec<_>>(),
+            ["src/leaf.fret"]
+        );
+
+        fs.insert_text("src/main.fret", format!("{source}\ncomponent Incomplete("));
+        let root = root_prop_interfaces_hir(&fs, "").unwrap();
+        assert!(
+            root.forwarded_roots()
+                .any(|(path, _, _)| path == "src/main.fret")
+        );
     }
 }

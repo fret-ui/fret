@@ -1,21 +1,22 @@
 //! Immutable [`CompiledLibrary`] artifacts and HIR-only package graph loading on [`QueryDb`].
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 
 use super::{
-    FileId, Manifest, MemoKey, PackageId, PackageSpec, QueryDb, QueryError, QueryKind as Q, Value,
-    extract,
+    FileId, Inputs, Manifest, MemoKey, PackageId, PackageSpec, QueryDb, QueryError, QueryKind as Q,
+    Value, extract,
 };
 use crate::model::Taint;
 use crate::sema::component::canonical_nominal_id;
 use crate::{
-    Blake3Hasher, CompilerDiagnostic, DependencySpec, MANIFEST_FILENAME, PackageFs,
-    PackageManifest, PackageRole, PublicTypeGraph, Severity, SlotContract, WorkspaceManifest,
+    Blake3Hasher, CompilerDiagnostic, DependencySpec, LOCKFILE_FILENAME, MANIFEST_FILENAME,
+    PackageFs, PackageManifest, PackageResolution, PackageRole, PublicTypeGraph, SemVer,
+    SemVerRange, Severity, SlotContract, WorkspaceManifest,
     hir::{ItemKind, OwnerId},
-    normalize_contained_path, parse_manifest,
+    normalize_contained_path, parse_manifest, parse_semver,
     sema::{
         ComponentSummary, ComponentTaintSummary, EnumSummary, EventFieldSummary, FnParamSummary,
         ModuleItemTable, ModuleScope, ParamSummary, ResolvedBinding, ResolvedSymbol, StructSummary,
@@ -296,18 +297,82 @@ pub struct LoadedProject {
     pub load_diagnostics: Vec<CompilerDiagnostic>,
 }
 
+pub(crate) struct LoadedCatalogs {
+    catalogs: Arc<crate::catalog::PackageCatalogs>,
+    indices: BTreeMap<PackageId, usize>,
+}
+
+impl LoadedCatalogs {
+    pub(super) fn contains(&self, package: PackageId) -> bool {
+        self.indices.contains_key(&package)
+    }
+
+    fn equivalent(&self, other: &Self) -> bool {
+        self.indices == other.indices
+            && self.indices.values().all(|&index| {
+                self.catalogs.fingerprint_for(index) == other.catalogs.fingerprint_for(index)
+            })
+    }
+}
+
+impl std::fmt::Debug for LoadedCatalogs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadedCatalogs")
+            .field("indices", &self.indices)
+            .finish_non_exhaustive()
+    }
+}
+
+#[allow(dead_code)] // Available to semantic and emission consumers at cutover.
+impl LoadedCatalogs {
+    pub(crate) fn get(
+        &self,
+        package: PackageId,
+    ) -> Option<(&crate::catalog::PackageCatalogs, usize)> {
+        Some((&self.catalogs, *self.indices.get(&package)?))
+    }
+}
+
+#[allow(dead_code)] // Backend assembly stays independent of host data until cutover.
+impl Inputs {
+    pub(crate) fn catalogs<'a>(
+        &self,
+        db: &'a QueryDb,
+        root: PackageId,
+    ) -> Option<&'a LoadedCatalogs> {
+        if !self.specs.contains_key(&root) {
+            return None;
+        }
+        db.catalogs(root)
+    }
+
+    pub(crate) fn host_tags<'a>(&self, db: &'a QueryDb) -> &'a [String] {
+        db.host_tags()
+    }
+}
+
 impl QueryDb {
-    /// Loads a package manifest graph and all reachable `.fret` modules into this session
-    /// using ONLY `parse_manifest`, `normalize_contained_path`, and `QueryDb::item_tree`
-    /// (zero CST access).
+    /// Loads a package manifest graph and all reachable `.fret` modules through Arena HIR.
     pub fn load_package_graph(
         &mut self,
         fs: &dyn PackageFs,
         package_root: &str,
         workspace: Option<&WorkspaceManifest>,
     ) -> Result<LoadedProject, QueryError> {
-        let mut loader = PackageGraphLoader::new(self, fs, workspace);
-        loader.load(package_root)
+        let mut project =
+            PackageGraphLoader::new(fs, package_root, workspace, false)?.load(self, false)?;
+        let (catalogs, diagnostics) = self.load_package_catalogs(fs, project.root)?;
+        if self
+            .catalogs
+            .get(&project.root)
+            .is_none_or(|saved| !catalogs.equivalent(saved))
+        {
+            self.revision += 1;
+            self.control_catalog.1 = self.revision;
+        }
+        self.catalogs.insert(project.root, catalogs);
+        project.load_diagnostics.extend(diagnostics);
+        Ok(project)
     }
 
     /// Loads a package graph and records all host options used by package compilation.
@@ -324,17 +389,14 @@ impl QueryDb {
         self.set_pack_mod(options.pack_mod);
         self.set_control_catalog(catalog);
         self.set_host_tags(host_tags.iter().map(|tag| (*tag).to_owned()).collect());
-        let mut project = self.load_package_graph(fs, package_root, workspace)?;
-        let (_, catalog_diagnostics) = self.load_package_catalogs(fs, project.root)?;
-        project.load_diagnostics.extend(catalog_diagnostics);
-        Ok(project)
+        self.load_package_graph(fs, package_root, workspace)
     }
 
-    pub(crate) fn load_package_catalogs(
+    fn load_package_catalogs(
         &self,
         fs: &dyn PackageFs,
         root: PackageId,
-    ) -> Result<(crate::catalog::PackageCatalogs, Vec<CompilerDiagnostic>), QueryError> {
+    ) -> Result<(LoadedCatalogs, Vec<CompilerDiagnostic>), QueryError> {
         let mut pending = vec![root];
         let mut reachable = BTreeSet::new();
         while let Some(package) = pending.pop() {
@@ -371,7 +433,86 @@ impl QueryDb {
             self.control_catalog.0.as_ref(),
             &self.host_tags.0,
         );
-        Ok((catalogs, diagnostics))
+        let indices = packages
+            .iter()
+            .enumerate()
+            .map(|(index, &(id, ..))| (id, index))
+            .collect();
+        Ok((
+            LoadedCatalogs {
+                catalogs: Arc::new(catalogs),
+                indices,
+            },
+            diagnostics,
+        ))
+    }
+
+    pub(crate) fn editor_inputs(
+        fs: &dyn PackageFs,
+        package_root: &str,
+    ) -> Option<(Inputs, PackageId)> {
+        let mut db = Self::new(4096);
+        let project = PackageGraphLoader::new(fs, package_root, None, false)
+            .ok()?
+            .load(&mut db, true)
+            .ok()?;
+        let mut inputs = Inputs::default();
+        for &package in project.packages_by_root.values() {
+            inputs
+                .specs
+                .insert(package, db.package_spec(package)?.clone());
+        }
+        let files: Vec<_> = project.files_by_path.values().copied().collect();
+        let indices: BTreeMap<_, _> = files
+            .iter()
+            .enumerate()
+            .map(|(index, &file)| (file, index))
+            .collect();
+        for &file in &files {
+            if let Ok(snapshot) = db.editor_module_snapshot(file) {
+                inputs.paths.insert(file, db.file_path(file));
+                inputs.snapshots.insert(file, snapshot);
+            }
+        }
+        let edges: Vec<Vec<_>> = files
+            .iter()
+            .map(|file| {
+                db.manifests
+                    .get(file)
+                    .into_iter()
+                    .flat_map(|manifest| manifest.paths().values())
+                    .filter_map(|target| indices.get(target).copied())
+                    .collect()
+            })
+            .collect();
+        let order = dependency_order(&edges, true).ok()?;
+        for index in order {
+            let file = files[index];
+            let Some(snapshot) = inputs.snapshots.get(&file) else {
+                continue;
+            };
+            let Some(manifest) = db.manifests.get(&file) else {
+                continue;
+            };
+            let mut direct = BTreeMap::new();
+            let mut upstream = BTreeMap::new();
+            for (name, &target) in manifest.paths() {
+                if let Some(scope) = inputs.scopes.get(&target) {
+                    direct.insert(name.clone(), target);
+                    upstream.insert(target, Arc::clone(scope));
+                }
+            }
+            let scope = crate::sema::resolve::build_module_scope(
+                file,
+                manifest.package(),
+                &inputs.paths[&file],
+                snapshot,
+                &direct,
+                &upstream,
+            );
+            inputs.scopes.insert(file, Arc::new(scope));
+        }
+        Some((inputs, project.root))
     }
 
     /// Compiles and returns the immutable [`CompiledLibrary`] for `package`, memoized on
@@ -1220,428 +1361,1045 @@ fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol
 // HIR-Only Package Graph Loader (Zero CST usage)
 // ---------------------------------------------------------------------------
 
-struct LoadedPkgRecord {
+struct Workspace {
+    root: String,
+    manifest: WorkspaceManifest,
+}
+
+// Indices are local to one discovery pass. Normalized paths identify
+// packages across loads, including multiple versions of the same package.
+struct PackageRecord {
     root: String,
     manifest: PackageManifest,
-    dependencies: BTreeMap<String, PackageId>,
-    mod_target: Option<PackageId>,
-    entry: Option<FileId>,
-    exports: BTreeMap<String, FileId>,
-    files: BTreeMap<FileId, String>,
+    target: Option<usize>,
 }
 
 struct PackageGraphLoader<'a> {
-    db: &'a mut QueryDb,
     fs: &'a dyn PackageFs,
-    workspace: Option<&'a WorkspaceManifest>,
-    pkgs_by_root: BTreeMap<String, PackageId>,
-    pkgs: BTreeMap<PackageId, LoadedPkgRecord>,
-    files_by_path: BTreeMap<String, FileId>,
-    file_owner: BTreeMap<FileId, PackageId>,
-    file_manifests: BTreeMap<FileId, BTreeMap<String, FileId>>,
+    workspace: Option<Workspace>,
+    packages: Vec<PackageRecord>,
+    package_ids: BTreeMap<String, Option<usize>>,
+    dependencies: Vec<BTreeMap<String, usize>>,
+    dependency_paths: Option<BTreeMap<String, BTreeMap<String, String>>>,
     diagnostics: Vec<CompilerDiagnostic>,
+}
+
+/// Resolve only manifests. Invalid edges still discover packages but never
+/// enter the directory map exposed to source tooling.
+#[allow(dead_code)] // The public dispatch switches at Freeze A.
+pub(crate) fn resolve_packages(fs: &dyn PackageFs, package_root: &str) -> PackageResolution {
+    let Ok(loader) = PackageGraphLoader::new(fs, package_root, None, true) else {
+        return PackageResolution::default();
+    };
+    PackageResolution {
+        dependencies: loader.dependency_paths.unwrap_or_default(),
+        manifests: loader
+            .packages
+            .into_iter()
+            .map(|p| (p.root, p.manifest))
+            .collect(),
+    }
 }
 
 impl<'a> PackageGraphLoader<'a> {
     fn new(
-        db: &'a mut QueryDb,
         fs: &'a dyn PackageFs,
-        workspace: Option<&'a WorkspaceManifest>,
-    ) -> Self {
-        Self {
-            db,
-            fs,
-            workspace,
-            pkgs_by_root: BTreeMap::new(),
-            pkgs: BTreeMap::new(),
-            files_by_path: BTreeMap::new(),
-            file_owner: BTreeMap::new(),
-            file_manifests: BTreeMap::new(),
-            diagnostics: Vec::new(),
-        }
-    }
-
-    fn load(&mut self, package_root: &str) -> Result<LoadedProject, QueryError> {
-        let root_norm = normalize_lexical_path(package_root);
-        let root_id = self.load_package_recursive(&root_norm)?;
-
-        // Load entry and facade modules for every package in deterministic PackageId order.
-        let pkg_ids: Vec<PackageId> = self.pkgs.keys().copied().collect();
-        let mut pending_files: Vec<FileId> = Vec::new();
-        for pkg_id in &pkg_ids {
-            let (root, entry, exports) = {
-                let rec = self.pkgs.get(pkg_id).ok_or(QueryError::InconsistentValue)?;
-                (
-                    rec.root.clone(),
-                    rec.manifest.entry.clone(),
-                    rec.manifest.exports.clone(),
-                )
-            };
-            if let Some(entry_rel) = entry {
-                let fid = self.load_file(*pkg_id, &root, &entry_rel)?;
-                if let Some(rec) = self.pkgs.get_mut(pkg_id) {
-                    rec.entry = Some(fid);
-                }
-                pending_files.push(fid);
-            }
-            for (subpath, rel) in exports {
-                let fid = self.load_file(*pkg_id, &root, &rel)?;
-                if let Some(rec) = self.pkgs.get_mut(pkg_id) {
-                    rec.exports.insert(subpath, fid);
-                }
-                pending_files.push(fid);
-            }
-        }
-
-        // Iteratively discover imports purely via QueryDb::item_tree (zero CST!).
-        let mut expanded = BTreeSet::new();
-        while let Some(fid) = pending_files.pop() {
-            if !expanded.insert(fid) {
-                continue;
-            }
-            let tree = self.db.item_tree(fid)?;
-            let import_paths: Vec<String> = tree.imports().map(|(_, p)| p.to_owned()).collect();
-            let pkg_id = self
-                .file_owner
-                .get(&fid)
-                .copied()
-                .ok_or(QueryError::InconsistentValue)?;
-            let mut bindings = BTreeMap::new();
-            for spec in import_paths {
-                let target_fid = self.resolve_import_file(pkg_id, fid, &spec)?;
-                bindings.insert(spec, target_fid);
-                if !expanded.contains(&target_fid) {
-                    pending_files.push(target_fid);
-                }
-            }
-            self.file_manifests.insert(fid, bindings);
-        }
-
-        // Register all manifests and package specs into QueryDb.
-        for (&fid, bindings) in &self.file_manifests {
-            let pkg_id = self
-                .file_owner
-                .get(&fid)
-                .copied()
-                .ok_or(QueryError::InconsistentValue)?;
-            self.db
-                .set_manifest(fid, Manifest::new(pkg_id, bindings.clone()));
-        }
-        let mut packages_by_name = BTreeMap::new();
-        for (&pkg_id, rec) in &self.pkgs {
-            packages_by_name.insert(rec.manifest.name.clone(), pkg_id);
-            let spec = PackageSpec {
-                root: rec.root.clone(),
-                manifest: Some(Arc::new(rec.manifest.clone())),
-                resources: resource_inputs(self.fs, &rec.root, &rec.manifest),
-                name: rec.manifest.name.clone(),
-                role: rec.manifest.role,
-                entry: rec.entry,
-                exports: rec.exports.clone(),
-                files: rec.files.clone(),
-                dependencies: rec.dependencies.clone(),
-                mod_target: rec.mod_target,
-            };
-            self.db.set_package(pkg_id, spec);
-        }
-
-        Ok(LoadedProject {
-            root: root_id,
-            packages_by_root: self.pkgs_by_root.clone(),
-            packages_by_name,
-            files_by_path: self.files_by_path.clone(),
-            load_diagnostics: self.diagnostics.clone(),
-        })
-    }
-
-    fn load_package_recursive(&mut self, root: &str) -> Result<PackageId, QueryError> {
-        if let Some(&id) = self.pkgs_by_root.get(root) {
-            return Ok(id);
-        }
-        let manifest_path = join_rel(root, MANIFEST_FILENAME);
-        let text = self.fs.read_utf8(&manifest_path).ok_or_else(|| {
+        package_root: &str,
+        supplied: Option<&WorkspaceManifest>,
+        collect_paths: bool,
+    ) -> Result<Self, QueryError> {
+        let root = normalized_path(fs, "", package_root).ok_or_else(|| {
             QueryError::PackageLoad(vec![CompilerDiagnostic::error(
-                "E601",
-                &manifest_path,
+                "E604",
+                package_root,
                 None,
-                format!("manifest `{manifest_path}` not found"),
+                "invalid package root path",
             )])
         })?;
-        let (manifest_opt, _ws_opt, diags) =
-            parse_manifest(self.fs, &manifest_path, &text, self.workspace);
-        self.diagnostics.extend(diags);
-        let manifest =
-            manifest_opt.ok_or_else(|| QueryError::PackageLoad(self.diagnostics.clone()))?;
-        let id = if let Some(&id) = self.db.package_ids.get(root) {
-            id
-        } else {
-            while self
-                .db
-                .packages
-                .contains_key(&PackageId::new(self.db.next_pkg))
-                || self
-                    .db
-                    .manifests
-                    .values()
-                    .any(|m| m.package().raw() == self.db.next_pkg)
-            {
-                self.db.next_pkg += 1;
-            }
-            let id = PackageId::new(self.db.next_pkg);
-            self.db.next_pkg += 1;
-            self.db.package_ids.insert(root.to_owned(), id);
-            id
+        let mut diagnostics = Vec::new();
+        let workspace = find_workspace(fs, &root, supplied, &mut diagnostics);
+        if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+            return Err(QueryError::PackageLoad(diagnostics));
+        }
+        let mut graph = Self {
+            fs,
+            workspace,
+            packages: Vec::new(),
+            dependencies: Vec::new(),
+            dependency_paths: collect_paths.then(BTreeMap::new),
+            package_ids: BTreeMap::new(),
+            diagnostics,
         };
-        self.pkgs_by_root.insert(root.to_owned(), id);
+        if graph.load_package(&root).is_none() {
+            return Err(QueryError::PackageLoad(graph.diagnostics));
+        }
+        graph.load_dependencies();
+        Ok(graph)
+    }
 
-        let dep_specs = manifest.dependencies.clone();
-        let mod_target_spec = manifest.mod_target.clone();
-        self.pkgs.insert(
-            id,
-            LoadedPkgRecord {
+    fn load_package(&mut self, root: &str) -> Option<usize> {
+        if let Some(id) = self.package_ids.get(root) {
+            return *id;
+        }
+        let workspace = self.workspace.as_ref().map(|ws| &ws.manifest);
+        let (manifest, diagnostics) = read_manifest(self.fs, root, workspace);
+        self.diagnostics.extend(diagnostics);
+        let id = manifest.map(|manifest| {
+            let id = self.packages.len();
+            self.packages.push(PackageRecord {
                 root: root.to_owned(),
                 manifest,
-                dependencies: BTreeMap::new(),
-                mod_target: None,
-                entry: None,
-                exports: BTreeMap::new(),
-                files: BTreeMap::new(),
-            },
-        );
-
-        let mut deps = BTreeMap::new();
-        for (dep_name, dep_spec) in &dep_specs {
-            if mod_target_spec
-                .as_ref()
-                .is_some_and(|t| t.target == *dep_name)
-            {
-                continue;
-            }
-            if let Some(dep_root) = self.resolve_dep_root(root, dep_name, Some(dep_spec)) {
-                let dep_id = self.load_package_recursive(&dep_root)?;
-                deps.insert(dep_name.clone(), dep_id);
-            }
-        }
-        let mut mod_target = None;
-        if let Some(target) = &mod_target_spec
-            && let Some(target_root) =
-                self.resolve_dep_root(root, &target.target, dep_specs.get(&target.target))
-        {
-            let tid = self.load_package_recursive(&target_root)?;
-            mod_target = Some(tid);
-        }
-        if let Some(rec) = self.pkgs.get_mut(&id) {
-            rec.dependencies = deps;
-            rec.mod_target = mod_target;
-        }
-        Ok(id)
+                target: None,
+            });
+            self.dependencies.push(BTreeMap::new());
+            id
+        });
+        self.package_ids.insert(root.to_owned(), id);
+        id
     }
 
-    fn resolve_dep_root(
-        &self,
-        pkg_root: &str,
+    fn load_dependencies(&mut self) {
+        let mut package = 0;
+        while let Some(current) = self.packages.get(package) {
+            let root = current.root.clone();
+            let declarations = current.manifest.dependencies.clone();
+            let target = current.manifest.mod_target.clone();
+            for (name, spec) in &declarations {
+                if target.as_ref().is_some_and(|target| name == &target.target) {
+                    continue;
+                }
+                if let Some(dependency) = self.load_dependency(&root, name, Some(spec), None) {
+                    self.dependencies[package].insert(name.clone(), dependency);
+                }
+            }
+            if let Some(target) = target
+                && let Some(host) = self.load_dependency(
+                    &root,
+                    &target.target,
+                    declarations.get(&target.target),
+                    Some(target.target_version),
+                )
+            {
+                self.packages[package].target = Some(host);
+            }
+            package += 1;
+        }
+    }
+
+    fn load_dependency(
+        &mut self,
+        root: &str,
         name: &str,
         spec: Option<&DependencySpec>,
-    ) -> Option<String> {
-        let ws_spec = self.workspace.and_then(|ws| ws.dependencies.get(name));
-        let inherits = spec.is_some_and(|s| s.workspace) || spec.is_none();
-        let effective = if inherits { ws_spec } else { spec };
-        if let Some(path) = effective.and_then(|s| s.path.as_deref()) {
-            let base = if inherits { "" } else { pkg_root };
-            return Some(resolve_relative_dir(base, path));
+        target_range: Option<SemVerRange>,
+    ) -> Option<usize> {
+        if !is_package_id(name) {
+            self.manifest_error(root, "E603", format!("invalid package ID `{name}`"));
+            return None;
         }
-        let parent = parent_dir(pkg_root).unwrap_or("");
-        Some(resolve_relative_dir(parent, name))
-    }
-
-    fn load_file(
-        &mut self,
-        pkg_id: PackageId,
-        pkg_root: &str,
-        rel_path: &str,
-    ) -> Result<FileId, QueryError> {
-        let full_path = join_rel(pkg_root, rel_path);
-        if let Some(&existing) = self.files_by_path.get(&full_path) {
-            return Ok(existing);
-        }
-        let source: Arc<str> = if let Some(shared) = self.fs.shared_source(&full_path) {
-            shared
-        } else if let Some(text) = self.fs.read_utf8(&full_path) {
-            Arc::from(text)
-        } else {
-            return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
+        let workspace_spec = self
+            .workspace
+            .as_ref()
+            .and_then(|ws| ws.manifest.dependencies.get(name));
+        let inherits =
+            spec.is_some_and(|spec| spec.workspace) || target_range.is_some() && spec.is_none();
+        let effective = if inherits { workspace_spec } else { spec }.cloned();
+        if spec.is_some_and(|spec| spec.workspace) && effective.is_none() {
+            self.manifest_error(
+                root,
                 "E603",
-                &full_path,
-                None,
-                format!("source module `{full_path}` is missing"),
-            )]));
+                format!("dependency `{name}` is missing from `[workspace.dependencies]`"),
+            );
+            return None;
+        }
+        let required = effective.as_ref().and_then(|spec| spec.version.as_deref());
+        let path = if let Some(path) = effective.as_ref().and_then(|spec| spec.path.as_deref()) {
+            let base = self
+                .workspace
+                .as_ref()
+                .filter(|_| inherits)
+                .map_or(root, |ws| &ws.root);
+            if let Some(path) = relative_path(self.fs, base, path) {
+                path
+            } else {
+                self.manifest_error(
+                    root,
+                    "E604",
+                    format!("invalid or escaping dependency path `{path}`"),
+                );
+                return None;
+            }
+        } else {
+            let Some(path) = self.find_dependency(root, name, required, target_range) else {
+                let code = if target_range.is_some() {
+                    "E609"
+                } else {
+                    "E603"
+                };
+                self.manifest_error(
+                    root,
+                    code,
+                    format!(
+                        "cannot resolve a compatible package `{name}` in the supplied filesystem"
+                    ),
+                );
+                return None;
+            };
+            path
         };
-        let fid = if let Some(&id) = self.db.file_ids.get(&full_path) {
+        let id = self.load_package(&path)?;
+        let manifest = &self.packages[id].manifest;
+        let matching_name = manifest.name == name;
+        let matching_version = compatible_version(manifest.version, required, target_range);
+        if !matching_name {
+            self.manifest_error(
+                root,
+                "E603",
+                format!(
+                    "dependency `{name}` resolves to package `{}`",
+                    manifest.name
+                ),
+            );
+        } else if !matching_version {
+            self.manifest_error(
+                root,
+                "E609",
+                format!("resolved version of `{name}` does not satisfy its dependency requirement"),
+            );
+        }
+        let (allowed, role_name) = if target_range.is_some() {
+            (PackageRole::App, "app")
+        } else {
+            (PackageRole::Library, "library")
+        };
+        if self.packages[id].manifest.role != allowed {
+            self.manifest_error(
+                root,
+                "E507",
+                format!("package `{name}` must have role `{role_name}` on this dependency edge"),
+            );
+        } else if matching_name
+            && matching_version
+            && let Some(paths) = &mut self.dependency_paths
+        {
+            paths
+                .entry(root.to_owned())
+                .or_default()
+                .insert(name.to_owned(), path);
+        }
+        Some(id)
+    }
+
+    fn find_dependency(
+        &self,
+        root: &str,
+        name: &str,
+        required: Option<&str>,
+        target_range: Option<SemVerRange>,
+    ) -> Option<String> {
+        let mut candidates = BTreeSet::new();
+        if let Some(ws) = &self.workspace {
+            for member in &ws.manifest.members {
+                if let Some(path) = normalized_path(self.fs, &ws.root, member) {
+                    candidates.insert(path);
+                }
+            }
+        }
+        if let Some(path) = relative_path(self.fs, parent_path(root).unwrap_or(root), name) {
+            candidates.insert(path);
+        }
+        let workspace = self.workspace.as_ref().map(|ws| &ws.manifest);
+        let role = if target_range.is_some() {
+            PackageRole::App
+        } else {
+            PackageRole::Library
+        };
+        candidates
+            .into_iter()
+            .filter_map(|path| {
+                let loaded;
+                let manifest = if let Some(id) = self.package_ids.get(&path) {
+                    &self.packages[(*id)?].manifest
+                } else {
+                    (loaded, _) = read_manifest(self.fs, &path, workspace);
+                    loaded.as_ref()?
+                };
+                (manifest.name == name
+                    && compatible_version(manifest.version, required, target_range))
+                .then_some((
+                    manifest.role == role,
+                    manifest.version,
+                    std::cmp::Reverse(path),
+                ))
+            })
+            .max()
+            .map(|(_, _, path)| path.0)
+    }
+
+    fn manifest_error(&mut self, root: &str, code: &str, message: impl Into<String>) {
+        self.diagnostics.push(CompilerDiagnostic::error(
+            code,
+            join_path(root, MANIFEST_FILENAME),
+            None,
+            message,
+        ));
+    }
+
+    fn check_package_cycles(&mut self) {
+        let edges: Vec<Vec<_>> = self
+            .dependencies
+            .iter()
+            .zip(&self.packages)
+            .map(|(dependencies, package)| {
+                dependencies
+                    .values()
+                    .copied()
+                    .chain(package.target)
+                    .collect()
+            })
+            .collect();
+        if let Err((from, to)) = dependency_order(&edges, false) {
+            let package = &self.packages[from];
+            let target = &self.packages[to];
+            self.diagnostics.push(CompilerDiagnostic::error(
+                "E602",
+                join_path(&package.root, MANIFEST_FILENAME),
+                None,
+                format!(
+                    "cyclic dependency from package `{}` to `{}`",
+                    package.manifest.name, target.manifest.name
+                ),
+            ));
+        }
+    }
+
+    fn load(mut self, db: &mut QueryDb, editor: bool) -> Result<LoadedProject, QueryError> {
+        if !editor {
+            self.check_package_cycles();
+            if self
+                .diagnostics
+                .iter()
+                .any(|diag| diag.severity == Severity::Error)
+            {
+                return Err(QueryError::PackageLoad(self.diagnostics));
+            }
+        }
+
+        let mut project = LoadedProject::default();
+        let mut specs = Vec::with_capacity(self.packages.len());
+        let mut indices = BTreeMap::new();
+        let mut owners = BTreeMap::new();
+        let mut pending = VecDeque::new();
+        for package in &self.packages {
+            let manifest = &package.manifest;
+            let id = db.intern_package(&package.root);
+            indices.insert(id, specs.len());
+            project.packages_by_root.insert(package.root.clone(), id);
+            project
+                .packages_by_name
+                .entry(manifest.name.clone())
+                .or_insert(id);
+            specs.push(PackageSpec {
+                root: package.root.clone(),
+                name: manifest.name.clone(),
+                role: manifest.role,
+                resources: if editor {
+                    BTreeMap::new()
+                } else {
+                    resource_inputs(self.fs, &package.root, manifest)
+                },
+                ..PackageSpec::default()
+            });
+        }
+        project.root = project.packages_by_root[&self.packages[0].root];
+
+        for (index, package) in self.packages.iter().enumerate() {
+            let spec = &mut specs[index];
+            let id_for = |index: usize| project.packages_by_root[&self.packages[index].root];
+            spec.dependencies = self.dependencies[index]
+                .iter()
+                .map(|(name, &target)| (name.clone(), id_for(target)))
+                .collect();
+            spec.mod_target = package.target.map(id_for);
+            if spec.mod_target.is_some()
+                && let Some(target) = &package.manifest.mod_target
+                && package.manifest.dependencies.contains_key(&target.target)
+            {
+                spec.used_dependencies.insert(target.target.clone());
+            }
+            for (export, relative) in package
+                .manifest
+                .entry
+                .iter()
+                .map(|entry| (None, entry))
+                .chain(
+                    package
+                        .manifest
+                        .exports
+                        .iter()
+                        .map(|(key, path)| (Some(key), path)),
+                )
+            {
+                if let Some(key) = export
+                    && key != "."
+                    && normalized_export_key(key.strip_prefix("./").unwrap_or_default()).as_ref()
+                        != Some(key)
+                {
+                    self.diagnostics.push(CompilerDiagnostic::error(
+                        "E603",
+                        join_path(&package.root, MANIFEST_FILENAME),
+                        None,
+                        format!("`[exports]` key `{key}` must be a normalized subpath"),
+                    ));
+                    continue;
+                }
+                match load_source(db, self.fs, &mut project, spec, relative) {
+                    Ok(file) => {
+                        match export {
+                            Some(key) => {
+                                spec.exports.insert(key.clone(), file);
+                            }
+                            None => spec.entry = Some(file),
+                        }
+                        if owners.insert(file, index).is_none() {
+                            pending.push_back(file);
+                        }
+                    }
+                    Err(diag) => self.diagnostics.push(diag),
+                }
+            }
+        }
+
+        while let Some(file) = pending.pop_front() {
+            let index = owners[&file];
+            let package = &self.packages[index];
+            let path = db.file_path(file);
+            let package_id = project.packages_by_root[&package.root];
+            let mut bindings = BTreeMap::new();
+            let snapshot = if editor {
+                db.editor_module_snapshot(file)
+            } else {
+                db.module_snapshot(file)
+            };
+            let snapshot = match snapshot {
+                Ok(snapshot) => snapshot,
+                Err(_) if editor => continue,
+                Err(err) => return Err(err),
+            };
+            for (item, import) in snapshot.items().imports() {
+                let span = snapshot
+                    .source_map()
+                    .item(item)
+                    .map(|range| (range.start, range.end));
+                let error = |code, message| CompilerDiagnostic::error(code, &path, span, message);
+                let target = if import.starts_with('/') || !valid_path(import) {
+                    Err(error("E604", format!("invalid import path `{import}`")))
+                } else if import.starts_with("./") || import.starts_with("../") {
+                    match resolve_relative_import(self.fs, &package.root, &path, import) {
+                        Some(relative) => {
+                            load_source(db, self.fs, &mut project, &mut specs[index], &relative)
+                                .inspect(|&target| {
+                                    if owners.insert(target, index).is_none() {
+                                        pending.push_back(target);
+                                    }
+                                })
+                        }
+                        None => Err(error(
+                            "E604",
+                            format!(
+                                "relative import `{import}` escapes the package `src` directory or crosses an escaping symlink"
+                            ),
+                        )),
+                    }
+                } else {
+                    if let Some((name, _)) = split_import_path(import)
+                        && specs[index].dependencies.contains_key(name)
+                    {
+                        specs[index].used_dependencies.insert(name.to_owned());
+                    }
+                    resolve_package_import(&specs[index], import, |id| {
+                        indices.get(&id).map(|&index| &specs[index])
+                    })
+                    .map_err(|message| error("E603", message))
+                };
+                match target {
+                    Ok(target) => {
+                        bindings.insert(import.to_owned(), target);
+                    }
+                    Err(diag) => self.diagnostics.push(diag),
+                }
+            }
+            db.set_manifest(file, Manifest::new(package_id, bindings));
+        }
+
+        for (package, mut spec) in self.packages.iter().zip(specs) {
+            let id = project.packages_by_root[&package.root];
+            spec.manifest = Some(Arc::new(package.manifest.clone()));
+            db.set_package(id, spec);
+        }
+        if !editor {
+            if self
+                .diagnostics
+                .iter()
+                .any(|diag| diag.severity == Severity::Error)
+            {
+                return Err(QueryError::PackageLoad(self.diagnostics));
+            }
+            self.check_surfaces(db, &project)?;
+        }
+        project.load_diagnostics = self.diagnostics;
+        Ok(project)
+    }
+
+    fn check_surfaces(
+        &mut self,
+        db: &mut QueryDb,
+        project: &LoadedProject,
+    ) -> Result<(), QueryError> {
+        let mut scopes = BTreeMap::new();
+        for package in &self.packages {
+            let id = project.packages_by_root[&package.root];
+            let spec = db.package_spec(id).ok_or(QueryError::MissingPackage(id))?;
+            let files = spec.files.clone();
+            let mut symbols = BTreeMap::new();
+            for (file, path) in files {
+                let scope = db.module_scope(file)?;
+                let relative = path
+                    .strip_prefix(&package.root)
+                    .unwrap_or(&path)
+                    .trim_start_matches('/');
+                for name in scope.package_surface.keys() {
+                    let qualified = format!("{relative}::{name}");
+                    let digest = crate::blake3_64(qualified.as_bytes());
+                    if let Some(previous) = symbols.insert(digest, qualified.clone())
+                        && previous != qualified
+                    {
+                        self.diagnostics.push(CompilerDiagnostic::error("E616", &path, None,
+                            format!("exported symbols `{previous}` and `{qualified}` have the same BLAKE3_64 hash")));
+                    }
+                }
+                scopes.insert(file, scope);
+            }
+        }
+
+        for start in std::iter::once(0).chain(self.packages[0].target) {
+            let mut pending = vec![start];
+            let mut visited = BTreeSet::new();
+            let mut exports = BTreeMap::new();
+            let mut conflicts = BTreeSet::new();
+            while let Some(index) = pending.pop() {
+                if !visited.insert(index) {
+                    continue;
+                }
+                let package = &self.packages[index];
+                let [major, ..] = package.manifest.version;
+                let id = project.packages_by_root[&package.root];
+                let spec = db.package_spec(id).ok_or(QueryError::MissingPackage(id))?;
+                for (subpath, file) in &spec.exports {
+                    for name in scopes[file].public_surface.keys() {
+                        let key = (&package.manifest.name, subpath, name);
+                        let (previous, other) =
+                            *exports.entry(key).or_insert((major, &package.root));
+                        if previous != major && conflicts.insert(key) {
+                            self.diagnostics.push(CompilerDiagnostic::error(
+                                "E615", join_path(&self.packages[start].root, MANIFEST_FILENAME), None,
+                                format!("package `{}` has incompatible major versions {previous} and {major} exporting `{subpath}::{name}` from `{other}` and `{}`", package.manifest.name, package.root),
+                            ));
+                        }
+                    }
+                }
+                pending.extend(self.dependencies[index].values().rev().copied());
+            }
+        }
+        if self
+            .diagnostics
+            .iter()
+            .any(|diag| diag.severity == Severity::Error)
+        {
+            return Err(QueryError::PackageLoad(std::mem::take(
+                &mut self.diagnostics,
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn load_source(
+    db: &mut QueryDb,
+    fs: &dyn PackageFs,
+    project: &mut LoadedProject,
+    spec: &mut PackageSpec,
+    relative: &str,
+) -> Result<FileId, CompilerDiagnostic> {
+    let path = join_path(&spec.root, relative);
+    if let Some(&file) = project.files_by_path.get(&path) {
+        if spec.files.contains_key(&file) {
+            return Ok(file);
+        }
+        return Err(CompilerDiagnostic::error(
+            "E603",
+            path,
+            None,
+            "source module belongs to multiple packages",
+        ));
+    }
+    if relative_path(fs, &spec.root, relative).is_none() {
+        return Err(CompilerDiagnostic::error(
+            "E604",
+            path,
+            None,
+            "module path crosses an escaping symlink",
+        ));
+    }
+    let source = if let Some(shared) = fs.shared_source(&path) {
+        shared
+    } else if let Some(bytes) = fs.source_bytes(&path) {
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            let offset = u32::try_from(error.valid_up_to()).unwrap_or(u32::MAX);
+            CompilerDiagnostic::error(
+                "E101",
+                &path,
+                Some((offset, offset.saturating_add(1))),
+                "source contains invalid UTF-8",
+            )
+        })?;
+        Arc::from(text)
+    } else {
+        return Err(CompilerDiagnostic::error(
+            "E603",
+            path,
+            None,
+            "source module is missing",
+        ));
+    };
+    let file = db.intern_file(&path);
+    project.files_by_path.insert(path.clone(), file);
+    spec.files.insert(file, path.clone());
+    db.set_file_path(file, path);
+    db.set_source(file, source);
+    Ok(file)
+}
+
+pub(super) fn resolve_relative_import(
+    fs: &dyn PackageFs,
+    root: &str,
+    from: &str,
+    import: &str,
+) -> Option<String> {
+    let source_root = join_path(root, "src");
+    let relative = from.strip_prefix(&source_root)?.strip_prefix('/')?;
+    let directory = parent_path(relative)?;
+    let normalized = normalize_contained_path(fs, &source_root, directory, import).ok()?;
+    relative_path(fs, &join_path(&source_root, directory), import)?;
+    Some(join_path("src", &normalized))
+}
+
+pub(super) fn resolve_package_import<'a>(
+    spec: &PackageSpec,
+    import: &str,
+    package: impl Fn(PackageId) -> Option<&'a PackageSpec>,
+) -> Result<FileId, String> {
+    let (name, subpath) =
+        split_import_path(import).ok_or_else(|| format!("invalid package import `{import}`"))?;
+    let target = spec
+        .mod_target
+        .and_then(&package)
+        .filter(|target| target.name == name);
+    let dependency = spec
+        .dependencies
+        .get(name)
+        .copied()
+        .and_then(package)
+        .or(target)
+        .ok_or_else(|| {
+            format!("package `{name}` is neither a declared dependency nor the Mod target")
+        })?;
+    dependency
+        .exports
+        .get(&subpath)
+        .copied()
+        .ok_or_else(|| format!("`{import}` is missing from the package's `[exports]`"))
+}
+
+impl QueryDb {
+    fn intern_package(&mut self, root: &str) -> PackageId {
+        if let Some(&id) = self.package_ids.get(root) {
             id
         } else {
-            while self
-                .db
-                .sources
-                .contains_key(&FileId::new(self.db.next_file))
+            while self.packages.contains_key(&PackageId::new(self.next_pkg))
                 || self
-                    .db
                     .manifests
-                    .contains_key(&FileId::new(self.db.next_file))
-                || self
-                    .db
-                    .file_paths
-                    .contains_key(&FileId::new(self.db.next_file))
+                    .values()
+                    .any(|m| m.package().raw() == self.next_pkg)
             {
-                self.db.next_file += 1;
+                self.next_pkg += 1;
             }
-            let id = FileId::new(self.db.next_file);
-            self.db.next_file += 1;
-            self.db.file_ids.insert(full_path.clone(), id);
+            let id = PackageId::new(self.next_pkg);
+            self.next_pkg += 1;
+            self.package_ids.insert(root.to_owned(), id);
             id
-        };
-        self.files_by_path.insert(full_path.clone(), fid);
-        self.file_owner.insert(fid, pkg_id);
-        if let Some(rec) = self.pkgs.get_mut(&pkg_id) {
-            rec.files.insert(fid, full_path.clone());
         }
-        self.db.set_file_path(fid, full_path);
-        self.db.set_source(fid, source);
-        Ok(fid)
     }
-
-    fn resolve_import_file(
-        &mut self,
-        pkg_id: PackageId,
-        from_file: FileId,
-        spec: &str,
-    ) -> Result<FileId, QueryError> {
-        let (pkg_root, deps, mod_target) = {
-            let rec = self
-                .pkgs
-                .get(&pkg_id)
-                .ok_or(QueryError::InconsistentValue)?;
-            (rec.root.clone(), rec.dependencies.clone(), rec.mod_target)
-        };
-        if spec.starts_with("./") || spec.starts_with("../") {
-            let from_path = self.db.file_path(from_file);
-            let src_root = join_rel(&pkg_root, "src");
-            let prefix = if src_root.is_empty() {
-                String::new()
-            } else {
-                format!("{src_root}/")
-            };
-            let rel_in_pkg = if let Some(rel) = from_path.strip_prefix(&prefix) {
-                let rel_dir = parent_dir(rel).unwrap_or("");
-                let normalized = normalize_contained_path(self.fs, &src_root, rel_dir, spec)
-                    .map_err(|_| QueryError::MissingImport(from_file, spec.to_owned()))?;
-                join_rel("src", &normalized)
-            } else {
-                let pkg_prefix = if pkg_root.is_empty() {
-                    String::new()
-                } else {
-                    format!("{pkg_root}/")
-                };
-                let rel = from_path.strip_prefix(&pkg_prefix).unwrap_or(&from_path);
-                let rel_dir = parent_dir(rel).unwrap_or("");
-                normalize_contained_path(self.fs, &pkg_root, rel_dir, spec)
-                    .map_err(|_| QueryError::MissingImport(from_file, spec.to_owned()))?
-            };
-            return self.load_file(pkg_id, &pkg_root, &rel_in_pkg);
+    fn intern_file(&mut self, full_path: &str) -> FileId {
+        if let Some(&id) = self.file_ids.get(full_path) {
+            id
+        } else {
+            while self.sources.contains_key(&FileId::new(self.next_file))
+                || self.manifests.contains_key(&FileId::new(self.next_file))
+                || self.file_paths.contains_key(&FileId::new(self.next_file))
+            {
+                self.next_file += 1;
+            }
+            let id = FileId::new(self.next_file);
+            self.next_file += 1;
+            self.file_ids.insert(full_path.to_owned(), id);
+            id
         }
-
-        let (dep_name, subpath) = split_package_import(spec)
-            .ok_or_else(|| QueryError::MissingImport(from_file, spec.to_owned()))?;
-        let dep_pkg_id = deps
-            .get(dep_name)
-            .copied()
-            .or_else(|| {
-                mod_target.filter(|tid| {
-                    self.pkgs
-                        .get(tid)
-                        .is_some_and(|r| r.manifest.name == dep_name)
-                })
-            })
-            .ok_or_else(|| QueryError::MissingImport(from_file, spec.to_owned()))?;
-        let target_fid = self
-            .pkgs
-            .get(&dep_pkg_id)
-            .and_then(|r| r.exports.get(&subpath))
-            .copied()
-            .ok_or_else(|| QueryError::MissingImport(from_file, spec.to_owned()))?;
-        Ok(target_fid)
     }
 }
-
-fn split_package_import(spec: &str) -> Option<(&str, String)> {
-    if spec.starts_with('@') {
-        let mut parts = spec.splitn(3, '/');
-        let scope = parts.next()?;
-        let pkg = parts.next()?;
-        if scope.len() <= 1 || pkg.is_empty() {
-            return None;
+fn dependency_order(
+    edges: &[Vec<usize>],
+    recover_cycles: bool,
+) -> Result<Vec<usize>, (usize, usize)> {
+    #[derive(Clone, Copy)]
+    enum Visit {
+        New,
+        Active,
+        Done,
+    }
+    let mut visits = vec![Visit::New; edges.len()];
+    let mut order = Vec::with_capacity(edges.len());
+    let mut stack = Vec::new();
+    for (node, children) in edges.iter().enumerate() {
+        if !matches!(visits[node], Visit::New) {
+            continue;
         }
-        let name_len = scope.len() + 1 + pkg.len();
-        let name = &spec[..name_len];
-        let subpath = match parts.next() {
-            None => ".".to_owned(),
-            Some(rest) if !rest.is_empty() => format!("./{rest}"),
-            Some(_) => return None,
+        visits[node] = Visit::Active;
+        stack.push((node, children.iter()));
+        while let Some((node, children)) = stack.last_mut() {
+            if let Some(&child) = children.next() {
+                match visits[child] {
+                    Visit::New => {
+                        visits[child] = Visit::Active;
+                        stack.push((child, edges[child].iter()));
+                    }
+                    Visit::Active if !recover_cycles => return Err((*node, child)),
+                    Visit::Active | Visit::Done => {}
+                }
+            } else {
+                visits[*node] = Visit::Done;
+                order.push(*node);
+                stack.pop();
+            }
+        }
+    }
+    Ok(order)
+}
+
+fn find_workspace(
+    fs: &dyn PackageFs,
+    root: &str,
+    supplied: Option<&WorkspaceManifest>,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) -> Option<Workspace> {
+    let ancestors = || std::iter::successors(Some(root), |path| parent_path(path));
+    for ancestor in ancestors() {
+        let manifest_path = join_path(ancestor, MANIFEST_FILENAME);
+        if !fs.is_symlink_escape(&manifest_path)
+            && let Some(source) = fs.source_text(&manifest_path)
+        {
+            let (_, workspace, errors) = parse_manifest(fs, ancestor, &source, supplied);
+            if let Some(workspace) = workspace {
+                if ancestor != root {
+                    diagnostics.extend(errors);
+                }
+                return Some(Workspace {
+                    root: ancestor.to_owned(),
+                    manifest: supplied.cloned().unwrap_or(workspace),
+                });
+            }
+            if !errors.is_empty()
+                && toml::from_str::<toml::Table>(&source)
+                    .map_or(true, |table| table.contains_key("workspace"))
+            {
+                if ancestor != root {
+                    diagnostics.extend(errors);
+                }
+                return None;
+            }
+        }
+    }
+    let supplied = supplied?;
+    let base = ancestors()
+        .find(|ancestor| {
+            supplied
+                .members
+                .iter()
+                .any(|member| relative_path(fs, ancestor, member).as_deref() == Some(root))
+        })
+        .unwrap_or_else(|| parent_path(root).unwrap_or(root));
+    Some(Workspace {
+        root: base.to_owned(),
+        manifest: supplied.clone(),
+    })
+}
+
+fn read_manifest(
+    fs: &dyn PackageFs,
+    root: &str,
+    workspace: Option<&WorkspaceManifest>,
+) -> (Option<PackageManifest>, Vec<CompilerDiagnostic>) {
+    let path = join_path(root, MANIFEST_FILENAME);
+    if let Some(entries) = fs.list_dir(root) {
+        for required in [MANIFEST_FILENAME, LOCKFILE_FILENAME] {
+            if let Some(entry) = entries
+                .iter()
+                .filter(|entry| *entry != required && entry.eq_ignore_ascii_case(required))
+                .min()
+            {
+                return (
+                    None,
+                    vec![CompilerDiagnostic::error(
+                        "E601",
+                        join_path(root, entry),
+                        None,
+                        format!("filename must be exact lowercase `{required}`"),
+                    )],
+                );
+            }
+        }
+    }
+    if fs.is_symlink_escape(&path) {
+        return (
+            None,
+            vec![CompilerDiagnostic::error(
+                "E604",
+                path,
+                None,
+                "manifest crosses an escaping symlink",
+            )],
+        );
+    }
+    let Some(source) = fs.source_text(&path) else {
+        return (
+            None,
+            vec![CompilerDiagnostic::error(
+                "E601",
+                path,
+                None,
+                "could not read exact lowercase `fret.toml`",
+            )],
+        );
+    };
+    let (manifest, _, mut diagnostics) = parse_manifest(fs, root, &source, workspace);
+    if let Some(manifest) = &manifest
+        && !is_package_id(&manifest.name)
+    {
+        diagnostics.push(CompilerDiagnostic::error(
+            "E608",
+            &path,
+            None,
+            format!("invalid `[package] name` `{}`", manifest.name),
+        ));
+    }
+    if manifest.is_none() && diagnostics.is_empty() {
+        diagnostics.push(CompilerDiagnostic::error(
+            "E608",
+            &path,
+            None,
+            "manifest is missing `[package]`",
+        ));
+    }
+    (manifest, diagnostics)
+}
+
+fn compatible_version(
+    version: SemVer,
+    required: Option<&str>,
+    target_range: Option<SemVerRange>,
+) -> bool {
+    required.is_none_or(|requirement| matches_version(version, requirement))
+        && target_range.is_none_or(|range| (range.min..range.max_excl).contains(&version))
+}
+
+fn matches_version(version: SemVer, requirement: &str) -> bool {
+    requirement.split(',').all(|clause| {
+        let clause = clause.trim();
+        if clause == "*" {
+            return true;
+        }
+        let op_end = clause
+            .find(|ch: char| !matches!(ch, '<' | '>' | '=' | '^' | '~'))
+            .unwrap_or(clause.len());
+        let Some((op, spelling)) = clause.split_at_checked(op_end) else {
+            return false;
         };
-        Some((name, subpath))
+        let spelling = spelling.trim();
+        let components = spelling.split('.').count();
+        if let Some(prefix) = spelling
+            .strip_suffix(".*")
+            .or_else(|| spelling.strip_suffix(".x"))
+        {
+            return matches!(op, "" | "=") && version_prefix(version, prefix);
+        }
+        let base = if components == 1 {
+            spelling.parse::<u16>().ok().map(|major| [major, 0, 0])
+        } else {
+            parse_semver(spelling)
+        };
+        let Some(base) = base else { return false };
+        match op {
+            ">=" => version >= base,
+            "<=" => version <= base,
+            ">" => version > base,
+            "<" => version < base,
+            "=" => version.get(..components) == base.get(..components),
+            "~" => {
+                version >= base
+                    && version[0] == base[0]
+                    && (components == 1 || version[1] == base[1])
+            }
+            "" | "^" => {
+                version >= base
+                    && version[0] == base[0]
+                    && (base[0] != 0
+                        || components == 1
+                        || version[1] == base[1]
+                            && (base[1] != 0 || components == 2 || version[2] == base[2]))
+            }
+            _ => false,
+        }
+    })
+}
+
+fn version_prefix(version: SemVer, prefix: &str) -> bool {
+    if let Some((major, minor)) = prefix.split_once('.') {
+        matches!((major.parse::<u16>(), minor.parse::<u16>()), (Ok(major), Ok(minor)) if [major, minor] == [version[0], version[1]])
     } else {
-        let mut parts = spec.splitn(2, '/');
-        let pkg = parts.next()?;
-        if pkg.is_empty() {
-            return None;
-        }
-        let subpath = match parts.next() {
-            None => ".".to_owned(),
-            Some(rest) if !rest.is_empty() => format!("./{rest}"),
-            Some(_) => return None,
-        };
-        Some((pkg, subpath))
+        prefix.parse() == Ok(version[0])
     }
 }
 
-fn normalize_lexical_path(path: &str) -> String {
-    let replaced = path.replace('\\', "/");
-    let mut parts: Vec<&str> = Vec::new();
-    for seg in replaced.split('/') {
-        match seg {
+pub(super) fn valid_path(path: &str) -> bool {
+    !path.contains(['\\', ':']) && !path.chars().any(char::is_control)
+}
+
+pub(super) fn parent_path(path: &str) -> Option<&str> {
+    if path.is_empty() || path == "/" {
+        None
+    } else if let Some((parent, _)) = path.rsplit_once('/') {
+        Some(if parent.is_empty() { "/" } else { parent })
+    } else {
+        Some("")
+    }
+}
+
+pub(super) fn join_path(root: &str, tail: &str) -> String {
+    if root.is_empty() || root == "/" || tail.is_empty() {
+        format!("{root}{tail}")
+    } else {
+        format!("{root}/{tail}")
+    }
+}
+
+pub(super) fn relative_path(fs: &dyn PackageFs, base: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') || path.is_empty() {
+        return None;
+    }
+    normalized_path(fs, base, path)
+}
+
+fn normalized_path(fs: &dyn PackageFs, base: &str, path: &str) -> Option<String> {
+    if !valid_path(path) {
+        return None;
+    }
+    let mut normalized = if path.starts_with('/') {
+        "/".to_owned()
+    } else {
+        base.to_owned()
+    };
+    let mut parts = normalized.split('/').filter(|part| !part.is_empty());
+    let rooted = normalized.starts_with('/');
+    let mut prefix = if rooted {
+        "/".to_owned()
+    } else {
+        String::new()
+    };
+    if fs.is_symlink_escape(&prefix) {
+        return None;
+    }
+    for part in &mut parts {
+        prefix = join_path(&prefix, part);
+        if fs.is_symlink_escape(&prefix) {
+            return None;
+        }
+    }
+    for part in path.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => normalized.truncate(parent_path(&normalized)?.len()),
+            part => normalized = join_path(&normalized, part),
+        }
+        if fs.is_symlink_escape(&normalized) {
+            return None;
+        }
+    }
+    Some(normalized)
+}
+
+fn is_package_id(name: &str) -> bool {
+    fn segment(name: &str) -> bool {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+    }
+    if let Some(scoped) = name.strip_prefix('@') {
+        scoped
+            .split_once('/')
+            .is_some_and(|(scope, package)| segment(scope) && segment(package))
+    } else {
+        segment(name)
+    }
+}
+
+pub(super) fn split_import_path(path: &str) -> Option<(&str, String)> {
+    let name = if path.starts_with('@') {
+        let (_, after_scope) = path.split_once('/')?;
+        let end = after_scope
+            .find('/')
+            .map_or(path.len(), |at| path.len() - after_scope.len() + at);
+        path.get(..end)?
+    } else {
+        path.split('/').next()?
+    };
+    if !is_package_id(name) {
+        return None;
+    }
+    let tail = path.strip_prefix(name)?;
+    let subpath = if tail.is_empty() {
+        ".".to_owned()
+    } else {
+        normalized_export_key(tail.strip_prefix('/')?)?
+    };
+    Some((name, subpath))
+}
+
+fn normalized_export_key(path: &str) -> Option<String> {
+    if path.starts_with('/') || !valid_path(path) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
             "" | "." => {}
             ".." => {
-                let _ = parts.pop();
+                parts.pop()?;
             }
-            s => parts.push(s),
+            part => parts.push(part),
         }
     }
-    parts.join("/")
-}
-
-fn resolve_relative_dir(base: &str, rel: &str) -> String {
-    let joined = join_rel(base, rel);
-    normalize_lexical_path(&joined)
-}
-
-fn join_rel(base: &str, rel: &str) -> String {
-    let base = base.trim_matches('/');
-    let rel = rel.trim_start_matches("./").trim_matches('/');
-    if base.is_empty() {
-        rel.to_owned()
-    } else if rel.is_empty() {
-        base.to_owned()
-    } else {
-        format!("{base}/{rel}")
-    }
-}
-
-fn parent_dir(path: &str) -> Option<&str> {
-    let trimmed = path.trim_matches('/');
-    match trimmed.rsplit_once('/') {
-        Some((parent, _)) => Some(parent),
-        None if !trimmed.is_empty() => Some(""),
-        None => None,
-    }
+    (!parts.is_empty()).then(|| format!("./{}", parts.join("/")))
 }
 
 fn resource_inputs(
@@ -1661,19 +2419,223 @@ fn resource_inputs(
     paths.extend(m.cursors.values().map(|c| c.file.clone()));
     if let Some(spec) = &m.i18n {
         paths.insert(spec.canonical.clone());
-        let dir = parent_dir(&spec.canonical).unwrap_or_default();
+        let dir = parent_path(&spec.canonical).unwrap_or_default();
         paths.extend(
             spec.locales
                 .iter()
-                .map(|l| join_rel(dir, &format!("{l}.ftl"))),
+                .map(|l| join_path(dir, &format!("{l}.ftl"))),
         );
     }
     paths
         .into_iter()
         .filter_map(|path| {
             let normalized = normalize_contained_path(fs, root, "", &path).ok()?;
-            let bytes = fs.read_bytes(&join_rel(root, &normalized))?;
+            let bytes = fs.read_bytes(&join_path(root, &normalized))?;
             Some((path, Arc::from(bytes)))
         })
         .collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::MemoryPackageFs;
+
+    fn library(fs: &mut MemoryPackageFs, root: &str, name: &str, version: &str, tables: &str) {
+        fs.insert_text(format!("{root}/fret.toml"), format!("[package]\nname='{name}'\nversion='{version}'\nrole='library'\n[exports]\n'.'='src/main.fret'\n{tables}"));
+        fs.insert_text(
+            format!("{root}/src/main.fret"),
+            "@fret(1)\nexport component Widget() { row }",
+        );
+    }
+
+    #[test]
+    fn discovers_parent_workspace_and_scoped_siblings() {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text("workspace/fret.toml", "[workspace]\nmembers=['member', 'new', 'old']\n[workspace.dependencies]\ninherited={path='shared'}");
+        library(
+            &mut fs,
+            "workspace/member",
+            "member",
+            "1.0.0",
+            "[dependencies]\ninherited={workspace=true}\nwidgets='^2'\n'@scope/sibling'='1'",
+        );
+        library(&mut fs, "workspace/shared", "inherited", "1.0.0", "");
+        library(&mut fs, "workspace/new", "widgets", "2.1.0", "");
+        library(&mut fs, "workspace/old", "widgets", "1.1.0", "");
+        library(
+            &mut fs,
+            "workspace/@scope/sibling",
+            "@scope/sibling",
+            "1.0.0",
+            "",
+        );
+        let resolved = resolve_packages(&fs, "workspace/member");
+        let expected = crate::resolve_packages(&fs, "workspace/member");
+        assert_eq!(resolved.manifests, expected.manifests);
+        assert_eq!(resolved.dependencies, expected.dependencies);
+        let project = QueryDb::default()
+            .load_package_graph(&fs, "workspace/member", None)
+            .unwrap();
+        assert_eq!(project.packages_by_root.len(), 4);
+        for root in [
+            "workspace/new",
+            "workspace/shared",
+            "workspace/@scope/sibling",
+        ] {
+            assert!(project.packages_by_root.contains_key(root));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_package_edges_and_public_diamonds() {
+        let mut fs = MemoryPackageFs::new();
+        library(
+            &mut fs,
+            "root",
+            "root",
+            "1.0.0",
+            "[dependencies]\nleft={path='../left'}\nright={path='../right'}",
+        );
+        library(
+            &mut fs,
+            "left",
+            "left",
+            "1.0.0",
+            "[dependencies]\nwidget={path='../v1'}",
+        );
+        library(
+            &mut fs,
+            "right",
+            "right",
+            "1.0.0",
+            "[dependencies]\nwidget={path='../v2'}",
+        );
+        library(&mut fs, "v1", "widget", "1.0.0", "");
+        library(&mut fs, "v2", "widget", "2.0.0", "");
+        let mut db = QueryDb::default();
+        let mut check = |fs: &MemoryPackageFs, code| {
+            let QueryError::PackageLoad(diagnostics) =
+                db.load_package_graph(fs, "root", None).unwrap_err()
+            else {
+                panic!("expected package load diagnostics")
+            };
+            assert!(
+                diagnostics.iter().any(|d| d.code == code),
+                "{diagnostics:?}"
+            );
+        };
+        check(&fs, "E615");
+        library(
+            &mut fs,
+            "v2",
+            "widget",
+            "1.0.0",
+            "[dependencies]\nroot={path='../root'}",
+        );
+        check(&fs, "E602");
+        library(&mut fs, "right", "mismatch", "1.0.0", "");
+        check(&fs, "E603");
+        library(
+            &mut fs,
+            "right",
+            "right",
+            "1.0.0",
+            "'./a/../b'='src/main.fret'",
+        );
+        check(&fs, "E603");
+    }
+
+    #[test]
+    fn retains_full_dependency_usage_and_host_inputs() {
+        let mut fs = MemoryPackageFs::new();
+        library(
+            &mut fs,
+            "app",
+            "app",
+            "1.0.0",
+            "[dependencies]\nstudio={path='../studio'}",
+        );
+        library(
+            &mut fs,
+            "studio",
+            "studio",
+            "1.0.0",
+            "'./gallery'='src/gallery.fret'\n[dependencies]\nicons={path='../icons'}",
+        );
+        library(&mut fs, "icons", "icons", "1.0.0", "");
+        fs.insert_text(
+            "app/src/main.fret",
+            "@fret(1)\nimport { Widget } from \"studio\"",
+        );
+        fs.insert_text(
+            "studio/src/gallery.fret",
+            "@fret(1)\nexport import { Widget } from \"icons\"",
+        );
+        let mut db = QueryDb::new(1024);
+        let project = db
+            .load_package_graph_with_options(
+                &fs,
+                "app",
+                None,
+                &Default::default(),
+                None,
+                &["custom::widget", "custom::widget"],
+            )
+            .unwrap();
+        let studio = project.packages_by_name["studio"];
+        let inputs = db.build_inputs(project.root).unwrap();
+        assert!(
+            !inputs
+                .snapshots
+                .contains_key(&project.files_by_path["studio/src/gallery.fret"])
+        );
+        assert!(inputs.specs[&studio].used_dependencies.contains("icons"));
+        assert_eq!(inputs.host_tags(&db), ["custom::widget"]);
+        let (catalogs, _) = inputs
+            .catalogs(&db, project.root)
+            .unwrap()
+            .get(studio)
+            .unwrap();
+        assert!(catalogs.has_host_tag("custom::widget"));
+    }
+
+    #[test]
+    fn import_suggestions_search_unopened_facades_and_reject_import_cycles() {
+        let mut fs = MemoryPackageFs::new();
+        library(
+            &mut fs,
+            "app",
+            "app",
+            "1.0.0",
+            "[dependencies]\ncontrols={path='../controls'}",
+        );
+        library(&mut fs, "controls", "controls", "1.0.0", "");
+        fs.insert_text(
+            "app/src/main.fret",
+            "@fret(1)\nexport component Main() { Widget() }",
+        );
+        fs.insert_text(
+            "app/src/cycle.fret",
+            "@fret(1)\nimport \"./main.fret\" as app\nexport component Widget() { row }",
+        );
+        let mut db = QueryDb::new(1024);
+        let project = db.load_package_graph(&fs, "app", None).unwrap();
+        let inputs = db.build_inputs(project.root).unwrap();
+        assert!(
+            !inputs
+                .scopes
+                .contains_key(&project.files_by_path["controls/src/main.fret"])
+        );
+        let mut suggestions = super::super::import_suggestions::ImportSuggestions::default();
+        let from = project.files_by_path["app/src/main.fret"];
+        let suggestion = suggestions
+            .suggest(&fs, &mut db, &inputs, from, "Widget")
+            .unwrap();
+        assert_eq!(
+            suggestion.edit.as_deref(),
+            Some(r#"import { Widget } from "controls""#)
+        );
+    }
 }

@@ -4,7 +4,10 @@ mod backend;
 pub(crate) use backend::Inputs;
 mod compile;
 mod frontend;
+pub(crate) mod import_suggestions;
 mod library;
+#[allow(unused_imports)] // The public dispatch switches at Freeze A.
+pub(crate) use library::resolve_packages;
 mod summary;
 mod surface;
 
@@ -98,6 +101,8 @@ pub struct PackageSpec {
     pub files: BTreeMap<FileId, String>,
     /// Direct package dependencies keyed by manifest dependency name.
     pub dependencies: BTreeMap<String, PackageId>,
+    /// Declared dependencies used by the full owned source closure, including re-exports.
+    pub used_dependencies: BTreeSet<String>,
     /// Optional target App package when `role == PackageRole::Mod`.
     pub mod_target: Option<PackageId>,
 }
@@ -114,6 +119,7 @@ impl Default for PackageSpec {
             exports: BTreeMap::new(),
             files: BTreeMap::new(),
             dependencies: BTreeMap::new(),
+            used_dependencies: BTreeSet::new(),
             mod_target: None,
         }
     }
@@ -310,7 +316,8 @@ pub struct QueryDb {
     mount_profile: (fret_loader::MountProfile, Revision),
     pack_mod: (bool, Revision),
     control_catalog: (Option<crate::catalog::ControlCatalog>, Revision),
-    host_tags: (Vec<String>, Revision),
+    host_tags: (Arc<[String]>, Revision),
+    catalogs: BTreeMap<PackageId, library::LoadedCatalogs>,
     package_ids: BTreeMap<String, PackageId>,
     file_ids: BTreeMap<String, FileId>,
     next_pkg: u32,
@@ -351,7 +358,8 @@ impl QueryDb {
             mount_profile: (fret_loader::MountProfile::default(), 0),
             pack_mod: (true, 0),
             control_catalog: (None, 0),
-            host_tags: (Vec::new(), 0),
+            host_tags: (Arc::default(), 0),
+            catalogs: BTreeMap::new(),
             package_ids: BTreeMap::new(),
             file_ids: BTreeMap::new(),
             next_pkg: 0,
@@ -401,6 +409,8 @@ impl QueryDb {
         if self.packages.get(&package).is_none_or(|(p, _)| *p != spec) {
             self.revision += 1;
             self.packages.insert(package, (spec, self.revision));
+            self.catalogs
+                .retain(|_, catalogs| !catalogs.contains(package));
         }
     }
 
@@ -408,6 +418,8 @@ impl QueryDb {
     pub fn remove_package(&mut self, package: PackageId) {
         if self.packages.remove(&package).is_some() {
             self.revision += 1;
+            self.catalogs
+                .retain(|_, catalogs| !catalogs.contains(package));
         }
     }
 
@@ -464,18 +476,33 @@ impl QueryDb {
 
     /// Replace the optional host-provided root control catalog.
     pub fn set_control_catalog(&mut self, catalog: Option<crate::catalog::ControlCatalog>) {
+        if self.control_catalog.0.is_none() && catalog.is_none() {
+            return;
+        }
         self.revision += 1;
         self.control_catalog = (catalog, self.revision);
+        self.catalogs.clear();
     }
 
     /// Replace runtime registered custom host tags.
     pub fn set_host_tags(&mut self, mut tags: Vec<String>) {
         tags.sort();
         tags.dedup();
-        if self.host_tags.0 != tags {
+        if self.host_tags.0.as_ref() != tags {
             self.revision += 1;
-            self.host_tags = (tags, self.revision);
+            self.host_tags = (tags.into(), self.revision);
+            self.catalogs.clear();
         }
+    }
+
+    /// Runtime-registered custom host tags in canonical order.
+    pub fn host_tags(&self) -> &[String] {
+        &self.host_tags.0
+    }
+
+    #[allow(dead_code)] // Available to semantic and emission consumers at cutover.
+    pub(crate) fn catalogs(&self, root: PackageId) -> Option<&library::LoadedCatalogs> {
+        self.catalogs.get(&root)
     }
 
     /// Current input revision.
@@ -762,6 +789,21 @@ impl QueryDb {
     /// File-bound snapshot pairing `file` with its consistent `ItemTree`, `HirModule`, and `SourceMap`.
     pub fn module_snapshot(&mut self, file: FileId) -> Result<hir::ModuleSnapshot, QueryError> {
         self.request(|db| Ok(hir::ModuleSnapshot::new(file, db.lower(file)?)))
+    }
+
+    pub(super) fn editor_module_snapshot(
+        &mut self,
+        file: FileId,
+    ) -> Result<hir::ModuleSnapshot, QueryError> {
+        self.request(|db| {
+            let snapshot = db.snapshot(file)?;
+            let lowered = match snapshot.status() {
+                FrontendStatus::Valid => db.lower(file)?,
+                FrontendStatus::Recovered => Arc::new(snapshot.lower(None)?),
+                status => return Err(QueryError::Frontend(file, status)),
+            };
+            Ok(hir::ModuleSnapshot::new(file, lowered))
+        })
     }
 
     /// Resolve an owner-qualified record in its owning file's current revision,
