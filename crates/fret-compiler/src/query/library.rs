@@ -408,11 +408,23 @@ impl QueryDb {
         catalog: Option<crate::catalog::ControlCatalog>,
         host_tags: &[&str],
     ) -> Result<LoadedProject, QueryError> {
-        self.set_mount_profile(options.mount_profile);
-        self.set_pack_mod(options.pack_mod);
+        let crate::CompileOptions {
+            mount_profile,
+            pack_mod,
+            projected_library_entry,
+        } = *options;
+        self.set_mount_profile(mount_profile);
+        self.set_pack_mod(pack_mod);
         self.set_control_catalog(catalog);
         self.set_host_tags(host_tags.iter().map(|tag| (*tag).to_owned()).collect());
-        self.load_package_graph(fs, package_root, workspace)
+        let project = self.load_package_graph(fs, package_root, workspace)?;
+        if let Some(mut spec) = self.package_spec(project.root).cloned()
+            && spec.projected_library_entry != projected_library_entry
+        {
+            spec.projected_library_entry = projected_library_entry;
+            self.set_package(project.root, spec);
+        }
+        Ok(project)
     }
 
     fn load_package_catalogs(

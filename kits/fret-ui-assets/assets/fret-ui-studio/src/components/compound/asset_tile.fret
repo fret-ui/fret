@@ -83,52 +83,54 @@ export component AssetTileRoot(
     event select(key: RowKey)
     state lifting: Bool = false
     let kind = kind_label == "" ? t("fret-ui-studio-asset") : kind_label
-    col(w: clamp(0dp, 112dp, 100%), h: .fit, ...root)
-        as export part studio_asset_tile_root: Skin<Paint> {
-        if option_mode {
-            col &tile(
-                align_y: .center,
-                w: 1fr,
-                h: clamp(74dp, .fit, .unbounded),
-                overflow: .clip,
-                skin: AssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
-                key: "tile",
-                item_key: asset_key,
-                a11y_label: f"{label}{caption_suffix}",
-                disabled: disabled,
-                draggable: draggable,
-                drag_kind: drag_kind,
-                drag_handle: drag_handle,
-                drag_preview: drag_preview != null ? &ghost : null,
-            ) as part option {
-                on drag_start => set lifting = true
-                on drag_end => set lifting = false
-                on drag_cancel => set lifting = false
-                stack(w: 1fr, h: 0dp, opacity: 0.0, hit: .none, a11y: .decorative) {
-                    text &ghost(
-                        drag_preview ?? "",
-                        key: "tile-preview",
-                        anchor: .top_start,
-                        display: drag_preview != null ? .auto : .none,
-                        color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                        bg: $StudioTokens.surface.panel,
-                        pad: $StudioTokens.space.sm,
-                        selectable: false,
-                        hit: .none,
-                        a11y: .decorative,
-                    )
-                }
-                slot {
-                    AssetTilePreview(disabled: disabled, kind_label: kind, glyph: glyph)
-                    AssetTileCaption(
-                        label: label,
-                        caption_suffix: caption_suffix,
-                        truncate_caption: truncate_caption,
-                        disabled: disabled,
-                    )
-                }
+    if option_mode {
+        col &tile(
+            align_y: .center,
+            w: clamp(0dp, 112dp, 100%),
+            ...root<Layout, Paint, A11y>,
+            h: clamp(74dp, .fit, .unbounded),
+            overflow: .clip,
+            skin: AssetTileSkin(lifting: lifting, drop_rejected: drop_rejected),
+            key: "tile",
+            item_key: asset_key,
+            a11y_label: f"{label}{caption_suffix}",
+            disabled: disabled,
+            draggable: draggable,
+            drag_kind: drag_kind,
+            drag_handle: drag_handle,
+            drag_preview: drag_preview != null ? &ghost : null,
+        ) as export part studio_asset_tile_root: Skin<Paint> {
+            on drag_start => set lifting = true
+            on drag_end => set lifting = false
+            on drag_cancel => set lifting = false
+            stack(w: 1fr, h: 0dp, opacity: 0.0, hit: .none, a11y: .decorative) {
+                text &ghost(
+                    drag_preview ?? "",
+                    key: "tile-preview",
+                    anchor: .top_start,
+                    display: drag_preview != null ? .auto : .none,
+                    color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
+                    bg: $StudioTokens.surface.panel,
+                    pad: $StudioTokens.space.sm,
+                    selectable: false,
+                    hit: .none,
+                    a11y: .decorative,
+                )
             }
-        } else {
+            slot {
+                AssetTilePreview(disabled: disabled, kind_label: kind, glyph: glyph)
+                AssetTileCaption(
+                    label: label,
+                    caption_suffix: caption_suffix,
+                    truncate_caption: truncate_caption,
+                    disabled: disabled,
+                )
+            }
+        }
+    } else {
+        col(w: clamp(0dp, 112dp, 100%), h: .fit, ...root<Layout, Paint, A11y>)
+            as export part studio_asset_tile_root: Skin<Paint> {
+
             TileButton(
                 asset_key: asset_key,
                 label: label,

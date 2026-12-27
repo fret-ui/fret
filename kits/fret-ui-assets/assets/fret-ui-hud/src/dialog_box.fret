@@ -95,7 +95,7 @@ export component DialogBox(
                     label: choice.label,
                     disabled: choice.disabled,
                     cue_asset: feedback?.asset,
-                    cue_haptic: feedback?.haptic ?? "light",
+                    cue_haptic: feedback?.haptic ?? .light,
                 ) as export part choice = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::choose(choice.id)
                 }
@@ -105,7 +105,7 @@ export component DialogBox(
                     label: advance_label,
                     w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
                     cue_asset: feedback?.asset,
-                    cue_haptic: feedback?.haptic ?? "light",
+                    cue_haptic: feedback?.haptic ?? .light,
                     color: cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.ink,
                 ) as export part advance = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::advance()
@@ -116,7 +116,7 @@ export component DialogBox(
                     label: cancel_label,
                     w: clamp(96dp * $GameViewportTokens.scale, .fit, .unbounded),
                     cue_asset: feedback?.asset,
-                    cue_haptic: feedback?.haptic ?? "light",
+                    cue_haptic: feedback?.haptic ?? .light,
                 ) as export part cancel = trigger: Skin<Paint, Typography, Motion> {
                     on press => emit self::cancel()
                 }

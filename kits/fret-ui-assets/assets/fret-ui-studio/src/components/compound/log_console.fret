@@ -40,13 +40,13 @@ export component LogConsoleRoot(
     filters: Bool = true,
     severity_counts: LogSeverityCounts = {},
     new_count: Int = 0,
-    inout search: String = "",
-    inout info: Bool = true,
-    inout warning: Bool = true,
-    inout error: Bool = true,
-    inout success: Bool = true,
-    inout selected: RowKey? = null,
-    inout details_open: Bool = false,
+    inout search: String = state(""),
+    inout info: Bool = state(true),
+    inout warning: Bool = state(true),
+    inout error: Bool = state(true),
+    inout success: Bool = state(true),
+    inout selected: RowKey? = state(null),
+    inout details_open: Bool = state(false),
     adapter: VirtualAdapter<LogEntry>? = null,
     virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
     wrap_rows: Bool = false,
@@ -157,7 +157,7 @@ export component LogConsoleRoot(
 }
 
 export component LogConsoleToolbar(
-    inout search: String = "",
+    inout search: String = state(""),
     details_open: Bool = false,
     new_count: Int = 0,
 ) {
@@ -218,10 +218,10 @@ export component LogConsoleFilters(
     success_label: String = t("fret-ui-studio-success"),
     show_prefix: String? = null,
     severity_counts: LogSeverityCounts = {},
-    inout info: Bool = true,
-    inout warning: Bool = true,
-    inout error: Bool = true,
-    inout success: Bool = true,
+    inout info: Bool = state(true),
+    inout warning: Bool = state(true),
+    inout error: Bool = state(true),
+    inout success: Bool = state(true),
     collapse: Bool = false,
 ) {
     event filters_change()
@@ -289,7 +289,7 @@ export component LogConsoleViewport(
             overscroll: .contain,
             bg: $StudioTokens.surface.input,
             a11y_label: t("fret-ui-studio-output"),
-        ) as part content {
+        ) @wire(headless::Listbox::Content) {
             if let window = virtual_rows {
                 for item in @virtual(
                     window,
@@ -313,7 +313,7 @@ export component LogConsoleViewport(
                         a11y_label: item.entry.message,
                         item_key: item.entry.id,
                         bg: selected == item.entry.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
-                    ) as part option {
+                    ) @wire(headless::Listbox::Option) {
                         when .hover { bg: $StudioTokens.surface.hover }
                         when .focus_visible {
                             outline: {
@@ -374,7 +374,7 @@ export component LogConsoleViewport(
                         a11y_label: entry.message,
                         item_key: entry.id,
                         bg: selected == entry.id ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
-                    ) as part option {
+                    ) @wire(headless::Listbox::Option) {
                         when .hover { bg: $StudioTokens.surface.hover }
                         when .focus_visible {
                             outline: {

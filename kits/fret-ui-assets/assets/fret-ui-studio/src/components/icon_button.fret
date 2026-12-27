@@ -10,7 +10,9 @@ export(package) component StudioButtonSurface(
 ) wraps headless::Button {
     event activate()
 
-    row(...root) as export part trigger: Skin<Paint, Typography, Motion> {
+    row(...root)
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint, Typography, Motion> {
         on click => emit self::activate()
         slot
     }
@@ -83,7 +85,7 @@ export component IconButton(
         ...root,
         a11y_label: label,
         disabled: disabled,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         slot {
             if let name = icon_name {

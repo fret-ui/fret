@@ -45,7 +45,7 @@ component GridViewport<Selection>(
     anchor_end: Bool,
     multiple: Bool,
     scroll_axis: ScrollOrientation,
-    inout selection: Selection,
+    inout? selection: Selection,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::DataGrid {
     event select(value: Selection)
@@ -92,8 +92,8 @@ export component DataGrid(
     empty: Bool = false,
     show_header: Bool = true,
     empty_label: String = t("fret-ui-app-no-items"),
-    inout selection: RowKey?,
-    inout selected_keys: List<RowKey>,
+    inout? selection: RowKey?,
+    inout? selected_keys: List<RowKey>,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event select(value: RowKey?)

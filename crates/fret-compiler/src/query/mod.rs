@@ -105,6 +105,8 @@ pub struct PackageSpec {
     pub used_dependencies: BTreeSet<String>,
     /// Optional target App package when `role == PackageRole::Mod`.
     pub mod_target: Option<PackageId>,
+    /// True when compiling a `role = "library"` file projected as a preview App entry.
+    pub projected_library_entry: bool,
 }
 
 impl Default for PackageSpec {
@@ -121,6 +123,7 @@ impl Default for PackageSpec {
             dependencies: BTreeMap::new(),
             used_dependencies: BTreeSet::new(),
             mod_target: None,
+            projected_library_entry: false,
         }
     }
 }

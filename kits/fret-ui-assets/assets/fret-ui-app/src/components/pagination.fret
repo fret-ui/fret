@@ -23,7 +23,7 @@ fn page_window(current: Int, last: Int) -> List<Int> {
 
 export component Pagination(
     page_prefix: String = t("fret-ui-app-page"),
-    inout! page: Int,
+    inout page: Int,
     page_count: Int = 1,
     normalized_page: Int? = null,
     label: String = t("fret-ui-app-pagination"),

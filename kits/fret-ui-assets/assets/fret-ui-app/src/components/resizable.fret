@@ -111,7 +111,7 @@ export component ResizablePanel(id: String, ...root: Props<Layout, Paint, Typogr
 /// Supply at least one panel. Bind sizes to persist one keyed layout per edit.
 export component ResizablePanelGroup(
     panels: List<ResizablePanelSpec>,
-    inout sizes: List<ResizablePanelSize> = [],
+    inout sizes: List<ResizablePanelSize> = state([]),
     orientation: ResizableOrientation = .Horizontal,
     step: Number = 10.0,
     with_handle: Bool = true,
@@ -139,9 +139,11 @@ export component ResizablePanelGroup(
                     panel_id: spec.id,
                     vertical: vertical,
                     with_handle: with_handle,
-                ) as export part handle = root
+                ) @wire(headless::ResizablePanelGroup::Handle) as export part handle = root
             }
-            ResizablePanel(id: spec.id) as export part panel = root {
+            ResizablePanel(id: spec.id)
+                @wire(headless::ResizablePanelGroup::Panel)
+                as export part panel = root {
                 slot panel(panel: spec)
             }
         }

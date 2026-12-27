@@ -49,6 +49,7 @@ enum Walk {
     Merge { alternative: bool },
     Loop,
     Controller(&'static ControllerSpec),
+    ConsumeControllers(BTreeSet<u8>),
     SlotFallback(String),
     Discard,
 }
@@ -85,6 +86,7 @@ struct Tree {
     ancestors: BTreeSet<crate::hir::Symbol>,
     roles: Vec<Option<&'static str>>,
     controller: Option<&'static ControllerSpec>,
+    slot_controllers: BTreeSet<u8>,
     nested_controller: bool,
     fill: Option<(OwnerId, NodeId)>,
 }
@@ -93,13 +95,28 @@ impl Tree {
         self.portal = Some(node);
         self.providers.clear();
     }
-    fn fill(&mut self, c: &ComponentContract, name: &str, id: NodeId) {
+    fn fill(&mut self, c: &ComponentContract, name: &str, id: NodeId) -> Option<BTreeSet<u8>> {
         if c.state_scopes.portal_slots.contains(name) {
             self.portal(id);
         }
         if let Some(names) = c.state_scopes.at_slots.get(name) {
             self.providers.extend(names.iter().cloned());
         }
+        if let Some(ctrls) = c.state_scopes.slot_controllers.get(name)
+            && !ctrls.is_empty()
+        {
+            self.slot_controllers = ctrls.clone();
+            self.controller = (ctrls.len() == 1)
+                .then(|| {
+                    let id = *ctrls.iter().next()?;
+                    CONTROLLERS.iter().find(|v| v.id.0 == id)
+                })
+                .flatten();
+            self.nested_controller = true;
+            self.roles.clear();
+            return Some(ctrls.clone());
+        }
+        None
     }
 }
 
@@ -192,6 +209,14 @@ impl Check<'_, '_> {
         if t.portal.is_some() {
             self.scopes.portal_slots.insert(k.into());
         }
+        if t.nested_controller {
+            let entry = self.scopes.slot_controllers.entry(k.to_owned()).or_default();
+            if let Some(ctrl) = t.controller {
+                entry.insert(ctrl.id.0);
+            } else {
+                entry.extend(t.slot_controllers.iter().copied());
+            }
+        }
     }
     fn walk(&mut self, block: Block, tree: Tree) -> Counts {
         let mut pending = vec![Walk::Block(block, Rc::new(tree))];
@@ -230,6 +255,12 @@ impl Check<'_, '_> {
                     let children = counts.last_mut().expect("controller path counts");
                     self.check_counts(controller, children);
                     children.0.retain(|k, _| matches!(k, Site::Prop(..)));
+                }
+                Walk::ConsumeControllers(ctrls) => {
+                    let children = counts.last_mut().expect("slot controller counts");
+                    children
+                        .0
+                        .retain(|k, _| !matches!(k, Site::Role(c, _) if ctrls.contains(c)));
                 }
                 Walk::SlotFallback(slot_name) => {
                     let fallback = counts.last_mut().expect("slot fallback counts");
@@ -304,7 +335,9 @@ impl Check<'_, '_> {
                         HirStmt::Control(Control::Fill(_), _) | HirStmt::Forward(_)
                     ))
             {
-                filled.fill(c, key.unwrap_or_default(), n);
+                if let Some(ctrls) = filled.fill(c, key.unwrap_or_default(), n) {
+                    pending.push(Walk::ConsumeControllers(ctrls));
+                }
             }
             Rc::new(filled)
         } else {
@@ -592,8 +625,10 @@ impl Check<'_, '_> {
                 Placement::DirectChildOrChildOf(k) => direct || t.roles.last() == Some(&Some(k)),
             };
             if root_wire.is_none()
-                && let Some(ctrl) = t.controller
-                && (ctrl.id != w.controller || !placed)
+                && ((t.controller.is_some_and(|ctrl| ctrl.id != w.controller || !placed))
+                    || (t.controller.is_none()
+                        && !t.slot_controllers.is_empty()
+                        && !t.slot_controllers.contains(&w.controller.0)))
             {
                 self.r.error_at(
                     self.owner,
@@ -650,8 +685,10 @@ impl Check<'_, '_> {
                                    counts: &mut Counts,
                                    r: &mut HirResolver<'_>| {
                     for (&(ctrl_id, role_id), &(lo, hi)) in roles {
-                        if let Some(ctrl) = t.controller
-                            && ctrl.id.0 != ctrl_id
+                        if t.controller.is_some_and(|ctrl| ctrl.id.0 != ctrl_id)
+                            || (t.controller.is_none()
+                                && !t.slot_controllers.is_empty()
+                                && !t.slot_controllers.contains(&ctrl_id))
                         {
                             r.error_at(
                                 self.owner,
@@ -689,6 +726,7 @@ impl Check<'_, '_> {
             });
         if let Some(ctrl) = nested {
             t.controller = Some(ctrl);
+            t.slot_controllers.clear();
             t.nested_controller = true;
             t.roles.clear();
         }

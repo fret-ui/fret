@@ -6,9 +6,7 @@ use std::{
 
 use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri};
 
-use super::{
-    MANIFEST_FILENAME, ProjectCompilation, ProjectFiles, compile_project_with_source_budget,
-};
+use super::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles};
 
 /// The compiler filesystem projection of host-provided embedded packages.
 #[derive(Debug)]
@@ -206,7 +204,7 @@ impl EmbeddedPackages {
             |directory: &Path| Some(self.list(directory).cloned().collect()),
             |_| false,
         );
-        let mut project = compile_project_with_source_budget(
+        let mut project = super::compile_project_with_source_budget_and_options(
             &fs,
             &root,
             |source| {
@@ -217,6 +215,7 @@ impl EmbeddedPackages {
                     .map_or_else(|| source.display().to_string(), ToString::to_string)
             },
             budget,
+            fret_compiler::CompileOptions::default().with_projected_library_entry(projects_library),
         );
         if let Some(project) = &mut project {
             let origins = project

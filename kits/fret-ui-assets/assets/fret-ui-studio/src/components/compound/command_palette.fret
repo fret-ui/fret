@@ -3,7 +3,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 import { StudioTokens } from "../../themes/dark.fret"
 
-import { StudioCollectionScrollBar, StudioScrollViewportSkin } from "../scroll_area.fret"
+import { StudioCollectionScrollBar } from "../scroll_area.fret"
 
 import { StudioDensityTokens, stream_height } from "../../themes/density.fret"
 
@@ -80,8 +80,8 @@ export component CommandPaletteRoot(
     palette_label: String = t("fret-ui-studio-command-palette"),
     search_label: String = t("fret-ui-studio-command-search"),
     back_label: String = t("fret-ui-studio-previous-page"),
-    inout open: Bool,
-    inout query: String = "",
+    inout? open: Bool,
+    inout query: String = state(""),
     commands: List<CommandItem>? = null,
     sequences: List<CommandStrokes> = [],
     groups: List<CommandGroupSection>? = null,
@@ -120,7 +120,7 @@ export component CommandPaletteRoot(
         has_parent_page: len(pages) > 0,
         placement_inset: 24dp,
         scrim_color: $StudioTokens.scrim.modal,
-        presentation: embedded ? "embedded" : "modal",
+        presentation: embedded ? .embedded : .modal,
     ) as export part studio_command_palette_root: Skin<Paint> {
         provide command_sequences: sequences
         when results_revision != null { results_revision: results_revision }
@@ -150,6 +150,12 @@ export component CommandPaletteRoot(
                 ) {
                     on submit => emit self::submit()
                     on back => emit self::back()
+                    fill editor {
+                        CommandSearchField(query <=> query, search_label: search_label)
+                            @wire(headless::CommandPalette::Input) {
+                            on submit => emit self::submit()
+                        }
+                    }
                 }
                 text(
                     loading_label,
@@ -159,7 +165,7 @@ export component CommandPaletteRoot(
                     a11y_live: .polite,
                     color: $StudioTokens.text.secondary,
                     selectable: false,
-                ) as part loading
+                ) @wire(headless::CommandPalette::Loading)
                 text(
                     error,
                     pad_x: $StudioTokens.space.md,
@@ -168,7 +174,7 @@ export component CommandPaletteRoot(
                     color: $StudioTokens.status.danger,
                     overflow_wrap: .anywhere,
                     selectable: true,
-                ) as part failure
+                ) @wire(headless::CommandPalette::Failure)
                 text(
                     t("fret-ui-studio-command-empty"),
                     pad_x: $StudioTokens.space.md,
@@ -176,7 +182,7 @@ export component CommandPaletteRoot(
                     color: $StudioTokens.text.secondary,
                     selectable: false,
                     a11y_role: .status,
-                ) as part empty
+                ) @wire(headless::CommandPalette::Empty)
                 CommandPaletteResults(
                     palette_label: palette_label,
                     virtualized: virtualized,
@@ -188,14 +194,14 @@ export component CommandPaletteRoot(
                                 CommandPaletteGroup(heading: section.heading) {
                                     for entry in section.items key entry.id @bounded(max: 256) {
                                         CommandPaletteOption(command: entry, item_key: entry.id)
-                                            as part option = option
+
                                     }
                                 }
                             }
                         } else {
                             for entry in flat_commands key entry.id {
                                 CommandPaletteOption(command: entry, item_key: entry.id)
-                                    as part option = option
+
                             }
                         }
                     }
@@ -208,14 +214,15 @@ export component CommandPaletteRoot(
 export component CommandPaletteTrigger(
     hidden: Bool = false,
     palette_label: String = t("fret-ui-studio-command-palette"),
-) {
+) wraps headless::CommandPalette::Trigger {
     event open()
     row(
         display: hidden ? .none : .auto,
         skin: StudioButtonSkin,
         align_y: .center,
         a11y_label: palette_label,
-    ) as part trigger {
+        focusable: !hidden,
+    ) as export part trigger: Skin<Paint> {
         on click => emit self::open()
         slot {
             text(t("fret-ui-studio-commands"), color: $StudioTokens.text.primary, selectable: false)
@@ -229,7 +236,7 @@ export component CommandPaletteTrigger(
 export component CommandPaletteContent(
     embedded: Bool = false,
     palette_label: String = t("fret-ui-studio-command-palette"),
-) {
+) wraps headless::CommandPalette::Content {
     event close()
     col(
         key: "studio_command_palette_panel",
@@ -239,7 +246,6 @@ export component CommandPaletteContent(
         font_family: $StudioTokens.font.ui,
         a11y_label: palette_label,
     )
-        as part content
         @animation(
             frames: command_palette_enter,
             duration: $StudioTokens.motion.popup_enter,
@@ -262,7 +268,7 @@ export component CommandPaletteContent(
 }
 
 export component CommandPaletteInput(
-    inout query: String = "",
+    inout query: String = state(""),
     search_label: String = t("fret-ui-studio-command-search"),
     back_label: String = t("fret-ui-studio-previous-page"),
     pages: List<String> = [],
@@ -312,15 +318,10 @@ export component CommandPaletteInput(
                 a11y: .decorative,
             )
         }
-        text_input(
-            key: "studio_command_palette_search",
-            w: 1fr,
-            skin: StudioCommandSearchSkin,
-            value <=>? query using .change,
-            a11y_label: search_label,
-            placeholder: t("fret-ui-studio-command-placeholder"),
-        ) as part input {
-            on submit => emit self::submit()
+        slot editor {
+            CommandSearchField(query <=>? query, search_label: search_label) {
+                on submit => emit self::submit()
+            }
         }
     }
 }
@@ -329,20 +330,19 @@ export component CommandPaletteResults(
     palette_label: String = t("fret-ui-studio-command-palette"),
     virtualized: Bool = false,
     adapter: VirtualAdapter<CommandItem>? = null,
-) {
+) wraps headless::CommandPalette::Results {
     consume command_sequences as sequences
     consume active_chord_prefix as pending
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
     scroll_view &results(
-        skin: StudioScrollViewportSkin,
         w: 1fr,
         h: virtualized ? 176dp : clamp($StudioTokens.control.minimum_hit_extent, .fit, 176dp),
         axis: .y,
         overscroll: .contain,
         focusable: false,
-    ) as part results @portal_host(space: .local, clip: .surface, modal: .surface) {
+    ) @portal_host(space: .local, clip: .surface, modal: .surface) {
         for candidate in active_adapters key 0 {
             if let window = candidate {
                 for command in @virtual(
@@ -368,7 +368,7 @@ export component CommandPaletteResults(
                         ),
                         a11y_description: pair ? command.shortcut : null,
                         focusable: false,
-                    ) as part option {
+                    ) @wire(headless::CommandPalette::Option) {
                         when .active || .selected { bg: $StudioTokens.surface.hover }
                         text(
                             command.label,
@@ -377,7 +377,7 @@ export component CommandPaletteResults(
                             hit: .none,
                             selectable: false,
                             color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                        ) as part option_label
+                        ) @wire(headless::CommandPalette::OptionLabel)
                         text(
                             pair ? (find_key(sequences, .id, command.id)?.strokes ?? no_strokes)[0] : command.shortcut ?? "",
                             direction: .ltr,
@@ -387,7 +387,7 @@ export component CommandPaletteResults(
                             bg: pair && pending == (
                                 find_key(sequences, .id, command.id)?.strokes ?? no_strokes
                             )[0] ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
-                        ) as part shortcut
+                        ) @wire(headless::CommandPalette::Shortcut)
                         text(
                             pair ? (find_key(sequences, .id, command.id)?.strokes ?? no_strokes)[1] : "",
                             direction: .ltr,
@@ -413,9 +413,8 @@ export component CommandPaletteResults(
 export component CommandPaletteGroup(
     heading: String,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
-    col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
-        as part group {
+) wraps headless::CommandPalette::Group {
+    col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading) {
         if heading != "" {
             text(
                 heading,
@@ -428,7 +427,7 @@ export component CommandPaletteGroup(
                 font_weight: 600,
                 truncate: true,
                 selectable: false,
-            ) as part group_label
+            ) @wire(headless::CommandPalette::GroupLabel)
         }
         col(w: 1fr, h: .fit, gap: 2dp) as export part studio_command_palette_group: Skin<Paint> {
             slot
@@ -436,7 +435,7 @@ export component CommandPaletteGroup(
     }
 }
 
-export component CommandPaletteOption(command: CommandItem, ...root: Props<Layout, Paint, A11y>) {
+export component CommandPaletteOption(command: CommandItem, ...root: Props<Layout, Paint, A11y>) wraps headless::CommandPalette::Option {
     consume command_sequences as sequences
     let strokes: List<String> = find_key(sequences, .id, command.id)?.strokes ?? no_strokes
     row &option(
@@ -472,7 +471,7 @@ export component CommandPaletteOption(command: CommandItem, ...root: Props<Layou
             truncate: true,
             color: $StudioTokens.text.primary,
             selectable: false,
-        ) as part option_label @visual_from(&option, .disabled) {
+        ) @wire(headless::CommandPalette::OptionLabel) @visual_from(&option, .disabled) {
             when .disabled { color: $StudioTokens.text.disabled }
         }
         row(w: .fit, hit: .none, align_y: .center)
@@ -503,9 +502,23 @@ export component CommandPaletteShortcut(
     chord: String? = null,
     strokes: List<String> = [],
     active_prefix: String? = null,
-) {
-    row(w: .fit, align_y: .center, direction: .ltr, hit: .none) as part shortcut {
+) wraps headless::CommandPalette::Shortcut {
+    row(w: .fit, align_y: .center, direction: .ltr, hit: .none) {
         KbdSequence(chord: chord, strokes: strokes, active_prefix: active_prefix)
             as export part studio_command_palette_shortcut = root: Skin<Paint>
+    }
+}
+
+component CommandSearchField(inout query: String, search_label: String) {
+    event submit()
+    text_input(
+        key: "studio_command_palette_search",
+        w: 1fr,
+        skin: StudioCommandSearchSkin,
+        value <=>? query using .change,
+        a11y_label: search_label,
+        placeholder: t("fret-ui-studio-command-placeholder"),
+    ) {
+        on submit => emit self::submit()
     }
 }

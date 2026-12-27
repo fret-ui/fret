@@ -20,7 +20,7 @@ component TextAreaFrame(height: Int) {
 }
 
 export component TextArea(
-    inout value: String = "",
+    inout value: String = state(""),
     label: String = t("fret-ui-app-notes"),
     placeholder: String = "",
     description: String = "",

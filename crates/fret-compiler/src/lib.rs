@@ -266,6 +266,9 @@ pub struct CompileOptions {
     pub mount_profile: fret_loader::MountProfile,
     /// Whether to assemble a flat `.fretpak` alongside a Mod's `.fretb`.
     pub pack_mod: bool,
+    /// Treats a projected library entry preview as a library export surface for
+    /// open `@wire` / `state_scope` compound sub-parts.
+    pub projected_library_entry: bool,
 }
 
 impl CompileOptions {
@@ -282,6 +285,14 @@ impl CompileOptions {
         self.pack_mod = pack_mod;
         self
     }
+
+    /// Marks an entry projection sourced from a `role = "library"` manifest so
+    /// exported compound sub-parts retain library contract semantics.
+    #[must_use]
+    pub fn with_projected_library_entry(mut self, projected_library_entry: bool) -> Self {
+        self.projected_library_entry = projected_library_entry;
+        self
+    }
 }
 
 impl Default for CompileOptions {
@@ -289,6 +300,7 @@ impl Default for CompileOptions {
         Self {
             mount_profile: fret_loader::MountProfile::default(),
             pack_mod: true,
+            projected_library_entry: false,
         }
     }
 }

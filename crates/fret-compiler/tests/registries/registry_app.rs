@@ -289,7 +289,7 @@ export component RegistryApp(contrast: Bool = false) {
                         ToggleGroup::<List<RowKey>>(items: choices, selected <=> selected_many, multiple: true)
                     }
                     Slider::<Number>(value <=> level, min: 25.0, max: 100.0)
-                    RangeSlider(value <=> range, collision: "push")
+                    RangeSlider(value <=> range, collision: .push)
                     Rating(value <=> rating, allow_half: true, allow_clear: true)
                     Select(options: choices, value <=> required_choice, open <=> maybe_open, required: true)
                     Select(items: ["First", "Second"], value <=> selected_text)
@@ -546,14 +546,14 @@ export component RegistryApp(contrast: Bool = false) {
                 CommandPalette()
                 CommandPalette(query <=> text_value, open <=> open, show_trigger: false, items: [{ id: 1, label: "Open settings" }])
                 CommandPalette(query <=> text_value, open <=> open, virtualized: true, adapter: command_window)
-                CommandGroup(heading: "Actions") { CommandOption(item: { id: 1, label: "Open settings" }) }
-                CommandSeparator()
                 CommandRoot(query <=> text_value) {
                     CommandInput(query <=> text_value)
                     CommandList() {
                         CommandLoading()
                         CommandError(message: "Failed")
                         CommandEmpty()
+                        CommandGroup(heading: "Actions") { CommandOption(item: { id: 1, label: "Open settings" }) }
+                        CommandSeparator()
                         CommandGroup(heading: "Quick") {
                             CommandItem(value: 1, label: "Open", keywords: "browse") {
                                 CommandShortcut(strokes: ["Primary+K", "Primary+O"])

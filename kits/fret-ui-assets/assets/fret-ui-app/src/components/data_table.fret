@@ -198,7 +198,7 @@ component TableSortTrigger(label: String, direction: SortDirection, numeric: Boo
         bg: #00000000,
         border_width: 0px,
         a11y_label: label,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         when .hover && !.disabled { bg: $AppTokens.surface.hover }
         when .pressed && !.disabled {
             bg: $AppTokens.surface.pressed

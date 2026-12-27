@@ -85,7 +85,7 @@ export component BreadcrumbLink(
         cursor: .pointer,
         disabled: disabled,
         ...root,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         @transition(prop: .color, duration: $AppTokens.motion.normal, curve: .ease_out)
         when .hover && !.disabled { color: $AppTokens.text.primary }
         when .pressed && !.disabled {

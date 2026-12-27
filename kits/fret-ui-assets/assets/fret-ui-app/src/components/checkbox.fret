@@ -91,7 +91,7 @@ export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Pain
 }
 
 export component Checkbox(
-    inout checked: Bool? = false,
+    inout checked: Bool? = state(false),
     label: String = t("fret-ui-app-show-grid"),
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -105,8 +105,9 @@ export component Checkbox(
         value <=>? checked,
         a11y_label: label,
         aria_invalid: aria_invalid,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Checkbox::Trigger) as export part trigger: Skin<Paint, Typography> {
         CheckboxMark(invalid: aria_invalid)
+            @wire(headless::Checkbox::Indicator)
             as export part indicator = indicator: Skin<Paint>
             @visual_from(
                 &trigger,
@@ -118,9 +119,11 @@ export component Checkbox(
                 .disabled,
             ) {
             CheckboxGlyph(key: "checkbox_glyph")
+                @wire(headless::Checkbox::Glyph)
                 as export part glyph = glyph: Skin<Paint>
                 @visual_from(&trigger, .checked)
             CheckboxGlyph(mixed: true)
+                @wire(headless::Checkbox::Glyph)
                 as export part glyph = glyph: Skin<Paint>
                 @visual_from(&trigger, .indeterminate)
         }

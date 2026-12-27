@@ -9,13 +9,15 @@ import {
     MenuItem,
     MenuPresentation,
     MenuCheckRequest,
-    MenuBarEntries,
+    MenuFlyout,
+    menu_trigger,
+    plugin_option,
     PluginMenu,
 } from "../context_menu.fret"
 
 import { MenuTriggerSkin } from "../context_menu.fret"
 
-import { ContextMenuAction, ContextMenuPopupContent } from "./context_menu.fret"
+import { ContextMenuAction, MenuPopupSurface } from "./context_menu.fret"
 
 context bar_group: String = "studio_menu_bar"
 
@@ -60,23 +62,37 @@ export component MenuBarRoot(
         }
         provide bar_group: group
         slot
-        MenuBarEntries(
-            menus: menus,
-            presentations: presentations,
-            plugin_menus: plugin_menus,
-            group: group,
-            depth_label: depth_label,
-            palette_label: palette_label,
-        ) {
-            on select(key) => emit self::select(key)
-            on fallback(key) => emit self::fallback(key)
-            on check(request) => emit self::check(request)
+        for item, index in menus key item.id {
+            let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+            MenuFlyout(
+                item: menu_trigger(item),
+                presentation: presentation,
+                menu_group: group,
+                items: item.items,
+                presentations: presentation.children,
+                close_on_select: item.close_on_select,
+            ) @wire(headless::MenuBar::Entry) {
+                on select(key) => emit self::select(key)
+                on check(request) => emit self::check(request)
+            }
+        }
+        for item in plugin_menus key item.id {
+            MenuFlyout(
+                item: plugin_option(item),
+                menu_group: group,
+                plugin_menus: item.items,
+                depth_label: depth_label,
+                palette_label: palette_label,
+            ) @wire(headless::MenuBar::Entry) {
+                on select(key) => emit self::select(key)
+                on fallback(key) => emit self::fallback(key)
+            }
         }
     }
 }
 
 export component MenuBarMenu(
-    inout open: Bool,
+    inout? open: Bool,
     default_open: Bool = false,
     disabled: Bool = false,
     close_on_select: Bool? = null,
@@ -95,7 +111,7 @@ export component MenuBarMenu(
         default_open: default_open,
         disabled: disabled,
         close_on_select: close_on_select,
-    ) as export part entry: Skin<Paint> {
+    ) @wire(headless::Menu::Entry) as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()
         on select(key) => {
@@ -111,7 +127,7 @@ export component MenuBarTrigger(
     label: String,
     item_key: RowKey,
     ...root: Props<Layout, Paint, A11y>,
-) {
+) wraps headless::Menu::Trigger {
     row(
         w: .fit,
         skin: MenuTriggerSkin,
@@ -128,8 +144,8 @@ export component MenuBarTrigger(
     }
 }
 
-export component MenuBarContent(...root: Props<Layout, Paint, A11y>) {
-    ContextMenuPopupContent(...root) as export part content = content {
+export component MenuBarContent(...root: Props<Layout, Paint, A11y>) wraps headless::Menu::Content {
+    MenuPopupSurface(...root) as export part content = content {
         fill => slot
     }
 }
@@ -141,7 +157,7 @@ export component MenuBarItem(
     disabled: Bool = false,
     close_on_select: Bool? = null,
     ...root: Props<Layout, Paint, A11y>,
-) {
+) wraps headless::Menu::Entry {
     event select(RowKey)
     ContextMenuAction(
         label: label,

@@ -15,7 +15,7 @@ fn reorder_height(scale: Number, coarse: Bool) -> Length {
 
 // TreeView recycles this fixed template. Keep its label and grip mounted even
 // when the host changes the logical key or the current drop zone.
-export(package) component ReorderRow() {
+export(package) component ReorderRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     state drop_zone: String = ""
@@ -45,7 +45,7 @@ export(package) component ReorderRow() {
         when .drop_target && (drop_zone == "after" || drop_zone == "inside") {
             box_shadow: { inset: true, offset_y: -2px, color: $StudioTokens.focus.color }
         }
-        frame(w: 0dp, h: 1fr, hit: .none) as part indent {}
+        frame(w: 0dp, h: 1fr, hit: .none) @wire(headless::TreeView::Indent) {}
         row(
             w: 24dp,
             h: 1fr,
@@ -75,7 +75,7 @@ export(package) component ReorderRow() {
 export component ReorderableList(
     label: String = t("fret-ui-studio-reorder"),
     icon_name: String? = null,
-    inout selection: List<RowKey> = [],
+    inout selection: List<RowKey> = state([]),
     drag_kind: Int = 1,
     row_capacity: Int = 32,
     view_height: Size = 160dp,
@@ -112,46 +112,69 @@ export component ReorderableList(
                 )
             }
         }
-        tree_view &items(
-            w: 1fr,
-            h: view_height,
-            key: "reorder-list",
-            value <=>? selection,
-            selection_mode: .multiple,
-            row_template: "ReorderRow",
+        ReorderTree &items(
+            label: label,
+            view_height: view_height,
+            selection <=> selection,
             row_capacity: row_capacity,
-            row_overscan: 2,
-            row_height: reorder_height($view.text_a11y_scale, $env.pointer_coarse),
-            indentation: 0dp,
             drag_kind: drag_kind,
-            a11y_label: label,
-            a11y_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
-        ) {
-            when .focus_visible {
-                outline: {
-                    width: $StudioTokens.focus.width,
-                    offset: -$StudioTokens.focus.width,
-                    color: $StudioTokens.focus.color,
-                }
-            }
+        ) as export part viewport = viewport: Skin<Paint> {
+            export part content = content: Skin<Layout, Paint>
             on select(keys) => emit self::select(keys)
-            on drop(sources: rows, target: destination, zone: placement) => emit self::reorder(
-                rows,
-                destination,
-                placement == "before" ? "before" : "after",
-            )
-            scroll_view(
-                key: "rows",
-                skin: StudioScrollViewportSkin,
-                w: 1fr,
-                h: 100%,
-                axis: .y,
-                overscroll: .contain,
-                focusable: false,
-            ) as export part viewport: Skin<Paint> {
-                host_slot(key: "reorder-content", w: 1fr, h: .fit)
-                    as export part content: Skin<Layout, Paint>
+            on reorder(rows, destination, zone) => emit self::reorder(rows, destination, zone)
+        }
+    }
+}
+
+component ReorderTree(
+    label: String,
+    view_height: Size,
+    inout selection: List<RowKey>,
+    row_capacity: Int,
+    drag_kind: Int,
+) wraps headless::TreeView {
+    event select(keys: List<RowKey>)
+    event reorder(sources: List<RowKey>, target: RowKey, zone: String)
+    col(
+        w: 1fr,
+        h: view_height,
+        key: "reorder-list",
+        value <=>? selection,
+        selection_mode: .multiple,
+        row_template: "ReorderRow",
+        row_capacity: row_capacity,
+        row_overscan: 2,
+        row_height: reorder_height($view.text_a11y_scale, $env.pointer_coarse),
+        indentation: 0dp,
+        drag_kind: drag_kind,
+        a11y_label: label,
+        a11y_keyshortcuts: "Alt+ArrowUp Alt+ArrowDown",
+    ) {
+        when .focus_visible {
+            outline: {
+                width: $StudioTokens.focus.width,
+                offset: -$StudioTokens.focus.width,
+                color: $StudioTokens.focus.color,
             }
+        }
+        on select(keys) => emit self::select(keys)
+        on drop(sources: rows, target: destination, zone: placement) => emit self::reorder(
+            rows,
+            destination,
+            placement == "before" ? "before" : "after",
+        )
+        scroll_view(
+            key: "rows",
+            skin: StudioScrollViewportSkin,
+            w: 1fr,
+            h: 100%,
+            axis: .y,
+            overscroll: .contain,
+            focusable: false,
+        ) as export part viewport: Skin<Paint> {
+            host_slot(key: "reorder-content", w: 1fr, h: .fit)
+                @wire(headless::TreeView::Content)
+                as export part content: Skin<Layout, Paint>
         }
     }
 }

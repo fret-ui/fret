@@ -83,7 +83,7 @@ export(package) component ScrubEditor(
     invalid: Bool = false,
     mixed: Bool = false,
     ...root: Props<Paint, Typography, A11y>,
-) {
+) wraps headless::DragNumber::Input {
     text_input(
         w: 1fr,
         skin: ScrubInputSkin(compact: compact, external_invalid: invalid),
@@ -178,7 +178,7 @@ skin ScrubStepperSkin(coarse: Bool) {
 }
 
 export(package) component ScrubField<Value>(
-    inout value: Value,
+    inout? value: Value,
     settings: ScrubSettings,
     allow_empty: Bool,
     label: String = settings.label,
@@ -233,7 +233,7 @@ export(package) component ScrubField<Value>(
                         align_x: .center,
                         align_y: .center,
                         skin: ScrubHandleSkin(axis: axis, compact: settings.compact),
-                    ) as part handle {
+                    ) @wire(headless::DragNumber::Handle) {
                         text(
                             label,
                             w: 1fr,
@@ -263,13 +263,15 @@ export(package) component ScrubField<Value>(
                             aria_valuetext: is_provided(value) && value == null ? t(
                                 "fret-ui-studio-mixed",
                             ) : null,
-                        ) as export part input: Skin<Paint, Typography> {
+                        )
+                            @wire(headless::DragNumber::Input)
+                            as export part input: Skin<Paint, Typography> {
                             when invalid && !joined { border_color: $StudioTokens.status.danger }
                         }
                     }
                     if settings.soft_min != null && settings.soft_max != null {
                         stack(h: 1fr, anchor: .top_start, hit: .none, a11y: .decorative)
-                            as part fill {
+                            @wire(headless::DragNumber::Fill) {
                             frame(
                                 w: 1fr,
                                 h: settings.dense || $StudioTokens.high_contrast ? 2px : 1fr,
@@ -298,7 +300,9 @@ export(package) component ScrubField<Value>(
                                 args: { label: accessible_name },
                             ) : f"{settings.increase_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
-                        ) as export part increase: Skin<Paint> {
+                        )
+                            @wire(headless::DragNumber::Increase)
+                            as export part increase: Skin<Paint> {
                             icon(
                                 $Icons.plus,
                                 size: 12dp,
@@ -319,7 +323,9 @@ export(package) component ScrubField<Value>(
                                 args: { label: accessible_name },
                             ) : f"{settings.decrease_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
-                        ) as export part decrease: Skin<Paint> {
+                        )
+                            @wire(headless::DragNumber::Decrease)
+                            as export part decrease: Skin<Paint> {
                             icon(
                                 $Icons.minus,
                                 size: 12dp,
@@ -344,7 +350,7 @@ export(package) component ScrubField<Value>(
             color: $StudioTokens.status.danger,
             overflow_wrap: .anywhere,
             selectable: true,
-        ) as part feedback @visual_from(&scrub, .invalid) {
+        ) @wire(headless::DragNumber::Feedback) @visual_from(&scrub, .invalid) {
             when .invalid { display: .auto }
         }
         if settings.error != "" {
@@ -361,7 +367,7 @@ export(package) component ScrubField<Value>(
 }
 
 export component ScrubNumber(
-    inout value: Number? = null,
+    inout? value: Number?,
     label: String = "",
     axis: ScrubAxis = .None,
     disabled: Bool = false,

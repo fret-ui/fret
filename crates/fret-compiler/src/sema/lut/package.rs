@@ -52,14 +52,37 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
     let mut errors = Vec::new();
     let u = i.universe();
     validate_symbols(i, &mut errors);
-    if spec.role == crate::PackageRole::App {
+    if spec.role == crate::PackageRole::App && !spec.projected_library_entry {
         let called = i
             .contracts
             .values()
             .flat_map(|c| c.callees.iter().copied())
             .collect::<BTreeSet<_>>();
+        let mut entry_owners = BTreeSet::new();
+        if let Some(entry_file) = spec.entry {
+            if let Some(snap) = u.snapshot(entry_file) {
+                for (_, h) in snap.items().items().iter() {
+                    if h.key.kind == ItemKind::Component {
+                        entry_owners.insert(OwnerId::new(entry_file, h.key));
+                    }
+                }
+            }
+            if let Some(scope) = i.scopes.get(&entry_file) {
+                let mut exported = Vec::new();
+                for binding in scope.public_surface.values() {
+                    crate::query::collect_binding_owners(binding, &mut exported);
+                }
+                entry_owners.extend(exported);
+            }
+        }
         for (&o, c) in &i.contracts {
-            if c.package == root && !called.contains(&o) && !c.state_scopes.required.is_empty() {
+            if c.package != root
+                || called.contains(&o)
+                || (spec.entry.is_some() && !entry_owners.contains(&o))
+            {
+                continue;
+            }
+            if !c.state_scopes.required.is_empty() {
                 errors.push(CompilerDiagnostic::error(
                     "E310",
                     u.path(o.file),
@@ -70,9 +93,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                     ),
                 ));
             }
-            if c.package == root
-                && !called.contains(&o)
-                && c.wraps.as_ref().is_none_or(|w| w.wire_role.is_none())
+            if c.wraps.as_ref().is_none_or(|w| w.wire_role.is_none())
                 && !c.state_scopes.wire_roles.is_empty()
             {
                 errors.push(CompilerDiagnostic::error(

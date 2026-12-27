@@ -47,7 +47,7 @@ export component Story() {
             ) {
                 on select(key) => set selection = action_label(key)
             }
-            app::CommandSeparator()
+            divider(w: 100%, h: 1px, bg: $app::AppTokens.border.subtle)
             app::ContextMenu(
                 label: "Project actions",
                 items: [

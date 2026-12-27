@@ -767,6 +767,22 @@ pub fn compile_project_with_source_budget(
     source_uri: impl Fn(&Path) -> String,
     budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
 ) -> Option<ProjectCompilation> {
+    compile_project_with_source_budget_and_options(
+        fs,
+        package_root,
+        source_uri,
+        budget,
+        CompileOptions::default(),
+    )
+}
+
+pub(crate) fn compile_project_with_source_budget_and_options(
+    fs: &impl PackageFs,
+    package_root: &Path,
+    source_uri: impl Fn(&Path) -> String,
+    budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
+    options: CompileOptions,
+) -> Option<ProjectCompilation> {
     // The virtual filesystem uses slash-separated, drive-independent paths.
     let anchor = package_root.ancestors().last()?;
     let package = package_root
@@ -821,7 +837,6 @@ pub fn compile_project_with_source_budget(
             .or_insert_with(|| fs.asset_image_extent(path(relative).to_str()?))
     });
     fs.lint_root.clone_from(&package);
-    let options = CompileOptions::default();
     #[cfg(test)]
     PROJECT_COMPILATIONS.set(PROJECT_COMPILATIONS.get() + 1);
     let tags =

@@ -34,7 +34,7 @@ skin TimelineReadoutSkin(primary: Bool = false) {
     }
 }
 
-component TimelineToggle(label: String, inout checked: Bool = false) wraps headless::Toggle {
+component TimelineToggle(label: String, inout checked: Bool = state(false)) wraps headless::Toggle {
     event change(checked: Bool)
     row(
         w: .fit,
@@ -43,7 +43,7 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
         value <=>? checked,
         a11y_label: label,
         color: checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
-    ) as part trigger {
+    ) @wire(headless::Toggle::Trigger) {
         when .hover && !checked { bg: $StudioTokens.surface.hover }
         when checked { bg: $StudioTokens.accent.subtle }
         when .pressed { bg: $StudioTokens.surface.pressed }
@@ -68,7 +68,7 @@ component TimelineToggle(label: String, inout checked: Bool = false) wraps headl
 
 component TimelineModeControl(
     view_label: String = t("fret-ui-studio-timeline-view"),
-    inout mode: String = "DopeSheet",
+    inout mode: String = state("DopeSheet"),
 ) wraps headless::RadioGroup {
     event change(mode: String)
 
@@ -92,7 +92,7 @@ component TimelineModeControl(
                 pad_x: $StudioTokens.space.xs,
                 item_key: choice.id,
                 a11y_label: choice.label,
-            ) as part item {
+            ) @wire(headless::RadioGroup::Item) {
                 text(
                     choice.label,
                     color: choice.id == mode ? $StudioTokens.accent.text : $StudioTokens.text.primary,
@@ -109,7 +109,7 @@ component TimelineModeControl(
 component TimelineSplitPanel(
     resize_label: String = t("fret-ui-studio-resize-timeline"),
     mode: String,
-    inout split_ratio: Number = 0.5,
+    inout? split_ratio: Number,
 ) wraps headless::SplitPane {
     state ratio_value: Number = 0.5
     let split = mode == "Split"
@@ -132,7 +132,7 @@ component TimelineSplitPanel(
             display: mode == "CurveEditor" ? .none : .auto,
             overflow: .clip,
             hit: .passthrough,
-        ) as part first {
+        ) @wire(headless::SplitPane::First) {
             slot first
         }
         frame(
@@ -143,7 +143,7 @@ component TimelineSplitPanel(
             cursor: .row_resize,
             bg: $StudioTokens.border.separator,
             a11y_label: resize_label,
-        ) as export part handle: Skin<Paint> {
+        ) @wire(headless::SplitPane::Handle) as export part handle: Skin<Paint> {
             when .hover { bg: $StudioTokens.accent.text }
             when .pressed || .active { bg: $StudioTokens.focus.color }
             when .focus_visible {
@@ -160,7 +160,7 @@ component TimelineSplitPanel(
             display: mode == "DopeSheet" ? .none : .auto,
             overflow: .clip,
             hit: .passthrough,
-        ) as part second {
+        ) @wire(headless::SplitPane::Second) {
             slot second
         }
     }
@@ -175,8 +175,8 @@ export component TimelineEditor(
     view_label: String = t("fret-ui-studio-timeline-view"),
     resize_label: String = t("fret-ui-studio-resize-timeline"),
     range_label: String? = null,
-    inout mode: String = "DopeSheet",
-    inout split_ratio: Number = 0.5,
+    inout mode: String = state("DopeSheet"),
+    inout? split_ratio: Number,
     playhead: Number = 0.0,
     playing: Bool = false,
     show_transport: Bool = false,

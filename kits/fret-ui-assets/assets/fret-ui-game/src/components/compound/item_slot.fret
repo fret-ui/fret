@@ -107,7 +107,7 @@ component ItemSlotButton(
         disabled: !activation.enabled,
         a11y_label: activation.label == "" ? name : f"{name}, {activation.label}",
         ...root,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         provide item_label: label
         provide item_fraction: fraction
@@ -185,7 +185,9 @@ export(package) component ItemSlotCardRoot(
         disabled: !activation.enabled,
         a11y_label: activation.label == "" ? title : f"{title}, {activation.label}",
         ...root,
-    ) as export part game_item_slot_root: Skin<Paint, Typography, Motion> {
+    )
+        @wire(headless::Button::Trigger)
+        as export part game_item_slot_root: Skin<Paint, Typography, Motion> {
         on press => emit self::activate()
         provide item_label: label
         ItemSlotFace(w: 100%, h: 100%) {
@@ -483,7 +485,7 @@ export component ItemSlotTransferTarget(
     quantity: Int? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::SlotTransfer::Slot {
     let rarity_name = match rarity ?? .Common {
         .Legendary => t("fret-ui-game-rarity-legendary"),
         .Epic => t("fret-ui-game-rarity-epic"),

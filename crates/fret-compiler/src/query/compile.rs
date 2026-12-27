@@ -78,8 +78,13 @@ impl QueryDb {
         collect_contracts: bool,
         fs: Option<&dyn PackageFs>,
     ) -> CompileOutput {
-        self.set_mount_profile(opts.mount_profile);
-        self.set_pack_mod(opts.pack_mod);
+        let CompileOptions {
+            mount_profile,
+            pack_mod,
+            projected_library_entry,
+        } = *opts;
+        self.set_mount_profile(mount_profile);
+        self.set_pack_mod(pack_mod);
 
         let mut output = CompileOutput {
             diagnostics: project.load_diagnostics.clone(),
@@ -87,7 +92,7 @@ impl QueryDb {
         };
 
         let root = project.root;
-        let Some(root_spec) = self.package_spec(root).cloned() else {
+        let Some(mut root_spec) = self.package_spec(root).cloned() else {
             output.diagnostics.push(CompilerDiagnostic::error(
                 "E601",
                 MANIFEST_FILENAME,
@@ -96,6 +101,10 @@ impl QueryDb {
             ));
             return output;
         };
+        if root_spec.projected_library_entry != projected_library_entry {
+            root_spec.projected_library_entry = projected_library_entry;
+            self.set_package(root, root_spec.clone());
+        }
         let Some(root_manifest) = root_spec.manifest.clone() else {
             output.diagnostics.push(CompilerDiagnostic::error(
                 "E601",

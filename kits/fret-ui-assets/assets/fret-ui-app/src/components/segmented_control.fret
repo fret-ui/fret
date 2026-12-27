@@ -15,7 +15,7 @@ import { FocusSkin } from "./button.fret"
 
 export component SegmentedControl(
     items: List<ChoiceItem>,
-    inout selected: RowKey? = null,
+    inout? selected: RowKey?,
     label: String = t("fret-ui-app-view"),
     activation: ActivationMode = .Automatic,
     disabled: Bool = false,
@@ -24,7 +24,7 @@ export component SegmentedControl(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event change(RowKey)
-    SegmentedControlShell::<RowKey>(
+    SegmentedControlRoot::<RowKey>(
         value <=>? selected,
         label: label,
         activation: activation,
@@ -174,8 +174,8 @@ context segmented_equal_width: Bool = false
 
 context segmented_calm: Bool = false
 
-component SegmentedControlShell<K>(
-    inout value: K?,
+export component SegmentedControlRoot<K>(
+    inout? value: K?,
     default_value: K? = null,
     label: String = t("fret-ui-app-view"),
     activation: ActivationMode = .Automatic,
@@ -199,7 +199,7 @@ component SegmentedControlShell<K>(
         corner_smoothing: $AppTokens.radius.smoothing,
         ...root,
         orientation: .horizontal,
-        activation: activation == .Manual ? "manual" : "automatic",
+        activation: activation == .Manual ? .manual : .automatic,
         value <=>? value,
         default_value: default_value,
         disabled: disabled,
@@ -214,33 +214,6 @@ component SegmentedControlShell<K>(
     }
 }
 
-export component SegmentedControlRoot<K>(
-    inout value: K?,
-    default_value: K? = null,
-    label: String = t("fret-ui-app-view"),
-    activation: ActivationMode = .Automatic,
-    disabled: Bool = false,
-    aria_invalid: Bool = false,
-    equal_width: Bool = false,
-    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
-    event change(K?)
-    SegmentedControlShell::<K>(
-        value <=>? value,
-        default_value: default_value,
-        label: label,
-        activation: activation,
-        disabled: disabled,
-        aria_invalid: aria_invalid,
-        equal_width: equal_width,
-        ...root,
-    ) {
-        export part root = root
-        on change(next) => emit self::change(next)
-        fill => slot
-    }
-}
-
 export component SegmentedControlItem<K>(
     value: K,
     label: String = "",
@@ -249,7 +222,7 @@ export component SegmentedControlItem<K>(
     disabled: Bool = false,
     aria_invalid: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::RadioGroup::Item {
     consume segmented_invalid as group_invalid
     consume segmented_equal_width as equal_width
     consume segmented_calm as calm
@@ -276,6 +249,7 @@ export component SegmentedControlItem<K>(
                 skin: SegmentItemIndicatorSkin(invalid: invalid, calm: calm),
                 corner_smoothing: $AppTokens.radius.smoothing,
             )
+                @wire(headless::RadioGroup::Indicator)
                 as export part indicator: Skin<Paint>
                 @visual_from(&seg, .checked, .disabled, .pressed, .hover, .focus_visible, .invalid)
                 @flip(

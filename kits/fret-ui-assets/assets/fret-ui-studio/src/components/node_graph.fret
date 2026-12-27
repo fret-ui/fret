@@ -58,7 +58,7 @@ export component NodeGraph(
     title: String = t("fret-ui-studio-node-graph"),
     projection: GraphViewState = {},
     show_minimap_toggle: Bool = false,
-    inout minimap: Bool = false,
+    inout minimap: Bool = state(false),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     event minimap_change(enabled: Bool)

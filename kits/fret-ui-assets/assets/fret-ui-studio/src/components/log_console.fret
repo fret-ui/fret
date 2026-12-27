@@ -72,16 +72,16 @@ export component LogConsole(
     new_count: Int = 0,
     empty: Bool = false,
     empty_label: String = t("fret-ui-studio-no-entries"),
-    inout search: String = "",
-    inout info: Bool = true,
-    inout warning: Bool = true,
-    inout error: Bool = true,
-    inout success: Bool = true,
-    inout collapse: Bool = false,
+    inout search: String = state(""),
+    inout info: Bool = state(true),
+    inout warning: Bool = state(true),
+    inout error: Bool = state(true),
+    inout success: Bool = state(true),
+    inout collapse: Bool = state(false),
     compact: Bool = false,
     icon_name: String? = null,
-    inout selected: RowKey? = null,
-    inout details_open: Bool = false,
+    inout selected: RowKey? = state(null),
+    inout details_open: Bool = state(false),
     adapter: VirtualAdapter<LogEntry>? = null,
     virtual_rows: VirtualAdapter<VirtualLogEntry>? = null,
     wrap_rows: Bool = false,
@@ -300,7 +300,7 @@ export component LogConsole(
             fill list(view_size) {
                 StudioScrollArea(w: 1fr, h: view_size, label: label) {
                     fill empty {
-                        col(w: 100%, h: .fit) {
+                        col(w: 100%, h: .fit) @wire(headless::ScrollArea::Empty) {
                             text(empty_label, role: .status, a11y_live: .polite, selectable: false)
                         }
                     }
@@ -313,7 +313,9 @@ export component LogConsole(
                             overscroll: .contain,
                             bg: $StudioTokens.surface.input,
                             a11y_label: label,
-                        ) as export part viewport: Skin<Layout, Paint> {
+                        )
+                            @wire(headless::ScrollArea::Viewport)
+                            as export part viewport: Skin<Layout, Paint> {
                             if let window = virtual_rows {
                                 if !show_empty {
                                     for item in @virtual(

@@ -66,13 +66,13 @@ fn toast_border(tone: StatusTone) -> Color {
     match tone { .Neutral => $AppTokens.border.subtle, _ => status_border(tone) }
 }
 
-component ToastCard(
+export(package) component ToastCard(
     tone: StatusTone,
     dismiss_label: String,
     action_label: String,
     row_index: Int,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::ToastViewport::Item {
     row(
         w: 100%,
         h: clamp(48dp, .fit, .unbounded),
@@ -92,8 +92,9 @@ component ToastCard(
             overflow_wrap: .anywhere,
             max_lines: 4,
             selectable: true,
-        ) as export part message: Skin<Paint, Typography>
+        ) @wire(headless::ToastViewport::Message) as export part message: Skin<Paint, Typography>
         frame(skin: AppControl(coarse: $env.pointer_coarse), a11y_label: action_label)
+            @wire(headless::ToastViewport::ToastAction)
             as export part toast_action: Skin<Paint, Typography> {
             text(action_label, selectable: false)
         }
@@ -101,7 +102,7 @@ component ToastCard(
             key: "toast_dismiss",
             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
-        ) as export part toast_dismiss: Skin<Paint> {
+        ) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss: Skin<Paint> {
             icon($Icons.close, size: 14dp, anchor: .center, hit: .none, a11y: .decorative)
         }
     }
@@ -112,7 +113,7 @@ export component ToastViewport(
     dismiss_label: String = t("fret-ui-app-toast-dismiss"),
     action_label: String = t("fret-ui-app-open"),
     expand_label: String = t("fret-ui-app-toast-toggle"),
-    inout expanded: Bool = false,
+    inout expanded: Bool = state(false),
     placement: ToastPlacement = .BottomEnd,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::ToastViewport {
@@ -143,7 +144,7 @@ export component ToastViewport(
             skin: AppControl(coarse: $env.pointer_coarse),
             self_align_x: .end,
             a11y_label: expand_label,
-        ) as export part trigger: Skin<Paint, Typography> {
+        ) @wire(headless::ToastViewport::Trigger) as export part trigger: Skin<Paint, Typography> {
             text(expand_label, selectable: false)
         }
         for row_index, slot_index in [4, 3, 2] key row_index {
@@ -152,8 +153,8 @@ export component ToastViewport(
                 dismiss_label: dismiss_label,
                 action_label: action_label,
                 row_index: row_index,
-            ) as export part item = item {
-                export part { message, toast_action, toast_dismiss }
+            ) {
+                export part { item, message, toast_action, toast_dismiss }
             }
         }
     }
@@ -199,6 +200,7 @@ component ToastPanel(
 component ToastDismiss(label: String) wraps headless::Button {
     event dismiss()
     frame(skin: CloseButtonSkin(coarse: $env.pointer_coarse), a11y_label: label)
+        @wire(headless::Button::Trigger)
         as export part trigger: Skin<Paint> {
         on click => emit self::dismiss()
         icon($Icons.close, size: 14dp, anchor: .center, hit: .none, a11y: .decorative)

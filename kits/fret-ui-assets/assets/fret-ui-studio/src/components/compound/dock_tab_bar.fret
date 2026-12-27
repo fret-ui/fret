@@ -12,7 +12,7 @@ import { SortableRoot, SortableDragEvent, SortableMoveEvent } from "@fret_ui/app
 keyframes tab_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
 export component DockTabBarRoot<K>(
-    inout active: K?,
+    inout? active: K?,
     default_active: K? = null,
     label: String = t("fret-ui-studio-workspace"),
     ...root: Props<Layout, Paint, A11y>,
@@ -48,7 +48,7 @@ export component DockTabBarRoot<K>(
     }
 }
 
-export component DockTabBarStrip(...root: Props<Layout, Paint, A11y>) {
+export component DockTabBarStrip(...root: Props<Layout, Paint, A11y>) wraps headless::Tabs::Strip {
     row(w: .fit, h: 100%, ...root) as export part strip: Skin<Paint> {
         slot
     }
@@ -64,7 +64,7 @@ export component DockTabBarTab<K>(
     group_focused: Bool = true,
     reorder_target: DockReorderEdge? = null,
     ...root: Props<Layout, Paint, A11y>,
-) {
+) wraps headless::Tabs::Tab {
     let unsaved = t("fret-ui-studio-unsaved")
     stack &dock_tab(
         w: clamp(64dp, .fit, 240dp),
@@ -118,7 +118,9 @@ export component DockTabBarTab<K>(
                             hit: .none,
                             a11y: .decorative,
                             display: closable && $env.pointer_coarse ? .none : .auto,
-                        ) as part dirty_indicator @visual_from(&dock_tab, .hover, .focused) {
+                        )
+                            @wire(headless::Tabs::DirtyIndicator)
+                            @visual_from(&dock_tab, .hover, .focused) {
                             when .hover || .focused { display: closable ? .none : .auto }
                         }
                     }
@@ -152,7 +154,7 @@ export component DockTabBarClose<K>(
     label: String,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
-) {
+) wraps headless::Tabs::Close {
     frame(
         size: $StudioDensityTokens.density.input,
         align_x: .center,
@@ -173,7 +175,7 @@ export component DockTabBarClose<K>(
     }
 }
 
-export component DockTabBarPanel<K>(value: K, ...root: Props<Layout, Paint, A11y>) {
+export component DockTabBarPanel<K>(value: K, ...root: Props<Layout, Paint, A11y>) wraps headless::Tabs::Panel {
     col(w: 1fr, h: 1fr, bg: $StudioTokens.surface.panel, ...root, item_key: value)
         as export part panel: Skin<Paint> {
         slot
@@ -218,7 +220,7 @@ export component DockTabBarTools(
                             item_key: tab.id,
                             disabled: tab.disabled || !enabled,
                             a11y_label: tab.label,
-                        ) as part sortable_item {
+                        ) @wire(headless::Sortable::SortableItem) {
                             row(
                                 w: clamp(44dp, .fit, 100dp),
                                 h: 100%,
@@ -228,7 +230,7 @@ export component DockTabBarTools(
                                 skin: ReorderGrip,
                                 disabled: tab.disabled || !enabled,
                                 a11y_label: tab.label,
-                            ) as part sortable_handle {
+                            ) @wire(headless::Sortable::SortableHandle) {
                                 row(w: .fit, gap: 2dp, hit: .none, a11y: .decorative)
                                     as export part studio_dock_tab_bar_grip: Skin<Paint> {
                                     frame(

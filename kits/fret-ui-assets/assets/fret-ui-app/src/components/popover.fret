@@ -32,7 +32,7 @@ export(package) fn anchor_align(align: PopupAlign) -> AnchorAlign {
 context popover_open_state: Bool = false
 
 export component PopoverRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     side: PopupSide = .Bottom,
     align: PopupAlign = .Center,
     placement_gap: Int = 4,
@@ -82,7 +82,7 @@ export component PopoverTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Popover::Trigger {
     event open()
     consume popover_open_state as is_open
     let coarse = $env.pointer_coarse
@@ -120,7 +120,7 @@ export component PopoverTrigger(
 export component PopoverAnchor(
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Popover::PopoverAnchor {
     row(key: "popover_anchor", w: .fit, h: .fit, display: attached ? .contents : .auto, ...root)
         as export part popover_anchor: Skin<Paint> {
         slot
@@ -130,7 +130,7 @@ export component PopoverAnchor(
 export component PopoverContent(
     show_arrow: Bool = false,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
-) {
+) wraps headless::Popover::Content {
     event dismiss()
     col(
         key: "popover_content",
@@ -155,7 +155,7 @@ export component PopoverContent(
         }
         slot arrow {
             if show_arrow {
-                PopupArrow() as export part arrow = arrow
+                PopupArrow() @wire(headless::Popover::Arrow) as export part arrow = arrow
             }
         }
     }
@@ -167,7 +167,7 @@ export component PopoverHeader(...root: Props<Layout, Paint, Typography, A11y>) 
     }
 }
 
-export component PopoverTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+export component PopoverTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Popover::OverlayTitle {
     text(
         title,
         key: "popover_title",
@@ -182,7 +182,7 @@ export component PopoverTitle(title: String = "", ...root: Props<Layout, Paint, 
 export component PopoverDescription(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::Popover::OverlayDescription {
     text(
         description,
         key: "popover_description",
@@ -214,7 +214,7 @@ export component PopoverClose(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Popover::Close {
     event close()
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
@@ -248,12 +248,12 @@ export component PopoverClose(
     }
 }
 
-export component PopoverArrow() {
+export component PopoverArrow() wraps headless::Popover::Arrow {
     PopupArrow() as export part arrow = arrow
 }
 
 export component Popover(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-show-details"),

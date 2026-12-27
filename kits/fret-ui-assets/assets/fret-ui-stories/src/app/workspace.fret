@@ -85,8 +85,8 @@ export component Story() {
 }
 
 export component WorkspacePage(
-    inout selected_render_quality: String? = null,
-    inout search_query: String = "png",
+    inout? selected_render_quality: String?,
+    inout? search_query: String,
     export_matches: List<WorkspaceExport>? = null,
 ) {
     state project_name: String = "Atlas"
@@ -94,6 +94,7 @@ export component WorkspacePage(
     state show_grid: Bool? = false
     state autosave: Bool = true
     state preview_scale: Number = 50.0
+    state quality_open: Bool? = false
     state quality: RowKey? = 2u64
     state password: Secret<String> = ""
     state export_open: Bool = false
@@ -164,6 +165,7 @@ export component WorkspacePage(
                                 )
                                 app::Select::<RowKey> &quality_select(
                                     label: "Quality",
+                                    open <=> quality_open,
                                     value <=> quality,
                                     options: quality_options ?? default_quality,
                                     w: 1fr,
@@ -258,7 +260,7 @@ export component WorkspacePage(
     }
 }
 
-component ClearNotesDialog(inout! open: Bool, inout! notes: String) {
+component ClearNotesDialog(inout open: Bool, inout notes: String) {
     app::ConfirmDialog &clear_notes_dialog(
         open <=> open,
         title: "Clear review notes?",
@@ -285,7 +287,7 @@ component ClearNotesDialog(inout! open: Bool, inout! notes: String) {
     }
 }
 
-component ExportDialog(inout! open: Bool) {
+component ExportDialog(inout open: Bool) {
     app::Dialog &export_dialog(
         open <=> open,
         title: "Export project",
@@ -319,14 +321,24 @@ component ExportDialog(inout! open: Bool) {
 
 // Standalone previews use the controller's case-insensitive subsequence filter.
 // A host can publish substring matches through WorkspacePage.export_matches.
-component ExportSearch(inout query: String = "") wraps headless::CommandPalette {
-    col(w: 100%, query: query, open: true, presentation: "embedded", authored_results: true) {
-        col(w: 100%, gap: $app::AppTokens.space.sm) as part content {
-            app::SearchInput(query <=>? query, label: "Find exports") as part input = input
+component ExportSearch(inout query: String = state("")) wraps headless::CommandPalette {
+    col(w: 100%, query: query, open: true, presentation: .embedded, authored_results: true) {
+        col(w: 100%, gap: $app::AppTokens.space.sm) @wire(headless::CommandPalette::Content) {
+            text_input(
+                w: 100%,
+                skin: app::FieldSkin,
+                value <=>? query using .change,
+                a11y_label: "Find exports",
+                placeholder: "Find exports",
+                ime_purpose: .search,
+                enter_key_hint: .search,
+                clear_on_escape: true,
+            ) @wire(headless::CommandPalette::Input)
             for entry in recent_exports key entry.id {
-                RecentExport(entry: entry, last: entry.id == 2u64) as part option = option
+                RecentExport(entry: entry, last: entry.id == 2u64)
+                    @wire(headless::CommandPalette::Option)
             }
-            app::EmptyState(title: "No matching exports") as part empty = root
+            app::EmptyState(title: "No matching exports") @wire(headless::CommandPalette::Empty)
         }
     }
 }
@@ -351,13 +363,13 @@ component RecentExport(entry: WorkspaceExport, last: Bool) {
 }
 
 // The gallery's host setting uses the quality names as its keys.
-component RenderQuality(items: List<app::ChoiceItem>, inout selected: String? = null) wraps headless::RadioGroup {
+component RenderQuality(items: List<app::ChoiceItem>, inout? selected: String?) wraps headless::RadioGroup {
     col(
         w: 100%,
         gap: $app::AppTokens.space.xs,
         value <=>? selected,
         a11y_label: "Render quality",
-        orientation: "vertical",
+        orientation: .vertical,
     ) {
         text("Render quality", font_weight: 500, selectable: false)
         for item in items key item.label {
@@ -367,7 +379,7 @@ component RenderQuality(items: List<app::ChoiceItem>, inout selected: String? = 
                 item_key: item.label,
                 a11y_label: item.label,
                 disabled: item.disabled,
-            ) as part item {
+            ) @wire(headless::RadioGroup::Item) {
                 text(item.label, selectable: false)
             }
         }

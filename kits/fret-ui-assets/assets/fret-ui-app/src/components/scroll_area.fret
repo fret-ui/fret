@@ -75,7 +75,7 @@ skin ScrollThumbSkin {
 export component ScrollArea(
     label: String = t("fret-ui-app-scroll-area"),
     orientation: ScrollOrientation = .Vertical,
-    visibility: String = "scrolling",
+    visibility: Visibility = .scrolling,
     reverse: Bool = false,
     content_padding: String = "none",
     overscroll: String = "contain",
@@ -103,7 +103,7 @@ export component ScrollArea(
             align_x: .stretch,
             pad: padding,
             a11y_label: label,
-        ) as export part viewport: Skin<Paint> {
+        ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
             flow(
                 w: orientation == .Vertical ? 100% : .fit,
                 h: orientation == .Horizontal ? 100% : .fit,
@@ -132,7 +132,9 @@ export component ScrollArea(
                 anchor: .top_end,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
-            ) as export part vertical_track: Skin<Paint> {
+            )
+                @wire(headless::ScrollArea::VerticalTrack)
+                as export part vertical_track: Skin<Paint> {
                 frame(
                     key: "scroll_area_thumb",
                     w: 6dp,
@@ -140,7 +142,9 @@ export component ScrollArea(
                     hit_slop: 8dp,
                     skin: ScrollThumbSkin,
                     a11y_label: label,
-                ) as export part vertical_thumb: Skin<Paint>
+                )
+                    @wire(headless::ScrollArea::VerticalThumb)
+                    as export part vertical_thumb: Skin<Paint>
             }
         }
         if orientation != .Vertical {
@@ -151,7 +155,9 @@ export component ScrollArea(
                 anchor: .bottom_start,
                 hit: .opaque,
                 skin: ScrollTrackSkin,
-            ) as export part horizontal_track: Skin<Paint> {
+            )
+                @wire(headless::ScrollArea::HorizontalTrack)
+                as export part horizontal_track: Skin<Paint> {
                 frame(
                     key: "scroll_area_horizontal_thumb",
                     w: 18dp,
@@ -159,7 +165,9 @@ export component ScrollArea(
                     hit_slop: 8dp,
                     skin: ScrollThumbSkin,
                     a11y_label: label,
-                ) as export part horizontal_thumb: Skin<Paint>
+                )
+                    @wire(headless::ScrollArea::HorizontalThumb)
+                    as export part horizontal_thumb: Skin<Paint>
             }
         }
     }

@@ -30,7 +30,7 @@ context carousel_page_count: Int = 0
 context carousel_autoplay: Number = 0.0
 
 export component CarouselRoot(
-    inout page: Int = 1,
+    inout page: Int = state(1),
     orientation: Orientation = .horizontal,
     align: AnchorAlign = .start,
     wrap: Bool = false,
@@ -95,7 +95,7 @@ export component CarouselRoot(
 export component CarouselContent(
     continuous: Bool = true,
     ...root: Props<Layout, Paint, Motion, A11y>,
-) {
+) wraps headless::Carousel::Viewport {
     consume carousel_orientation as orientation
     consume carousel_gap as gap
     let vertical = orientation == .vertical
@@ -110,7 +110,7 @@ export component CarouselContent(
                 gap: gap,
                 w: 100%,
                 h: vertical ? 100% : .fit,
-            ) as export part carousel_track: Skin<Paint> {
+            ) @wire(headless::Carousel::CarouselTrack) as export part carousel_track: Skin<Paint> {
                 slot
             }
         } else {
@@ -132,7 +132,7 @@ export component CarouselContent(
 export component CarouselItem(
     label: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Carousel::Slide {
     consume carousel_orientation as orientation
     consume carousel_gap as gap
     consume carousel_slides_per_page as per_page
@@ -148,7 +148,7 @@ export component CarouselItem(
 export component CarouselPrevious(
     label: String = t("fret-ui-app-carousel-previous"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Carousel::Previous {
     consume carousel_orientation as orientation
     let vertical = orientation == .vertical
     row(skin: CarouselArrow(coarse: $env.pointer_coarse), hit: .opaque, a11y_label: label, ...root)
@@ -168,7 +168,7 @@ export component CarouselPrevious(
 export component CarouselNext(
     label: String = t("fret-ui-app-carousel-next"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Carousel::Next {
     consume carousel_orientation as orientation
     let vertical = orientation == .vertical
     row(skin: CarouselArrow(coarse: $env.pointer_coarse), hit: .opaque, a11y_label: label, ...root)
@@ -197,7 +197,7 @@ export component CarouselDot(
     page_prefix: String = t("fret-ui-app-page"),
     expand_selected: Bool = true,
     ...root: Props<Layout, Paint, Motion, A11y>,
-) {
+) wraps headless::Carousel::Dot {
     let resolved_label: String? = label ?? (index == null ? null : f"{page_prefix} {index ?? 0}")
     frame &dot(
         skin: SolidFocusSkin,
@@ -234,7 +234,7 @@ export component CarouselDot(
     }
 }
 
-export component CarouselStatus(...root: Props<Layout, Paint, Typography, A11y>) {
+export component CarouselStatus(...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Carousel::Status {
     consume carousel_page as page
     consume carousel_page_count as page_count
     let clamped = page_count <= 0 ? 0 : clamp(1, page, page_count)
@@ -254,7 +254,7 @@ export component CarouselAutoplayToggle(
     pause_label: String = t("fret-ui-app-carousel-pause"),
     unavailable_label: String = t("fret-ui-app-carousel-unavailable"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Carousel::AutoplayToggle {
     consume carousel_autoplay as autoplay
     row &autoplay_btn(
         skin: AppControl(coarse: $env.pointer_coarse),
@@ -292,7 +292,7 @@ export component CarouselAutoplayToggle(
 export component CarouselThumb(
     label: String? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Carousel::Slide {
     consume carousel_orientation as orientation
     let vertical = orientation == .vertical
     col(
@@ -310,6 +310,7 @@ export component CarouselThumb(
             hit: .opaque,
             a11y_label: label,
         )
+            @wire(headless::Carousel::CarouselThumb)
             as export part carousel_thumb: Skin<Paint>
             @transition(prop: .opacity, duration: $AppTokens.motion.fast, curve: .ease_out)
             @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out) {
@@ -342,7 +343,7 @@ export component Carousel(
     unavailable_label: String = t("fret-ui-app-carousel-unavailable"),
     page_prefix: String = t("fret-ui-app-page"),
     slides: List<CarouselSlide> = [],
-    inout! page: Int,
+    inout page: Int,
     label: String = t("fret-ui-app-carousel"),
     previous_label: String = t("fret-ui-app-carousel-previous"),
     next_label: String = t("fret-ui-app-carousel-next"),

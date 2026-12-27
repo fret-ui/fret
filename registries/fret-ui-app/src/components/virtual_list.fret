@@ -45,7 +45,7 @@ export component VirtualList<T>(
                 overscroll: overscroll == "contain" ? .contain : .propagate,
                 scroll_bounce: scroll_bounce,
                 a11y_label: label,
-            ) as export part viewport: Skin<Layout, Paint> {
+            ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Layout, Paint> {
                 if loading {
                     slot loading {
                         text(

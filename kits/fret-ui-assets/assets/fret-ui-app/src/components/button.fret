@@ -503,7 +503,7 @@ export(package) component PressButton(
             .Auto => .auto,
         },
         test_id: test_id,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !(.invalid && .selected) { box_shadow: null }
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
@@ -634,7 +634,7 @@ export component HoldButton(
             .Auto => .auto,
         },
         test_id: test_id,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::HoldButton::Trigger) as export part trigger: Skin<Paint, Typography> {
         when role == .Link && !(.invalid && .selected) { box_shadow: null }
         when size == .Icon { h: icon_side }
         when coarse && size != .Icon {
@@ -705,7 +705,7 @@ export component HoldButton(
             transform: { scale_x: 0.0, pivot: (0.0, 0.5) },
             a11y: .decorative,
             hit: .none,
-        ) as export part hold_fill: Skin<Paint, Motion> {
+        ) @wire(headless::HoldButton::HoldFill) as export part hold_fill: Skin<Paint, Motion> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
         stack(w: .fit, h: .fit, anchor: .center) @visual_from(&trigger, .checked) {
@@ -726,7 +726,10 @@ export component HoldButton(
             selectable: false,
             a11y: .decorative,
             hit: .none,
-        ) @visual_from(&trigger, .checked) as export part hold_ready: Skin<Paint, Typography> {
+        )
+            @visual_from(&trigger, .checked)
+            @wire(headless::HoldButton::HoldReady)
+            as export part hold_ready: Skin<Paint, Typography> {
             when .checked { display: .auto }
         }
     }

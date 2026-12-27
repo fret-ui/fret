@@ -503,7 +503,7 @@ export component TreeOutliner(
                         bg: $StudioTokens.surface.track,
                         key: "rows",
                         focusable: false,
-                    ) as export part viewport: Skin<Paint> {
+                    ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
                         slot inline_list {
                             OutlinerInlineRows(
                                 show_guides: show_guides,

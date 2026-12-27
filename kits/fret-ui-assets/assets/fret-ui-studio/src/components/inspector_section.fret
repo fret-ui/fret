@@ -32,7 +32,7 @@ export component InspectorSection(
     icon: String = "",
     can_reset: Bool = false,
     default_expanded: Bool = true,
-    inout expanded: Bool,
+    inout? expanded: Bool,
     reveal_duration: Duration = 0ms,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
@@ -67,7 +67,7 @@ export component InspectorSection(
                 pad_start: $StudioTokens.space.sm,
                 skin: DisclosureSkin,
                 a11y_label: label,
-            ) as export part trigger: Skin<Layout, Paint> {
+            ) @wire(headless::Collapsible::Trigger) as export part trigger: Skin<Layout, Paint> {
                 stack(w: 14dp, h: 14dp, hit: .none, a11y: .decorative) {
                     icon(
                         $Icons.chevron_right,
@@ -142,7 +142,9 @@ export component InspectorSection(
             }
             slot actions
         }
-        col(w: 1fr, gap: $StudioTokens.space.xs) as export part content: Skin<Layout, Paint> {
+        col(w: 1fr, gap: $StudioTokens.space.xs)
+            @wire(headless::Collapsible::Content)
+            as export part content: Skin<Layout, Paint> {
             slot
         }
     }

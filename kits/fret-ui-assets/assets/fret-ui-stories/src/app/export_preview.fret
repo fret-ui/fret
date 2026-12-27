@@ -94,19 +94,11 @@ export component ExportPreviewWorkbench() {
             // Commit each published reply once using the native completion event.
             if let next = update {
                 if next.complete || next.error != "" || next.progress > progress {
-                    typewriter(
-                        text: "Reply",
-                        reduced_motion: true,
-                        size: 0dp,
-                        overflow: .clip,
-                        hit: .none,
-                        a11y: .decorative,
-                    ) {
+                    ReplyCompletion() {
                         on complete => set accepted = {
                             ...next,
                             progress: max(progress, next.progress),
                         }
-                        text(selectable: false, a11y: .decorative) as part text
                     }
                 }
             }
@@ -213,7 +205,7 @@ export component ExportPreviewWorkbench() {
                         a11y_label: caption,
                         disabled: busy,
                         aria_busy: busy,
-                    ) as part trigger {
+                    ) @wire(headless::Form::Trigger) {
                         row(anchor: .center, align_y: .center, gap: $app::AppTokens.space.xs) {
                             Icon(glyph: $Icons.file, size: 16dp, color: null, a11y: .decorative)
                             text(caption, overflow_wrap: .anywhere, selectable: false)
@@ -227,4 +219,19 @@ export component ExportPreviewWorkbench() {
 
 export component Story() {
     ExportPreviewWorkbench()
+}
+
+component ReplyCompletion() wraps headless::Typewriter {
+    event complete()
+    row(
+        text: "Reply",
+        reduced_motion: true,
+        size: 0dp,
+        opacity: 0.0,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        on complete => emit self::complete()
+        text(selectable: false, a11y: .decorative) @wire(headless::Typewriter::Text)
+    }
 }

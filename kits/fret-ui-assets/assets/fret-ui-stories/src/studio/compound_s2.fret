@@ -179,7 +179,7 @@ component MaterialCommands(pending: String) {
             open <=> palette,
             embedded: true,
             query <=> command_query,
-            commands: commands,
+            groups: [{ id: 1u64, heading: "Material tools", items: commands }],
             sequences: [
                 { id: 1u64, strokes: ["Ctrl+K", "Ctrl+B"] },
                 { id: 2u64, strokes: ["Ctrl+K", "Ctrl+R"] },
@@ -188,13 +188,6 @@ component MaterialCommands(pending: String) {
             on open => set palette = true
             on close => set palette = false
             on select(_) => set palette = false
-            fill results {
-                studio::CommandPaletteGroup(heading: "Material tools") {
-                    for cmd in commands key cmd.id {
-                        studio::CommandPaletteOption(command: cmd)
-                    }
-                }
-            }
         }
     }
 }
@@ -328,36 +321,41 @@ export component Story() {
             }
             col(w: 1fr, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
                 MaterialCommands(pending: pending)
-                studio::AssetGridRoot(
-                    label: "Ceramics",
-                    selection <=> selected,
-                    view_height: $view.text_a11y_scale > 1.0 ? 188dp : 154dp,
-                ) {
-                    studio::AssetGridItems() {
-                        MaterialTile(
-                            id: 1u64,
-                            label: "Celadon",
-                            tint: $Glazes.celadon,
-                            selected: selected,
-                        )
-                        MaterialTile(
-                            id: 2u64,
-                            label: "Ember",
-                            tint: $Glazes.ember,
-                            selected: selected,
-                        )
-                        MaterialTile(
-                            id: 3u64,
-                            label: "Cobalt",
-                            tint: $Glazes.cobalt,
-                            selected: selected,
-                        )
-                        MaterialTile(
-                            id: 4u64,
-                            label: "Porcelain",
-                            tint: $Glazes.porcelain,
-                            selected: selected,
-                        )
+                studio::AssetGridRoot(label: "Ceramics") {
+                    fill viewport {
+                        studio::AssetGridList(
+                            label: "Ceramics",
+                            selection <=> selected,
+                            multiple: false,
+                            view_height: $view.text_a11y_scale > 1.0 ? 188dp : 154dp,
+                        ) {
+                            studio::AssetGridItems() {
+                                MaterialTile(
+                                    id: 1u64,
+                                    label: "Celadon",
+                                    tint: $Glazes.celadon,
+                                    selected: selected,
+                                ) @wire(headless::Listbox::Option)
+                                MaterialTile(
+                                    id: 2u64,
+                                    label: "Ember",
+                                    tint: $Glazes.ember,
+                                    selected: selected,
+                                ) @wire(headless::Listbox::Option)
+                                MaterialTile(
+                                    id: 3u64,
+                                    label: "Cobalt",
+                                    tint: $Glazes.cobalt,
+                                    selected: selected,
+                                ) @wire(headless::Listbox::Option)
+                                MaterialTile(
+                                    id: 4u64,
+                                    label: "Porcelain",
+                                    tint: $Glazes.porcelain,
+                                    selected: selected,
+                                ) @wire(headless::Listbox::Option)
+                            }
+                        }
                     }
                 }
                 scroll_view(

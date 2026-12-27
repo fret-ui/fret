@@ -113,8 +113,8 @@ component HotbarTrigger(
         selected: selected,
         disabled: !activation.enabled,
         cue_asset: feedback?.asset,
-        cue_haptic: feedback?.haptic ?? "light",
-    ) as export part trigger: Skin<Paint, Typography, Motion> {
+        cue_haptic: feedback?.haptic ?? .light,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on press => emit self::press()
         stack(w: 100%, h: 100%, gap: 0dp, hit: .none) {
             slot face(item: item, activation: activation, selected: selected) {

@@ -150,11 +150,11 @@ import {
     WorkbenchTitlebarDocument,
     WorkbenchTitlebarTools,
     WorkbenchTitlebarActions,
-    AssetGrid, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
+    AssetGrid, AssetGridList, AssetPickerPopover, AssetPickerRow, AssetReferenceField, AssetTile, Breadcrumb,
     BezierCurve, GradientRamp, ReorderableList, FrameHistoryBarChart, ProfilerFlameGraph, WorkbenchTitlebar,
     CanvasEditors, ColorField, ColorPickerPalette, ColorPickerPopover, CommandGroup, CommandOption, CommandPalette, CommandSeparator, ContextMenu,
     CurveEditor, DataTable, DevTools, DevToolsElement, DockTabBar, DopeSheet, DopesheetEditor, EntityReferenceField, Gallery, GalleryDensity, GalleryDensityPicker, GalleryPalette,
-    IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerRow, PreviewAssetRow,
+    IconButton, InspectorSection, LogConsole, LogRow, MenuBar, NodeGraph, OutlinerInlineRows, OutlinerRow, PreviewAssetRow,
     PreviewInspector, PropertyGroup, PropertyInspector, PropertyRow, ScrubNumber, SplitPanel, StatusBar,
     StudioScrollArea, Submenu, TimelineEditor, ToggleButton, ToolStrip, TreeOutliner, TreeOutlinerRow, Vec2Row, Vec3Row,
     Vec4Row, WorkbenchColorPicker, WorkbenchInspector, WorkbenchOutliner, WorkbenchOutlinerRow,
@@ -201,91 +201,136 @@ export component RegistryStudio() {
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
             GalleryDensityPicker(density <=> density)
             GalleryTint()
-            ContextMenuPopupRoot()
-            ContextMenuTarget()
-            ContextMenuPopupContent()
-            ContextMenuSubmenu(item_key: 4u64, label: "View")
-            ContextMenuAction(item_key: 1u64, label: "Open")
-            ContextMenuCheck(item_key: 2u64, label: "Grid")
-            ContextMenuRadio(item_key: 3u64, label: "Solid", group: "shade")
-            DockTabBarRoot(default_active: 1u64)
-            DockTabBarStrip()
-            DockTabBarTab(value: 1u64, label: "Scene")
-            DockTabBarClose(value: 1u64, label: "Scene")
-            DockTabBarPanel(value: 1u64)
-            DockTabBarTools()
-            InspectorSectionRoot()
-            InspectorSectionTrigger()
-            InspectorSectionTitle()
-            InspectorSectionTools()
-            InspectorSectionContent()
-            MenuBarRoot()
-            MenuBarMenu()
-            MenuBarTrigger(item_key: 1u64, label: "View")
-            MenuBarContent()
-            MenuBarItem(item_key: 2u64, label: "Open")
-            PropertyRowRoot(label: "Radius")
-            PropertyRowLabel()
-            PropertyRowMarker()
-            PropertyRowControl()
-            PropertyRowActions()
-            PropertyRowReason()
-            ToolStripRoot()
-            ToolStripGroup()
-            ToolStripItem(item: {id: 1u64, label: "Move", checked: null, shortcut: null})
-            ToolStripDivider()
-            ToolStripOverflow(tools: [])
-            TreeOutlinerRoot()
-            TreeOutlinerViewport()
-            TreeOutlinerEntry(item: { id: 1u64, label: "Root" })
-            TreeOutlinerColumns()
-            TreeOutlinerAccessories()
-            AssetGridRoot()
-            AssetGridScroller()
-            AssetGridItems()
-            AssetGridEmpty()
-            AssetPickerPopoverRoot()
-            AssetPickerPopoverTrigger()
-            AssetPickerPopoverContent()
-            AssetPickerPopoverSearch()
-            AssetPickerPopoverResults()
-            AssetPickerPopoverOption(row_key:1u64,label:"Clay")
-            AssetTileRoot()
-            AssetTilePreview()
-            AssetTileCaption(label:"Clay")
-            AssetTileBadges()
-            ColorPickerPopoverRoot()
-            ColorPickerPopoverTrigger()
-            ColorPickerPopoverContent()
-            ColorPickerPopoverControls()
-            ColorPickerPopoverPlane()
-            ColorPickerPopoverContrast()
-            ColorPickerPopoverChannels()
-            ColorPickerPopoverSwatches()
-            CommandPaletteRoot(open <=> picker_open)
-            CommandPaletteTrigger()
-            CommandPaletteContent()
-            CommandPaletteInput()
-            CommandPaletteResults()
-            CommandPaletteGroup(heading:"Project")
-            CommandPaletteOption(command:{id:1u64,label:"Open"})
-            CommandPaletteShortcut(chord:"Ctrl+K Ctrl+O")
-            LogConsoleRoot()
-            LogConsoleToolbar()
-            LogConsoleFilters()
-            LogConsoleViewport()
-            LogConsoleRow(entry:{id:1u64,message:"Build"})
-            LogConsoleDetails(entry:{id:1u64,message:"Build"})
-            StatusBarRoot()
-            StatusBarLabel(label:"Ready")
-            StatusBarMetric(metric:"60 FPS")
-            StatusBarChord()
-            StatusBarTrailing()
-            WorkbenchTitlebarRoot()
-            WorkbenchTitlebarDragRegion()
-            WorkbenchTitlebarDocument(title:"Kiln")
-            WorkbenchTitlebarTools()
-            WorkbenchTitlebarActions()
+            ContextMenuPopupRoot() {
+                fill target { ContextMenuTarget() }
+                fill {
+                    ContextMenuPopupContent() {
+                        ContextMenuSubmenu(item_key: 4u64, label: "View")
+                        ContextMenuAction(item_key: 1u64, label: "Open")
+                        ContextMenuCheck(item_key: 2u64, label: "Grid")
+                        ContextMenuRadio(item_key: 3u64, label: "Solid", group: "shade")
+                    }
+                }
+            }
+            DockTabBarRoot(default_active: 1u64) {
+                DockTabBarStrip() {
+                    DockTabBarTab(value: 1u64, label: "Scene") {
+                        DockTabBarClose(value: 1u64, label: "Scene")
+                    }
+                    DockTabBarTools()
+                }
+                DockTabBarPanel(value: 1u64)
+            }
+            InspectorSectionRoot() {
+                InspectorSectionTrigger() {
+                    InspectorSectionTitle()
+                    InspectorSectionTools()
+                }
+                InspectorSectionContent()
+            }
+            MenuBarRoot() {
+                MenuBarMenu() {
+                    MenuBarTrigger(item_key: 1u64, label: "View")
+                    MenuBarContent() {
+                        MenuBarItem(item_key: 2u64, label: "Open")
+                    }
+                }
+            }
+            PropertyRowRoot(label: "Radius") {
+                PropertyRowLabel()
+                PropertyRowMarker()
+                PropertyRowControl()
+                PropertyRowActions()
+                PropertyRowReason()
+            }
+            ToolStripRoot() {
+                ToolStripGroup() {
+                    ToolStripItem(item: {id: 1u64, label: "Move", checked: null, shortcut: null})
+                    ToolStripDivider()
+                    ToolStripOverflow(tools: [])
+                }
+            }
+            TreeOutlinerRoot(mode: .Inline) {
+                fill viewport {
+                    OutlinerInlineRows(label: "Outliner", show_guides: false) {
+                        TreeOutlinerEntry(item: { id: 1u64, label: "Root" }) {
+                            TreeOutlinerColumns()
+                            TreeOutlinerAccessories()
+                        }
+                    }
+                }
+            }
+            AssetGridRoot() {
+                fill viewport {
+                    AssetGridList(label: "Assets", selection <=> selected_asset, multiple: false, view_height: 160dp) {
+                        AssetGridScroller() {
+                            AssetGridItems()
+                            AssetGridEmpty()
+                        }
+                    }
+                }
+            }
+            AssetPickerPopoverRoot() {
+                fill trigger { AssetPickerPopoverTrigger() }
+                fill tools {
+                    AssetPickerPopoverContent() {
+                        AssetPickerPopoverSearch()
+                    }
+                }
+                fill results {
+                    AssetPickerPopoverOption(row_key:1u64,label:"Clay")
+                }
+            }
+            AssetPickerPopoverResults(host_tree: true) {
+                TreeOutlinerViewport()
+            }
+            AssetTileRoot() {
+                AssetTilePreview()
+                AssetTileCaption(label:"Clay")
+                AssetTileBadges()
+            }
+            ColorPickerPopoverRoot() {
+                ColorPickerPopoverTrigger()
+                ColorPickerPopoverContent() {
+                    ColorPickerPopoverControls() {
+                        ColorPickerPopoverPlane()
+                        ColorPickerPopoverContrast()
+                        ColorPickerPopoverChannels()
+                        ColorPickerPopoverSwatches()
+                    }
+                }
+            }
+            CommandPaletteRoot(open <=> picker_open) {
+                CommandPaletteTrigger()
+                CommandPaletteContent() {
+                    CommandPaletteInput()
+                    CommandPaletteResults() {
+                        CommandPaletteGroup(heading:"Project") {
+                            CommandPaletteOption(command:{id:1u64,label:"Open"}) {
+                                CommandPaletteShortcut(chord:"Ctrl+K Ctrl+O")
+                            }
+                        }
+                    }
+                }
+            }
+            LogConsoleRoot() {
+                LogConsoleToolbar() { LogConsoleFilters() }
+                LogConsoleViewport() { LogConsoleRow(entry:{id:1u64,message:"Build"}) }
+                LogConsoleDetails(entry:{id:1u64,message:"Build"})
+            }
+            StatusBarRoot() {
+                StatusBarLabel(label:"Ready")
+                StatusBarMetric(metric:"60 FPS")
+                StatusBarChord()
+                StatusBarTrailing()
+            }
+            WorkbenchTitlebarRoot() {
+                WorkbenchTitlebarDragRegion() {
+                    WorkbenchTitlebarDocument(title:"Kiln")
+                    WorkbenchTitlebarTools()
+                    WorkbenchTitlebarActions()
+                }
+            }
             StudioScrollArea(h: 80dp) { fill { frame(h: 160dp) } }
             MenuBar(menus: [{ id: 1u64, label: "File", items: [{ id: 2u64, label: "Open scene" }] }])
             Breadcrumb(items: [{ id: 1u64, label: "Scenes" }, { id: 2u64, label: "Observatory" }])
@@ -303,14 +348,20 @@ export component RegistryStudio() {
                 ContextMenu(items: [
                     { id: 1u64, label: "Show axes", kind: .Checkbox, checked: false, default_checked: true },
                     { id: 2u64, label: "Show grid", kind: .Checkbox, default_checked: true },
-                ])
-                Submenu(item: { id: 1u64, label: "View", items: [
-                    { id: 2u64, label: "Perspective", kind: .Radio, group: "projection", checked: true },
-                    { id: 3u64, label: "Orthographic", kind: .Radio, group: "projection", checked: false },
-                ] })
-                CommandPalette(commands: [{ id: 1u64, label: "Frame selection", shortcut: "F" }], query <=> search)
-                CommandGroup(heading: "Actions") { CommandOption(command: { id: 1u64, label: "Frame selection", shortcut: "F" }) }
-                CommandSeparator()
+                ]) {
+                    fill items {
+                        Submenu(item: { id: 1u64, label: "View", items: [
+                            { id: 2u64, label: "Perspective", kind: .Radio, group: "projection", checked: true },
+                            { id: 3u64, label: "Orthographic", kind: .Radio, group: "projection", checked: false },
+                        ] }, h: .fit)
+                    }
+                }
+                CommandPalette(commands: [{ id: 1u64, label: "Frame selection", shortcut: "F" }], query <=> search) {
+                    fill results {
+                        CommandGroup(heading: "Actions") { CommandOption(command: { id: 1u64, label: "Frame selection", shortcut: "F" }) }
+                        CommandSeparator(h: .fit)
+                    }
+                }
             }
             SplitPanel(w: 1fr, h: 320dp, value <=> split) {
                 override part handle { bg: $StudioTokens.border.control }

@@ -183,14 +183,14 @@ export component SortableRoot<K>(
         enabled: enabled,
         orientation: vertical ? .vertical : .horizontal,
         collision_detection: match collision_detection {
-            .ClosestCenter => "closest_center",
-            .ClosestCorners => "closest_corners",
-            .PointerWithin => "pointer_within",
+            .ClosestCenter => .closest_center,
+            .ClosestCorners => .closest_corners,
+            .PointerWithin => .pointer_within,
         },
         displacement: match displacement {
-            .Transform => "transform",
-            .Indicator => "indicator",
-            .None => "none",
+            .Transform => .transform,
+            .Indicator => .indicator,
+            .None => .none,
         },
         auto_scroll: auto_scroll,
         edge_zone: edge_zone,
@@ -254,7 +254,7 @@ export component SortableList<K>(
     label: String? = null,
     orientation: LayoutOrientation? = null,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sortable::SortableList {
     consume sortable_orientation as root_orientation
     let resolved = orientation ?? root_orientation
     let vertical = resolved == .Vertical
@@ -278,7 +278,7 @@ export component SortableItem<K>(
     label: String? = null,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sortable::SortableItem {
     consume sortable_enabled as root_enabled
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     row(
@@ -305,7 +305,7 @@ export component SortableHandle(
     attached: Bool = false,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sortable::SortableHandle {
     consume sortable_enabled as root_enabled
     let coarse = $env.pointer_coarse
     let is_disabled = disabled || !root_enabled
@@ -414,7 +414,7 @@ export component SortableHandle(
 /// Floating elevated drag preview rendered on a persistent non-interactive overlay layer.
 export component SortableOverlay(
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
-) {
+) wraps headless::Sortable::SortableOverlay {
     row(
         w: .fit,
         h: .fit,
@@ -430,7 +430,7 @@ export component SortableOverlay(
 }
 
 /// Insertion hairline positioned at the resolved drop edge in `displacement: .Indicator` mode.
-export component SortableDropIndicator(...root: Props<Layout, Paint, Motion, A11y>) {
+export component SortableDropIndicator(...root: Props<Layout, Paint, Motion, A11y>) wraps headless::Sortable::SortableDropIndicator {
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     frame(
         w: 100%,

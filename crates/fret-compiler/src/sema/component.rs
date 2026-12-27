@@ -441,6 +441,9 @@ pub struct ScopeContract {
     pub slot_wire_roles: BTreeMap<String, BTreeMap<(u8, u8), (u32, u32)>>,
     /// True if an unconsumed `slot` is exposed to caller-supplied `@wire` roles.
     pub has_wire_slot: bool,
+    /// Enclosing nested controller IDs that own a slot across branches inside this
+    /// component's body (propagates through `fill callee_slot => slot` forwards).
+    pub slot_controllers: BTreeMap<String, BTreeSet<u8>>,
 }
 
 /// Complete demand-driven summary of one component declaration, including live

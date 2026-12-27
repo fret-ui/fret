@@ -39,7 +39,7 @@ export component HoldAction(
         loading: loading,
         aria_busy: loading,
         cue_asset: feedback?.asset,
-        cue_haptic: feedback?.haptic ?? "light",
+        cue_haptic: feedback?.haptic ?? .light,
         gap: $GameTokens.space_xs,
         a11y_label: label,
         ...root,
@@ -59,7 +59,9 @@ export component HoldAction(
             aria_busy: loading,
             selected: ready,
             a11y_label: ready ? f"{prompt}. {label}" : label,
-        ) as export part trigger: Skin<Paint, Typography, Motion> {
+        )
+            @wire(headless::HoldButton::Trigger)
+            as export part trigger: Skin<Paint, Typography, Motion> {
             stack(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
                 text(
                     prompt,
@@ -81,6 +83,7 @@ export component HoldAction(
                         selectable: false,
                     )
                         @visual_from(&trigger, .checked)
+                        @wire(headless::HoldButton::HoldReady)
                         as export part hold_ready: Skin<Paint, Typography> {
                         when .checked { opacity: 1.0 }
                     }
@@ -129,7 +132,9 @@ export component HoldAction(
                     h: .fill,
                     bg: $GameTokens.accent,
                     transform: { scale_x: 0.0, pivot: (0.0, 0.5) },
-                ) as export part hold_fill: Skin<Paint, Motion> {
+                )
+                    @wire(headless::HoldButton::HoldFill)
+                    as export part hold_fill: Skin<Paint, Motion> {
                     when .rtl { transform: { pivot: (1.0, 0.5) } }
                 }
             }

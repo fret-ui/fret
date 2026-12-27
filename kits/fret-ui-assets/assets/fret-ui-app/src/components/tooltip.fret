@@ -42,7 +42,7 @@ export component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 30
 }
 
 export component TooltipRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     delay: Duration? = null,
     close_delay: Duration = 0ms,
     attached: Bool = false,
@@ -84,7 +84,7 @@ export component TooltipRoot(
     }
 }
 
-export component TooltipTrigger(
+component TooltipTriggerFace(
     label: String = t("fret-ui-app-help"),
     variant: ButtonVariant = .Outline,
     size: ButtonSize = .Md,
@@ -122,6 +122,19 @@ export component TooltipTrigger(
     }
 }
 
+export component TooltipTrigger(
+    label: String = t("fret-ui-app-help"),
+    variant: ButtonVariant = .Outline,
+    size: ButtonSize = .Md,
+    attached: Bool = false,
+    ...root: Props<Layout, Paint, Typography, Motion, A11y>,
+) wraps headless::Tooltip::Trigger {
+    TooltipTriggerFace(label: label, variant: variant, size: size, attached: attached, ...root)
+        as export part trigger = trigger {
+        fill => slot
+    }
+}
+
 skin TooltipContentSkin {
     ...PopupSurfaceSkin(inverted: true)
     border: { width: 0px, color: #00000000 }
@@ -129,7 +142,7 @@ skin TooltipContentSkin {
     when .high_contrast { border: { width: 1px, color: $AppTokens.border.default } }
 }
 
-component TooltipTextContent(message: String) {
+export(package) component TooltipTextContent(message: String) wraps headless::Tooltip::Content {
     event dismiss()
     text(
         message,
@@ -147,7 +160,7 @@ component TooltipTextContent(message: String) {
     }
 }
 
-component TooltipMessageContent(message: String, show_arrow: Bool = true) {
+export(package) component TooltipMessageContent(message: String, show_arrow: Bool = true) wraps headless::Tooltip::Content {
     event dismiss()
     consume tooltip_interactive as interactive
     col(
@@ -170,7 +183,7 @@ component TooltipMessageContent(message: String, show_arrow: Bool = true) {
             text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
         }
         if show_arrow {
-            PopupArrow(inverted: true) as export part arrow = arrow
+            PopupArrow(inverted: true) @wire(headless::Tooltip::Arrow) as export part arrow = arrow
         }
     }
 }
@@ -179,7 +192,7 @@ export component TooltipContent(
     message: String = "",
     show_arrow: Bool = true,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
-) {
+) wraps headless::Tooltip::Content {
     event dismiss()
     consume tooltip_interactive as interactive
     col(
@@ -231,13 +244,15 @@ export component TooltipContent(
         }
         slot arrow {
             if show_arrow {
-                PopupArrow(inverted: true) as export part arrow = arrow
+                PopupArrow(inverted: true)
+                    @wire(headless::Tooltip::Arrow)
+                    as export part arrow = arrow
             }
         }
     }
 }
 
-export component TooltipArrow() {
+export component TooltipArrow() wraps headless::Tooltip::Arrow {
     PopupArrow(inverted: true) as export part arrow = arrow
 }
 
@@ -266,7 +281,7 @@ export component Tooltip(
     col(key: message == "" ? "tooltip" : "tooltip_host", w: .fit, skin: AppTextSkin, ...root)
         as export part root: Skin<Paint> {
         if message == "" {
-            TooltipTrigger(label: trigger_label, attached: attached) {
+            TooltipTriggerFace(label: trigger_label, attached: attached) {
                 export part trigger = trigger
                 slot trigger(tooltip_text: message) {
                     if !attached {
@@ -311,7 +326,7 @@ export component Tooltip(
 }
 
 export component HoverCardRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     delay: Duration = 400ms,
     close_delay: Duration = 0ms,
     attached: Bool = false,
@@ -351,7 +366,7 @@ export component HoverCardTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::HoverCard::Trigger {
     let coarse = $env.pointer_coarse
     let icon_side = button_extent(.Md, coarse)
     row(
@@ -382,7 +397,7 @@ export component HoverCardTrigger(
 export component HoverCardContent(
     show_arrow: Bool = false,
     ...root: Props<Layout, Paint, Typography, Transform, Motion, Composite, A11y>,
-) {
+) wraps headless::HoverCard::Content {
     event dismiss()
     col(
         key: "hover_card_content",
@@ -400,7 +415,7 @@ export component HoverCardContent(
         }
         slot arrow {
             if show_arrow {
-                PopupArrow() as export part arrow = arrow
+                PopupArrow() @wire(headless::HoverCard::Arrow) as export part arrow = arrow
             }
         }
     }
@@ -412,10 +427,7 @@ export component HoverCardHeader(...root: Props<Layout, Paint, Typography, A11y>
     }
 }
 
-export component HoverCardTitle(
-    title: String = "",
-    ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+export component HoverCardTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::HoverCard::OverlayTitle {
     text(
         title,
         key: "hover_card_title",
@@ -431,7 +443,7 @@ export component HoverCardTitle(
 export component HoverCardDescription(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::HoverCard::OverlayDescription {
     text(
         description,
         key: "hover_card_description",
@@ -443,7 +455,7 @@ export component HoverCardDescription(
     ) as export part overlay_description: Skin<Paint, Typography>
 }
 
-export component HoverCardArrow() {
+export component HoverCardArrow() wraps headless::HoverCard::Arrow {
     PopupArrow() as export part arrow = arrow
 }
 

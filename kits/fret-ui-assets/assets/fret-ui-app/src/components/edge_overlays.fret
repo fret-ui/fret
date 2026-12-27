@@ -331,14 +331,14 @@ component EdgeClose(
     }
 }
 
-component EdgeSheetPanel(
+export(package) component EdgeSheetPanel(
     close_label: String,
     show_handle: Bool,
     show_close_button: Bool,
     side: OverlayEdge,
     pinned_header: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sheet::Content {
     event dismiss()
     event close()
     let horizontal = side == .Top || side == .Bottom
@@ -371,7 +371,9 @@ component EdgeSheetPanel(
         when physical && .rtl { reverse: handle_start }
         slot handle {
             if show_handle {
-                DrawerHandle(vertical: !horizontal) as export part handle = handle
+                EdgeHandle(vertical: !horizontal)
+                    @wire(headless::Sheet::Handle)
+                    as export part handle = handle
             }
         }
         if pinned_header {
@@ -385,7 +387,9 @@ component EdgeSheetPanel(
                             key: "edge_close",
                             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                             a11y_label: close_label,
-                        ) as export part close: Skin<Paint, Typography> {
+                        )
+                            @wire(headless::Sheet::Close)
+                            as export part close: Skin<Paint, Typography> {
                             on click => emit self::close()
                             icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
                         }
@@ -404,7 +408,7 @@ component EdgeSheetPanel(
         } else {
             stack(w: horizontal ? 100% : 1fr, h: horizontal ? 1fr : 100%) {
                 scroll_view(w: 100%, h: 100%, axis: .y, overscroll: .contain)
-                    as part drawer_viewport {
+                    @wire(headless::Sheet::DrawerViewport) {
                     col(w: 100%, h: clamp(100%, .fit, .unbounded), gap: $AppTokens.space.md) {
                         slot
                     }
@@ -415,7 +419,7 @@ component EdgeSheetPanel(
                         anchor: .top_end,
                         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                         a11y_label: close_label,
-                    ) as export part close: Skin<Paint, Typography> {
+                    ) @wire(headless::Sheet::Close) as export part close: Skin<Paint, Typography> {
                         on click => emit self::close()
                         icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
                     }
@@ -425,14 +429,14 @@ component EdgeSheetPanel(
     }
 }
 
-component EdgeDrawerPanel(
+export(package) component EdgeDrawerPanel(
     close_label: String,
     show_handle: Bool,
     show_close_button: Bool,
     side: OverlayEdge,
     pinned_header: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Drawer::Content {
     event dismiss()
     event close()
     let horizontal = side == .Top || side == .Bottom
@@ -483,7 +487,9 @@ component EdgeDrawerPanel(
                             key: "edge_close",
                             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                             a11y_label: close_label,
-                        ) as export part close: Skin<Paint, Typography> {
+                        )
+                            @wire(headless::Drawer::Close)
+                            as export part close: Skin<Paint, Typography> {
                             on click => emit self::close()
                             icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
                         }
@@ -506,7 +512,7 @@ component EdgeDrawerPanel(
                     h: horizontal ? clamp(0dp, .fit, 1fr) : clamp(0dp, 100%, 100%),
                     axis: .y,
                     overscroll: .contain,
-                ) as part drawer_viewport {
+                ) @wire(headless::Drawer::DrawerViewport) {
                     col(
                         w: 100%,
                         h: horizontal ? .fit : clamp(100%, .fit, .unbounded),
@@ -521,7 +527,7 @@ component EdgeDrawerPanel(
                         anchor: .top_end,
                         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                         a11y_label: close_label,
-                    ) as export part close: Skin<Paint, Typography> {
+                    ) @wire(headless::Drawer::Close) as export part close: Skin<Paint, Typography> {
                         on click => emit self::close()
                         icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
                     }
@@ -580,13 +586,13 @@ component EdgeFooter(...root: Props<Layout, Paint, Typography, A11y>) {
 }
 
 export component SheetRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     attached: Bool = false,
     side: OverlayEdge = .End,
     swipe: Bool = false,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
-    inout active_snap_point: Number?,
+    inout? active_snap_point: Number?,
     modal: Bool = true,
     handle_only: Bool = false,
     dismiss_on_backdrop: Bool? = null,
@@ -631,7 +637,7 @@ export component SheetTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sheet::Trigger {
     EdgeTrigger(label: label, variant: variant, size: size, attached: attached, ...root)
         as export part trigger = trigger {
         fill => slot
@@ -642,7 +648,7 @@ export component SheetContent(
     close_label: String = t("fret-ui-app-close"),
     show_close_button: Bool = true,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sheet::Content {
     event dismiss()
     event close()
     consume edge_overlay_side as inherited_side
@@ -667,14 +673,14 @@ export component SheetHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-export component SheetTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+export component SheetTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Sheet::OverlayTitle {
     EdgeTitle(title: title, ...root) as export part overlay_title = overlay_title
 }
 
 export component SheetDescription(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::Sheet::OverlayDescription {
     EdgeDescription(description: description, ...root)
         as export part overlay_description = overlay_description
 }
@@ -691,7 +697,7 @@ export component SheetClose(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Sheet::Close {
     event close()
     EdgeClose(label: label, variant: variant, size: size, attached: attached, ...root)
         as export part close = close {
@@ -701,13 +707,13 @@ export component SheetClose(
 }
 
 export component DrawerRoot(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     attached: Bool = false,
     side: OverlayEdge = .Bottom,
     swipe: Bool = true,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
-    inout active_snap_point: Number?,
+    inout? active_snap_point: Number?,
     modal: Bool = true,
     handle_only: Bool = false,
     should_scale_background: Bool = false,
@@ -754,14 +760,14 @@ export component DrawerTrigger(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Drawer::Trigger {
     EdgeTrigger(label: label, variant: variant, size: size, attached: attached, ...root)
         as export part trigger = trigger {
         fill => slot
     }
 }
 
-export component DrawerHandle(vertical: Bool? = null, ...root: Props<Layout, Paint, A11y>) {
+component EdgeHandle(vertical: Bool? = null, ...root: Props<Layout, Paint, A11y>) {
     consume edge_overlay_side as inherited_side
     let is_vertical = vertical ?? (inherited_side != .Top && inherited_side != .Bottom)
     let grab_extent = $env.pointer_coarse ? 44dp : 24dp
@@ -786,12 +792,16 @@ export component DrawerHandle(vertical: Bool? = null, ...root: Props<Layout, Pai
     }
 }
 
+export component DrawerHandle(vertical: Bool? = null, ...root: Props<Layout, Paint, A11y>) wraps headless::Drawer::Handle {
+    EdgeHandle(vertical: vertical, ...root) as export part handle = handle
+}
+
 export component DrawerContent(
     close_label: String = t("fret-ui-app-close"),
     show_handle: Bool? = null,
     show_close_button: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Drawer::Content {
     event dismiss()
     event close()
     consume edge_overlay_side as inherited_side
@@ -818,14 +828,14 @@ export component DrawerHeader(...root: Props<Layout, Paint, Typography, A11y>) {
     }
 }
 
-export component DrawerTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
+export component DrawerTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Drawer::OverlayTitle {
     EdgeTitle(title: title, ...root) as export part overlay_title = overlay_title
 }
 
 export component DrawerDescription(
     description: String = "",
     ...root: Props<Layout, Paint, Typography, A11y>,
-) {
+) wraps headless::Drawer::OverlayDescription {
     EdgeDescription(description: description, ...root)
         as export part overlay_description = overlay_description
 }
@@ -842,7 +852,7 @@ export component DrawerClose(
     size: ButtonSize = .Md,
     attached: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
-) {
+) wraps headless::Drawer::Close {
     event close()
     EdgeClose(label: label, variant: variant, size: size, attached: attached, ...root)
         as export part close = close {
@@ -852,7 +862,7 @@ export component DrawerClose(
 }
 
 export component Sheet(
-    inout open: Bool,
+    inout? open: Bool,
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-sheet-open"),
@@ -862,7 +872,7 @@ export component Sheet(
     swipe: Bool = false,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
-    inout active_snap_point: Number?,
+    inout? active_snap_point: Number?,
     modal: Bool = true,
     handle_only: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
@@ -917,7 +927,7 @@ export component Sheet(
 }
 
 export component Drawer(
-    inout open: Bool,
+    inout? open: Bool,
     title: String = t("fret-ui-app-details"),
     description: String = "",
     trigger_label: String = t("fret-ui-app-drawer-open"),
@@ -927,7 +937,7 @@ export component Drawer(
     swipe: Bool = true,
     snap_points: List<Number>? = null,
     default_snap_point: Number? = null,
-    inout active_snap_point: Number?,
+    inout? active_snap_point: Number?,
     modal: Bool = true,
     handle_only: Bool = false,
     should_scale_background: Bool = false,

@@ -79,7 +79,7 @@ keyframes command_palette_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 
 keyframes command_palette_enter { from { opacity: 0.0 } to { opacity: 1.0 } }
 
-export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) {
+export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::CommandPalette::Group {
     col(w: 100%, h: .fit, gap: 2dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if heading != "" {
@@ -94,7 +94,9 @@ export component CommandGroup(heading: String, ...root: Props<Layout, Paint, Typ
                 font_weight: 600,
                 truncate: true,
                 selectable: false,
-            ) as export part group_label: Skin<Paint, Typography>
+            )
+                @wire(headless::CommandPalette::GroupLabel)
+                as export part group_label: Skin<Paint, Typography>
         }
         slot
     }
@@ -106,7 +108,7 @@ export component CommandSeparator(...root: Props<Layout, Paint, A11y>) {
     }
 }
 
-export component CommandOption(command: CommandItem? = null, ...root: Props<Layout, Paint, A11y>) {
+export component CommandOption(command: CommandItem? = null, ...root: Props<Layout, Paint, A11y>) wraps headless::CommandPalette::Option {
     event select(RowKey)
     row &option(w: 1fr, align_y: .center, skin: CommandOptionSkin, ...root)
         as export part option: Skin<Paint> {
@@ -141,7 +143,10 @@ export component CommandOption(command: CommandItem? = null, ...root: Props<Layo
             truncate: true,
             color: $StudioTokens.text.primary,
             selectable: false,
-        ) as export part option_label: Skin<Paint, Typography> @visual_from(&option, .disabled) {
+        )
+            @wire(headless::CommandPalette::OptionLabel)
+            as export part option_label: Skin<Paint, Typography>
+            @visual_from(&option, .disabled) {
             when .disabled { color: $StudioTokens.text.disabled }
         }
         if command == null || (command?.shortcut ?? "") != "" {
@@ -157,7 +162,10 @@ export component CommandOption(command: CommandItem? = null, ...root: Props<Layo
                 color: $StudioTokens.text.secondary,
                 hit: .none,
                 selectable: false,
-            ) as export part shortcut: Skin<Paint, Typography> @visual_from(&option, .disabled) {
+            )
+                @wire(headless::CommandPalette::Shortcut)
+                as export part shortcut: Skin<Paint, Typography>
+                @visual_from(&option, .disabled) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
         }
@@ -177,11 +185,11 @@ export component CommandOption(command: CommandItem? = null, ...root: Props<Layo
     }
 }
 
-component StudioCommandResults(
+export(package) component StudioCommandResults(
     palette_label: String,
     virtualized: Bool,
     adapter: VirtualAdapter<CommandItem>?,
-) {
+) wraps headless::CommandPalette::Results {
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
     ] : []
@@ -226,8 +234,9 @@ export component CommandPalette(
     palette_label: String = t("fret-ui-studio-command-palette"),
     search_label: String = t("fret-ui-studio-command-search"),
     back_label: String = t("fret-ui-studio-previous-page"),
-    inout open: Bool,
-    inout query: String = "",
+    inout? open: Bool,
+    trigger_key: String = "studio_command_palette_trigger",
+    inout query: String = state(""),
     commands: List<CommandItem>? = null,
     groups: List<CommandGroupSection>? = null,
     pages: List<String> = [],
@@ -273,10 +282,11 @@ export component CommandPalette(
             }
         }
         on back => emit self::back()
-        slot trigger(part: trigger) {
-            row(skin: StudioButtonSkin, align_y: .center, a11y_label: palette_label)
-                as export part trigger: Skin<Paint> {
-                on click => emit self::open()
+        row(key: trigger_key, skin: StudioButtonSkin, align_y: .center, a11y_label: palette_label)
+            @wire(headless::CommandPalette::Trigger)
+            as export part trigger: Skin<Paint> {
+            on click => emit self::open()
+            slot trigger {
                 text(
                     t("fret-ui-studio-commands"),
                     color: $StudioTokens.text.primary,
@@ -294,6 +304,7 @@ export component CommandPalette(
             font_family: $StudioTokens.font.ui,
             a11y_label: palette_label,
         )
+            @wire(headless::CommandPalette::Content)
             as export part content: Skin<Paint>
             @animation(
                 frames: command_palette_enter,
@@ -353,7 +364,9 @@ export component CommandPalette(
                     value <=>? query using .change,
                     a11y_label: search_label,
                     placeholder: t("fret-ui-studio-command-placeholder"),
-                ) as export part input: Skin<Paint, Typography> {
+                )
+                    @wire(headless::CommandPalette::Input)
+                    as export part input: Skin<Paint, Typography> {
                     on submit => emit self::submit()
                 }
             }
@@ -365,7 +378,7 @@ export component CommandPalette(
                 a11y_live: .polite,
                 color: $StudioTokens.text.secondary,
                 selectable: false,
-            ) as part loading
+            ) @wire(headless::CommandPalette::Loading)
             text(
                 error,
                 pad_x: $StudioTokens.space.md,
@@ -374,7 +387,7 @@ export component CommandPalette(
                 color: $StudioTokens.status.danger,
                 overflow_wrap: .anywhere,
                 selectable: true,
-            ) as part failure
+            ) @wire(headless::CommandPalette::Failure)
             text(
                 t("fret-ui-studio-command-empty"),
                 pad_x: $StudioTokens.space.md,
@@ -382,7 +395,7 @@ export component CommandPalette(
                 color: $StudioTokens.text.secondary,
                 selectable: false,
                 a11y_role: .status,
-            ) as part empty
+            ) @wire(headless::CommandPalette::Empty)
 
             StudioCommandResults(
                 palette_label: palette_label,
@@ -393,11 +406,10 @@ export component CommandPalette(
                 fill results(relay: true) {
                     if let sections = groups {
                         for section in sections key section.id {
-                            CommandGroup(heading: section.heading) as export part group = group {
-                                export part group_label = group_label
+                            CommandGroup(heading: section.heading) {
+                                export part { group, group_label }
                                 for command in section.items key command.id @bounded(max: 256) {
-                                    CommandOption(item_key: command.id, command: command)
-                                        as part option = option {
+                                    CommandOption(item_key: command.id, command: command) {
                                         export part { option_label, shortcut }
                                     }
                                 }
@@ -409,14 +421,14 @@ export component CommandPalette(
                                 item_key: command.id,
                                 command: command,
                                 key: f"command-{index}",
-                            ) as part option = option {
+                            ) {
                                 export part { option_label, shortcut }
                             }
                         }
                     } else {
                         slot results {
                             for result_slot in [1u64, 2u64, 3u64, 4u64, 5u64] key result_slot {
-                                CommandOption() as part option = option {
+                                CommandOption() {
                                     export part { option_label, shortcut }
                                 }
                             }

@@ -202,7 +202,7 @@ export component Meter(
                     color: $AppTokens.text.secondary,
                     font_numeric: .tabular,
                     selectable: false,
-                ) as export part value: Skin<Paint, Typography>
+                ) @wire(headless::Meter::Value) as export part value: Skin<Paint, Typography>
             }
         }
         row(w: 100%, skin: ProgressTrackSkin, a11y: .decorative) as export part track: Skin<Paint> {
@@ -213,7 +213,7 @@ export component Meter(
                 radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
                 bg: ink,
                 a11y: .decorative,
-            ) as export part fill: Skin<Paint> {
+            ) @wire(headless::Meter::Fill) as export part fill: Skin<Paint> {
                 when .rtl { transform: { scale_x: fraction, pivot: (1.0, 0.5) } }
                 frame(w: 100%, h: 100%) as export part indicator: Skin<Paint>
             }

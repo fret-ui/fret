@@ -14,7 +14,9 @@ export component Story() {
     state dialog_open: Bool = false
     state alert_open: Bool = false
     state sheet_open: Bool = false
+    state sheet_snap: Number? = null
     state drawer_open: Bool = false
+    state drawer_snap: Number? = null
     col(
         w: 100%,
         h: clamp(100vh, .fit, .unbounded),
@@ -82,7 +84,7 @@ export component Story() {
                 description: "Edge-docked inspector panel anchored to the inline end edge.",
                 show_footer: false,
             ) {
-                app::SheetRoot(open <=> sheet_open, side: .End) {
+                app::SheetRoot(open <=> sheet_open, active_snap_point <=> sheet_snap, side: .End) {
                     app::SheetTrigger(label: "Open inspector")
                     app::SheetContent(close_label: "Close inspector") {
                         app::SheetHeader() {
@@ -102,7 +104,12 @@ export component Story() {
                 description: "Swipeable bottom drawer with explicit handle and footer controls.",
                 show_footer: false,
             ) {
-                app::DrawerRoot(open <=> drawer_open, side: .Bottom, swipe: true) {
+                app::DrawerRoot(
+                    open <=> drawer_open,
+                    active_snap_point <=> drawer_snap,
+                    side: .Bottom,
+                    swipe: true,
+                ) {
                     app::DrawerTrigger(label: "Open quick actions")
                     app::DrawerContent() {
                         fill handle {

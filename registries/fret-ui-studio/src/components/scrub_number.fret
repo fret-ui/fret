@@ -83,7 +83,7 @@ export(package) component ScrubEditor(
     invalid: Bool = false,
     mixed: Bool = false,
     ...root: Props<Paint, Typography, A11y>,
-) {
+) wraps headless::DragNumber::Input {
     text_input(
         w: 1fr,
         skin: ScrubInputSkin(compact: compact, external_invalid: invalid),

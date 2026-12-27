@@ -9,7 +9,9 @@ import {
     MenuItem,
     MenuPresentation,
     MenuCheckRequest,
-    MenuBarEntries,
+    MenuFlyout,
+    menu_trigger,
+    plugin_option,
     PluginMenu,
 } from "./context_menu.fret"
 
@@ -46,17 +48,31 @@ export component MenuBar(
         if let name = icon_name {
             NamedIcon(name: name, color: $StudioTokens.text.primary, a11y: .decorative)
         }
-        MenuBarEntries(
-            menus: menus,
-            presentations: presentations,
-            plugin_menus: plugin_menus,
-            group: group,
-            depth_label: depth_label,
-            palette_label: palette_label,
-        ) {
-            on select(key) => emit self::select(key)
-            on fallback(key) => emit self::fallback(key)
-            on check(request) => emit self::check(request)
+        for item, index in menus key item.id {
+            let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+            MenuFlyout(
+                item: menu_trigger(item),
+                presentation: presentation,
+                menu_group: group,
+                items: item.items,
+                presentations: presentation.children,
+                close_on_select: item.close_on_select,
+            ) @wire(headless::MenuBar::Entry) {
+                on select(key) => emit self::select(key)
+                on check(request) => emit self::check(request)
+            }
+        }
+        for item in plugin_menus key item.id {
+            MenuFlyout(
+                item: plugin_option(item),
+                menu_group: group,
+                plugin_menus: item.items,
+                depth_label: depth_label,
+                palette_label: palette_label,
+            ) @wire(headless::MenuBar::Entry) {
+                on select(key) => emit self::select(key)
+                on fallback(key) => emit self::fallback(key)
+            }
         }
     }
 }

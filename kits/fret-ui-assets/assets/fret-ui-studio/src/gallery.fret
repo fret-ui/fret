@@ -243,7 +243,7 @@ export component GalleryTint() {
     }
 }
 
-export component GalleryDensityPicker(inout density: GalleryDensity = .Standard) {
+export component GalleryDensityPicker(inout density: GalleryDensity = state(.Standard)) {
     flow(
         wrap: true,
         gap: $StudioTokens.space.xs,
@@ -268,8 +268,8 @@ export component GalleryDensityPicker(inout density: GalleryDensity = .Standard)
 }
 
 export component Gallery(
-    inout palette: GalleryPalette = .Dark,
-    inout density: GalleryDensity = .Standard,
+    inout palette: GalleryPalette = state(.Dark),
+    inout density: GalleryDensity = state(.Standard),
     ...root: Props<Layout, Paint, A11y>,
 ) {
     state inspector_split: Number = 0.72

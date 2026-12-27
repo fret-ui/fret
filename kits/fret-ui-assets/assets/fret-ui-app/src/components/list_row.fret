@@ -73,7 +73,7 @@ component ListRowTrigger(
         a11y_description: subtitle != "" ? subtitle : null,
         aria_pressed: link ? null : selected,
         hit: .opaque,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         slot leading
         ListRowText(title: title, subtitle: subtitle, disabled: disabled) {
