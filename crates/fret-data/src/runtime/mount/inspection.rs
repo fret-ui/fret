@@ -1060,7 +1060,7 @@ impl MountedBundle {
         if opcode == OP_LOAD_STATE {
             for owner in self.rom.globals.iter().map(|id| &self.rom.owners[id]) {
                 let record = &owner.records[0];
-                if record.tag != rom::EXTERN
+                if matches!(record.tag, rom::STATE | rom::COMPUTED)
                     && let Some(binding) = owner
                         .refs(record)
                         .find(|binding| binding.slot == Some(slot))

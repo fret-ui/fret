@@ -286,7 +286,7 @@ impl BranchProbe {
             .flat_map(|id| {
                 let owner = &mount.rom.owners[id];
                 let declaration = &owner.records[0];
-                (declaration.tag != rom::STATE && declaration.tag != rom::EXTERN)
+                (declaration.tag == rom::COMPUTED)
                     .then(|| owner.refs(declaration))
                     .into_iter()
                     .flatten()
@@ -1121,7 +1121,7 @@ impl MountedBundle {
                 let owner = &self.rom.owners[id];
                 let declaration = &owner.records[0];
                 owner.refs(declaration).filter_map(move |binding| {
-                    (!matches!(declaration.tag, rom::EXTERN | rom::STATE)).then_some(ValueStep {
+                    (declaration.tag == rom::COMPUTED).then_some(ValueStep {
                         target: (None, OP_LOAD_STATE, binding.slot?),
                         value: Value::Live(LiveBinding::Value {
                             binding,

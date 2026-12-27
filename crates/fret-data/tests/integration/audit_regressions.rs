@@ -235,3 +235,75 @@ export component App() {
     );
     assert_eq!(mounted.input_scope_seat(&tree, panel), Some(player_seat));
 }
+
+#[test]
+fn context_decl_slot_zero_never_clobbers_global_state_slot_zero() {
+    let blueprint = fret_data::parse_blueprint(
+        r#"@fret(1)
+context theme_label: String = "ctx-default"
+state workspace_notes: String = "Keep a copy of the approved preview."
+computed summary: String = f"{workspace_notes} [ok]"
+
+export component App() {
+    consume theme_label as active_theme
+    col {
+        text(active_theme, key: "ctx_out")
+        text(workspace_notes, key: "state_out")
+        text(summary, key: "computed_out")
+        if workspace_notes == "Keep a copy of the approved preview." {
+            text("matched", key: "branch_out")
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mut mounted =
+        fret_data::patch::mount_blueprint(&mut tree, &mut store, blueprint, "App", None).unwrap();
+
+    let ctx_out = tree.find_by_key(mounted.root(), "ctx_out").unwrap();
+    let state_out = tree.find_by_key(mounted.root(), "state_out").unwrap();
+    let computed_out = tree.find_by_key(mounted.root(), "computed_out").unwrap();
+    let branch_out = tree.find_by_key(mounted.root(), "branch_out").unwrap();
+    assert_eq!(
+        tree.text_content(ctx_out).map(|t| t.as_str()),
+        Some("ctx-default")
+    );
+    assert_eq!(
+        tree.text_content(state_out).map(|t| t.as_str()),
+        Some("Keep a copy of the approved preview.")
+    );
+    assert_eq!(
+        tree.text_content(computed_out).map(|t| t.as_str()),
+        Some("Keep a copy of the approved preview. [ok]")
+    );
+    assert_eq!(
+        tree.text_content(branch_out).map(|t| t.as_str()),
+        Some("matched")
+    );
+
+    let path = mounted
+        .state_path(Some(state_out), "workspace_notes")
+        .expect("global state_path must resolve");
+    assert_eq!(
+        store.get(path).and_then(UiValue::as_str),
+        Some("Keep a copy of the approved preview.")
+    );
+
+    mounted
+        .inspect_style(&mut tree, &mut store, Some(state_out))
+        .unwrap();
+    assert!(store.set(path, UiValue::from("Updated")));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.text_content(state_out).map(|t| t.as_str()),
+        Some("Updated")
+    );
+    assert_eq!(
+        tree.text_content(computed_out).map(|t| t.as_str()),
+        Some("Updated [ok]")
+    );
+    assert_eq!(tree.find_by_key(mounted.root(), "branch_out"), None);
+}

@@ -181,7 +181,9 @@ impl MountedBundle {
         for &id in &rom.globals {
             let owner = &rom.owners[&id];
             let declaration = &owner.records[0];
-            if declaration.tag == rom::EXTERN || !initial && declaration.tag == rom::STATE {
+            if !matches!(declaration.tag, rom::STATE | rom::COMPUTED)
+                || (!initial && declaration.tag == rom::STATE)
+            {
                 continue;
             }
             for binding in owner.refs(declaration) {

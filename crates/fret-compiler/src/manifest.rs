@@ -233,6 +233,28 @@ fn join_path(base: &str, name: &str) -> String {
     }
 }
 
+/// Lexically normalizes a forward-slash relative path within a root, returning `None` if empty,
+/// absolute, containing backslashes, or escaping above the root via `..`.
+pub(crate) fn normalize_lexical_relative_path(rel_dir: &str, candidate: &str) -> Option<String> {
+    if candidate.is_empty() || candidate.starts_with('/') || candidate.contains('\\') {
+        return None;
+    }
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rel_dir.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        stack.push(seg);
+    }
+    for seg in candidate.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                stack.pop()?;
+            }
+            part => stack.push(part),
+        }
+    }
+    Some(stack.join("/"))
+}
+
 /// Normalizes a relative path inside `root` (`E604_PATH_TRAVERSAL_FORBIDDEN` if it escapes `root` or crosses a symlink).
 pub fn normalize_contained_path(
     fs: &dyn PackageFs,
@@ -248,27 +270,14 @@ pub fn normalize_contained_path(
             "path must be relative and use forward slashes inside package root",
         ));
     }
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in rel_dir.split('/').filter(|s| !s.is_empty() && *s != ".") {
-        stack.push(seg);
-    }
-    for seg in candidate.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                if stack.pop().is_none() {
-                    return Err(CompilerDiagnostic::error(
-                        "E604",
-                        candidate,
-                        None,
-                        "relative path escapes package root boundary",
-                    ));
-                }
-            }
-            part => stack.push(part),
-        }
-    }
-    let rel_norm = stack.join("/");
+    let Some(rel_norm) = normalize_lexical_relative_path(rel_dir, candidate) else {
+        return Err(CompilerDiagnostic::error(
+            "E604",
+            candidate,
+            None,
+            "relative path escapes package root boundary",
+        ));
+    };
     let full = join_path(root, &rel_norm);
     if fs.is_symlink_escape(&full) {
         return Err(CompilerDiagnostic::error(

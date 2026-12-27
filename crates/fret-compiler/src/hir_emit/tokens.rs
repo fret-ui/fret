@@ -772,17 +772,10 @@ impl Image {
     }
 
     pub(super) fn resolve_asset_id(&self, pkg: PackageId, raw: &str) -> Option<&u32> {
-        if raw.starts_with('/') || raw.split('/').any(|part| part == "..") {
-            return None;
-        }
+        let normalized = crate::manifest::normalize_lexical_relative_path("", raw)?;
         if let Some(id) = self.assets.get(&(pkg, raw.to_owned())) {
             return Some(id);
         }
-        let normalized = raw
-            .split('/')
-            .filter(|p| !matches!(*p, "" | "."))
-            .collect::<Vec<_>>()
-            .join("/");
         let raw = normalized.as_str();
         if let Some(id) = self.assets.get(&(pkg, raw.to_owned())) {
             return Some(id);
@@ -959,5 +952,34 @@ mod tests {
             image.fonts.remove(&(theme, "Body".into()));
         }
         Ok(())
+    }
+
+    #[test]
+    fn resolve_asset_id_allows_in_root_parent_normalization_and_rejects_escapes() {
+        let pkg = PackageId::new(1);
+        let mut image = Image::default();
+        image
+            .assets
+            .insert((pkg, "assets/remote.atlas.json/tile".into()), 7);
+        assert_eq!(
+            image.resolve_asset_id(pkg, "assets/scenes/../remote.atlas.json/tile"),
+            Some(&7)
+        );
+        assert_eq!(
+            image.resolve_asset_id(pkg, "./remote.atlas.json/tile"),
+            Some(&7)
+        );
+        assert_eq!(
+            image.resolve_asset_id(pkg, "../remote.atlas.json/tile"),
+            None
+        );
+        assert_eq!(
+            image.resolve_asset_id(pkg, "assets/../../remote.atlas.json/tile"),
+            None
+        );
+        assert_eq!(
+            image.resolve_asset_id(pkg, "/assets/remote.atlas.json/tile"),
+            None
+        );
     }
 }
