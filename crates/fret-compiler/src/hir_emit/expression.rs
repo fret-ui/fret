@@ -137,6 +137,18 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
 }
 impl Owner<'_, '_> {
     pub(super) fn expr(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
+        let value = self.expr_inner(id, want)?;
+        if let Some(ty) = want.map(crate::model::types::base)
+            && self.image.types.secret_inner(ty) == Some(value.ty)
+        {
+            return Ok(Expr {
+                ty,
+                kind: E::Wrap(Box::new(value)),
+            });
+        }
+        Ok(value)
+    }
+    fn expr_inner(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let id = sema::unwrap_group(b, id);
         let want = want
@@ -152,6 +164,7 @@ impl Owner<'_, '_> {
                         HirStmt::Declare(Declaration::Let, binding) => {
                             let mut name = None;
                             let mut value = None;
+                            let mut hint = None;
                             for &field in b.block(binding).ok_or(INVALID)? {
                                 match field {
                                     HirStmt::Pattern(p) => {
@@ -160,10 +173,14 @@ impl Owner<'_, '_> {
                                         }
                                     }
                                     HirStmt::Expr(e) => value = Some(e),
+                                    HirStmt::Type(t) => {
+                                        hint =
+                                            self.image.annotations.get(&(self.origin, t)).copied()
+                                    }
                                     _ => {}
                                 }
                             }
-                            let v = self.expr(value.ok_or(INVALID)?, None)?;
+                            let v = self.expr(value.ok_or(INVALID)?, hint)?;
                             self.locals.insert(name.ok_or(INVALID)?.to_owned(), v);
                         }
                         _ => return Err(INVALID),
@@ -232,7 +249,7 @@ impl Owner<'_, '_> {
                     });
                 }
                 return Ok(Expr {
-                    ty: TY_STRING_ID,
+                    ty: self.lift_if_secret(TY_STRING_ID, parts.iter().map(|(v, _)| v))?,
                     kind: E::Format(parts),
                 });
             }
@@ -248,7 +265,14 @@ impl Owner<'_, '_> {
                         return Err(INVALID);
                     };
                     let outer = self.locals.clone();
-                    choices.push((self.pattern(p, &value)?, self.expr(e, want)?));
+                    let condition = self.pattern(p, &value)?;
+                    let arm = self.expr(e, want)?;
+                    let arm = if want == Some(TY_SIZE_SPEC_ID) {
+                        as_size(arm)
+                    } else {
+                        arm
+                    };
+                    choices.push((condition, arm));
                     self.locals = outer;
                 }
                 let (_, mut result) = choices.pop().ok_or(INVALID)?;
@@ -262,7 +286,19 @@ impl Owner<'_, '_> {
                 if let Some(ty) = want {
                     return self.record(args, ty);
                 }
-                return self.inline_record(args);
+                return self.inline_record(args, false);
+            }
+            HirExpr::Tuple(args) if want.is_none() => {
+                let values = args
+                    .get(b.args())
+                    .ok_or(INVALID)?
+                    .iter()
+                    .map(|arg| match *arg {
+                        HirArg::Value(e) => self.expr(e, None),
+                        _ => Err(INVALID),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                return self.pack_tuple(values);
             }
             HirExpr::List(args) | HirExpr::Tuple(args) => {
                 let ty = want.ok_or(INVALID)?;
@@ -342,13 +378,21 @@ impl Owner<'_, '_> {
                     }
                 }
                 let receiver = Box::new(self.expr(base, None)?);
-                let (index, ty) = self
+                let inner = self.image.types.secret_inner(receiver.ty);
+                let (index, mut ty) = self
                     .image
                     .types
-                    .field(receiver.ty, b.text(field).ok_or(INVALID)?)
+                    .field(inner.unwrap_or(receiver.ty), b.text(field).ok_or(INVALID)?)
                     .ok_or(INVALID)?;
+                if let Some(inner) = inner {
+                    ty = self
+                        .image
+                        .types
+                        .lift(ty | (inner & NULLABLE_TYPE_BIT))
+                        .map_err(|_| INVALID)?;
+                }
                 return Ok(Expr {
-                    ty: if optional { ty | NULLABLE_TYPE_BIT } else { ty },
+                    ty: ty | (receiver.ty & NULLABLE_TYPE_BIT),
                     kind: E::Field {
                         receiver,
                         index,
@@ -452,16 +496,30 @@ impl Owner<'_, '_> {
                     .ok_or(INVALID)?
                     .package;
                 let mode = *self.image.messages.get(&(pkg, key)).ok_or(INVALID)?;
+                let (mut values, mut inline) = (None, None);
+                for &arg in rest {
+                    let HirArg::Named(k, id) = arg else {
+                        return Err(INVALID);
+                    };
+                    match b.text(k) {
+                        Some("args") => values = Some(self.expr(id, None)?),
+                        Some("inline") => inline = Some(self.expr(id, None)?),
+                        _ => return Err(INVALID),
+                    }
+                }
+                if values.is_none() && inline.is_some() {
+                    values = Some(self.pack_tuple(Vec::new())?);
+                }
                 return Ok(Expr {
-                    ty: TY_STRING_ID,
+                    ty: if inline.is_some() {
+                        TY_RICH_TEXT_ID
+                    } else {
+                        TY_STRING_ID
+                    },
                     kind: E::Apply {
                         opcode: OP_LOAD_I18N,
                         mode,
-                        args: match rest {
-                            [] => Vec::new(),
-                            [HirArg::Named(_, id)] => vec![self.expr(*id, None)?],
-                            _ => return Err(INVALID),
-                        },
+                        args: values.into_iter().chain(inline).collect(),
                     },
                 });
             }
@@ -617,10 +675,16 @@ impl Owner<'_, '_> {
                     return Ok(bits(TY_U64_ID, index.into()));
                 }
                 if let Some((owner_name, variant_name)) = name.rsplit_once("::")
-                    && let Some(ty) = want
+                    && let Some(ty) = want.or_else(|| {
+                        let sym = self
+                            .resolver
+                            .universe
+                            .resolve(self.origin.file, owner_name)?;
+                        let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
+                        self.image.projected.get(&id).copied()
+                    })
                     && let Some((variant, None)) = self.image.types.variant(ty, variant_name)
                 {
-                    let _ = owner_name;
                     return Ok(Expr {
                         ty,
                         kind: E::Enum {
@@ -650,7 +714,9 @@ impl Owner<'_, '_> {
                 if let Some(value) = crate::model::tokens::preference_predicate(name) {
                     return Ok(value);
                 }
-                if let Some(a) = sema::lut::pseudo(name) {
+                if want != Some(TY_U64_ID)
+                    && let Some(a) = sema::lut::pseudo(name)
+                {
                     return Ok(Expr {
                         ty: TY_BOOL_ID,
                         kind: E::Load {
@@ -784,7 +850,7 @@ impl Owner<'_, '_> {
                     Op::GreaterEqual => dag::ARITH_GE,
                     Op::Coalesce => {
                         return Ok(Expr {
-                            ty: r.ty,
+                            ty: if r.ty == TY_NULL_LITERAL { l.ty } else { r.ty },
                             kind: E::Coalesce {
                                 left: Box::new(l),
                                 right: Box::new(r),
@@ -872,19 +938,24 @@ impl Owner<'_, '_> {
         .expr(e, ty)
     }
 
-    fn inline_record(&mut self, args: &[HirArg]) -> Result<Expr> {
+    fn inline_record(&mut self, args: &[HirArg], material: bool) -> Result<Expr> {
         let mut evaluated = Vec::with_capacity(args.len());
         for &arg in args {
             let HirArg::Named(k, e) = arg else {
                 return Err(INVALID);
             };
             let name = self.body.text(k).ok_or(INVALID)?.to_owned();
-            let hint = match name.as_str() {
-                "src" => Some(TY_ASSET_IMAGE_ID),
-                "tint" | "color" => Some(TY_COLOR_ID),
-                _ => property_type(&name),
+            // Shader field names do not carry native property type hints.
+            let val = if material {
+                self.material_value(e)?
+            } else {
+                let hint = match name.as_str() {
+                    "src" => Some(TY_ASSET_IMAGE_ID),
+                    "tint" | "color" => Some(TY_COLOR_ID),
+                    _ => property_type(&name),
+                };
+                self.expr(e, hint)?
             };
-            let val = self.expr(e, hint)?;
             evaluated.push((name, val));
         }
         evaluated.sort_by(|a, b| a.0.cmp(&b.0));
@@ -908,19 +979,57 @@ impl Owner<'_, '_> {
 
     fn record(&mut self, args: &[HirArg], ty: u16) -> Result<Expr> {
         let mut fields = BTreeMap::new();
+        let mut spread = BTreeMap::new();
         for &arg in args {
-            let HirArg::Named(k, e) = arg else {
-                return Err(INVALID);
-            };
-            fields.insert(self.body.text(k).ok_or(INVALID)?, e);
+            match arg {
+                HirArg::Named(k, e) => {
+                    fields.insert(self.body.text(k).ok_or(INVALID)?, e);
+                }
+                HirArg::Spread(e) => {
+                    let value = self.expr(e, None)?;
+                    let shape = self
+                        .image
+                        .types
+                        .get(value.ty)
+                        .filter(|s| {
+                            s.kind == NominalTypeKind::Struct
+                                && !crate::model::types::optional(value.ty)
+                        })
+                        .ok_or(INVALID)?;
+                    for (idx, (name, ty)) in shape.members.iter().enumerate() {
+                        fields.remove(name.as_str());
+                        spread.insert(
+                            name.clone(),
+                            Expr {
+                                ty: *ty,
+                                kind: E::Field {
+                                    receiver: Box::new(value.clone()),
+                                    index: short(idx)?,
+                                    optional: false,
+                                },
+                            },
+                        );
+                    }
+                }
+                _ => return Err(INVALID),
+            }
         }
         let nominal = self.image.types.get(ty).ok_or(INVALID)?;
         let text_style = nominal.name == "TextStyle";
         let shadow = nominal.members.iter().any(|(name, _)| name == "blur");
         let mut slots = Vec::new();
         for (idx, (name, t)) in nominal.members.clone().into_iter().enumerate() {
-            let value = if let Some(e) = fields.remove(name.as_str()) {
+            let value = if let Some(e) =
+                fields
+                    .remove(name.as_str())
+                    .or_else(|| match name.as_str() {
+                        "x" if shadow => fields.remove("offset_x"),
+                        "y" if shadow => fields.remove("offset_y"),
+                        _ => None,
+                    }) {
                 self.expr(e, Some(t))?
+            } else if let Some(value) = spread.remove(&name) {
+                value
             } else if shadow && t == TY_LENGTH_ID && !self.image.origins.contains_key(&ty) {
                 bits(TY_LENGTH_ID, length_bits(LEN_TAG_PX, 0.))
             } else if shadow
@@ -1006,6 +1115,35 @@ impl Owner<'_, '_> {
         }
         let b = self.body;
         let rhs = match *b.patterns().get(p).ok_or(INVALID)? {
+            HirPattern::Tuple(block) => {
+                let mut condition = bits(TY_BOOL_ID, 1);
+                for (idx, &s) in b.block(block).ok_or(INVALID)?.iter().enumerate() {
+                    let HirStmt::Pattern(p) = s else {
+                        return Err(INVALID);
+                    };
+                    if matches!(b.patterns().get(p), Some(HirPattern::Rest)) {
+                        break;
+                    }
+                    let ty = self
+                        .image
+                        .types
+                        .get(value.ty)
+                        .and_then(|t| t.members.get(idx))
+                        .ok_or(INVALID)?
+                        .1;
+                    let part = Expr {
+                        ty,
+                        kind: E::Field {
+                            receiver: Box::new(value.clone()),
+                            index: short(idx)?,
+                            optional: false,
+                        },
+                    };
+                    condition = branch(condition, self.pattern(p, &part)?, bits(TY_BOOL_ID, 0));
+                }
+                return Ok(condition);
+            }
+            HirPattern::Rest => return Ok(bits(TY_BOOL_ID, 1)),
             HirPattern::Alternative(block) => {
                 let mut condition = None;
                 for s in b.block(block).ok_or(INVALID)? {
@@ -1048,7 +1186,14 @@ impl Owner<'_, '_> {
                     .map_err(|_| INVALID)?;
                 constant(V::Int(if negative { -n } else { n }), Some(value.ty))?
             }
-            HirPattern::Literal(Literal::Str(k), _) => constant(
+            HirPattern::Literal(Literal::U64(k), false) => {
+                let (digits, _) = sema::split_numeric(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
+                bits(
+                    TY_U64_ID,
+                    digits.replace('_', "").parse().map_err(|_| INVALID)?,
+                )
+            }
+            HirPattern::Literal(Literal::Str(k) | Literal::RawStr(k), _) => constant(
                 V::String(sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?),
                 None,
             )?,
@@ -1255,6 +1400,56 @@ impl Owner<'_, '_> {
         self.image.active_functions.remove(&origin);
         value
     }
+    // Preserve each alternative in a nullable slot when skin argument layouts differ.
+    pub(super) fn skin_choice(&mut self, id: ExprId) -> Result<Expr> {
+        let b = self.body;
+        let id = sema::unwrap_group(b, id);
+        if let Some(HirExpr::List(args)) = b.exprs().get(id) {
+            let values = args
+                .get(b.args())
+                .ok_or(INVALID)?
+                .iter()
+                .map(|arg| match *arg {
+                    HirArg::Value(e) => self.skin_choice(e),
+                    _ => Err(INVALID),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return self.pack_tuple(values);
+        }
+        let Some(&HirExpr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        }) = b.exprs().get(id)
+        else {
+            return self.expr(id, None);
+        };
+        let test = self.expr(cond, Some(TY_BOOL_ID))?;
+        let yes = self.skin_choice(then_expr)?;
+        let no = self.skin_choice(else_expr)?;
+        if yes.ty == TY_NULL_LITERAL
+            || no.ty == TY_NULL_LITERAL
+            || yes.ty & !NULLABLE_TYPE_BIT == no.ty & !NULLABLE_TYPE_BIT
+        {
+            return Ok(branch(test, yes, no));
+        }
+        let ty = self
+            .image
+            .types
+            .tuple([yes.ty | NULLABLE_TYPE_BIT, no.ty | NULLABLE_TYPE_BIT])
+            .map_err(|_| CAP)?;
+        let pair = |a, b| Expr {
+            ty,
+            kind: E::Composite {
+                slots: vec![(0, a), (1, b)],
+            },
+        };
+        Ok(branch(
+            test,
+            pair(yes, bits(TY_NULL_LITERAL, 0)),
+            pair(bits(TY_NULL_LITERAL, 0), no),
+        ))
+    }
     fn pack_tuple(&mut self, values: Vec<Expr>) -> Result<Expr> {
         let ty = self
             .image
@@ -1272,6 +1467,131 @@ impl Owner<'_, '_> {
         })
     }
     fn builtin(&mut self, name: &str, args: &[HirArg], want: Option<u16>) -> Result<Option<Expr>> {
+        if matches!(name, "contains" | "find_key") {
+            let (list, field, target) = match args {
+                [HirArg::Value(list), HirArg::Value(target)] if name == "contains" => {
+                    (*list, None, *target)
+                }
+                [
+                    HirArg::Value(list),
+                    HirArg::Value(field),
+                    HirArg::Value(target),
+                ] if name == "find_key" => (*list, Some(*field), *target),
+                _ => return Err(INVALID),
+            };
+            let list = self.expr(list, None)?;
+            let element = self.image.types.list_elem(list.ty).ok_or(INVALID)?;
+            let (ty, mode, key) = if let Some(field) = field {
+                let (slot, t) = self
+                    .image
+                    .types
+                    .field(
+                        element,
+                        sema::dot_member_name(self.body, field).ok_or(INVALID)?,
+                    )
+                    .ok_or(INVALID)?;
+                (element | NULLABLE_TYPE_BIT, slot, t)
+            } else {
+                (TY_BOOL_ID, LOOKUP_CONTAINS, element)
+            };
+            let value = self.expr(target, Some(key))?;
+            if [key, value.ty]
+                .into_iter()
+                .any(|t| self.image.types.taint(t) != crate::model::Taint::Public)
+            {
+                let u = &self.resolver.universe;
+                self.image.diagnostic = Some(CompilerDiagnostic::error(
+                    "E501",
+                    u.path(self.origin.file),
+                    u.snapshots
+                        .get(&self.origin.file)
+                        .and_then(|s| sema::checked_span(s, self.origin, target)),
+                    "bounded lookup requires a public key",
+                ));
+                return Err(INVALID);
+            }
+            return Ok(Some(Expr {
+                ty,
+                kind: E::Apply {
+                    opcode: OP_BOUNDED_LOOKUP,
+                    mode,
+                    args: vec![list, value],
+                },
+            }));
+        }
+        if name == "is_provided"
+            && let [HirArg::Value(e)] = args
+        {
+            let E::Load { a, .. } = self.expr(*e, None)?.kind else {
+                return Err(INVALID);
+            };
+            return Ok(Some(Expr {
+                ty: TY_BOOL_ID,
+                kind: E::Load {
+                    opcode: OP_IS_PROVIDED,
+                    a,
+                    b: 0,
+                },
+            }));
+        }
+        if name == "input_prompt"
+            && let [HirArg::Value(action), rest @ ..] = args
+        {
+            let path = sema::body_path_string(self.body, *action).ok_or(INVALID)?;
+            let sym = self
+                .resolver
+                .universe
+                .resolve(self.origin.file, &path)
+                .ok_or(INVALID)?;
+            let (key, _) = self
+                .image
+                .actions
+                .get(&(sym.owner, sym.bus_member.clone()))
+                .ok_or(INVALID)?;
+            let mut fields = vec![constant(V::String(key.clone()), None)?];
+            if let [HirArg::Named(_, e) | HirArg::Value(e)] = rest {
+                fields.push(constant(
+                    V::String(sema::dot_member_name(self.body, *e).ok_or(INVALID)?.into()),
+                    None,
+                )?);
+            }
+            let request = self.pack_tuple(fields)?;
+            return Ok(Some(Expr {
+                ty: TY_RICH_TEXT_ID,
+                kind: E::Apply {
+                    opcode: OP_LOAD_I18N,
+                    mode: u16::MAX,
+                    args: vec![request],
+                },
+            }));
+        }
+        if name == "span" {
+            return self.rich_span(args).map(Some);
+        }
+        if name == "rich"
+            && let [HirArg::Value(e)] = args
+            && let Some(HirExpr::List(args)) = self.body.exprs().get(*e)
+        {
+            let spans = args
+                .get(self.body.args())
+                .ok_or(INVALID)?
+                .iter()
+                .map(|arg| match *arg {
+                    HirArg::Value(e) => self.expr(e, None),
+                    _ => Err(INVALID),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let ty = self.lift_if_secret(TY_RICH_TEXT_ID, &spans)?;
+            return Ok(Some(Expr {
+                ty,
+                kind: E::Rich(spans),
+            }));
+        }
+        if name == "asset"
+            && let [HirArg::Value(e)] = args
+        {
+            return self.expr(*e, want.or(Some(TY_ASSET_IMAGE_ID))).map(Some);
+        }
         if name == "secret" {
             let [HirArg::Value(e)] = args else {
                 return Err(INVALID);
@@ -1544,5 +1864,80 @@ impl Owner<'_, '_> {
                 args: values,
             },
         })))
+    }
+}
+
+impl Owner<'_, '_> {
+    fn lift_if_secret<'a>(
+        &mut self,
+        ty: u16,
+        values: impl IntoIterator<Item = &'a Expr>,
+    ) -> Result<u16> {
+        if values
+            .into_iter()
+            .any(|v| self.image.types.taint(v.ty) == crate::model::Taint::OuterSecret)
+        {
+            self.image.types.secret(ty).map_err(|_| INVALID)
+        } else {
+            Ok(ty)
+        }
+    }
+    fn rich_span(&mut self, args: &[HirArg]) -> Result<Expr> {
+        use fret_loader::schema::rich_span_fields::STYLE_KEYS;
+        let mut text = None;
+        let mut fields = BTreeMap::new();
+        for &arg in args {
+            match arg {
+                HirArg::Value(e) => text = Some(self.expr(e, None)?),
+                HirArg::Named(k, e) => {
+                    let name = self.body.text(k).ok_or(INVALID)?;
+                    if name == "text" {
+                        text = Some(self.expr(e, None)?);
+                    } else {
+                        fields.insert(name, e);
+                    }
+                }
+                _ => return Err(INVALID),
+            }
+        }
+        let text = text.ok_or(INVALID)?;
+        let mut types = Vec::new();
+        let mut slots = Vec::new();
+        for (idx, &name) in STYLE_KEYS.iter().enumerate() {
+            let ty = match name {
+                "color" => TY_COLOR_ID,
+                "font_family" | "lang" => TY_STRING_ID,
+                "font_weight" => TY_INT_ID,
+                "font_size" | "letter_spacing" => TY_LENGTH_ID,
+                _ => TY_U64_ID,
+            };
+            types.push(ty | NULLABLE_TYPE_BIT);
+            let v = if let Some(e) = fields.remove(name) {
+                self.expr(e, Some(ty))?
+            } else {
+                bits(TY_NULL_LITERAL, 0)
+            };
+            slots.push((short(idx)?, v));
+        }
+        let style = Expr {
+            ty: self.image.types.tuple(types).map_err(|_| CAP)?,
+            kind: E::Composite { slots },
+        };
+        let ty = self.lift_if_secret(TY_RICH_SPAN_ID, [&text])?;
+        Ok(Expr {
+            ty,
+            kind: E::Apply {
+                opcode: OP_RICH_SPAN,
+                mode: 0,
+                args: vec![text, style],
+            },
+        })
+    }
+    pub(super) fn material_value(&mut self, id: ExprId) -> Result<Expr> {
+        let b = self.body;
+        let Some(HirExpr::Record(args)) = b.exprs().get(sema::unwrap_group(b, id)) else {
+            return self.expr(id, None);
+        };
+        self.inline_record(args.get(b.args()).ok_or(INVALID)?, true)
     }
 }

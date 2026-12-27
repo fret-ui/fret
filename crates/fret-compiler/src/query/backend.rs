@@ -9,6 +9,10 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct Inputs {
+    // Source-only assets and host extents have no PackageSpec revision. Keep them
+    // request-local, and never memoize a product that depends on these inputs.
+    pub asset_paths: BTreeMap<(PackageId, String, u8), String>,
+    pub extra_assets: Vec<(PackageId, String, crate::model::resources::Asset)>,
     pub specs: BTreeMap<PackageId, PackageSpec>,
     pub libraries: BTreeMap<PackageId, Arc<CompiledLibrary>>,
     pub snapshots: BTreeMap<FileId, ModuleSnapshot>,
@@ -487,9 +491,13 @@ impl QueryDb {
         let mut edges = inputs.lint_edges.clone();
         push_unique(&mut edges, MemoKey::Package(Q::ThemeSkinLut, pkg));
         let v = self.stage(key, &edges, |_| {
-            Ok(Value::Report(Arc::new(crate::hir_lint::check(
-                pkg, inputs, lut,
-            ))))
+            let mut report = crate::hir_lint::check(pkg, inputs, lut);
+            // The wrapper itself may be empty while its trigger supplies the
+            // accessible name. Check the exact reported node and its parts.
+            report.diagnostics.retain(|d| {
+                d.code != "icon_only_control_missing_a11y_label" || !labelled_trigger(inputs, d)
+            });
+            Ok(Value::Report(Arc::new(report)))
         })?;
         Ok(extract!(v, Report))
     }
@@ -602,4 +610,76 @@ impl QueryDb {
             Ok(extract!(v, Binary))
         })
     }
+}
+
+fn labelled_trigger(inputs: &Inputs, diagnostic: &crate::CompilerDiagnostic) -> bool {
+    let Some(span) = diagnostic.span else {
+        return false;
+    };
+    for (&file, snapshot) in &inputs.snapshots {
+        if inputs.paths.get(&file) != Some(&diagnostic.path) {
+            continue;
+        }
+        for (item, header) in snapshot.items().items().iter() {
+            if header.key.kind != ItemKind::Component {
+                continue;
+            }
+            let Some(body) = snapshot.hir().body(item) else {
+                continue;
+            };
+            let owner = OwnerId::new(file, header.key);
+            let Some((_, node)) = body
+                .nodes()
+                .iter()
+                .find(|(id, _)| sema::checked_span(snapshot, owner, *id) == Some(span))
+            else {
+                continue;
+            };
+            let Some(content) = sema::component::node_body_block(body, node) else {
+                continue;
+            };
+            for &stmt in body.block(content).unwrap_or_default() {
+                let HirStmt::Node(id) = stmt else { continue };
+                let Some(child) = body.nodes().get(id) else {
+                    continue;
+                };
+                let is_trigger = body
+                    .block(child.children)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|s| {
+                        let HirStmt::Part(p) = *s else { return false };
+                        body.parts().get(p).and_then(|part| body.text(part.name)) == Some("trigger")
+                    });
+                if !is_trigger {
+                    continue;
+                }
+                for key in [
+                    "label",
+                    "a11y_label",
+                    "aria_label",
+                    "labelled_by",
+                    "aria_labelled_by",
+                    "aria_labelledby",
+                ] {
+                    let Some(e) = sema::component::node_prop_expr(body, child, key) else {
+                        continue;
+                    };
+                    match body.exprs().get(sema::unwrap_group(body, e)) {
+                        None | Some(HirExpr::Literal(Literal::Null)) => continue,
+                        Some(HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k)))
+                            if body
+                                .text(*k)
+                                .and_then(sema::decode_literal_string)
+                                .is_none_or(|s| s.is_empty()) =>
+                        {
+                            continue;
+                        }
+                        _ => return true,
+                    }
+                }
+            }
+        }
+    }
+    false
 }

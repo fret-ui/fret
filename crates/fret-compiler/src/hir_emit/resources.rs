@@ -127,6 +127,30 @@ impl Image {
                 }
             }
         }
+        for (pkg, raw, asset) in &i.extra_assets {
+            if !packages.contains(pkg) {
+                continue;
+            }
+            let next = count(out.assets.len())?;
+            let id = *digests.entry((asset.kind, asset.digest)).or_insert(next);
+            if id == next {
+                out.assets.push(Asset {
+                    kind: asset.kind,
+                    path: asset.path.clone(),
+                    digest: asset.digest,
+                    decoded_bytes: asset.decoded_bytes,
+                    data: match &asset.data {
+                        AssetData::Encoded(bytes) => AssetData::Encoded(bytes.clone()),
+                        AssetData::AtlasReference { byte_len } => AssetData::AtlasReference {
+                            byte_len: *byte_len,
+                        },
+                    },
+                });
+            }
+            self.assets.insert((*pkg, raw.clone()), id);
+            self.asset_entries
+                .insert((*pkg, asset.path.clone(), asset.kind), id);
+        }
         Ok(out)
     }
 
@@ -206,4 +230,423 @@ impl Image {
             });
         }
     }
+}
+
+use crate::{
+    ManifestUsageReport, PackageFs,
+    model::resources::{AssetFiles, asset_glob_matches, atlas, join_path, rgba_bytes},
+    normalize_contained_path,
+};
+
+// Source references need not be covered by a manifest glob. Resolve them while
+// the injected provider is available, retaining only validated resource data.
+pub(crate) fn source_assets(
+    inputs: &Inputs,
+    fs: Option<&dyn PackageFs>,
+    files: &BTreeSet<crate::query::FileId>,
+    usage: &mut BTreeMap<PackageId, ManifestUsageReport>,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+    resolved_paths: &mut BTreeMap<(PackageId, String, u8), String>,
+) -> Vec<(PackageId, String, Asset)> {
+    let universe = inputs.universe();
+    let mut resolver = HirResolver::new(&universe);
+    let mut extra = Vec::new();
+    for (&pkg, spec) in &inputs.specs {
+        let Some(m) = &spec.manifest else { continue };
+        if !spec.files.keys().any(|file| files.contains(file)) {
+            continue;
+        }
+        let report = usage.entry(pkg).or_default();
+        let mut references = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut catalogs = BTreeMap::new();
+        if let Some(c) = &m.i18n {
+            let dir = c.canonical.rsplit_once('/').map_or("", |(dir, _)| dir);
+            for path in std::iter::once(c.canonical.clone()).chain(
+                c.locales
+                    .iter()
+                    .map(|locale| join_path(dir, &format!("{locale}.ftl"))),
+            ) {
+                let full = join_path(&spec.root, &path);
+                let Some(text) = spec
+                    .resources
+                    .get(&path)
+                    .and_then(|b| std::str::from_utf8(b).ok())
+                else {
+                    diagnostics.push(CompilerDiagnostic::error(
+                        "E606",
+                        full,
+                        None,
+                        "missing locale catalog",
+                    ));
+                    continue;
+                };
+                match parse_catalog(&full, text) {
+                    Ok(messages) if path == c.canonical => catalogs = messages,
+                    Ok(messages) => {
+                        if messages.len() != catalogs.len()
+                            || messages.iter().any(|(k, v)| {
+                                catalogs.get(k).is_none_or(|msg| !msg.same_signature(v))
+                            })
+                        {
+                            diagnostics.push(CompilerDiagnostic::error(
+                                "E607",
+                                full,
+                                None,
+                                "inconsistent locale message keys or signatures",
+                            ));
+                        }
+                    }
+                    Err(errors) => diagnostics.extend(errors),
+                }
+            }
+        }
+        for (path, bytes) in &spec.resources {
+            if let Some(kind) = asset_kind(path)
+                && asset_size(
+                    path,
+                    kind,
+                    bytes,
+                    inputs.mount_profile.max_texture_dimension,
+                )
+                .is_none()
+            {
+                diagnostics.push(CompilerDiagnostic::error(
+                    "E606",
+                    join_path(&spec.root, path),
+                    None,
+                    format!("invalid or oversized asset `{path}`"),
+                ));
+            }
+        }
+        for (&file, path) in &spec.files {
+            if !files.contains(&file) {
+                continue;
+            }
+            let Some(snap) = inputs.snapshots.get(&file) else {
+                continue;
+            };
+            for (item, header) in snap.items().items().iter() {
+                let Some(body) = snap.hir().body(item) else {
+                    continue;
+                };
+                let owner = OwnerId::new(file, header.key);
+                let typed = inputs.typed.get(&owner);
+                let mut targets = BTreeMap::new();
+                for &stmt in body.stmts() {
+                    if let HirStmt::Motion(Motion::Cue, block) = stmt {
+                        for &s in body.block(block).unwrap_or_default() {
+                            if let HirStmt::Argument(a) = s
+                                && let Some(&HirArg::Value(e)) = body.args().get(a.index())
+                            {
+                                targets.insert(e, 3);
+                            }
+                        }
+                    }
+                }
+                for node in body.nodes().values() {
+                    let Some(block) = sema::component::node_actuals_block(body, node) else {
+                        continue;
+                    };
+                    let tag = sema::nominal_name(body, node.tag).unwrap_or_default();
+                    if tag.starts_with(char::is_uppercase) {
+                        continue;
+                    }
+                    for &stmt in body.block(block).unwrap_or_default() {
+                        let HirStmt::Attr(a) = stmt else { continue };
+                        match body.attrs().get(a).copied() {
+                            Some(HirAttr::Property(key, e)) => {
+                                let name = key.and_then(|k| body.text(k)).unwrap_or(&tag);
+                                match name {
+                                    "image" | "texture" | "fallback_texture" | "src" => {
+                                        targets.insert(e, if tag == "icon" { 1 } else { 2 });
+                                    }
+                                    "icon" => {
+                                        targets.insert(e, 1);
+                                    }
+                                    "cue_asset" => {
+                                        targets.insert(e, 3);
+                                    }
+                                    _ => (),
+                                }
+                            }
+                            Some(HirAttr::Binding(k, BindOp::Writable | BindOp::Forward, _))
+                                if matches!(body.text(k), Some("texture" | "fallback_texture")) =>
+                            {
+                                let prop = body.text(k).unwrap_or_default();
+                                diagnostics.push(CompilerDiagnostic::error(
+                                    "E407",
+                                    path.clone(),
+                                    sema::checked_span(snap, owner, a),
+                                    format!("{prop} is a read-only property"),
+                                ));
+                            }
+                            _ => (),
+                        }
+                    }
+                }
+                for &attr in body.attrs().values() {
+                    if let HirAttr::Property(Some(k), expr) = attr
+                        && body.text(k) == Some("bg_image")
+                        && let Some(HirExpr::Record(args)) =
+                            body.exprs().get(sema::unwrap_group(body, expr))
+                    {
+                        for &arg in args.get(body.args()).unwrap_or_default() {
+                            if let HirArg::Named(k, e) = arg
+                                && body.text(k) == Some("src")
+                            {
+                                targets.insert(e, 2);
+                            }
+                        }
+                    }
+                }
+                for (id, expr) in body.exprs().iter() {
+                    let span = sema::checked_span(snap, owner, id);
+                    let mut error = |code, msg: &str| {
+                        diagnostics.push(CompilerDiagnostic::error(code, path.clone(), span, msg))
+                    };
+                    match *expr {
+                        HirExpr::Call { callee, args } => {
+                            let args = args.get(body.args()).unwrap_or_default();
+                            match sema::body_path_string(body, callee).as_deref() {
+                                Some("asset") => {
+                                    if let [HirArg::Value(e)] = args {
+                                        targets.insert(*e, targets.get(&id).copied().unwrap_or(2));
+                                    } else {
+                                        error(
+                                            "E205",
+                                            "asset requires exactly one positional argument",
+                                        );
+                                    }
+                                }
+                                Some("t") => {
+                                    if let Some(HirArg::Value(e)) = args.first()
+                                        && let Some(V::String(key)) = resolver.eval_const_expr(
+                                            owner,
+                                            body,
+                                            *e,
+                                            &BTreeMap::new(),
+                                            None,
+                                        )
+                                    {
+                                        let Some(message) = catalogs.get(&key) else {
+                                            error("E607", "unknown canonical message key");
+                                            continue;
+                                        };
+                                        let mut names = BTreeSet::new();
+                                        for arg in args {
+                                            if let HirArg::Named(_, e) = *arg
+                                                && let Some(HirExpr::Record(fields)) =
+                                                    body.exprs().get(e)
+                                            {
+                                                for &field in
+                                                    fields.get(body.args()).unwrap_or_default()
+                                                {
+                                                    if let HirArg::Named(k, v) = field {
+                                                        names.insert(
+                                                            body.text(k)
+                                                                .unwrap_or_default()
+                                                                .to_owned(),
+                                                        );
+                                                        if typed
+                                                            .and_then(|t| {
+                                                                t.expr_taints.get(v.index())
+                                                            })
+                                                            .is_some_and(|t| {
+                                                                *t != crate::model::Taint::Public
+                                                            })
+                                                        {
+                                                            error(
+                                                                "E501",
+                                                                "A `.ftl` translation can expose a secret. Pass only public values to `t(...)`",
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if names != message.variables && message.inline.is_empty() {
+                                            error(
+                                                "E607",
+                                                "message arguments differ from the canonical signature",
+                                            );
+                                        }
+                                    }
+                                }
+                                _ => (),
+                            }
+                        }
+                        HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) => {
+                            if let Some(label) = typed
+                                .and_then(|t| t.expr_type_labels.get(id.index()))
+                                .and_then(Option::as_deref)
+                                && let Some(kind) = asset_label(label)
+                            {
+                                targets.entry(id).or_insert(kind);
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                for (e, kind) in targets {
+                    let e = sema::unwrap_group(body, e);
+                    if let Some(HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) =
+                        body.exprs().get(e)
+                        && let Some(raw) = body.text(*k).and_then(sema::decode_literal_string)
+                        && seen.insert((raw.clone(), kind))
+                    {
+                        references.push((raw, kind));
+                    }
+                }
+            }
+            if let Some(table) = inputs.tables.get(&file) {
+                for c in table.consts.values() {
+                    if let (Some(kind), Some(V::String(raw))) = (asset_label(&c.ty_label), &c.value)
+                        && seen.insert((raw.clone(), kind))
+                    {
+                        references.push((raw.clone(), kind));
+                    }
+                }
+            }
+        }
+        for family in &report.used_font_families {
+            if !m.font_families.contains_key(family) {
+                diagnostics.push(CompilerDiagnostic::error(
+                    "E605",
+                    join_path(&spec.root, "fret.toml"),
+                    None,
+                    format!("undeclared font family {family}"),
+                ));
+            }
+        }
+        let Some(fs) = fs else { continue };
+        let mut atlas_cache = BTreeMap::new();
+        let mut index = None;
+        for (raw, kind) in references {
+            let invalid = || {
+                CompilerDiagnostic::error(
+                    "E604",
+                    join_path(&spec.root, "fret.toml"),
+                    None,
+                    format!("asset {raw} escapes the package"),
+                )
+            };
+            let Ok(normalized) = normalize_contained_path(fs, &spec.root, "", &raw) else {
+                diagnostics.push(invalid());
+                continue;
+            };
+            let path = if m.asset_includes.is_empty() {
+                normalized
+            } else {
+                index
+                    .get_or_insert_with(|| AssetFiles::collect(fs, &spec.root, &m.asset_includes))
+                    .resolve(&m.asset_includes, &normalized)
+                    .unwrap_or(normalized)
+            };
+            if path.contains(char::from(0))
+                || normalize_contained_path(fs, &spec.root, "", &path).is_err()
+                || atlas::sub_uri(&path)
+                    .is_some_and(|(d, _)| normalize_contained_path(fs, &spec.root, "", d).is_err())
+            {
+                diagnostics.push(invalid());
+                continue;
+            }
+            resolved_paths.insert((pkg, raw.clone(), kind), path.clone());
+            report.used_asset_globs.extend(
+                m.asset_includes
+                    .iter()
+                    .filter(|g| asset_glob_matches(g, &path))
+                    .cloned(),
+            );
+            if spec.resources.contains_key(&path)
+                && asset_kind(&path) == Some(kind)
+                && atlas::sub_uri(&path).is_none()
+            {
+                continue;
+            }
+            let full = join_path(&spec.root, &path);
+            let mut load = || -> std::result::Result<Asset, &'static str> {
+                let max = inputs.mount_profile.max_texture_dimension;
+                if let Some((descriptor, sprite)) = atlas::sub_uri(&path) {
+                    if kind != 2 {
+                        return Err("atlas sprite must be used as an image asset");
+                    }
+                    let host = fs.asset_image_extent(&full);
+                    if host.is_none()
+                        && let Some(bytes) = fs.read_bytes(&full)
+                    {
+                        return encoded(&path, kind, bytes, max);
+                    }
+                    let atlas = atlas_cache.entry(descriptor.to_owned()).or_insert_with(|| {
+                        fs.read_bytes(&join_path(&spec.root, descriptor))
+                            .and_then(atlas::Atlas::new)
+                    });
+                    let extent = match host {
+                        Some(v) => v,
+                        None => atlas
+                            .as_mut()
+                            .ok_or("missing or invalid atlas for sprite")?
+                            .sprite(sprite)?,
+                    };
+                    let decoded_bytes =
+                        rgba_bytes(extent, max).ok_or("invalid or oversized atlas sprite")?;
+                    let reference =
+                        atlas::reference(m, &path, extent, atlas.as_ref().map(|a| a.digest));
+                    let byte_len =
+                        u32::try_from(reference.len()).map_err(|_| "atlas reference too long")?;
+                    return Ok(Asset {
+                        path: path.clone(),
+                        kind,
+                        decoded_bytes,
+                        digest: crate::blake3_128(&reference),
+                        data: AssetData::AtlasReference { byte_len },
+                    });
+                }
+                encoded(
+                    &path,
+                    kind,
+                    fs.read_bytes(&full).ok_or("missing asset")?,
+                    max,
+                )
+            };
+            match load() {
+                Ok(asset) => extra.push((pkg, raw, asset)),
+                Err(reason) => diagnostics.push(CompilerDiagnostic::error(
+                    "E606",
+                    full,
+                    None,
+                    format!("{reason} {path}"),
+                )),
+            }
+        }
+    }
+    extra
+}
+pub(super) fn asset_label(label: &str) -> Option<u8> {
+    Some(match label.trim_end_matches('?') {
+        "AssetRef<Icon>" => 1,
+        "AssetRef<Image>" => 2,
+        "AssetRef<Cue>" => 3,
+        "AssetRef<Font>" => 4,
+        "AssetRef<Cursor>" => 5,
+        _ => return None,
+    })
+}
+fn encoded(
+    path: &str,
+    kind: u8,
+    bytes: Vec<u8>,
+    max: u32,
+) -> std::result::Result<Asset, &'static str> {
+    let decoded_bytes = asset_size(path, kind, &bytes, max).ok_or("invalid or oversized asset")?;
+    if decoded_bytes == 0 && atlas::sub_uri(path).is_some() {
+        return Err("atlas sprite requires a raster image");
+    }
+    Ok(Asset {
+        path: path.to_owned(),
+        kind,
+        digest: crate::blake3_128(&bytes),
+        data: AssetData::Encoded(bytes),
+        decoded_bytes,
+    })
 }

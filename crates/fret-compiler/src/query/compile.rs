@@ -30,6 +30,14 @@ impl QueryDb {
         host_tags: &[&str],
         collect_contracts: bool,
     ) -> CompileOutput {
+        let discovered = workspace
+            .is_none()
+            .then(|| enclosing_workspace(fs, package_root))
+            .flatten();
+        let resolved_workspace = workspace
+            .or(discovered.as_ref())
+            .map(|ws| workspace_members(fs, package_root, ws));
+        let workspace = resolved_workspace.as_ref();
         let loaded = match self.load_package_graph_with_options(
             fs,
             package_root,
@@ -46,7 +54,7 @@ impl QueryDb {
                 };
             }
         };
-        self.compile_loaded_project_output(&loaded, opts, collect_contracts)
+        self.compile_project(&loaded, opts, collect_contracts, Some(fs))
     }
 
     /// Compiles a previously loaded [`LoadedProject`] into a full [`CompileOutput`],
@@ -57,6 +65,16 @@ impl QueryDb {
         project: &LoadedProject,
         opts: &CompileOptions,
         collect_contracts: bool,
+    ) -> CompileOutput {
+        self.compile_project(project, opts, collect_contracts, None)
+    }
+
+    fn compile_project(
+        &mut self,
+        project: &LoadedProject,
+        opts: &CompileOptions,
+        collect_contracts: bool,
+        fs: Option<&dyn PackageFs>,
     ) -> CompileOutput {
         self.set_mount_profile(opts.mount_profile);
         self.set_pack_mod(opts.pack_mod);
@@ -134,19 +152,58 @@ impl QueryDb {
             }
         }
 
+        for diagnostic in &mut output.diagnostics {
+            if diagnostic.code == "E205"
+                && diagnostic.message == "unknown action or event payload argument"
+            {
+                diagnostic.span = payload_argument_span(&inputs, diagnostic).or(diagnostic.span);
+            }
+        }
+
         // Compute per-package ManifestUsageReport and run manifest hygiene lints.
-        let usage_by_pkg = collect_package_usage(&inputs);
+        if let Err(error) = self.request(|db| db.populate_dep_rom_data(&mut inputs)) {
+            output
+                .diagnostics
+                .extend(self.query_error_diagnostics(error, &root_spec.root));
+            return output;
+        }
+        let mut usage_by_pkg = collect_package_usage(&inputs);
+        let emitted_files = emission_file_closure(&inputs, root);
+        let mut resolved_paths = BTreeMap::new();
+        let extra = crate::hir_emit::resources::source_assets(
+            &inputs,
+            fs,
+            &emitted_files,
+            &mut usage_by_pkg,
+            &mut output.diagnostics,
+            &mut resolved_paths,
+        );
+        inputs.extra_assets = extra;
+        inputs.asset_paths = resolved_paths;
         if let Some(root_usage) = usage_by_pkg.get(&root) {
             output.usage = root_usage.clone();
         }
-        let emitted_files = emission_file_closure(&inputs, root);
         let partial_host_libraries = compute_partial_host_libraries(&inputs, root, &emitted_files);
 
         for (&pkg_id, pkg_spec) in &inputs.specs {
             let Some(manifest) = pkg_spec.manifest.as_ref() else {
                 continue;
             };
-            let usage = usage_by_pkg.get(&pkg_id).cloned().unwrap_or_default();
+            let mut usage = usage_by_pkg.get(&pkg_id).cloned().unwrap_or_default();
+            for &file in pkg_spec
+                .files
+                .keys()
+                .filter(|file| !inputs.snapshots.contains_key(file))
+            {
+                if let Ok(tree) = self.item_tree(file) {
+                    usage.used_dependencies.extend(
+                        tree.imports()
+                            .filter_map(|(_, path)| package_name_from_import(path))
+                            .filter(|name| manifest.dependencies.contains_key(*name))
+                            .map(str::to_owned),
+                    );
+                }
+            }
             let path = manifest_path(&pkg_spec.root);
             if manifest.role != PackageRole::App || root_manifest.role != PackageRole::Mod {
                 let is_dependency_library = pkg_id != root && manifest.role == PackageRole::Library;
@@ -177,14 +234,6 @@ impl QueryDb {
             return output;
         }
 
-        // Ensure dependency contracts and typed bodies are populated for full reflection.
-        if let Err(error) = self.request(|db| db.populate_dep_rom_data(&mut inputs)) {
-            output
-                .diagnostics
-                .extend(self.query_error_diagnostics(error, &root_spec.root));
-            return output;
-        }
-
         if root_manifest.role == PackageRole::Library {
             let Some(asset_paths) = check_library_resources(&inputs, &opts.mount_profile) else {
                 output.diagnostics.push(CompilerDiagnostic::error(
@@ -199,17 +248,24 @@ impl QueryDb {
             if collect_contracts {
                 output.component_contracts = crate::component_contracts::from_hir_inputs(&inputs);
             }
-            let interface = PublicInterfaceModel::from_hir(&inputs, root);
+            let interface = crate::hir_emit::library::library_interface(&inputs, root);
             output.library_api_snapshot = Some(interface.library_snapshot());
             output.public_interface = Some(interface);
             output.asset_paths = asset_paths;
             output.material_shaders =
-                crate::hir_emit::material_meta::collect_library_material_shaders(&inputs);
+                crate::hir_emit::material_meta::collect_library_material_shaders(
+                    &inputs,
+                    &mut output.diagnostics,
+                );
             return output;
         }
 
         // App or Mod: run/reuse memoized position-independent `Product`.
-        let product = match self.request(|db| db.rom(root)) {
+        let product = match if inputs.extra_assets.is_empty() {
+            self.request(|db| db.rom(root))
+        } else {
+            crate::hir_emit::encode(root, &inputs, &lut).map(Arc::new)
+        } {
             Ok(product) => product,
             Err(error) => {
                 let mut diags = self.query_error_diagnostics(error, &root_spec.root);
@@ -247,7 +303,17 @@ impl QueryDb {
                 ));
                 return output;
             }
-            match self.emit_project_archive(root) {
+            match if inputs.extra_assets.is_empty() {
+                self.emit_project_archive(root)
+            } else {
+                crate::emit::container::archive(
+                    &product.bytes,
+                    product.assets.iter().cloned(),
+                    &opts.mount_profile,
+                )
+                .map(Arc::from)
+                .map_err(crate::hir_emit::error)
+            } {
                 Ok(archive) => Some(archive.to_vec()),
                 Err(error) => {
                     let mut diags = self.query_error_diagnostics(error, &root_spec.root);
@@ -343,7 +409,13 @@ impl QueryDb {
                     "E603",
                     path,
                     None,
-                    format!("unresolved import `{spec}`"),
+                    if package_name_from_import(&spec)
+                        .is_some_and(|name| name != spec && !name.starts_with('.'))
+                    {
+                        format!("`{spec}` is missing from the package's `[exports]`")
+                    } else {
+                        format!("unresolved import `{spec}`")
+                    },
                 )]
             }
             QueryError::Visibility { file, name } => {
@@ -417,7 +489,12 @@ impl QueryDb {
     }
 
     fn populate_interface_snapshots(&mut self, inputs: &mut Inputs) -> Result<(), QueryError> {
-        let mut needed: BTreeSet<FileId> = BTreeSet::new();
+        let mut needed: BTreeSet<FileId> = inputs
+            .specs
+            .values()
+            .flat_map(|spec| spec.exports.values().copied())
+            .filter(|file| !inputs.snapshots.contains_key(file))
+            .collect();
         for (&owner, contract) in &inputs.contracts {
             if !inputs.snapshots.contains_key(&owner.file) {
                 needed.insert(owner.file);
@@ -702,8 +779,45 @@ fn check_library_resources(
             }
         }
     }
-    let _ = (font_bytes, texture_bytes);
+    for (pkg, _, asset) in &inputs.extra_assets {
+        if seen_digests.insert((asset.kind, asset.digest)) {
+            let total = if asset.kind == 4 {
+                &mut font_bytes
+            } else {
+                &mut texture_bytes
+            };
+            *total = total.checked_add(asset.decoded_bytes)?;
+        }
+        asset_paths
+            .entry(inputs.specs.get(pkg)?.root.clone())
+            .or_default()
+            .insert(asset.path.clone());
+    }
     Some(asset_paths)
+}
+
+// The public diagnostic points to the named argument, including its label.
+fn payload_argument_span(inputs: &Inputs, diagnostic: &CompilerDiagnostic) -> Option<(u32, u32)> {
+    let span = diagnostic.span?;
+    for (&file, snap) in &inputs.snapshots {
+        if inputs.paths.get(&file) != Some(&diagnostic.path) {
+            continue;
+        }
+        for (item, header) in snap.items().items().iter() {
+            let Some(body) = snap.hir().body(item) else {
+                continue;
+            };
+            for (idx, arg) in body.args().iter().enumerate() {
+                if let HirArg::Named(_, e) = *arg
+                    && sema::checked_span(snap, OwnerId::new(file, header.key), e) == Some(span)
+                {
+                    let range = snap.source_map().argument(item, idx)?;
+                    return Some((range.start, range.end));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageReport> {
@@ -1119,4 +1233,55 @@ fn package_name_from_import(spec: &str) -> Option<&str> {
         let pkg = spec.split('/').next()?;
         (!pkg.is_empty()).then_some(pkg)
     }
+}
+
+fn enclosing_workspace(fs: &dyn PackageFs, mut root: &str) -> Option<WorkspaceManifest> {
+    while !root.is_empty() && root != "/" {
+        root = root.rsplit_once('/').map_or(
+            "",
+            |(parent, _)| if parent.is_empty() { "/" } else { parent },
+        );
+        let manifest = manifest_path(root);
+        if !fs.is_symlink_escape(&manifest)
+            && let Some(text) = fs.read_utf8(&manifest)
+            && let (_, Some(workspace), _) = crate::parse_manifest(fs, root, &text, None)
+        {
+            return Some(workspace);
+        }
+    }
+    None
+}
+
+// A Mod names its target by package name, which may differ from the workspace directory.
+fn workspace_members(
+    fs: &dyn PackageFs,
+    root: &str,
+    workspace: &WorkspaceManifest,
+) -> WorkspaceManifest {
+    use crate::model::resources::join_path;
+    let mut resolved = workspace.clone();
+    let Some(parent) = workspace.members.iter().find_map(|member| {
+        root.strip_suffix(member)
+            .filter(|prefix| prefix.is_empty() || prefix.ends_with('/'))
+    }) else {
+        return resolved;
+    };
+    for member in &workspace.members {
+        let path = join_path(parent.trim_end_matches('/'), member);
+        let manifest = manifest_path(&path);
+        if !fs.is_symlink_escape(&manifest)
+            && let Some(text) = fs.read_utf8(&manifest)
+            && let (Some(pkg), _, _) = crate::parse_manifest(fs, &path, &text, Some(workspace))
+        {
+            resolved
+                .dependencies
+                .entry(pkg.name)
+                .or_insert(crate::DependencySpec {
+                    version: None,
+                    path: Some(path),
+                    workspace: false,
+                });
+        }
+    }
+    resolved
 }

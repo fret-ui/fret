@@ -104,7 +104,10 @@ pub(crate) fn reflect_material_params(
 
 /// Collects checked `@material` shader references across all active modules of a Library package
 /// (which skips binary ROM emission).
-pub(crate) fn collect_library_material_shaders(i: &Inputs) -> Vec<MaterialShaderRef> {
+pub(crate) fn collect_library_material_shaders(
+    i: &Inputs,
+    diagnostics: &mut Vec<CompilerDiagnostic>,
+) -> Vec<MaterialShaderRef> {
     let u = i.universe();
     let mut resolver = HirResolver::new(&u);
     let mut image = Image::default();
@@ -216,6 +219,15 @@ pub(crate) fn collect_library_material_shaders(i: &Inputs) -> Vec<MaterialShader
                                 && existing.params == fields
                             {
                                 existing.sites.insert(site.clone());
+                            } else {
+                                diagnostics.push(CompilerDiagnostic::error(
+                                    "E205",
+                                    site.path.clone(),
+                                    Some(site.span),
+                                    format!(
+                                        "material `{name}` uses incompatible parameter signatures"
+                                    ),
+                                ));
                             }
                         })
                         .or_insert_with(|| MaterialShaderRef {

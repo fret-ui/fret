@@ -28,11 +28,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod expression;
 mod host_slots;
 mod layouts;
+pub(crate) mod library;
 pub(crate) mod material_meta;
 mod metrics;
 mod projection;
 mod records;
-mod resources;
+pub(crate) mod resources;
 mod tokens;
 
 type InstanceKey = (OwnerId, sema::types::TypeSubst, NativeInputs, u16);
@@ -107,6 +108,7 @@ struct BuiltOwner {
 
 #[derive(Default)]
 struct Image {
+    diagnostic: Option<CompilerDiagnostic>,
     profile: MountProfile,
     externs: BTreeMap<String, ExternBinding>,
     slot_fields: BTreeMap<(OwnerId, String), Payload>,
@@ -287,20 +289,25 @@ pub(crate) fn encode(
             "library packages require an App or Mod entry for binary emission",
         )]));
     }
-    bundle(pkg, i, lut).map_err(error)
+    let mut image = Image {
+        profile: i.mount_profile,
+        ..Image::default()
+    };
+    let result = bundle(pkg, i, lut, &mut image);
+    if let Some(d) = image.diagnostic {
+        return Err(QueryError::PackageLoad(vec![d]));
+    }
+    result.map_err(error)
 }
 
-fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
+fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> Result<Product> {
     let spec = i.specs.get(&pkg).ok_or(INVALID)?;
     let manifest = spec.manifest.as_ref().ok_or(INVALID)?;
     let role = spec.role.bundle_role().ok_or(INVALID)?;
     let profile = i.mount_profile;
     let u = i.universe();
     let mut resolver = HirResolver::new(&u);
-    let mut image = Image {
-        profile,
-        ..Image::default()
-    };
+
     let mut admission = StaticAdmissionSummary {
         pkg_semver: manifest.version,
         ..Default::default()
@@ -474,7 +481,22 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             calls.extend(c.contract.callees.iter().copied());
         }
         if let Some((_, _, body)) = u.body(id) {
-            for (expr, _) in body.exprs().iter() {
+            for (expr, value) in body.exprs().iter() {
+                if let HirExpr::TokenRef(segs, ns) = value
+                    && role == BundleRole::App
+                {
+                    let schema = segs
+                        .get(body.names())
+                        .ok_or(INVALID)?
+                        .iter()
+                        .take(usize::from(*ns) + 1)
+                        .filter_map(|&k| body.text(k))
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    if let Some(sym) = u.resolve(id.file, &schema) {
+                        calls.push(sym.owner);
+                    }
+                }
                 if let Some(name) = sema::body_path_string(body, expr)
                     && let Some(sym) = u.resolve(id.file, &name)
                     && matches!(
@@ -587,7 +609,11 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             image.owners.insert(origin, short(order.len())?);
             order.push((
                 origin,
-                snap.items().name(id).ok_or(INVALID)?,
+                if h.key.kind == ItemKind::Keymap {
+                    snap.items().name(id).unwrap_or("keymap")
+                } else {
+                    snap.items().name(id).ok_or(INVALID)?
+                },
                 h.visibility == Visibility::Public,
             ));
         }
@@ -783,7 +809,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             origin,
             kind,
             body,
-            image: &mut image,
+            image,
             resolver: &mut resolver,
             locals: BTreeMap::new(),
             bindings: Vec::new(),
@@ -875,7 +901,15 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
     }
     let token_assets = image.collect_token_assets(i, lut, &schemas, &themes)?;
     image.prune_resources(i, pkg, &mut resources, &token_assets);
-    let (font_bytes, texture_bytes) = resources.atlas_bytes().ok_or(CAP)?;
+    let (font_bytes, texture_bytes) = resources.atlas_bytes().ok_or_else(|| {
+        image.diagnostic = Some(CompilerDiagnostic::error(
+            "W603",
+            "fret.toml",
+            None,
+            "decoded assets exceed the ABI atlas byte limit",
+        ));
+        CAP
+    })?;
     admission.font_atlas_bytes = font_bytes;
     admission.texture_atlas_bytes = texture_bytes;
 
@@ -956,7 +990,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
         BTreeMap::new()
     };
     let host_slots = if role == BundleRole::App {
-        host_slots::entry_host_slots(&mut resolver, &image, &built_templates, &public_mounts)
+        host_slots::entry_host_slots(&mut resolver, image, &built_templates, &public_mounts)
     } else {
         BTreeMap::new()
     };
@@ -1061,7 +1095,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             origin: skin.origin,
             kind: skin.kind,
             body,
-            image: &mut image,
+            image,
             resolver: &mut resolver,
             locals: BTreeMap::new(),
             bindings: skin.bindings,
@@ -1122,7 +1156,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
                     origin: comp.origin,
                     kind: DagOwnerKind::AppComponent,
                     body,
-                    image: &mut image,
+                    image,
                     resolver: &mut resolver,
                     locals: BTreeMap::new(),
                     bindings: comp.bindings,
@@ -1171,7 +1205,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
                     origin: ctx.origin,
                     kind: DagOwnerKind::AppComponent,
                     body,
-                    image: &mut image,
+                    image,
                     resolver: &mut resolver,
                     locals: BTreeMap::new(),
                     bindings: ctx.bindings,
@@ -1224,7 +1258,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
 
     sections.push(container::admission(&admission));
     sections.push(emit::encode_strings(
-        image.strings,
+        std::mem::take(&mut image.strings),
         &resources.locales,
         &dags,
     )?);
@@ -1237,6 +1271,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
     }
     let (bytes, presentation_hash) =
         container::bundle(role, hash, sections, uses_hdr, version, &profile)?;
+
     let icon_assets: Vec<_> = resources
         .assets
         .iter()
@@ -1269,7 +1304,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
         presentation_hash,
         admission,
         export_parts,
-        exported_tokens: image.exported_tokens,
+        exported_tokens: std::mem::take(&mut image.exported_tokens),
         materials,
         material_shaders,
         host_slots,
@@ -1277,7 +1312,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
         node_sources,
         global_sources,
         projected_sources,
-        emit_sources: image.emit_sources,
+        emit_sources: std::mem::take(&mut image.emit_sources),
         row_templates,
         internal_row_entries: internal_row_entries.into_iter().collect(),
         asset_paths,

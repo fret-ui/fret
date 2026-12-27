@@ -793,6 +793,33 @@ impl Image {
                 );
         }
         self.layouts(i, r, origin, b)?;
+        if let Some(contract) = i.contracts.get(&origin) {
+            // A relayed slot can be consumed before the defining template is emitted.
+            for (name, slot) in &contract.slots {
+                let mut payload = Vec::new();
+                for (field, label, _) in &slot.fields {
+                    let Some(id) = resolve_label(r, file, label, subst, 0) else {
+                        break;
+                    };
+                    payload.push((Some(field.clone()), self.project(i, &r.types, id, 0)?));
+                }
+                if payload.len() == slot.fields.len() && !payload.is_empty() {
+                    self.slot_fields.insert((origin, name.clone()), payload);
+                }
+            }
+            for (event, fields) in &contract.events {
+                let mut payload = Vec::new();
+                for field in fields {
+                    let Some(id) = resolve_label(r, file, &field.ty_label, subst, 0) else {
+                        break;
+                    };
+                    payload.push((field.name.clone(), self.project(i, &r.types, id, 0)?));
+                }
+                if payload.len() == fields.len() {
+                    self.events.insert((origin, event.clone()), payload);
+                }
+            }
+        }
         let local_start = self.next_slot;
         let active_stmts = collect_active_stmts(b, &pruned_ifs)?;
         for st in &active_stmts {
@@ -954,6 +981,7 @@ impl Image {
                 continue;
             };
 
+            let mut slot_relays = Vec::new();
             let callee_pkg = i.scopes.get(&sym.owner.file).ok_or(INVALID)?.package;
             if let Some(component) = i
                 .libraries
@@ -980,6 +1008,13 @@ impl Image {
                             && !f.has_binder_list
                         {
                             let slot = f.inner.and_then(|k| b.text(k)).unwrap_or_default();
+                            if f.kind == ForwardKind::Slot {
+                                let outer = f
+                                    .effective_outer
+                                    .and_then(|k| b.text(k))
+                                    .unwrap_or_default();
+                                slot_relays.push((slot, outer));
+                            }
                             let n = match f.kind {
                                 ForwardKind::Slot => component
                                     .contract
@@ -1132,6 +1167,17 @@ impl Image {
                 callee_depth,
                 call_depth + 1,
             )?;
+            // Resolve relays in the declaring scope. A private payload type
+            // need not be imported by the forwarding component.
+            for (inner, outer) in slot_relays {
+                if let Some(payload) = self
+                    .slot_fields
+                    .get(&(sym.owner, inner.to_owned()))
+                    .cloned()
+                {
+                    self.slot_fields.insert((origin, outer.to_owned()), payload);
+                }
+            }
             let size = self.next_slot.checked_sub(start).ok_or(CAP)?;
 
             self.next_slot = self.next_slot.checked_add(pending).ok_or(CAP)?;
@@ -1439,6 +1485,29 @@ fn resolve_label(
     {
         let ty = resolve_label(r, file, inner, subst, depth + 1)?;
         return Some(r.types.list(ty));
+    }
+    if let Some(record) = label.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        let mut fields = Vec::new();
+        let mut nesting = 0usize;
+        for field in record.split(|ch| match ch {
+            '{' | '<' | '(' => {
+                nesting += 1;
+                false
+            }
+            '}' | '>' | ')' => {
+                nesting = nesting.saturating_sub(1);
+                false
+            }
+            ',' => nesting == 0,
+            _ => false,
+        }) {
+            let (name, ty) = field.split_once(':')?;
+            fields.push((
+                name.trim().to_owned(),
+                resolve_label(r, file, ty.trim(), subst, depth + 1)?,
+            ));
+        }
+        return Some(r.types.record(fields));
     }
     r.resolve_named_type(file, label, &[], subst).ok()
 }

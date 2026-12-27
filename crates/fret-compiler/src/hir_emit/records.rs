@@ -161,6 +161,36 @@ impl Owner<'_, '_> {
             Some(name),
         );
         if entry && public {
+            for &stmt in self.body.stmts() {
+                let HirStmt::Declare(Declaration::Output, block) = stmt else {
+                    continue;
+                };
+                let Some(output) = target(self.body, block) else {
+                    continue;
+                };
+                let ty = self
+                    .body
+                    .block(block)
+                    .ok_or(INVALID)?
+                    .iter()
+                    .find_map(|s| match *s {
+                        HirStmt::Type(t) => self.image.annotations.get(&(self.origin, t)),
+                        _ => None,
+                    });
+                if let Some(&ty) = ty {
+                    self.image.bus.entry_ports.insert(
+                        (name.into(), output),
+                        EntryPortDesc {
+                            comp_name_hash: 0,
+                            port_name_hash: 0,
+                            type_layout_hash: self.image.types.abi_hash(ty),
+                            port_kind: EntryPortKind::Out,
+                            flags: 0,
+                            port_id: 0,
+                        },
+                    );
+                }
+            }
             let matching_events: Vec<(String, Payload)> = self
                 .image
                 .events
@@ -557,6 +587,7 @@ impl Owner<'_, '_> {
         for &st in b.block(block).ok_or(INVALID)? {
             match st {
                 HirStmt::Attach(a) => self.directive(a)?,
+                HirStmt::Motion(Motion::Choreography, fields) => self.choreography(fields)?,
                 HirStmt::Modifier(_) if tag == Tag::Frame => {}
                 HirStmt::Control(Control::Scope, scope) if tag == Tag::Frame => {
                     self.block(scope, Tag::SkinLeafBody, None)?
@@ -730,6 +761,8 @@ impl Owner<'_, '_> {
                             property_type(label)
                         }
                     });
+                    // Direction keywords share spelling with state predicates.
+                    let hint = hint.or_else(|| (label == "direction").then_some(TY_U64_ID));
                     let mut expr = if let Some((op, block)) = channel {
                         let bind = self.start(Tag::Binding, None);
                         let mut value = None;
@@ -750,7 +783,11 @@ impl Owner<'_, '_> {
                                             && op == BindOp::Forward
                                         {
                                             let yes = self.expr(lhs, hint)?;
-                                            let E::Load { a, .. } = yes.kind else {
+                                            let mut base = &yes;
+                                            while let E::Field { receiver, .. } = &base.kind {
+                                                base = receiver;
+                                            }
+                                            let E::Load { a, .. } = base.kind else {
                                                 return Err(INVALID);
                                             };
                                             let no = self.expr(rhs, Some(yes.ty))?;
@@ -772,9 +809,7 @@ impl Owner<'_, '_> {
                                     );
                                 }
                                 HirStmt::Control(Control::Place, path) => {
-                                    let name = target(b, path).ok_or(INVALID)?;
-                                    self.start(Tag::Writable, Some(&name));
-                                    value = Some(self.resolve_place(&name)?);
+                                    value = Some(self.writable(path)?.1);
                                 }
                                 HirStmt::Control(Control::Policy, p) => {
                                     let mut key = None;
@@ -799,9 +834,24 @@ impl Owner<'_, '_> {
                         self.rec_mut(bind)?.flags = flags;
                         self.end(bind)?;
                         value.ok_or(INVALID)?
+                    } else if param.is_none() && label == "skin" {
+                        self.skin_choice(e.ok_or(INVALID)?)?
                     } else {
                         self.expr(e.ok_or(INVALID)?, hint)?
                     };
+                    if param.is_none()
+                        && matches!(label, "texture" | "fallback_texture")
+                        && expr.ty & !NULLABLE_TYPE_BIT != TY_ASSET_IMAGE_ID
+                        && expr.ty != TY_NULL_LITERAL
+                    {
+                        self.image.diagnostic = Some(CompilerDiagnostic::error(
+                            "E205",
+                            self.resolver.universe.path(self.origin.file),
+                            None,
+                            "expression type must be AssetRef<Image>?",
+                        ));
+                        return Err(INVALID);
+                    }
                     if let Some((_, cases)) = keyword
                         && Some(expr.ty & !NULLABLE_TYPE_BIT) == expected
                     {
@@ -1121,6 +1171,25 @@ impl Owner<'_, '_> {
             .resolve(self.origin.file, &tag)
             .filter(|sym| sym.kind == ItemKind::Component)
             .map(|sym| sym.owner);
+        if self
+            .resolver
+            .universe
+            .component_contracts
+            .get(&self.origin)
+            .is_some_and(|contract| {
+                contract.single_flow_root
+                    && contract.wraps.as_ref().is_some_and(|w| w.is_text_input)
+                    && contract
+                        .parameters
+                        .values()
+                        .any(|p| p.taint != crate::model::Taint::Public)
+                    && sema::component::component_body_block(b)
+                        .and_then(|block| b.block(block))
+                        .is_some_and(|stmts| stmts.contains(&HirStmt::Node(node)))
+            })
+        {
+            self.rec_mut(idx)?.flags |= ROM_NODE_LOCKED_SECRET_TEXT;
+        }
         let mut instantiated = false;
         for &s in b.block(n.children).ok_or(INVALID)? {
             match s {
@@ -1192,7 +1261,7 @@ impl Owner<'_, '_> {
                 *self.image.owners.get(&sym.owner).ok_or(INVALID)?
             };
             let r = self.rec_mut(idx)?;
-            r.flags = ROM_NODE_COMPONENT;
+            r.flags |= ROM_NODE_COMPONENT;
             r.payload.push(u32::from(callee_id));
         } else if tag.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Err(INVALID);
@@ -1374,27 +1443,37 @@ impl Owner<'_, '_> {
     }
 }
 
-fn collect_static_strings(expr: &Expr, out: &mut BTreeSet<String>) -> bool {
+fn collect_static_strings(expr: &Expr, out: &mut BTreeSet<String>, allow_null: bool) -> bool {
     match &expr.kind {
+        _ if expr.ty == TY_NULL_LITERAL => allow_null,
         E::Constant(Constant::String(s)) if !s.is_empty() => {
             out.insert(s.clone());
             true
         }
         E::Branch { yes, no, .. } => {
-            collect_static_strings(yes, out) && collect_static_strings(no, out)
+            collect_static_strings(yes, out, allow_null)
+                && collect_static_strings(no, out, allow_null)
         }
         E::Coalesce { left, right } => {
-            if left.ty == TY_NULL_LITERAL {
-                collect_static_strings(right, out)
-            } else {
-                collect_static_strings(left, out) && collect_static_strings(right, out)
-            }
+            collect_static_strings(left, out, true)
+                && collect_static_strings(right, out, allow_null)
         }
         _ => false,
     }
 }
 
 impl Owner<'_, '_> {
+    fn material_error(&mut self, id: Handle<Attachment>, message: String) {
+        let u = self.resolver.universe;
+        self.image.diagnostic = Some(CompilerDiagnostic::error(
+            "E205",
+            u.path(self.origin.file),
+            u.snapshots
+                .get(&self.origin.file)
+                .and_then(|snap| sema::checked_span(snap, self.origin, id)),
+            message,
+        ));
+    }
     fn mod_material_params(&mut self, value: Expr) -> Result<Expr> {
         let Some(members) = self
             .image
@@ -1561,15 +1640,45 @@ impl Owner<'_, '_> {
                         ty: TY_U64_ID,
                         kind: E::Constant(Constant::Bits(blake3_64(n.as_bytes()))),
                     }
+                } else if key == "anchor_to" && field == "size" {
+                    use fret_loader::schema::AnchorSizeKeyword;
+                    let keyword =
+                        |id| sema::dot_member_name(b, id).and_then(AnchorSizeKeyword::from_name);
+                    let flags = if let Some(HirExpr::List(choices)) =
+                        b.exprs().get(sema::unwrap_group(b, e))
+                    {
+                        choices
+                            .get(b.args())
+                            .ok_or(INVALID)?
+                            .iter()
+                            .try_fold(0, |flags, item| {
+                                let HirArg::Value(id) = *item else {
+                                    return None;
+                                };
+                                keyword(id)?.combine(flags)
+                            })
+                            .ok_or(INVALID)?
+                    } else {
+                        keyword(e).ok_or(INVALID)?.flags()
+                    };
+                    Expr {
+                        ty: TY_U64_ID,
+                        kind: E::Constant(Constant::Bits(flags)),
+                    }
                 } else if key == "material" && field.is_empty() {
                     let v = self.expr(e, Some(TY_STRING_ID))?;
                     let folded = crate::model::tokens::fold(v.clone());
-                    if !collect_static_strings(&folded, &mut material_names) {
+                    if !collect_static_strings(&folded, &mut material_names, false) {
+                        self.material_error(
+                            id,
+                            "@material requires statically resolvable, nonempty shader names"
+                                .into(),
+                        );
                         return Err(INVALID);
                     }
                     v
                 } else if key == "material" && field == "params" {
-                    let v = self.expr(e, None)?;
+                    let v = self.material_value(e)?;
                     material_params_ty = Some(v.ty);
                     if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
                         self.mod_material_params(v)?
@@ -1623,6 +1732,7 @@ impl Owner<'_, '_> {
                 for shader_name in material_names {
                     if let Some(existing) = self.image.bus.materials.get(&shader_name) {
                         if *existing != layout {
+                            self.material_error(id,format!("material `{shader_name}` uses incompatible parameter signatures"));
                             return Err(INVALID);
                         }
                     } else {
@@ -2516,7 +2626,7 @@ impl Owner<'_, '_> {
             if let Some(n) = binder {
                 self.start(Tag::LocalBind, Some(n));
                 self.end(arg)?;
-                if n != "_" {
+                {
                     let target = self
                         .resolver
                         .universe
@@ -3267,6 +3377,50 @@ impl Owner<'_, '_> {
             .ok_or(INVALID)
     }
 
+    // The assignment hint is the projected type, not the root list or record.
+    fn writable(&mut self, place: Block) -> Result<(usize, Expr)> {
+        let b = self.body;
+        let name = target(b, place).ok_or(INVALID)?;
+        let mut value = self.resolve_place(&name)?;
+        let w = self.start(Tag::Writable, Some(&name));
+        for &stmt in b.block(place).ok_or(INVALID)? {
+            match stmt {
+                HirStmt::Control(Control::Index, block) => {
+                    self.start(Tag::PlaceIndex, None);
+                    let index = self.expr(block_expr(b, block)?, None)?;
+                    let ty = self.image.types.list_elem(value.ty).ok_or(INVALID)?;
+                    value = Expr {
+                        ty,
+                        kind: E::Index {
+                            receiver: Box::new(value),
+                            index: Box::new(index),
+                            optional: false,
+                        },
+                    };
+                }
+                HirStmt::Control(Control::Field, block) => {
+                    let name = block_modifier(b, block).ok_or(INVALID)?;
+                    self.start(Tag::PlaceField, Some(name));
+                    for field in name.split('.') {
+                        let (index, ty) = self.image.types.field(value.ty, field).ok_or(INVALID)?;
+                        value = Expr {
+                            ty,
+                            kind: E::Field {
+                                receiver: Box::new(value),
+                                index,
+                                optional: false,
+                            },
+                        };
+                    }
+                }
+                HirStmt::Expr(_) | HirStmt::Label(_) | HirStmt::Binder(_) => (),
+                _ => return Err(INVALID),
+            }
+        }
+        self.end(w)?;
+        Ok((w, value))
+    }
+
     fn set(&mut self, block: Block) -> Result<()> {
         let b = self.body;
         let [HirStmt::Control(Control::Place, place), HirStmt::Expr(e)] =
@@ -3274,11 +3428,9 @@ impl Owner<'_, '_> {
         else {
             return Err(INVALID);
         };
-        let name = target(b, place).ok_or(INVALID)?;
-        let place_target = self.resolve_place(&name)?;
-        let v = self.expr(e, Some(place_target.ty))?;
         let r = self.start(Tag::SetOp, None);
-        let w = self.start(Tag::Writable, Some(&name));
+        let (w, place_target) = self.writable(place)?;
+        let v = self.expr(e, Some(place_target.ty))?;
         let dst = self.bind(w, "place", place_target, None)?;
         let src = self.bind(r, "set", v, None)?;
         self.rec_mut(r)?.payload.extend([src, dst]);
@@ -3342,9 +3494,7 @@ impl Owner<'_, '_> {
             let HirStmt::Control(Control::Place, path) = *item else {
                 return Err(INVALID);
             };
-            let name = target(b, path).ok_or(INVALID)?;
-            let place = self.resolve_place(&name)?;
-            let w = self.start(Tag::Writable, Some(&name));
+            let (w, place) = self.writable(path)?;
             ty = Some(place.ty);
             dest.push(self.bind(w, "place", place, None)?);
             let index = *self.rec(w)?.refs.first().ok_or(INVALID)?;
@@ -3428,10 +3578,251 @@ impl Owner<'_, '_> {
             self.rec_mut(r)?.payload.extend([dag, count(index)?, field]);
         }
         if written.len() != signature.len() {
+            let u = &self.resolver.universe;
+            let span = u.snapshots.get(&self.origin.file).and_then(|snap| {
+                let item = snap.item_id(self.origin.local)?;
+                snap.source_map()
+                    .statements(item, b)
+                    .find_map(|(idx, range)| {
+                        (b.stmts().get(idx) == Some(&HirStmt::Control(Control::Emit, fields)))
+                            .then_some((range.start, range.end))
+                    })
+            });
+            self.image.diagnostic = Some(CompilerDiagnostic::error(
+                "E205",
+                u.path(self.origin.file),
+                span,
+                "missing action or event payload argument",
+            ));
             return Err(INVALID);
         }
         self.rec_mut(r)?.flags =
             u16::from(signature.first().is_some_and(|(n, _)| n.is_some())) << 1;
         self.end(r)
     }
+}
+
+impl Owner<'_, '_> {
+    fn choreography(&mut self, fields: Block) -> Result<()> {
+        let b = self.body;
+        let name = target(b, fields).ok_or(INVALID)?;
+        let root = self.start(Tag::Choreo, Some(&name));
+        let condition = block_expr(b, fields)?;
+        let digest = b
+            .digests()
+            .iter()
+            .find(|s| s.site == DigestSite::Choreography && s.owner == DigestOwner::Expr(condition))
+            .ok_or(INVALID)?
+            .digest
+            .0;
+        let value = self.expr(condition, None)?;
+        let ty = value.ty;
+        let dag = self.bind(root, "choreography", value, None)?;
+        self.rec_mut(root)?
+            .payload
+            .extend([dag, digest as u32, (digest >> 32) as u32]);
+        for &stmt in b.block(fields).ok_or(INVALID)? {
+            let HirStmt::Motion(Motion::Transition, edge) = stmt else {
+                continue;
+            };
+            let r = self.start(Tag::Edge, None);
+            for &part in b.block(edge).ok_or(INVALID)? {
+                match part {
+                    HirStmt::Motion(Motion::States, states) => {
+                        let side = self.start(Tag::EdgeStates, None);
+                        for &s in b.block(states).ok_or(INVALID)? {
+                            let HirStmt::Motion(Motion::State, block) = s else {
+                                continue;
+                            };
+                            let name = block_modifier(b, block)
+                                .map(str::to_owned)
+                                .or_else(|| target(b, block))
+                                .ok_or(INVALID)?;
+                            let ordinal = match name.as_str() {
+                                "true" => 1,
+                                "false" => 0,
+                                _ => u32::from(
+                                    self.image
+                                        .types
+                                        .variant(ty, name.rsplit("::").next().ok_or(INVALID)?)
+                                        .ok_or(INVALID)?
+                                        .0,
+                                ),
+                            };
+                            self.rec_mut(side)?.payload.push(ordinal);
+                            self.start(Tag::EdgeState, Some(&name));
+                        }
+                        let record = self.rec_mut(side)?;
+                        record.flags = u16::from(record.payload.is_empty());
+                        record.payload.sort_unstable();
+                        self.end(side)?;
+                    }
+                    HirStmt::Motion(Motion::Handoff, block) => {
+                        let rec = self.start(Tag::Handoff, None);
+                        let Some(&HirExpr::DotMember { name, args, .. }) =
+                            b.exprs().get(block_expr(b, block)?)
+                        else {
+                            return Err(INVALID);
+                        };
+                        let flags = match (b.text(name), args.get(b.args())) {
+                            (Some("immediate"), Some([])) => 0,
+                            (Some("wait_exit"), Some([])) => 1,
+                            (Some("overlap"), Some([HirArg::Value(e)])) => {
+                                let value = self.expr(*e, Some(TY_DURATION_ID))?;
+                                let dag = self.bind(rec, "overlap", value, None)?;
+                                self.rec_mut(rec)?.payload.push(dag);
+                                2
+                            }
+                            _ => return Err(INVALID),
+                        };
+                        self.rec_mut(rec)?.flags = flags;
+                    }
+                    HirStmt::Motion(Motion::Cue, block) => self.motion_cue(block)?,
+                    HirStmt::Motion(Motion::Target, block) => {
+                        let node = self.start(Tag::MotionTarget, None);
+                        let Some(&HirExpr::HandleRef(h)) = b.exprs().get(block_expr(b, block)?)
+                        else {
+                            return Err(INVALID);
+                        };
+                        self.rec_mut(node)?.handle = b.text(h).map(str::to_owned);
+                        for &s in b.block(block).ok_or(INVALID)? {
+                            match s {
+                                HirStmt::Expr(_) => (),
+                                HirStmt::Motion(Motion::Play, track) => self.play_track(track)?,
+                                _ => return Err(INVALID),
+                            }
+                        }
+                        self.end(node)?;
+                    }
+                    _ => return Err(INVALID),
+                }
+            }
+            self.end(r)?;
+        }
+        self.end(root)
+    }
+    fn motion_cue(&mut self, block: Block) -> Result<()> {
+        let b = self.body;
+        let rec = self.start(Tag::MotionCue, None);
+        let mut asset = u32::MAX;
+        let mut delay = u32::MAX;
+        let mut haptic = u32::MAX;
+        let mut param = u32::MAX;
+        for &s in b.block(block).ok_or(INVALID)? {
+            match s {
+                HirStmt::Argument(id) => {
+                    let (key, e, slot, hint) = match *b.args().get(id.index()).ok_or(INVALID)? {
+                        HirArg::Value(e) => (None, e, &mut asset, Some(TY_ASSET_CUE_ID)),
+                        HirArg::Named(k, e) if b.text(k) == Some("haptic") => {
+                            (Some("haptic"), e, &mut haptic, None)
+                        }
+                        HirArg::Named(k, e) if b.text(k) == Some("param") => {
+                            (Some("param"), e, &mut param, None)
+                        }
+                        _ => return Err(INVALID),
+                    };
+                    if *slot != u32::MAX {
+                        return Err(INVALID);
+                    }
+                    let arg = self.start(Tag::Arg, key);
+                    let value = self.expr(e, hint)?;
+                    *slot = self.bind(arg, "cue", value, None)?;
+                }
+                HirStmt::Expr(e) => {
+                    let value = self.expr(e, Some(TY_DURATION_ID))?;
+                    delay = self.bind(rec, "delay", value, None)?;
+                }
+                _ => return Err(INVALID),
+            }
+        }
+        if asset == u32::MAX {
+            return Err(INVALID);
+        }
+        self.rec_mut(rec)?
+            .payload
+            .extend([asset, delay, haptic, param]);
+        self.end(rec)
+    }
+    fn play_track(&mut self, block: Block) -> Result<()> {
+        let b = self.body;
+        let name = target(b, block).ok_or(INVALID)?;
+        let def = self
+            .resolver
+            .universe
+            .resolve(self.origin.file, &name)
+            .ok_or(INVALID)?;
+        let frames = *self.image.owners.get(&def.owner).ok_or(INVALID)?;
+        let rec = self.start(Tag::Track, Some(&name));
+        let mut flags = ROM_MOTION_CHOREOGRAPHY;
+        let mut refs = [u32::MAX; 5];
+        let mut timing = [0f32, 0., 1.];
+        for &stmt in b.block(block).ok_or(INVALID)? {
+            let (key, field, tag) = match stmt {
+                HirStmt::Expr(_) => continue,
+                HirStmt::Motion(Motion::TrackField, f) => {
+                    (block_modifier(b, f).ok_or(INVALID)?, f, Tag::TrackField)
+                }
+                HirStmt::Motion(Motion::Offset, f) => ("delay", f, Tag::TrackOffset),
+                _ => return Err(INVALID),
+            };
+            let idx = self.start(tag, None);
+            let e = block_expr(b, field)?;
+            let v = self.expr(e, property_type(key))?;
+            if key == "phase" {
+                flags |= match sema::dot_member_name(b, e) {
+                    Some("enter") => ROM_MOTION_ENTER | (2 << ROM_MOTION_FILL_SHIFT),
+                    Some("exit") => ROM_MOTION_EXIT | (1 << ROM_MOTION_FILL_SHIFT),
+                    _ => 0,
+                };
+            }
+            let dag = self.bind(idx, key, v, None)?;
+            if let Some(n) = ["duration", "delay", "iterations", "curve", "restart"]
+                .iter()
+                .position(|&k| k == key)
+            {
+                *refs.get_mut(n).ok_or(INVALID)? = dag;
+                if let Some(dst) = timing.get_mut(n)
+                    && let Some(v) = self.image.dags.get(dag as usize).map(|d| &d.root)
+                    && let E::Constant(Constant::Bits(bits)) = v.kind
+                {
+                    *dst = if v.ty == TY_INT_ID {
+                        bits as f32
+                    } else {
+                        f64::from_bits(bits) as f32
+                    };
+                }
+            }
+        }
+        self.end(rec)?;
+        let bytes = &mut self.image.tracks;
+        words(bytes, timing.map(f32::to_bits));
+        halves(bytes, [flags, self.id]);
+        bytes.extend(blake3_64(def.name.as_bytes()).to_le_bytes());
+        halves(bytes, [frames, 0]);
+        words(bytes, [count(rec)?]);
+        words(bytes, refs);
+        Ok(())
+    }
+}
+fn block_modifier(b: &BodyHir, block: Block) -> Option<&str> {
+    b.block(block)?.iter().find_map(|s| {
+        if let HirStmt::Modifier(k) = *s {
+            b.text(k)
+        } else {
+            None
+        }
+    })
+}
+fn block_expr(b: &BodyHir, block: Block) -> Result<ExprId> {
+    b.block(block)
+        .ok_or(INVALID)?
+        .iter()
+        .find_map(|s| {
+            if let HirStmt::Expr(e) = *s {
+                Some(e)
+            } else {
+                None
+            }
+        })
+        .ok_or(INVALID)
 }
