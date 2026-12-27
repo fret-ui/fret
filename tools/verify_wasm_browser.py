@@ -40,7 +40,7 @@ HARNESS_HTML = r"""<!doctype html>
     <textarea id="ime-proxy" aria-label="IME Proxy"></textarea>
   </div>
   <script type="module">
-    import init, { WebPlayer, CpuPresenter, GpuPresenter } from './pkg/fret_web_player.js';
+    import init, { WebPlayer, CpuPresenter, GpuPresenter, PlaygroundEditor } from './pkg/fret_web_player.js';
     import { PlayerView } from './assets/player.js';
 
     const report = {
@@ -315,7 +315,7 @@ export component Demo() {
     const SCENE_BROKEN = `@fret(1)\nexport component Demo() { frame(w: ???) }\n`;
 
     async function main() {
-      await init('./pkg/fret_web_player_bg.wasm');
+      await init({ module_or_path: './pkg/fret_web_player_bg.wasm' });
 
       const [uiFontBuf, monoFontBuf] = await Promise.all([
         fetch('./fonts/InterVariable.ttf').then((r) => {
@@ -348,12 +348,9 @@ export component Demo() {
       await runCheck('wasm_canvas2d_150dpi_paint', async () => {
         player.resize(400, 260, 1.5);
         player.window_focus(true);
-        const res = player.reload(SCENE_V1, true);
+        const res = player.reload(SCENE_V1);
         assert(Array.isArray(res.diagnostics) && res.diagnostics.length === 0,
           `unexpected diagnostics: ${JSON.stringify(res.diagnostics)}`);
-        assert(res.highlights.some(({ start, end, class: kind }) =>
-          kind === 'property' && SCENE_V1.slice(start, end) === 'value'),
-          'expected the v1 editor binding to highlight its property name');
         const { sample } = stepFrame();
         assert(sample.repainted === true, 'initial frame must repaint');
         assert(canvas.width === 600 && canvas.height === 390,
@@ -367,6 +364,42 @@ export component Demo() {
         }
         assert(distinct.size >= 4, `expected painted multi-color UI pixels, got ${distinct.size} colors`);
         return `canvas=${canvas.width}x${canvas.height} colors=${distinct.size}`;
+      });
+
+      await runCheck('wasm_playground_editor_surface', async () => {
+        const edCanvas = document.createElement('canvas');
+        edCanvas.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(edCanvas);
+        const editor = new PlaygroundEditor(420, 260, 1.5, true);
+        try {
+          editor.register_font(new Uint8Array(monoFontBuf));
+          editor.register_font(new Uint8Array(uiFontBuf));
+          editor.set_source(SCENE_V1);
+          editor.set_focused(true);
+          const edCtx = edCanvas.getContext('2d', { willReadFrequently: true });
+          const painted = editor.render_to_canvas(edCtx);
+          assert(painted === true, 'PlaygroundEditor initial render_to_canvas must paint');
+          assert(edCanvas.width === 630 && edCanvas.height === 390,
+            `expected 630x390 physical editor canvas at 1.5x DPI, got ${edCanvas.width}x${edCanvas.height}`);
+          const pixels = edCtx.getImageData(0, 0, edCanvas.width, edCanvas.height).data;
+          const colors = new Set();
+          for (let i = 0; i < pixels.length; i += 4 * 17) {
+            if (pixels[i + 3] > 0) {
+              colors.add((pixels[i] << 16) | (pixels[i + 1] << 8) | pixels[i + 2]);
+            }
+          }
+          assert(colors.size >= 5, `expected syntax-highlighted editor pixels, got ${colors.size} colors`);
+          const revBefore = editor.revision();
+          assert(editor.insert_text('// live\n') === true, 'PlaygroundEditor insert_text failed');
+          assert(editor.source().startsWith('// live\n'), 'PlaygroundEditor source did not update');
+          assert(editor.revision() > revBefore, 'PlaygroundEditor revision did not advance');
+          editor.set_diagnostics(new Uint32Array([0, 7]));
+          assert(editor.render_to_canvas(edCtx) === true, 'PlaygroundEditor diagnostic repaint failed');
+          return `canvas=${edCanvas.width}x${edCanvas.height} colors=${colors.size} rev=${editor.revision()}`;
+        } finally {
+          editor.free?.();
+          edCanvas.remove();
+        }
       });
 
       await runCheck('wasm_idle_frame_zero_alloc', async () => {
@@ -513,7 +546,7 @@ export component Demo() {
         assert(beforePx[0] === 0x14 && beforePx[1] === 0x18 && beforePx[2] === 0x20 && beforePx[3] === 255,
           `expected #141820 before reload, got rgba(${beforePx.join(',')})`);
         player.preferences('light', true);
-        const res = player.reload(SCENE_V2, true);
+        const res = player.reload(SCENE_V2);
         assert(Array.isArray(res.diagnostics) && res.diagnostics.length === 0,
           `hot reload V2 failed: ${JSON.stringify(res.diagnostics)}`);
         const { sample } = stepFrame();
@@ -555,7 +588,7 @@ export component Demo() {
             );
             gpuPlayer.window_focus(true);
             gpuPlayer.resize(400, 260, 1.5);
-            const reload = gpuPlayer.reload(SCENE_V1, true);
+            const reload = gpuPlayer.reload(SCENE_V1);
             assert(Array.isArray(reload.diagnostics) && reload.diagnostics.length === 0,
               `WebGPU scene diagnostics: ${JSON.stringify(reload.diagnostics)}`);
             const gpuPresenter = await GpuPresenter.create(gpuCanvas);
@@ -599,7 +632,7 @@ export component Demo() {
       }
 
       await runCheck('wasm_malformed_blueprint_diagnostic_recovery', async () => {
-        const res = player.reload(SCENE_BROKEN, true);
+        const res = player.reload(SCENE_BROKEN);
         assert(Array.isArray(res.diagnostics) && res.diagnostics.length > 0,
           'malformed blueprint must report structured diagnostics');
         const { sample } = stepFrame();
@@ -811,12 +844,25 @@ def run_browser_e2e(
         if not finished:
             raise TimeoutError(f"Headless browser E2E timed out after {timeout_s}s")
     finally:
+        stderr = b""
         proc.terminate()
         try:
             _, stderr = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            _, stderr = proc.communicate(timeout=5)
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                proc.kill()
+            try:
+                _, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                if proc.stderr is not None:
+                    proc.stderr.close()
         server.shutdown()
         server.server_close()
         shutil.rmtree(user_data_dir, ignore_errors=True)
