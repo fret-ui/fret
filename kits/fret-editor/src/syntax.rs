@@ -280,7 +280,19 @@ fn keyword(s: &str) -> bool {
             | "write_intent"
             | "event"
             | "inout"
+            | "out"
             | "readonly"
+            | "at"
+            | "cue"
+            | "extends"
+            | "handoff"
+            | "keymap"
+            | "mask"
+            | "package"
+            | "play"
+            | "secret"
+            | "to"
+            | "transition"
     )
 }
 

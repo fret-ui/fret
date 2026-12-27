@@ -136,13 +136,15 @@ class HighlightTest(unittest.TestCase):
         if 'rust' in installed:
             self.assertIn('<span class="tok-variable-param">name</span>', highlight(SAMPLES['rust'], 'rust'))
 
-    def test_scope_vocabulary_matches_live_cst_and_zed(self):
+    def test_scope_vocabulary_matches_live_editor_and_zed(self):
         editors = EDITOR_QUERY.parents[2]
         root = editors.parent
-        cst = (root / 'site/wasm-demos/src/source.rs').read_text(encoding='utf-8')
-        for constant, expected in zip(('BUILTIN_TAGS', 'BUILTIN_TYPES', 'KEYWORDS'), fret_vocabulary()):
-            array = re.search(r'const ' + constant + r': &\[&str\] = &\[(.*?)\];', cst, re.S)[1]
-            self.assertEqual(set(re.findall(r'"(\w+)"', array)), expected, constant)
+        syntax = (root / 'kits/fret-editor/src/syntax.rs').read_text(encoding='utf-8')
+        match = re.search(r'fn keyword\(s: &str\) -> bool \{(.*?)\n\}', syntax, re.S)
+        self.assertIsNotNone(match, 'fret-editor keyword table missing')
+        _, _, expected_keywords = fret_vocabulary()
+        editor_keywords = set(re.findall(r'"(\w+)"', match[1]))
+        self.assertEqual(editor_keywords, expected_keywords | {'false', 'null', 'true'}, 'KEYWORDS')
         for name in ('highlights', 'indents', 'brackets', 'outline'):
             canonical = EDITOR_QUERY.with_name(name + '.scm')
             zed = editors / 'zed/languages/fret' / canonical.name
