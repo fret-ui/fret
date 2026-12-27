@@ -24,3 +24,4 @@ include!("protocol/workspace_lifecycle.rs");
 include!("protocol/builtin_sources.rs");
 include!("protocol/editor_features.rs");
 include!("protocol/actions.rs");
+include!("protocol/adr0029.rs");

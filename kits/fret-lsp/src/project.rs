@@ -138,6 +138,30 @@ fn package_root_interfaces(package: &ProjectCompilation, root: &Path) -> RootInt
     root_interfaces(&fs, &root, &uris)
 }
 
+fn expand_capability_groups(name: &str) -> Vec<StyleGroup> {
+    if let Some(group) = StyleGroup::named(name) {
+        return vec![group];
+    }
+    match name {
+        "Control" => vec![
+            StyleGroup::Layout,
+            StyleGroup::Paint,
+            StyleGroup::Typography,
+            StyleGroup::Motion,
+            StyleGroup::A11y,
+        ],
+        "Surface" => vec![
+            StyleGroup::Layout,
+            StyleGroup::Paint,
+            StyleGroup::Typography,
+            StyleGroup::Motion,
+        ],
+        "Composite" | "Transform" => vec![StyleGroup::Paint],
+        "Hit" => vec![StyleGroup::Layout],
+        _ => Vec::new(),
+    }
+}
+
 fn root_interfaces(
     fs: &MemoryPackageFs,
     root: &str,
@@ -149,12 +173,20 @@ fn root_interfaces(
     model
         .forwarded_roots()
         .filter_map(|(file, start, root)| {
+            let mut grants = Vec::new();
+            for cap in root.capabilities() {
+                for group in expand_capability_groups(cap) {
+                    if !grants.contains(&group) {
+                        grants.push(group);
+                    }
+                }
+            }
             Some((
                 (uris.get(file)?.clone(), start),
                 RootProperties {
                     uri: uris.get(&root.path)?.clone(),
                     tag: root.tag.clone(),
-                    grants: root.capabilities().filter_map(StyleGroup::named).collect(),
+                    grants,
                 },
             ))
         })

@@ -5,7 +5,7 @@ use crate::{
     syntax::{ancestors, context, spelling},
 };
 use fret_syntax::{
-    SyntaxKind as K, SyntaxNode,
+    BuiltinDirective, SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode, Expr},
 };
 use fret_tooling::{
@@ -127,6 +127,113 @@ fn hue(arg: ast::Arg) -> Option<f64> {
     h.is_finite().then_some(h)
 }
 
+fn token_segment_name(segment: &ast::TokenSegment) -> Option<String> {
+    match segment {
+        ast::TokenSegment::Field(field) => Some(field.identifier()?.text().to_owned()),
+        ast::TokenSegment::StringIndex(token) => fret_syntax::decode_string_literal(token.text()),
+    }
+}
+
+fn token_path_parts(path: &ast::TokenPath) -> Option<(Vec<String>, Vec<String>)> {
+    let head = path
+        .head()
+        .map(|tok| {
+            if tok.kind() == K::Ident {
+                Some(tok.text().to_owned())
+            } else {
+                fret_syntax::decode_string_literal(tok.text())
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let segments = path
+        .segments()
+        .map(|seg| token_segment_name(&seg))
+        .collect::<Option<Vec<_>>>()?;
+    Some((head, segments))
+}
+
+fn find_patch_override(
+    patch: &ast::ThemePatch,
+    schema_head: &[String],
+    segments: &[String],
+    prefix: &[String],
+) -> Option<Expr> {
+    for entry in patch.entries() {
+        let Some(entry_path) = entry.path() else {
+            continue;
+        };
+        let Some((head, tail)) = token_path_parts(&entry_path) else {
+            continue;
+        };
+        if entry.has_dollar() || head.len() > 1 {
+            if !prefix.is_empty() {
+                continue;
+            }
+            if head == schema_head && tail == segments {
+                return entry.value();
+            }
+            if head == schema_head
+                && segments.starts_with(&tail)
+                && let Some(group) = entry.group()
+                && let Some(found) =
+                    find_patch_override(&group, schema_head, &segments[tail.len()..], &[])
+            {
+                return Some(found);
+            }
+        } else {
+            let mut full = prefix.to_vec();
+            full.extend(head);
+            full.extend(tail);
+            if full == segments
+                && let Some(val) = entry.value()
+            {
+                return Some(val);
+            }
+            if segments.starts_with(&full)
+                && let Some(group) = entry.group()
+                && let Some(found) = find_patch_override(&group, schema_head, segments, &full)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn enclosing_patch_override(query_node: &SyntaxNode, query: &ast::Query) -> Option<Expr> {
+    let query_path = query.path()?;
+    let (head, segments) = token_path_parts(&query_path)?;
+    if head.is_empty() || segments.is_empty() {
+        return None;
+    }
+    let query_range = query_node.range();
+    for ancestor in ancestors(query_node) {
+        let Some(node) = ast::Node::cast(ancestor.clone()) else {
+            continue;
+        };
+        let patches: Vec<_> = node
+            .directives()
+            .chain(
+                node.items()
+                    .filter_map(|item| ast::Directive::cast(item.syntax().clone())?.attachment()),
+            )
+            .filter(|directive| directive.builtin() == Some(BuiltinDirective::Theme))
+            .filter_map(|directive| directive.theme_patch())
+            .collect();
+        for patch in patches.into_iter().rev() {
+            let patch_range = patch.syntax().range();
+            // Do not let a patch entry recursively override queries inside its own RHS.
+            if patch_range.start <= query_range.start && query_range.end <= patch_range.end {
+                continue;
+            }
+            if let Some(expr) = find_patch_override(&patch, &head, &segments, &[]) {
+                return Some(expr);
+            }
+        }
+    }
+    None
+}
+
 fn evaluate(
     index: &Index,
     doc: &DocumentIndex,
@@ -138,6 +245,11 @@ fn evaluate(
     match Expr::cast(node.clone())? {
         Expr::Literal(literal) => hex(literal.value()?.text()),
         Expr::Token(query) => {
+            if let Some(patched) = enclosing_patch_override(node, &query)
+                && let Some(color) = evaluate(index, doc, patched.syntax(), remaining)
+            {
+                return Some(color);
+            }
             let path = query.path()?.syntax().range();
             let refs = doc.references();
             let end = refs.partition_point(|r| r.span.bytes.end <= path.end as usize);
@@ -159,13 +271,13 @@ fn evaluate(
             let mut args = call.arguments();
             let unit = |n: f64| n.clamp(0., 1.) as f32;
             let color = match name.syntax().text().trim() {
-                "srgba" | "linear_rgba" => {
+                "rgba" | "srgba" | "linear_rgba" => {
                     let rgb = [
                         number(args.next()?)?,
                         number(args.next()?)?,
                         number(args.next()?)?,
                     ];
-                    let rgb = if name.syntax().text().trim() == "srgba" {
+                    let rgb = if name.syntax().text().trim() != "linear_rgba" {
                         rgb.map(unit).map(decode)
                     } else {
                         rgb.map(|v| v.max(0.) as f32)
@@ -187,6 +299,10 @@ fn evaluate(
                         number(args.next()?)?,
                         hue(args.next()?)?,
                     );
+                    let alpha = match args.next() {
+                        Some(a) => unit(number(a)?),
+                        None => 1.,
+                    };
                     let (a, b) = (c * h.cos(), c * h.sin());
                     let x = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
                     let y = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
@@ -199,7 +315,7 @@ fn evaluate(
                     if !rgb.into_iter().all(f64::is_finite) {
                         return None;
                     }
-                    Linear::new(rgb.map(|v| v.max(0.) as f32), 1.)
+                    Linear::new(rgb.map(|v| v.max(0.) as f32), alpha)
                 }
                 _ => return None,
             };

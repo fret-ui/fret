@@ -400,7 +400,9 @@ pub(crate) fn grammar_matching_bracket<G: LanguageGrammar + ?Sized>(
                             .rsplit(|x: char| !x.is_ascii_alphanumeric() && x != '_')
                             .next()
                             .unwrap_or_default();
-                        if !ident.starts_with(|x: char| x.is_ascii_uppercase()) {
+                        if !ident.starts_with(|x: char| x.is_ascii_uppercase())
+                            && !line[..abs_local].ends_with("...root")
+                        {
                             continue;
                         }
                     }

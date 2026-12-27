@@ -72,7 +72,9 @@ pub fn find_matching_bracket(rope: &Rope, byte: usize, radius: usize) -> Option<
                     .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
                     .next()
                     .unwrap_or_default();
-                if !ident.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+                if !ident.starts_with(|ch: char| ch.is_ascii_uppercase())
+                    && !line[..r.start].ends_with("...root")
+                {
                     return;
                 }
             }

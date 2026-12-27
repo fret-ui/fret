@@ -268,7 +268,9 @@ fn keyword(s: &str) -> bool {
             | "theme"
             | "extern"
             | "action"
+            | "bus"
             | "state"
+            | "state_scope"
             | "computed"
             | "skin"
             | "component"
@@ -293,6 +295,31 @@ fn keyword(s: &str) -> bool {
             | "secret"
             | "to"
             | "transition"
+    )
+}
+
+fn pseudo_state(s: &str) -> bool {
+    matches!(
+        s,
+        "hover"
+            | "pressed"
+            | "focused"
+            | "focus_visible"
+            | "disabled"
+            | "readonly"
+            | "rtl"
+            | "selected"
+            | "checked"
+            | "indeterminate"
+            | "open"
+            | "active"
+            | "dragging"
+            | "drop_target"
+            | "invalid"
+            | "high_contrast"
+            | "reduced_motion"
+            | "first_item"
+            | "last_item"
     )
 }
 
@@ -450,9 +477,12 @@ fn token_path(b: &[u8], i: &mut usize) -> Kind {
     while b.get(*i).is_some_and(|&c| name(c)) {
         *i += 1;
     }
-    if b[*i..].starts_with(b"::") && b.get(*i + 2).is_some_and(u8::is_ascii_uppercase) {
+    while b[*i..].starts_with(b"::")
+        && b.get(*i + 2)
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
         *i += 2;
-        while b.get(*i).is_some_and(u8::is_ascii_alphanumeric) {
+        while b.get(*i).is_some_and(|&c| name(c)) {
             *i += 1;
         }
     }
@@ -481,6 +511,15 @@ fn token_path(b: &[u8], i: &mut usize) -> Kind {
     Kind::TokenRef
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopeStage {
+    None,
+    ScopeHead,
+    ScopeSep,
+    StateReceiver,
+    StateDot,
+}
+
 impl LineTokenizer for FretTokenizer {
     fn tokenize_line(
         &self,
@@ -490,12 +529,17 @@ impl LineTokenizer for FretTokenizer {
     ) -> u64 {
         let b = line.as_bytes();
         let mut i = 0;
+        let mut prev_ends_value = false;
+        let mut scope_stage = ScopeStage::None;
         while i < b.len() {
             let start = i;
             let c = b[i];
             let rest = &b[i..];
             let fence = raw_fence(rest);
+            let mut next_ends_value = false;
+            let mut next_scope = ScopeStage::None;
             let kind = if (FORMAT..RAW).contains(&state) || state == 0 && rest.starts_with(b"f\"") {
+                next_ends_value = true;
                 format_string(b, &mut i, &mut state)
             } else if state >= RAW || state == 0 && fence.is_some() {
                 let fence = fence.unwrap_or_default();
@@ -515,6 +559,7 @@ impl LineTokenizer for FretTokenizer {
                         break;
                     }
                 }
+                next_ends_value = true;
                 Kind::String
             } else if state > 0 || rest.starts_with(b"/*") {
                 while i < b.len() {
@@ -531,10 +576,12 @@ impl LineTokenizer for FretTokenizer {
                         i += 1;
                     }
                 }
-                Kind::Comment
+                emit(start..i, Kind::Comment);
+                continue;
             } else if rest.starts_with(b"//") {
                 i = b.len();
-                Kind::Comment
+                emit(start..i, Kind::Comment);
+                continue;
             } else if c == b'"' || c == b'\'' {
                 let quote = b[i];
                 i += 1;
@@ -548,6 +595,7 @@ impl LineTokenizer for FretTokenizer {
                         i += 1;
                     }
                 }
+                next_ends_value = true;
                 Kind::String
             } else if c.is_ascii_whitespace() {
                 i += 1;
@@ -558,15 +606,62 @@ impl LineTokenizer for FretTokenizer {
                     i += 1;
                 }
                 let hex = &b[start + 1..i];
+                next_ends_value = true;
                 if matches!(hex.len(), 3 | 4 | 6 | 8) && hex.iter().all(u8::is_ascii_hexdigit) {
                     Kind::Number
                 } else {
                     Kind::DiagnosticError
                 }
             } else if c.is_ascii_digit() {
+                next_ends_value = true;
                 number(line, &mut i)
             } else if c == b'$' {
+                next_ends_value = true;
                 token_path(b, &mut i)
+            } else if c == b'&'
+                && b.get(i + 1)
+                    .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
+            {
+                i += 2;
+                while i < b.len() && name(b[i]) {
+                    i += 1;
+                }
+                next_ends_value = true;
+                next_scope = ScopeStage::StateReceiver;
+                Kind::TokenRef
+            } else if c == b'.' {
+                if rest.starts_with(b"...") {
+                    i += 3;
+                    Kind::Operator
+                } else if rest.starts_with(b"..") {
+                    i += 2;
+                    Kind::Operator
+                } else if !prev_ends_value
+                    && b.get(i + 1)
+                        .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
+                {
+                    let upper = b[i + 1].is_ascii_uppercase();
+                    i += 2;
+                    while i < b.len() && name(b[i]) {
+                        i += 1;
+                    }
+                    next_ends_value = true;
+                    if upper { Kind::Type } else { Kind::TokenRef }
+                } else {
+                    i += 1;
+                    next_scope = match scope_stage {
+                        ScopeStage::ScopeHead => ScopeStage::ScopeSep,
+                        ScopeStage::StateReceiver => ScopeStage::StateDot,
+                        _ => ScopeStage::None,
+                    };
+                    Kind::Punctuation
+                }
+            } else if rest.starts_with(b"::") {
+                i += 2;
+                if scope_stage == ScopeStage::ScopeHead {
+                    next_scope = ScopeStage::ScopeSep;
+                }
+                Kind::Punctuation
             } else if c == b'@' || name(c) {
                 i += 1;
                 while i < b.len() && name(b[i]) {
@@ -574,26 +669,193 @@ impl LineTokenizer for FretTokenizer {
                 }
                 if c == b'@' {
                     Kind::Directive
-                } else if c.is_ascii_uppercase() {
-                    Kind::Type
-                } else if keyword(&line[start..i]) {
-                    Kind::Keyword
                 } else {
-                    Kind::Identifier
+                    let word = &line[start..i];
+                    if word == "inout"
+                        && ((b.get(i) == Some(&b'?') && !matches!(b.get(i + 1), Some(b'?' | b'.')))
+                            || (b.get(i) == Some(&b'!') && b.get(i + 1) != Some(&b'=')))
+                    {
+                        i += 1;
+                        Kind::Keyword
+                    } else if scope_stage == ScopeStage::StateDot && pseudo_state(word) {
+                        next_ends_value = true;
+                        Kind::Keyword
+                    } else if scope_stage == ScopeStage::ScopeSep {
+                        next_ends_value = true;
+                        next_scope = ScopeStage::StateReceiver;
+                        if c.is_ascii_uppercase() {
+                            Kind::Type
+                        } else {
+                            Kind::Identifier
+                        }
+                    } else if word == "scope"
+                        && (b[i..].starts_with(b"::")
+                            || (b.get(i) == Some(&b'.')
+                                && b.get(i + 1)
+                                    .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')))
+                    {
+                        next_ends_value = true;
+                        next_scope = ScopeStage::ScopeHead;
+                        Kind::Keyword
+                    } else if c.is_ascii_uppercase() {
+                        next_ends_value = true;
+                        Kind::Type
+                    } else if keyword(word) {
+                        next_ends_value = matches!(word, "true" | "false" | "null");
+                        Kind::Keyword
+                    } else {
+                        next_ends_value = true;
+                        Kind::Identifier
+                    }
                 }
             } else {
                 i += 1;
                 while !line.is_char_boundary(i) {
                     i += 1;
                 }
+                next_ends_value = matches!(c, b')' | b']' | b'}');
                 if b"{}[](),.:;".contains(&c) {
                     Kind::Punctuation
                 } else {
                     Kind::Operator
                 }
             };
+            prev_ends_value = next_ends_value;
+            scope_stage = next_scope;
             emit(start..i, kind);
         }
         state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokenize(source: &str) -> Vec<(String, Kind)> {
+        let mut out = Vec::new();
+        let mut state = 0;
+        for line in source.lines() {
+            state = FretTokenizer.tokenize_line(line, state, &mut |r, k| {
+                out.push((line[r].to_owned(), k));
+            });
+        }
+        assert_eq!(state, 0);
+        out
+    }
+
+    #[test]
+    fn highlights_adr0029_keywords_directives_sentinels_capabilities_and_state_reads() {
+        let snippet = r#"@fret(1)
+export component Card(
+    inout? selected: RowKey?,
+    inout open: Bool = state(false),
+    ...root: Props<Control, Surface>,
+) wraps headless::Tabs::Trigger {
+    row &card(...root<Layout - pad - gap, Paint>) state_scope panel @item_group @wire(headless::Tabs::Panel)
+        @theme(patch: { $pkg::Ui.bg: .transparent, ink: .inherit }) {
+        export slot { title, caption = label }
+        export on { press, change = updated }
+        when .first_item || &card.hover || scope.panel.focused || scope::panel.pressed {
+            radius: .concentric
+            bg: .transparent
+        } else when .last_item {
+            radius: .parent_radius
+            color: .inherit
+        }
+        when model.hover {
+            opacity: 0.5
+        }
+    }
+}
+"#;
+        let tokens = tokenize(snippet);
+        let has = |text: &str, kind: Kind| tokens.iter().any(|(t, k)| t == text && *k == kind);
+
+        // Keywords
+        for kw in [
+            "export",
+            "component",
+            "inout?",
+            "inout",
+            "state",
+            "wraps",
+            "state_scope",
+            "slot",
+            "on",
+            "when",
+            "else",
+            "scope",
+        ] {
+            assert!(has(kw, Kind::Keyword), "missing keyword `{kw}`: {tokens:?}");
+        }
+
+        // Directives
+        for dir in ["@fret", "@item_group", "@wire", "@theme"] {
+            assert!(
+                has(dir, Kind::Directive),
+                "missing directive `{dir}`: {tokens:?}"
+            );
+        }
+
+        // Dot-members / sentinels
+        for sentinel in [
+            ".first_item",
+            ".last_item",
+            ".concentric",
+            ".parent_radius",
+            ".inherit",
+            ".transparent",
+        ] {
+            assert!(
+                has(sentinel, Kind::TokenRef),
+                "missing dot sentinel `{sentinel}`: {tokens:?}"
+            );
+        }
+
+        // Token paths & handles
+        assert!(has("$pkg::Ui.bg", Kind::TokenRef));
+        assert!(has("&card", Kind::TokenRef));
+
+        // Capability aliases & exclusion operator
+        for ty in [
+            "Props", "Control", "Surface", "Layout", "Paint", "Tabs", "Trigger", "Panel",
+        ] {
+            assert!(has(ty, Kind::Type), "missing type `{ty}`: {tokens:?}");
+        }
+        assert!(has("...", Kind::Operator));
+        assert!(has("-", Kind::Operator));
+
+        // Handle and scope pseudo-state reads vs ordinary field access
+        assert!(has("hover", Kind::Keyword));
+        assert!(has("focused", Kind::Keyword));
+        assert!(has("pressed", Kind::Keyword));
+        // `model.hover` must still highlight `hover` as a normal identifier.
+        let model_idx = tokens
+            .iter()
+            .position(|(t, k)| t == "model" && *k == Kind::Identifier)
+            .expect("model identifier");
+        assert_eq!(tokens[model_idx + 1], (".".to_owned(), Kind::Punctuation));
+        assert_eq!(
+            tokens[model_idx + 2],
+            ("hover".to_owned(), Kind::Identifier)
+        );
+    }
+
+    #[test]
+    fn scope_argument_key_stays_identifier_outside_scope_reads() {
+        let tokens = tokenize("row @focus(scope: .trap)");
+        assert!(
+            tokens
+                .iter()
+                .any(|(t, k)| t == "scope" && *k == Kind::Identifier),
+            "{tokens:?}"
+        );
+        assert!(
+            tokens
+                .iter()
+                .any(|(t, k)| t == ".trap" && *k == Kind::TokenRef),
+            "{tokens:?}"
+        );
     }
 }

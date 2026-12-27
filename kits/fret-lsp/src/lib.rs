@@ -10,6 +10,7 @@ mod index;
 mod inlay;
 mod positions;
 mod project;
+mod semantic_tokens;
 mod syntax;
 mod workspace;
 
@@ -220,6 +221,16 @@ impl LanguageServer for Backend {
                     .into(),
                 ),
                 document_formatting_provider: Some(OneOf::Left(true)),
+                semantic_tokens_provider: Some(
+                    SemanticTokensServerCapabilities::SemanticTokensOptions(
+                        SemanticTokensOptions {
+                            legend: semantic_tokens::legend(),
+                            full: Some(SemanticTokensFullOptions::Bool(true)),
+                            range: Some(true),
+                            ..SemanticTokensOptions::default()
+                        },
+                    ),
+                ),
                 ..ServerCapabilities::default()
             },
         })
@@ -605,6 +616,35 @@ impl LanguageServer for Backend {
                 .iter()
                 .map(|edit| text_edit(source, edit))
                 .collect()
+        })
+        .await
+    }
+
+    async fn semantic_tokens_full(
+        &self,
+        params: SemanticTokensParams,
+    ) -> Result<Option<SemanticTokensResult>> {
+        self.work(move |workspace| {
+            let (project, uri, source) = workspace.document(&params.text_document.uri)?;
+            let doc = project.index.document(&uri)?;
+            Some(SemanticTokensResult::Tokens(semantic_tokens::full(
+                doc, source,
+            )))
+        })
+        .await
+    }
+
+    async fn semantic_tokens_range(
+        &self,
+        params: SemanticTokensRangeParams,
+    ) -> Result<Option<SemanticTokensRangeResult>> {
+        self.work(move |workspace| {
+            let (project, uri, source) = workspace.document(&params.text_document.uri)?;
+            let doc = project.index.document(&uri)?;
+            let visible = positions::span(source, params.range)?;
+            Some(SemanticTokensRangeResult::Tokens(
+                semantic_tokens::in_range(doc, source, visible),
+            ))
         })
         .await
     }

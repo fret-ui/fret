@@ -1,3 +1,4 @@
+use fret_data::schema::{Placement, TagDescriptor};
 use fret_syntax::{
     SyntaxElement, SyntaxKind as K, SyntaxNode, SyntaxToken, TextRange,
     ast::{self, AstNode},
@@ -6,6 +7,52 @@ use fret_tooling::{ByteSpan, Source, semantic::DocumentIndex};
 use tower_lsp_server::ls_types::{DocumentSymbol, SymbolKind};
 
 use crate::positions::range;
+
+/// Parses `headless::<Controller>` or `headless::<Controller>::<Role>`.
+pub(crate) fn split_headless_path(path: &str) -> Option<(&str, Option<&str>)> {
+    let rest = path.strip_prefix("headless::")?;
+    match rest.split_once("::") {
+        Some((controller, role))
+            if !controller.is_empty() && !role.is_empty() && !role.contains("::") =>
+        {
+            Some((controller, Some(role)))
+        }
+        None if !rest.is_empty() => Some((rest, None)),
+        _ => None,
+    }
+}
+
+/// Converts a `snake_case` descriptor key into its nominal `PascalCase` spelling.
+pub(crate) fn pascal_case(snake: &str) -> String {
+    let mut out = String::with_capacity(snake.len());
+    for word in snake.split('_') {
+        if let Some((first, tail)) = word.split_at_checked(1) {
+            out.push_str(&first.to_ascii_uppercase());
+            out.push_str(tail);
+        }
+    }
+    out
+}
+
+/// Nominal DSL controller name for a built-in controller descriptor (e.g. `base_button` -> `Button`).
+pub(crate) fn controller_nominal_name(tag: &TagDescriptor) -> String {
+    let key = if tag.key == "base_button" {
+        "button"
+    } else {
+        &tag.key
+    };
+    pascal_case(key)
+}
+
+/// Iterates non-root behavioral wire roles `(nominal_name, part_descriptor)` on a controller tag.
+pub(crate) fn controller_wire_roles(
+    tag: &TagDescriptor,
+) -> impl Iterator<Item = (String, &fret_data::schema::PartDescriptor)> + '_ {
+    tag.parts
+        .iter()
+        .filter(|part| part.placement != Placement::Root && part.id != "root")
+        .map(|part| (pascal_case(&part.id), part))
+}
 
 pub(crate) fn bytes(span: TextRange) -> ByteSpan {
     ByteSpan {
@@ -237,11 +284,13 @@ fn outline_children(node: &SyntaxNode, source: &Source) -> Vec<DocumentSymbol> {
                 K::Struct | K::TypeAlias => SymbolKind::STRUCT,
                 K::EnumCase => SymbolKind::ENUM_MEMBER,
                 K::Field | K::Param | K::SkinParam | K::Out | K::ThemeField => SymbolKind::FIELD,
-                K::State | K::Computed | K::Extern => SymbolKind::VARIABLE,
+                K::State | K::Computed | K::Extern | K::StateScope => SymbolKind::VARIABLE,
                 K::ConstDecl | K::TokenField => SymbolKind::CONSTANT,
                 K::Event | K::ExportOn => SymbolKind::EVENT,
                 K::Action | K::Choreo | K::FnDecl => SymbolKind::FUNCTION,
-                K::Slot | K::SlotDelegation | K::ExportPart | K::ModPart => SymbolKind::OBJECT,
+                K::Slot | K::SlotDelegation | K::ExportSlot | K::ExportPart | K::ModPart => {
+                    SymbolKind::OBJECT
+                }
                 K::PartSpec
                     if ast::PartSpec::cast(child.clone())
                         .is_some_and(|part| part.is_exported()) =>
@@ -265,11 +314,15 @@ fn outline_children(node: &SyntaxNode, source: &Source) -> Vec<DocumentSymbol> {
                 | K::IfNode
                 | K::ElseNode
                 | K::MatchNode
+                | K::SkinMatch
+                | K::WhenBlock
+                | K::WhenElse
                 | K::NodeArm
                 | K::ForNode
                 | K::FillSlot
                 | K::ExportPartGroup
                 | K::ExportOnGroup
+                | K::ExportSlotGroup
                 | K::ModBody => return outline_children(&child, source),
                 _ => return Vec::new(),
             };

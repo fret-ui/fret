@@ -32,9 +32,141 @@ use crate::{
     project::{LinkedDocument, Project},
     syntax::{
         ancestors, argument_gap, argument_key_position, argument_span, bytes, child, contains,
-        context, declaration_name, exported_parts, name, path, spelling, token_before, tokens,
+        context, controller_nominal_name, controller_wire_roles, declaration_name, exported_parts,
+        name, path, spelling, split_headless_path, token_before, tokens,
     },
 };
+
+const PSEUDO_STATES: &[(&str, &str)] = &[
+    ("hover", "Pointer hovering over the node"),
+    ("pressed", "Pointer or keyboard press active"),
+    ("focused", "Node currently owns keyboard focus"),
+    (
+        "focus_visible",
+        "Focus ring should be shown for keyboard navigation",
+    ),
+    ("disabled", "Control is disabled (Layer 3.2 precedence)"),
+    ("readonly", "Control is read-only"),
+    ("rtl", "Right-to-left layout direction"),
+    ("selected", "Item or tab is selected"),
+    ("checked", "Toggle, checkbox, or radio is checked"),
+    ("indeterminate", "Mixed/indeterminate checked state"),
+    ("open", "Disclosure, menu, or overlay is open"),
+    ("active", "Active descendant or active trigger"),
+    ("dragging", "Drag interaction in progress"),
+    ("drop_target", "Valid drop target during drag"),
+    ("invalid", "Field validation error state"),
+    (
+        "high_contrast",
+        "User prefers high contrast (Layer 3.3 precedence)",
+    ),
+    (
+        "reduced_motion",
+        "User prefers reduced motion (Layer 3.3 precedence)",
+    ),
+    ("first_item", "First visible child in an @item_group"),
+    ("last_item", "Last visible child in an @item_group"),
+];
+
+const RADIUS_SENTINELS: &[(&str, &str)] = &[
+    (
+        "concentric",
+        "Paint-domain concentric radius computed from enclosing radius minus border/padding inset",
+    ),
+    (
+        "parent_radius",
+        "Paint-domain radius copied directly from the enclosing painted surface",
+    ),
+];
+
+const COLOR_SENTINELS: &[(&str, &str)] = &[
+    (
+        "inherit",
+        "Inherit foreground color from the rendered slot host surface",
+    ),
+    (
+        "transparent",
+        "Fully transparent color sentinel (#00000000)",
+    ),
+];
+
+const CAPABILITY_CHOICES: &[(&str, &str)] = &[
+    (
+        "Control",
+        "Full interactive control capability alias (Layout | Paint | Composite | Typography | Transform | Motion | A11y | Hit)",
+    ),
+    (
+        "Surface",
+        "Visual surface capability alias (Layout | Paint | Composite | Typography | Transform | Motion)",
+    ),
+    (
+        "Layout",
+        "Box geometry, sizing, padding, margin, and alignment",
+    ),
+    ("Paint", "Backgrounds, borders, radii, and surface paint"),
+    (
+        "Composite",
+        "Opacity, shadows, blur, masks, and blend modes",
+    ),
+    (
+        "Typography",
+        "Font family, size, weight, color, and text layout",
+    ),
+    (
+        "Transform",
+        "Translation, rotation, scale, and RTL mirroring",
+    ),
+    ("Motion", "Transitions and animation directives"),
+    ("A11y", "Accessibility labels, roles, and ARIA metadata"),
+    ("Hit", "Pointer hit-testing, cursor, and focus policy"),
+];
+
+const SKIN_CAPABILITY_CHOICES: &[(&str, &str)] = &[
+    ("Paint", "Backgrounds, borders, radii, and surface paint"),
+    (
+        "Composite",
+        "Opacity, shadows, blur, masks, and blend modes",
+    ),
+    (
+        "Typography",
+        "Font family, size, weight, color, and text layout",
+    ),
+    (
+        "Transform",
+        "Translation, rotation, scale, and RTL mirroring",
+    ),
+    ("Motion", "Transitions and animation directives"),
+];
+
+const RADIUS_PROPS: &[&str] = &[
+    "radius",
+    "radius_start",
+    "radius_end",
+    "radius_top",
+    "radius_bottom",
+    "radius_top_start",
+    "radius_top_end",
+    "radius_bottom_start",
+    "radius_bottom_end",
+];
+
+const COLOR_PROPS: &[&str] = &[
+    "color",
+    "bg",
+    "border_color",
+    "border_start_color",
+    "border_end_color",
+    "border_left_color",
+    "border_right_color",
+    "border_top_color",
+    "border_bottom_color",
+    "tint",
+    "caret_color",
+    "selection_bg",
+    "placeholder_color",
+    "fill",
+    "stroke",
+];
 
 pub(crate) struct Candidate {
     pub(crate) label: String,
@@ -204,23 +336,28 @@ impl Assist<'_> {
         Some((tag, root.grants))
     }
 
+    fn resolve_headless<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> Option<(
+        &'a TagDescriptor,
+        Option<(&'a str, &'a fret_data::schema::PartDescriptor)>,
+    )> {
+        let (controller, role) = split_headless_path(name)?;
+        let tag = self.tag(&format!("headless::{controller}"))?;
+        let Some(role) = role else {
+            return Some((tag, None));
+        };
+        let (_, part) = controller_wire_roles(tag).find(|(nominal, _)| nominal == role)?;
+        Some((tag, Some((role, part))))
+    }
+
     fn controllers(&self) -> Vec<Candidate> {
         self.catalog
             .iter()
             .filter(|tag| tag.package != "fret-data")
             .filter_map(|tag| {
-                let mut label = "headless::".to_owned();
-                let key = if tag.key == "base_button" {
-                    "button"
-                } else {
-                    &tag.key
-                };
-                for word in key.split('_') {
-                    if let Some((first, tail)) = word.split_at_checked(1) {
-                        label.push_str(&first.to_ascii_uppercase());
-                        label.push_str(tail);
-                    }
-                }
+                let label = format!("headless::{}", controller_nominal_name(tag));
                 (self.tag(&label) == Some(tag)).then(|| {
                     Candidate::new(
                         label,
@@ -230,6 +367,58 @@ impl Assist<'_> {
                 })
             })
             .collect()
+    }
+
+    fn controller_role_candidates(&self, controller: &str) -> Vec<Candidate> {
+        let Some(tag) = self.tag(&format!("headless::{controller}")) else {
+            return Vec::new();
+        };
+        let nominal_controller = controller_nominal_name(tag);
+        controller_wire_roles(tag)
+            .map(|(role_name, part)| {
+                let mut item = Candidate::new(
+                    format!("headless::{nominal_controller}::{role_name}"),
+                    Item::ENUM_MEMBER,
+                    format!(
+                        "{nominal_controller} role `{}` ({:?}, min {}, max {:?})",
+                        part.id, part.placement, part.min, part.max
+                    ),
+                );
+                item.documentation = Some(format!(
+                    "Headless controller wire role `headless::{nominal_controller}::{role_name}` (runtime part key `{}`).",
+                    part.id
+                ));
+                item
+            })
+            .collect()
+    }
+
+    fn headless_candidates(
+        &self,
+        prefix: &str,
+        enclosing_controller: Option<&str>,
+    ) -> Vec<Candidate> {
+        if let Some(rest) = prefix.strip_prefix("headless::")
+            && let Some((controller, _)) = rest.split_once("::")
+            && !controller.is_empty()
+        {
+            return self.controller_role_candidates(controller);
+        }
+        let mut items = Vec::new();
+        if let Some(controller) = enclosing_controller {
+            items.extend(self.controller_role_candidates(controller));
+        }
+        items.extend(self.controllers());
+        items
+    }
+
+    fn enclosing_wraps_controller(&self, node: &SyntaxNode) -> Option<String> {
+        let controller = ancestors(node)
+            .find_map(|n| ast::Component::cast(n.clone()))
+            .and_then(|component| component.wraps()?.controller())?;
+        let full = path(&controller);
+        let (ctrl, _) = split_headless_path(&full)?;
+        Some(ctrl.to_owned())
     }
 
     fn members(&self, owner: &str, byte: usize, kind: K) -> Vec<Candidate> {
@@ -298,11 +487,21 @@ impl Assist<'_> {
         let mut choices = owner
             .name()
             .map_or_else(Vec::new, |name| self.members(&path(&name), byte, K::Event));
-        let controller = ancestors(owner.syntax())
+        let wraps_info = ancestors(owner.syntax())
             .find_map(|node| ast::Component::cast(node.clone()))
             .and_then(|component| component.wraps()?.controller())
-            .and_then(|controller| self.tag(&path(&controller)));
-        if let Some(tag) = controller {
+            .and_then(|controller| {
+                let full = path(&controller);
+                let (ctrl, role) = split_headless_path(&full)?;
+                let tag = self.tag(&format!("headless::{ctrl}"))?;
+                let part_id = role.and_then(|role_name| {
+                    controller_wire_roles(tag)
+                        .find(|(nominal, _)| nominal == role_name)
+                        .map(|(_, part)| part.id.as_str())
+                });
+                Some((tag, part_id))
+            });
+        if let Some((tag, wrapped_role)) = wraps_info {
             for part in owner.parts().filter_map(|part| part.name()?.identifier()) {
                 choices.extend(event_choices(tag, part.text()));
             }
@@ -312,6 +511,15 @@ impl Assist<'_> {
                 .is_some_and(|node| node.kind() == K::ComponentBody)
             {
                 choices.extend(event_choices(tag, "root"));
+                if let Some(role_key) = wrapped_role {
+                    choices.extend(event_choices(tag, role_key));
+                }
+            }
+        }
+        for wire_path in owner.directives().filter_map(|d| d.wire_path()) {
+            let full = path(&wire_path);
+            if let Some((tag, Some((_, part)))) = self.resolve_headless(&full) {
+                choices.extend(event_choices(tag, &part.id));
             }
         }
         choices
@@ -370,7 +578,145 @@ impl Assist<'_> {
                 .controller()
                 .is_none_or(|name| contains(name.syntax(), byte))
         {
-            return Some((replace, self.controllers()));
+            let prefix = text.get(replace.start..byte).unwrap_or_default();
+            return Some((replace, self.headless_candidates(prefix, None)));
+        }
+        if let Some(attachment) = ctx(K::DirectiveAttachment)
+            .and_then(|node| ast::DirectiveAttachment::cast(node.clone()))
+            && attachment.builtin() == Some(BuiltinDirective::Wire)
+            && let Some(payload) = attachment.payload()
+            && let Some(arg_span) = argument_span(payload.syntax())
+            && arg_span.start <= byte
+            && byte <= arg_span.end
+        {
+            let prefix = text.get(replace.start..byte).unwrap_or_default();
+            let enclosing = self.enclosing_wraps_controller(attachment.syntax());
+            return Some((
+                replace,
+                self.headless_candidates(prefix, enclosing.as_deref()),
+            ));
+        }
+        if let Some(patch_entry) = ctx(K::ThemePatchEntry) {
+            if let Some(dollar) = ast::token(patch_entry, K::Dollar)
+                && (dollar.range().end as usize) <= byte
+                && !after_operator(patch_entry, byte, &[K::Colon, K::LBrace])
+            {
+                let start = dollar.range().end as usize;
+                let end = replace.end.max(byte);
+                return Some((ByteSpan { start, end }, self.query_tokens(byte)));
+            }
+            if after_operator(patch_entry, byte, &[K::Colon])
+                && let Some(dot_span) = unary_dot_span(text, replace, byte)
+            {
+                return Some((
+                    dot_span,
+                    sentinel_candidates(COLOR_SENTINELS, "Color sentinel"),
+                ));
+            }
+        }
+        if let Some(patch) = ctx(K::ThemePatch)
+            && text.get(..byte).is_some_and(|before| {
+                let tail = before.trim_end_matches(|c: char| {
+                    c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':')
+                });
+                tail.ends_with('$')
+            })
+            && let Some(dollar_pos) = text[..byte].rfind('$')
+            && dollar_pos >= patch.range().start as usize
+        {
+            let start = dollar_pos + 1;
+            let end = replace.end.max(byte);
+            return Some((ByteSpan { start, end }, self.query_tokens(byte)));
+        }
+        if let Some(type_args) = ctx(K::TypeArgs)
+            && let Some(parent) = type_args.parent()
+        {
+            if matches!(parent.kind(), K::Param | K::RootSpread) {
+                if let Some(cap) = ctx(K::RootCapability)
+                    && after_operator(cap, byte, &[K::Minus])
+                {
+                    let cap_name = ast::RootCapability::cast(cap.clone())
+                        .and_then(|rc| rc.name())
+                        .map(|n| path(&n));
+                    return Some((replace, exclusion_candidates(cap_name.as_deref())));
+                }
+                let existing: BTreeSet<String> = ast::TypeArgs::cast(type_args.clone())
+                    .into_iter()
+                    .flat_map(|args| args.capabilities().map(|n| path(&n)).collect::<Vec<_>>())
+                    .collect();
+                let choices = CAPABILITY_CHOICES
+                    .iter()
+                    .filter(|(label, _)| {
+                        !existing.contains(*label) || text.get(replace.start..byte) == Some(*label)
+                    })
+                    .map(|(label, doc)| {
+                        let mut item = Candidate::new(*label, Item::TYPE_PARAMETER, *doc);
+                        item.documentation = Some((*doc).to_owned());
+                        item
+                    })
+                    .collect();
+                return Some((replace, choices));
+            }
+            if matches!(parent.kind(), K::PartSpec | K::ExportPart) {
+                let choices = SKIN_CAPABILITY_CHOICES
+                    .iter()
+                    .map(|(label, doc)| {
+                        let mut item = Candidate::new(*label, Item::TYPE_PARAMETER, *doc);
+                        item.documentation = Some((*doc).to_owned());
+                        item
+                    })
+                    .collect();
+                return Some((replace, choices));
+            }
+        }
+        if let Some(when_node) = ctx(K::WhenBlock).or_else(|| ctx(K::WhenElse))
+            && in_when_condition(when_node, byte)
+        {
+            if let Some(field) =
+                ctx(K::PostfixField).and_then(|n| ast::PostfixField::cast(n.clone()))
+                && after_operator(field.syntax(), byte, &[K::Dot])
+                && (field.state_handle().is_some() || field.state_scope().is_some())
+            {
+                return Some((
+                    replace,
+                    PSEUDO_STATES
+                        .iter()
+                        .map(|(name, doc)| {
+                            let mut item = Candidate::new(*name, Item::ENUM_MEMBER, *doc);
+                            item.documentation = Some((*doc).to_owned());
+                            item
+                        })
+                        .collect(),
+                ));
+            }
+            if text
+                .get(replace.start..byte)
+                .is_some_and(|prefix| prefix.starts_with("scope::"))
+            {
+                return Some((replace, self.state_scope_candidates()));
+            }
+            if let Some(dot_span) = unary_dot_span(text, replace, byte) {
+                return Some((dot_span, sentinel_candidates(PSEUDO_STATES, "Pseudo-state")));
+            }
+        }
+        if let Some(site) = ctx(K::Actual).or_else(|| ctx(K::Property))
+            && let Some(key) = ast::child::<ast::SurfaceKey>(site).and_then(|k| k.identifier())
+            && after_property_colon(site, byte)
+            && let Some(dot_span) = unary_dot_span(text, replace, byte)
+        {
+            let prop = key.text();
+            if RADIUS_PROPS.contains(&prop) {
+                return Some((
+                    dot_span,
+                    sentinel_candidates(RADIUS_SENTINELS, "Paint-domain radius sentinel"),
+                ));
+            }
+            if COLOR_PROPS.contains(&prop) {
+                return Some((
+                    dot_span,
+                    sentinel_candidates(COLOR_SENTINELS, "Color sentinel"),
+                ));
+            }
         }
         if let Some(list) = ctx(K::ImportList) {
             let choices = list
@@ -477,7 +823,45 @@ impl Assist<'_> {
                 })
                 .collect();
             if text[span.start..byte].starts_with('@') {
+                if ctx(K::Node).is_some()
+                    && !ancestors(&root)
+                        .any(|n| matches!(n.kind(), K::SkinBody | K::SkinLeafBody | K::ModBody))
+                {
+                    let mut wire =
+                        Candidate::new("@wire", Item::KEYWORD, "@wire(headless::Controller::Role)");
+                    wire.documentation = Some(
+                        "Attach a built-in headless controller structural role to this node."
+                            .to_owned(),
+                    );
+                    let mut item_group =
+                        Candidate::new("@item_group", Item::KEYWORD, "@item_group");
+                    item_group.documentation = Some(
+                        "Maintain `.first_item` and `.last_item` boundary states across visible children."
+                            .to_owned(),
+                    );
+                    items.push(wire);
+                    items.push(item_group);
+                }
                 items.extend(self.general_completions(byte, span));
+            } else if let Some(attachment) = ctx(K::DirectiveAttachment)
+                .and_then(|node| ast::DirectiveAttachment::cast(node.clone()))
+                && attachment.builtin() == Some(BuiltinDirective::Theme)
+                && !attachment.payload().is_some_and(|p| {
+                    p.arguments().any(|arg| {
+                        arg.key()
+                            .and_then(|k| k.identifier())
+                            .is_some_and(|id| id.text() == "patch" && bytes(id.range()) != span)
+                    })
+                })
+                && !items.iter().any(|item| item.label == "patch")
+            {
+                let mut patch = Candidate::new("patch", Item::PROPERTY, "patch: ThemePatch");
+                patch.suffix = suffix;
+                patch.documentation = Some(
+                    "Pure-static inline token overrides baked at link time into deduplicated ThemeContextId tables."
+                        .to_owned(),
+                );
+                items.push(patch);
             }
             return Some((span, items));
         }
@@ -506,6 +890,14 @@ impl Assist<'_> {
             if start <= byte {
                 return Some((ByteSpan { start, end }, self.query_tokens(byte)));
             }
+        }
+        if let Some(export_slot) = ctx(K::ExportSlot).or_else(|| ctx(K::ExportSlotGroup))
+            && let Some(owner) = self.owner(export_slot)
+            && (export_slot.kind() == K::ExportSlotGroup
+                || after_operator(export_slot, byte, &[K::Eq])
+                || after_word_before_body(export_slot, byte, "slot"))
+        {
+            return Some((replace, self.members(&owner, byte, K::Slot)));
         }
         if let Some((kind, owner)) = grouped_forwarding_at(&root, byte) {
             let member = if kind == SymbolKind::Event {
@@ -978,6 +1370,7 @@ impl Assist<'_> {
                 SymbolKind::State => true,
                 SymbolKind::Param => ast::Param::cast(decl).is_some_and(|param| {
                     matches!(param.mode(), ParamMode::Inout | ParamMode::RequiredInout)
+                        && param.inout_kind() != Some(ast::InoutKind::Relay)
                 }),
                 SymbolKind::Extern => {
                     ast::Extern::cast(decl).is_some_and(|value| !value.is_readonly())
@@ -1144,12 +1537,114 @@ impl Assist<'_> {
                 && let span = spelling(controller.syntax()).1
                 && hits(span, byte)
                 && let name = path(&controller)
-                && let Some(tag) = self.tag(&name)
+                && let Some((tag, role)) = self.resolve_headless(&name)
             {
+                let detail = if let Some((role_name, part)) = role {
+                    format!(
+                        "Controller role `{name}`\n\nWire role `{role_name}` (runtime part key `{}`, placement `{:?}`, min {}, max {:?})\n\n{}",
+                        part.id,
+                        part.placement,
+                        part.min,
+                        part.max,
+                        descriptor_detail(tag, site),
+                    )
+                } else {
+                    format!("Controller `{name}`\n\n{}", descriptor_detail(tag, site))
+                };
+                return Some((span, detail));
+            }
+            if let Some(attachment) = ast::DirectiveAttachment::cast(site.clone())
+                && let Some(builtin) = attachment.builtin()
+            {
+                if let Some(wire_name) = attachment.wire_path()
+                    && let span = spelling(wire_name.syntax()).1
+                    && hits(span, byte)
+                    && let full = path(&wire_name)
+                    && let Some((tag, Some((role_name, part)))) = self.resolve_headless(&full)
+                {
+                    return Some((
+                        span,
+                        format!(
+                            "Wire endpoint `{full}`\n\nBinds this node to `{}` role `{role_name}` (runtime part key `{}`, placement `{:?}`, min {}, max {:?}).\n\n{}",
+                            controller_nominal_name(tag),
+                            part.id,
+                            part.placement,
+                            part.min,
+                            part.max,
+                            descriptor_detail(tag, site),
+                        ),
+                    ));
+                }
+                if let Some(at) = ast::token(site, K::At)
+                    && let Some(key) = attachment.key()
+                {
+                    let head_span = ByteSpan {
+                        start: at.range().start as usize,
+                        end: spelling(key.syntax()).1.end,
+                    };
+                    if hits(head_span, byte) {
+                        match builtin {
+                            BuiltinDirective::Wire => {
+                                return Some((
+                                    head_span,
+                                    "`@wire(headless::Controller::Role)`\n\nBinds this node to a canonical built-in headless controller role (ADR-0029), decoupled from visual `as export part` skinning.".to_owned(),
+                                ));
+                            }
+                            BuiltinDirective::ItemGroup => {
+                                return Some((
+                                    head_span,
+                                    "`@item_group`\n\nMaintains `.first_item` and `.last_item` boundary pseudo-states across visible children with zero implicit margin or z-index mutations (ADR-0029).".to_owned(),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if builtin == BuiltinDirective::Theme
+                    && let Some(payload) = attachment.payload()
+                {
+                    for arg in payload.arguments() {
+                        if let Some(key) = arg.key().and_then(|k| k.identifier())
+                            && key.text() == "patch"
+                            && hits(bytes(key.range()), byte)
+                        {
+                            return Some((
+                                bytes(key.range()),
+                                "`@theme(patch: { ... })`\n\nPure-static inline token overrides (`ConstExpr` and static user `$Token` values only) baked at link time into deduplicated `ThemeContextId` tables (ADR-0029).".to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+            if let Some(dot) = ast::DotEnum::cast(site.clone())
+                && let span = spelling(dot.syntax()).1
+                && hits(span, byte)
+                && let Some(member) = dot.member()
+                && let Some(doc) = adr0029_sentinel_hover(member.text())
+            {
+                return Some((span, doc));
+            }
+            if let Some(scope_decl) = ast::StateScope::cast(site.clone())
+                && let Some(scope_name) = scope_decl.name()
+                && let span = spelling(scope_name.syntax()).1
+                && hits(span, byte)
+            {
+                let label = path(&scope_name);
                 return Some((
                     span,
-                    format!("Controller `{name}`\n\n{}", descriptor_detail(tag, site)),
+                    format!(
+                        "`state_scope {label}`\n\nPublishes this node's pseudo-states to non-portal descendants as `scope::{label}.<state>` (ADR-0029)."
+                    ),
                 ));
+            }
+            if site.kind() == K::Name
+                && let Some(parent) = site.parent()
+                && matches!(parent.kind(), K::TypeArgs | K::RootCapability)
+                && let (text, span) = spelling(site)
+                && hits(span, byte)
+                && let Some((_, doc)) = CAPABILITY_CHOICES.iter().find(|(name, _)| *name == text)
+            {
+                return Some((span, format!("Capability `{text}`\n\n{doc}")));
             }
             if site.kind() == K::EmitOp
                 && let Some(call) = Emission::read(site)
@@ -1370,6 +1865,183 @@ impl Assist<'_> {
         };
         type_label(graph, ty)
     }
+
+    fn state_scope_candidates(&self) -> Vec<Candidate> {
+        let mut seen = BTreeSet::new();
+        self.document
+            .parse()
+            .root()
+            .descendants()
+            .filter_map(ast::StateScope::cast)
+            .filter_map(|scope| {
+                let name = path(&scope.name()?);
+                if !seen.insert(name.clone()) {
+                    return None;
+                }
+                Some(Candidate::new(
+                    format!("scope::{name}"),
+                    Item::VARIABLE,
+                    format!("state_scope {name}"),
+                ))
+            })
+            .collect()
+    }
+}
+
+fn unary_dot_span(text: &str, replace: ByteSpan, byte: usize) -> Option<ByteSpan> {
+    if replace.start > 0 && text.as_bytes().get(replace.start - 1) == Some(&b'.') {
+        let before_dot = replace.start.saturating_sub(2);
+        let prev = if replace.start >= 2 {
+            text.as_bytes().get(before_dot).copied()
+        } else {
+            None
+        };
+        if prev.is_none_or(|b| {
+            !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b')' | b']' | b'}' | b'"')
+        }) {
+            return Some(ByteSpan {
+                start: replace.start - 1,
+                end: replace.end.max(byte),
+            });
+        }
+    }
+    None
+}
+
+fn sentinel_candidates(entries: &[(&str, &str)], kind_detail: &str) -> Vec<Candidate> {
+    entries
+        .iter()
+        .map(|(name, doc)| {
+            let mut item = Candidate::new(format!(".{name}"), Item::ENUM_MEMBER, kind_detail);
+            item.documentation = Some((*doc).to_owned());
+            item
+        })
+        .collect()
+}
+
+fn in_when_condition(when_node: &SyntaxNode, byte: usize) -> bool {
+    let cond_range = ast::WhenBlock::cast(when_node.clone())
+        .and_then(|w| w.condition())
+        .or_else(|| ast::WhenElse::cast(when_node.clone()).and_then(|w| w.condition()))
+        .map(|c| bytes(c.syntax().range()));
+    if let Some(span) = cond_range
+        && span.start <= byte
+        && byte <= span.end
+    {
+        return true;
+    }
+    // Also support incomplete `when .|` before `{` is typed.
+    after_word_before_body(when_node, byte, "when")
+        && ast::token(when_node, K::LBrace).is_none_or(|b| byte <= b.range().start as usize)
+}
+
+fn after_property_colon(site: &SyntaxNode, byte: usize) -> bool {
+    if let Some(binding) = child(site, K::Binding) {
+        after_operator(&binding, byte, &[K::Colon])
+    } else {
+        after_operator(site, byte, &[K::Colon])
+    }
+}
+
+fn exclusion_candidates(capability: Option<&str>) -> Vec<Candidate> {
+    let props: &[&str] = match capability {
+        Some("Layout") => &[
+            "w",
+            "h",
+            "size",
+            "pad",
+            "pad_x",
+            "pad_y",
+            "pad_start",
+            "pad_end",
+            "pad_top",
+            "pad_bottom",
+            "margin",
+            "margin_x",
+            "margin_y",
+            "gap",
+            "gap_x",
+            "gap_y",
+            "align_x",
+            "align_y",
+            "distribute",
+            "display",
+            "overflow",
+            "z_index",
+            "anchor",
+        ],
+        Some("Paint") => &[
+            "bg",
+            "bg_image",
+            "border",
+            "border_color",
+            "border_width",
+            "radius",
+            "radius_start",
+            "radius_end",
+            "radius_top",
+            "radius_bottom",
+            "outline",
+            "tint",
+        ],
+        Some("Composite") => &[
+            "opacity",
+            "box_shadow",
+            "backdrop_blur",
+            "blend_mode",
+            "isolation",
+        ],
+        Some("Typography") => &[
+            "color",
+            "font_family",
+            "font_size",
+            "font_weight",
+            "line_height",
+            "text_align",
+            "text_style",
+            "truncate",
+            "max_lines",
+        ],
+        Some("Transform") => &["x", "y", "scale", "rotate", "transform", "mirror_rtl"],
+        Some("A11y") => &["a11y", "a11y_label", "a11y_role", "role", "tab_index"],
+        Some("Hit") => &["hit", "hit_slop", "cursor", "focusable"],
+        _ => &[
+            "w",
+            "h",
+            "pad",
+            "margin",
+            "gap",
+            "bg",
+            "border",
+            "radius",
+            "color",
+            "opacity",
+            "font_size",
+            "a11y_label",
+            "hit",
+        ],
+    };
+    props
+        .iter()
+        .map(|key| Candidate::new(*key, Item::PROPERTY, "Exclude forwarded root property"))
+        .collect()
+}
+
+fn adr0029_sentinel_hover(name: &str) -> Option<String> {
+    if let Some((_, doc)) = RADIUS_SENTINELS.iter().find(|(k, _)| *k == name) {
+        return Some(format!("`.{name}` — Paint-domain radius sentinel\n\n{doc}"));
+    }
+    if let Some((_, doc)) = COLOR_SENTINELS.iter().find(|(k, _)| *k == name) {
+        return Some(format!("`.{name}` — Color sentinel\n\n{doc}"));
+    }
+    if matches!(name, "first_item" | "last_item")
+        && let Some((_, doc)) = PSEUDO_STATES.iter().find(|(k, _)| *k == name)
+    {
+        return Some(format!(
+            "`.{name}` — `@item_group` boundary pseudo-state\n\n{doc}"
+        ));
+    }
+    None
 }
 
 // Descriptor keys use runtime spellings while completions use the v1 surface.
@@ -1406,7 +2078,7 @@ fn component_members(node: SyntaxNode, kind: K) -> Vec<Candidate> {
         K::Slot => component
             .syntax()
             .descendants()
-            .filter(|node| matches!(node.kind(), K::Slot | K::SlotDelegation))
+            .filter(|node| matches!(node.kind(), K::Slot | K::SlotDelegation | K::ExportSlot))
             .collect(),
         K::Event => component
             .items()

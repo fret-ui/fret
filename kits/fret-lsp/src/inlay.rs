@@ -26,6 +26,10 @@ enum ThemeEntry<'a> {
         schema_name: String,
         theme: ast::Theme,
     },
+    Patch {
+        doc: &'a DocumentIndex,
+        patch: ast::ThemePatch,
+    },
     ResetSchema {
         schema_uri: String,
         schema_name: String,
@@ -426,55 +430,140 @@ fn collect_theme_branches<'a>(
     }
 }
 
-fn node_theme_directives(node: &ast::Node) -> Vec<Expr> {
-    node.directives()
+enum NodeThemeDirective {
+    Apply(Expr),
+    Patch(ast::ThemePatch),
+}
+
+fn node_theme_directives(node: &ast::Node) -> Vec<NodeThemeDirective> {
+    let mut out = Vec::new();
+    for directive in node
+        .directives()
         .chain(
             node.items()
                 .filter_map(|item| ast::Directive::cast(item.syntax().clone())?.attachment()),
         )
         .filter(|directive| directive.builtin() == Some(BuiltinDirective::Theme))
-        .filter_map(|directive| {
-            directive
-                .payload()?
-                .arguments()
-                .find(|arg| {
-                    arg.key()
-                        .and_then(|key| key.identifier())
-                        .is_some_and(|id| id.text() == "apply")
-                })?
-                .value()
-        })
-        .collect()
+    {
+        let Some(payload) = directive.payload() else {
+            continue;
+        };
+        for arg in payload.arguments() {
+            if let Some(patch) = arg.patch() {
+                out.push(NodeThemeDirective::Patch(patch));
+            } else if arg
+                .key()
+                .and_then(|key| key.identifier())
+                .is_some_and(|id| id.text() == "apply")
+                && let Some(expr) = arg.value()
+            {
+                out.push(NodeThemeDirective::Apply(expr));
+            }
+        }
+    }
+    out
 }
 
 fn extend_theme_branches<'a>(
     workspace: Option<&'a Index>,
     doc: &'a DocumentIndex,
     base: &[Vec<ThemeEntry<'a>>],
-    apply_exprs: &[Expr],
+    directives: &[NodeThemeDirective],
 ) -> Vec<Vec<ThemeEntry<'a>>> {
     let mut current: Vec<Vec<ThemeEntry<'a>>> = if base.is_empty() {
         vec![Vec::new()]
     } else {
         base.to_vec()
     };
-    for expr in apply_exprs {
-        let additions = collect_theme_branches(workspace, doc, expr, 0);
-        if current.len().saturating_mul(additions.len()) > MAX_THEME_BRANCHES {
-            return vec![vec![ThemeEntry::Unknown]];
+    for directive in directives {
+        match directive {
+            NodeThemeDirective::Apply(expr) => {
+                let additions = collect_theme_branches(workspace, doc, expr, 0);
+                if current.len().saturating_mul(additions.len()) > MAX_THEME_BRANCHES {
+                    return vec![vec![ThemeEntry::Unknown]];
+                }
+                current = current
+                    .into_iter()
+                    .flat_map(|stack| {
+                        additions.iter().map(move |extra| {
+                            let mut next = stack.clone();
+                            next.extend(extra.iter().cloned());
+                            next
+                        })
+                    })
+                    .collect();
+            }
+            NodeThemeDirective::Patch(patch) => {
+                for stack in &mut current {
+                    stack.push(ThemeEntry::Patch {
+                        doc,
+                        patch: patch.clone(),
+                    });
+                }
+            }
         }
-        current = current
-            .into_iter()
-            .flat_map(|stack| {
-                additions.iter().map(move |extra| {
-                    let mut next = stack.clone();
-                    next.extend(extra.iter().cloned());
-                    next
-                })
-            })
-            .collect();
     }
     current
+}
+
+fn find_patch_field(
+    patch: &ast::ThemePatch,
+    schema_name: &str,
+    segments: &[String],
+    prefix: &[String],
+) -> Option<Expr> {
+    for entry in patch.entries() {
+        let Some(entry_path) = entry.path() else {
+            continue;
+        };
+        let head = entry_path
+            .head()
+            .map(|tok| {
+                if tok.kind() == K::Ident {
+                    Some(tok.text().to_owned())
+                } else {
+                    fret_syntax::decode_string_literal(tok.text())
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let tail = entry_path
+            .segments()
+            .map(|seg| token_segment_name(&seg))
+            .collect::<Option<Vec<_>>>()?;
+        if entry.has_dollar() || head.len() > 1 {
+            if !prefix.is_empty() {
+                continue;
+            }
+            let matches_schema = head.last().is_some_and(|s| s == schema_name);
+            if matches_schema && tail == segments {
+                return entry.value();
+            }
+            if matches_schema
+                && segments.starts_with(&tail)
+                && let Some(group) = entry.group()
+                && let Some(found) =
+                    find_patch_field(&group, schema_name, &segments[tail.len()..], &[])
+            {
+                return Some(found);
+            }
+        } else {
+            let mut full = prefix.to_vec();
+            full.extend(head);
+            full.extend(tail);
+            if full == segments
+                && let Some(val) = entry.value()
+            {
+                return Some(val);
+            }
+            if segments.starts_with(&full)
+                && let Some(group) = entry.group()
+                && let Some(found) = find_patch_field(&group, schema_name, segments, &full)
+            {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 fn expr_color_visible<'a>(
@@ -494,6 +583,16 @@ fn expr_color_visible<'a>(
             remaining,
         ),
         Expr::Literal(value) => literal_color_visible(value),
+        Expr::DotEnum(dot) => {
+            if dot
+                .member()
+                .is_some_and(|token| token.text() == "transparent")
+            {
+                Some(false)
+            } else {
+                None
+            }
+        }
         Expr::Call(call) => {
             let name = call.name()?;
             let func = name.syntax().text().trim();
@@ -540,9 +639,25 @@ fn expr_color_visible<'a>(
             if !is_color_type(field.type_expr()) {
                 return None;
             }
-            for entry in active_themes.iter().rev() {
+            for (idx, entry) in active_themes.iter().enumerate().rev() {
                 match entry {
                     ThemeEntry::Unknown => return None,
+                    ThemeEntry::Patch {
+                        doc: patch_doc,
+                        patch,
+                    } => {
+                        if let Some(override_expr) =
+                            find_patch_field(patch, &schema_name, &segments, &[])
+                        {
+                            return expr_color_visible(
+                                workspace,
+                                patch_doc,
+                                &override_expr,
+                                &active_themes[..idx],
+                                remaining,
+                            );
+                        }
+                    }
                     ThemeEntry::ResetSchema {
                         schema_uri,
                         schema_name: target_schema,
@@ -647,8 +762,12 @@ fn walk_hints<'a>(
         Some((tag, properties))
     } else if matches!(
         owner.kind(),
-        K::SkinBody | K::SkinLeafBody | K::ModPartBody | K::WhenBlock
-    ) {
+        K::SkinBody | K::SkinLeafBody | K::ModPartBody | K::WhenBlock | K::WhenElse
+    ) || (owner.kind() == K::Body
+        && owner.parent().is_some_and(|arm| {
+            arm.kind() == K::NodeArm && arm.parent().is_some_and(|m| m.kind() == K::SkinMatch)
+        }))
+    {
         Some((None, skin_properties(owner)))
     } else {
         None
