@@ -222,6 +222,7 @@ export component EditorWorkspace() {
                 spacer(1fr)
                 studio::CommandPalette(
                     open: palette_visible,
+                    trigger_key: "palette-open",
                     query <=> editor_palette_query,
                     commands: editor_palette_rows,
                 ) {
@@ -230,14 +231,7 @@ export component EditorWorkspace() {
                     on select(key) => emit editor_palette_select(key)
                     on submit => emit editor_palette_submit()
                     fill trigger {
-                        row(
-                            key: "palette-open",
-                            skin: WorkbenchButton,
-                            a11y_label: "Command palette",
-                        ) as part trigger {
-                            on click => emit editor_palette_open()
-                            text("Commands", selectable: false)
-                        }
+                        text("Commands", selectable: false)
                     }
                 }
             }

@@ -32,6 +32,7 @@ const commands: List<app::CommandOptionData> = [
 export component Story() {
     state project: RowKey? = null
     state search: RowKey? = null
+    state workspace_open: Bool? = false
     state workspace: RowKey? = null
     state palette_open: Bool = false
     state command: RowKey? = null
@@ -62,6 +63,7 @@ export component Story() {
         app::Select::<RowKey>(
             label: "Workspace",
             options: use_window ? [] : choices,
+            open <=> workspace_open,
             value <=> workspace,
             virtualized: use_window,
             adapter: select_adapter,

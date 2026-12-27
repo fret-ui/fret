@@ -156,7 +156,7 @@ skin PresetChipSkin(active: Bool = false) {
     when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $app.focus } }
 }
 
-component ProjectInput(inout! value: String) {
+component ProjectInput(inout value: String) {
     text_input(
         w: .fill,
         align_y: .center,
@@ -166,7 +166,7 @@ component ProjectInput(inout! value: String) {
     ) as export part field: Skin<Paint>
 }
 
-component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64.0) wraps headless::DragNumber {
+component SampleNumber(inout value: Number, min: Number = 1.0, max: Number = 64.0) wraps headless::DragNumber {
     row(
         w: .fill,
         gap: 6dp,
@@ -177,7 +177,8 @@ component SampleNumber(inout! value: Number, min: Number = 1.0, max: Number = 64
         integer: true,
         align_y: .center,
     ) {
-        frame(skin: ScrubHandleSkin, align_x: .center, align_y: .center) @wire(headless::DragNumber::Handle) {
+        frame(skin: ScrubHandleSkin, align_x: .center, align_y: .center)
+            @wire(headless::DragNumber::Handle) {
             text("↔", font_weight: 600, selectable: false, hit: .none)
         }
         text_input(
@@ -194,7 +195,8 @@ component SampleChip(label: String, active: Bool) wraps headless::Button {
     event activate()
 
     row(skin: PresetChipSkin(active: active), align_y: .center, a11y_label: f"{label} samples")
-        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(
             label,

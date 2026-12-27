@@ -22,6 +22,14 @@ export(package) skin StudioPopupSkin {
     gap: $StudioTokens.space.sm
 }
 
+export struct PreviewAsset {
+    id: RowKey
+    name: String
+    asset_type: String = "Mesh"
+    reference: String = ""
+    label: String
+}
+
 export struct AssetPickerItem {
     id: RowKey
     label: String
@@ -103,7 +111,7 @@ export component AssetPickerRow(
     }
 }
 
-export(package) component AssetPickerPoolRow() {
+export(package) component AssetPickerPoolRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
 
@@ -167,7 +175,8 @@ component AssetPickerResults(
             focusable: false,
         ) as export part viewport: Skin<Layout, Paint> {
             host_slot &asset_picker_content(w: 1fr, h: .fit, key: "asset-picker-content")
-                @wire(headless::TreeView::Content) as export part content: Skin<Layout, Paint> {
+                @wire(headless::TreeView::Content)
+                as export part content: Skin<Layout, Paint> {
                 slot
             }
         }
@@ -238,7 +247,7 @@ component InlinePickerResults(
                             row_key: item.id,
                             label: item.label,
                             disabled: disabled || item.disabled,
-                        ) as part option = item
+                        ) @wire(headless::Listbox::Option)
                     }
                 }
             }
@@ -264,6 +273,7 @@ export component AssetPickerPopover(
     delegate_dismiss: Bool = false,
     inout query: String = state(""),
     items: List<AssetPickerItem>? = null,
+    preview_assets: List<PreviewAsset>? = null,
     empty: Bool? = null,
     label: String = t("fret-ui-studio-asset"),
     reference: String = "",
@@ -333,7 +343,8 @@ export component AssetPickerPopover(
             a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             key: "asset-picker-panel",
         )
-            @wire(headless::Popover::Content) as export part content: Skin<Paint>
+            @wire(headless::Popover::Content)
+            as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -380,7 +391,7 @@ export component AssetPickerPopover(
                     a11y_live: .polite,
                 )
             }
-            if items != null || adapter != null {
+            if items != null || preview_assets != null || adapter != null {
                 InlinePickerResults(
                     matches_label: matches_label,
                     hidden: is_empty,
@@ -400,12 +411,22 @@ export component AssetPickerPopover(
                     fill {
                         if open {
                             slot results {
+                                if let previews = preview_assets {
+                                    for asset in previews key asset.id {
+                                        AssetPickerRow(
+                                            row_key: asset.id,
+                                            label: asset.label,
+                                            metadata: asset.asset_type,
+                                            disabled: disabled,
+                                        ) @wire(headless::Listbox::Option)
+                                    }
+                                }
                                 for item in (items ?? []) key item.id {
                                     AssetPickerRow(
                                         row_key: item.id,
                                         label: item.label,
                                         disabled: disabled || item.disabled,
-                                    ) as part option = item
+                                    ) @wire(headless::Listbox::Option)
                                 }
                             }
                         }

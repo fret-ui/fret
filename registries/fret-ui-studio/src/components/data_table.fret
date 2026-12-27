@@ -88,11 +88,7 @@ export struct ColumnLabels {
     width: String = ""
 }
 
-component ColumnPicker(
-    labels: ColumnLabels,
-    options: List<TableColumnOption>,
-    inout open: Bool = state(false),
-) wraps headless::Popover {
+component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, inout? open: Bool) wraps headless::Popover {
     event visibility(id: RowKey, visible: Bool)
     event move_column(id: RowKey, index: Int)
     event resize(id: RowKey, width: Number)
@@ -285,7 +281,7 @@ export component DataTable(
     remove_prefix: String? = null,
     clear_filters_label: String = t("fret-ui-studio-clear-all"),
     column_options: List<TableColumnOption> = [],
-    inout columns_open: Bool = state(false),
+    inout? columns_open: Bool,
     rows: List<StudioDataTableRow>? = null,
     selected: RowKey? = null,
     empty: Bool = false,

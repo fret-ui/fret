@@ -302,7 +302,8 @@ export(package) component OutlinerPoolRow(
     compact: Bool = false,
     drop_zone: String = "",
     variable_row_height: Bool = false,
-) {
+    ...root: Props<Layout, Paint, A11y>,
+) wraps headless::TreeView::Item {
     let min_row_height = outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse)
     row &item(
         w: 1fr,
@@ -314,6 +315,7 @@ export(package) component OutlinerPoolRow(
         key: "row",
         item_key: row_key,
         a11y_label: label,
+        ...root,
     ) as export part item: Skin<Paint> {
         when .drop_target && drop_zone == "before" {
             box_shadow: { inset: true, offset_y: 1px, color: $StudioTokens.focus.color }
@@ -328,7 +330,9 @@ export(package) component OutlinerPoolRow(
                 color: $StudioTokens.focus.color,
             }
         }
-        stack(h: 1fr, hit: .none) as export part indent: Skin<Paint> {
+        stack(h: 1fr, hit: .none)
+            @wire(headless::TreeView::Indent)
+            as export part indent: Skin<Paint> {
             OutlinerGuides(visible: true)
             host_slot(key: "indent-guides", w: 100%, h: 100%)
         }
@@ -345,7 +349,7 @@ export(package) component OutlinerPoolRow(
                 align_y: .center,
                 skin: OutlinerDisclosureSkin,
                 a11y_label: t("fret-ui-studio-tree-outliner-toggle"),
-            ) as export part trigger: Skin<Paint> {
+            ) @wire(headless::TreeView::Trigger) as export part trigger: Skin<Paint> {
                 icon(
                     $Icons.chevron_right,
                     key: "disclosure-chevron",
@@ -381,7 +385,7 @@ export(package) component OutlinerPoolRow(
                 anchor: .top_start,
                 skin: StudioInputSkin,
                 a11y_label: t("fret-ui-studio-tree-outliner-rename"),
-            ) as export part input: Skin<Paint, Typography>
+            ) @wire(headless::TreeView::Input) as export part input: Skin<Paint, Typography>
         }
         slot accessories
         row(

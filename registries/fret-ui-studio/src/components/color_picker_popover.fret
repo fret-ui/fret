@@ -423,7 +423,7 @@ export component ColorPickerPopover(
     hex_label: String = t("fret-ui-studio-hex-color"),
     close_label: String = t("fret-ui-studio-close-picker"),
     inout open: Bool = state(false),
-    inout hex: String,
+    inout? hex: String,
     request_open: Bool = false,
     label: String = t("fret-ui-studio-color"),
     reason: String = "",
@@ -473,7 +473,9 @@ export component ColorPickerPopover(
         trigger_wrapper: attached,
     ) {
         if attached {
-            row(w: 1fr, hit: .passthrough) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
+            row(w: 1fr, hit: .passthrough)
+                @wire(headless::Popover::Trigger)
+                as export part trigger: Skin<Paint> {
                 slot trigger
             }
         } else {
@@ -510,7 +512,8 @@ export component ColorPickerPopover(
             key: "color-picker-panel",
             a11y_label: label,
         )
-            @wire(headless::Popover::Content) as export part content: Skin<Paint>
+            @wire(headless::Popover::Content)
+            as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,

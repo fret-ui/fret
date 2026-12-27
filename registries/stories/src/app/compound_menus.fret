@@ -15,9 +15,14 @@ export component Story() {
     state context_open: Bool = false
     state show_status_bar: Bool = true
     state show_activity_bar: Bool = false
-    state panel_position: String = "bottom"
+    state position_top: Bool = false
+    state position_bottom: Bool = true
+    state position_right: Bool = false
     state show_bookmarks: Bool = true
-    state person_filter: String = "pedro"
+    state person_pedro: Bool = true
+    state person_colm: Bool = false
+    state invite_open: Bool = false
+    state tools_open: Bool = false
     state last_action: String = "Ready"
     col(
         w: 100%,
@@ -73,19 +78,25 @@ export component Story() {
                             )
                             app::DropdownMenuSeparator()
                             app::DropdownMenuLabel(label: "Panel Position", inset: true)
-                            app::DropdownMenuRadioGroup(value: panel_position) {
-                                app::DropdownMenuRadioItem(value: "top", label: "Top") {
-                                    on select => set panel_position = "top"
-                                }
-                                app::DropdownMenuRadioItem(value: "bottom", label: "Bottom") {
-                                    on select => set panel_position = "bottom"
-                                }
-                                app::DropdownMenuRadioItem(value: "right", label: "Right") {
-                                    on select => set panel_position = "right"
-                                }
+                            app::DropdownMenuRadioGroup::<String>(group: "position") {
+                                app::DropdownMenuRadioItem(
+                                    value: "top",
+                                    label: "Top",
+                                    checked <=> position_top,
+                                )
+                                app::DropdownMenuRadioItem(
+                                    value: "bottom",
+                                    label: "Bottom",
+                                    checked <=> position_bottom,
+                                )
+                                app::DropdownMenuRadioItem(
+                                    value: "right",
+                                    label: "Right",
+                                    checked <=> position_right,
+                                )
                             }
                             app::DropdownMenuSeparator()
-                            app::DropdownMenuSub() {
+                            app::DropdownMenuSub(open <=> invite_open) {
                                 app::DropdownMenuSubTrigger(label: "Invite users", inset: true)
                                 app::DropdownMenuSubContent() {
                                     app::DropdownMenuItem(label: "Email") {
@@ -158,7 +169,7 @@ export component Story() {
                                 on select => set last_action = "Reload"
                             }
                         }
-                        app::ContextMenuSub() {
+                        app::ContextMenuSub(open <=> tools_open) {
                             app::ContextMenuSubTrigger(label: "More Tools", inset: true)
                             app::ContextMenuSubContent() {
                                 app::ContextMenuItem(label: "Save Page...", shortcut: "Ctrl+S") {
@@ -180,13 +191,17 @@ export component Story() {
                         )
                         app::ContextMenuSeparator()
                         app::ContextMenuLabel(label: "People", inset: true)
-                        app::ContextMenuRadioGroup(value: person_filter) {
-                            app::ContextMenuRadioItem(value: "pedro", label: "Pedro Duarte") {
-                                on select => set person_filter = "pedro"
-                            }
-                            app::ContextMenuRadioItem(value: "colm", label: "Colm Tuite") {
-                                on select => set person_filter = "colm"
-                            }
+                        app::ContextMenuRadioGroup::<String>(group: "person") {
+                            app::ContextMenuRadioItem(
+                                value: "pedro",
+                                label: "Pedro Duarte",
+                                checked <=> person_pedro,
+                            )
+                            app::ContextMenuRadioItem(
+                                value: "colm",
+                                label: "Colm Tuite",
+                                checked <=> person_colm,
+                            )
                         }
                     }
                 }

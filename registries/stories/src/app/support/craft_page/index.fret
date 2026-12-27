@@ -56,8 +56,11 @@ const default_menu: List<app::MenuItem> = [
 export component CraftPage() {
     state draft_open: Bool = false
     state sheet_open: Bool = false
+    state sheet_snap: Number? = null
     state drawer_open: Bool = false
+    state drawer_snap: Number? = null
     state details_open: Bool = false
+    state actions_open: Bool? = false
     state menu_selection: RowKey? = 4u64
     state workspace_tab: RowKey? = 1u64
     state accordion_expanded: RowKey? = 3u64
@@ -130,6 +133,7 @@ export component CraftPage() {
                         }
                     }
                     app::Menu &workspace_menu(
+                        open <=> actions_open,
                         title: "Workspace actions",
                         trigger_label: "Actions",
                         items: workspace_menu_items ?? default_menu,
@@ -143,6 +147,7 @@ export component CraftPage() {
                     flow(wrap: true, align_y: .center, gap: $app::AppTokens.space.sm) {
                         app::Sheet &side_sheet(
                             open <=> sheet_open,
+                            active_snap_point <=> sheet_snap,
                             title: "Export details",
                             trigger_label: "Sheet",
                         ) {
@@ -154,6 +159,7 @@ export component CraftPage() {
                         }
                         app::Drawer &bottom_drawer(
                             open <=> drawer_open,
+                            active_snap_point <=> drawer_snap,
                             title: "Output options",
                             trigger_label: "Drawer",
                         ) {

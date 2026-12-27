@@ -8,6 +8,7 @@ import { StudioInputSkin } from "./scrub_number.fret"
 import { OutlinerItem, OutlinerRow } from "./outliner_row.fret"
 
 import {
+    OutlinerInlineRows,
     OutlinerActionButton,
     OutlinerActionToggle,
     OutlinerActions,
@@ -178,37 +179,45 @@ export component WorkbenchOutliner(
                 on change(value) => emit self::search(value)
             }
         }
-        fill rows {
-            slot rows {
-                if let projected = projected_items {
-                    for row in projected key row.item.id {
-                        WorkbenchOutlinerRow(
-                            item: row.item,
-                            actions: row.actions,
-                            show_guides: show_guides,
-                            drop_zone: row.item.id == drop_target ? drop_zone : "",
-                        ) as part option {
-                            on rename(key, label) => emit self::rename(key, label)
-                            on cancel_rename(key) => emit self::cancel_rename(key)
-                            on expand(key) => emit self::expand(key)
-                            on visibility(key) => emit self::visibility(key)
-                            on lock(key) => emit self::lock(key)
-                            on layer(key) => emit self::layer(key)
+        fill inline_list {
+            OutlinerInlineRows(show_guides: show_guides, label: label, selection: selection)
+                as export part content = content: Skin<Layout, Paint> {
+                on change(keys) => {
+                    emit write_intent(selection, keys)
+                    emit self::select(keys)
+                }
+
+                slot rows {
+                    if let projected = projected_items {
+                        for row in projected key row.item.id {
+                            WorkbenchOutlinerRow(
+                                item: row.item,
+                                actions: row.actions,
+                                show_guides: show_guides,
+                                drop_zone: row.item.id == drop_target ? drop_zone : "",
+                            ) @wire(headless::Listbox::Option) {
+                                on rename(key, label) => emit self::rename(key, label)
+                                on cancel_rename(key) => emit self::cancel_rename(key)
+                                on expand(key) => emit self::expand(key)
+                                on visibility(key) => emit self::visibility(key)
+                                on lock(key) => emit self::lock(key)
+                                on layer(key) => emit self::layer(key)
+                            }
                         }
-                    }
-                } else if let inline_items = items {
-                    for item in inline_items key item.id {
-                        WorkbenchOutlinerRow(
-                            item: item,
-                            show_guides: show_guides,
-                            drop_zone: item.id == drop_target ? drop_zone : "",
-                        ) as part option {
-                            on rename(key, label) => emit self::rename(key, label)
-                            on cancel_rename(key) => emit self::cancel_rename(key)
-                            on expand(key) => emit self::expand(key)
-                            on visibility(key) => emit self::visibility(key)
-                            on lock(key) => emit self::lock(key)
-                            on layer(key) => emit self::layer(key)
+                    } else if let inline_items = items {
+                        for item in inline_items key item.id {
+                            WorkbenchOutlinerRow(
+                                item: item,
+                                show_guides: show_guides,
+                                drop_zone: item.id == drop_target ? drop_zone : "",
+                            ) @wire(headless::Listbox::Option) {
+                                on rename(key, label) => emit self::rename(key, label)
+                                on cancel_rename(key) => emit self::cancel_rename(key)
+                                on expand(key) => emit self::expand(key)
+                                on visibility(key) => emit self::visibility(key)
+                                on lock(key) => emit self::lock(key)
+                                on layer(key) => emit self::layer(key)
+                            }
                         }
                     }
                 }

@@ -1,19 +1,16 @@
 @fret(1)
 import { StudioTokens } from "../themes/dark.fret"
 
-import { AssetPickerItem, AssetPickerPopover, AssetPickerRow } from "./asset_picker_popover.fret"
+import {
+    PreviewAsset,
+    AssetPickerItem,
+    AssetPickerPopover,
+    AssetPickerRow,
+} from "./asset_picker_popover.fret"
 
 import { PropertyGroup, PropertyRow } from "./property_row.fret"
 
 export enum PreviewAssetStatus { Empty, Resolved, Missing, Incompatible }
-
-export struct PreviewAsset {
-    id: RowKey
-    name: String
-    asset_type: String = "Mesh"
-    reference: String = ""
-    label: String
-}
 
 export struct PreviewInventory {
     reference: String = ""
@@ -65,31 +62,12 @@ export component PreviewInspector(
                         reference: inventory.label,
                         can_clear: inventory.can_clear,
                         empty: is_empty,
-                        items: windowed ? null : inventory.inline_items ?? [],
+                        items: windowed ? null : inventory.inline_items,
+                        preview_assets: windowed || has_inline ? null : inventory.options,
                     ) as export part picker = content: Skin<Paint> {
                         export part results = results: Skin<Layout, Paint>
                         export on { open, dismiss, pick, clear, search }
-                        fill results {
-                            if windowed {
-                                slot results
-                            } else if let inline_items = inventory.inline_items {
-                                for item in inline_items key item.id {
-                                    AssetPickerRow(
-                                        row_key: item.id,
-                                        label: item.label,
-                                        disabled: item.disabled,
-                                    ) as part option = item
-                                }
-                            } else {
-                                for asset in inventory.options key asset.id {
-                                    AssetPickerRow(
-                                        row_key: asset.id,
-                                        label: asset.label,
-                                        metadata: asset.asset_type,
-                                    ) as part option = item
-                                }
-                            }
-                        }
+                        fill results => slot results
                     }
                 }
             }

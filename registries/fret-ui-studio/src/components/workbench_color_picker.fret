@@ -20,7 +20,7 @@ export component WorkbenchColorPicker(
     confirmed_view: ColorPickerView? = null,
     inout swatches: ColorPickerSwatches = state({}),
     inout open: Bool = state(false),
-    inout hex: String,
+    inout? hex: String,
     read_only: Bool = false,
     disabled: Bool = false,
     mixed: Bool = false,

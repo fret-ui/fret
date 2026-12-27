@@ -22,7 +22,9 @@ export(package) component TimelineHitTarget(
 ) wraps headless::Button {
     event activate()
 
-    frame(...root, focusable: focusable) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+    frame(...root, focusable: focusable)
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         when .pressed && !.disabled && !.focus_visible {
             outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }

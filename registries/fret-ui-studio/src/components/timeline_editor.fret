@@ -109,7 +109,7 @@ component TimelineModeControl(
 component TimelineSplitPanel(
     resize_label: String = t("fret-ui-studio-resize-timeline"),
     mode: String,
-    inout split_ratio: Number = state(0.5),
+    inout? split_ratio: Number,
 ) wraps headless::SplitPane {
     state ratio_value: Number = 0.5
     let split = mode == "Split"
@@ -176,7 +176,7 @@ export component TimelineEditor(
     resize_label: String = t("fret-ui-studio-resize-timeline"),
     range_label: String? = null,
     inout mode: String = state("DopeSheet"),
-    inout split_ratio: Number = state(0.5),
+    inout? split_ratio: Number,
     playhead: Number = 0.0,
     playing: Bool = false,
     show_transport: Bool = false,

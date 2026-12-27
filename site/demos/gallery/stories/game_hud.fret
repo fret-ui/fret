@@ -72,7 +72,8 @@ component PulseButton(label: String) wraps headless::Button {
     event activate()
 
     row(skin: ConsoleControl, align_y: .center, a11y_label: label)
-        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, selectable: false)
     }

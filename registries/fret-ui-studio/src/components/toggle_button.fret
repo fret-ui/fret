@@ -56,7 +56,10 @@ export component ToggleButton(
                 skin: ToggleIconSkin(disabled: disabled),
                 a11y: .decorative,
                 hit: .none,
-            ) @wire(headless::Toggle::Icon) as export part icon = root: Skin<Paint> @visual_from(&trigger, .hover, .checked)
+            )
+                @wire(headless::Toggle::Icon)
+                as export part icon = root: Skin<Paint>
+                @visual_from(&trigger, .hover, .checked)
         }
     }
 }

@@ -194,6 +194,7 @@ keyframes cutin_in { from { opacity: 0.0 } to { opacity: 1.0 } }
 component RiftCharge() wraps headless::HoldButton {
     stack &ultimate(
         key: "ultimate",
+        a11y_label: "Sever the rift",
         w: 232px,
         h: 38px,
         hit: .passthrough,
@@ -250,15 +251,15 @@ component SkillWheel() wraps headless::RadialMenu {
             color: $rift.amber,
         )
         SkillOption &edge_skill(label: "EDGE", key: "edge-skill", left: 252px, top: 117px)
-            as part item = surface
-        SkillOption(label: "WARP", left: 224px, top: 193px) as part item = surface
-        SkillOption(label: "ECHO", left: 133px, top: 226px) as part item = surface
-        SkillOption(label: "VEIL", left: 42px, top: 193px) as part item = surface
-        SkillOption(label: "PARRY", left: 14px, top: 117px) as part item = surface
-        SkillOption(label: "FLARE", left: 42px, top: 41px) as part item = surface
-        SkillOption(label: "LANCE", left: 133px, top: 8px) as part item = surface
+            @wire(headless::RadialMenu::Item)
+        SkillOption(label: "WARP", left: 224px, top: 193px) @wire(headless::RadialMenu::Item)
+        SkillOption(label: "ECHO", left: 133px, top: 226px) @wire(headless::RadialMenu::Item)
+        SkillOption(label: "VEIL", left: 42px, top: 193px) @wire(headless::RadialMenu::Item)
+        SkillOption(label: "PARRY", left: 14px, top: 117px) @wire(headless::RadialMenu::Item)
+        SkillOption(label: "FLARE", left: 42px, top: 41px) @wire(headless::RadialMenu::Item)
+        SkillOption(label: "LANCE", left: 133px, top: 8px) @wire(headless::RadialMenu::Item)
         SkillOption &trace_skill(label: "TRACE", key: "trace-skill", left: 224px, top: 41px)
-            as part item = surface
+            @wire(headless::RadialMenu::Item)
     }
 }
 

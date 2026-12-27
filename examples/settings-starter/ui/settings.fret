@@ -91,46 +91,7 @@ component Home() {
             align_x: .stretch,
         ) {
             text &settings_heading("Settings", key: "settings-heading", font_size: $st.font.heading)
-            switch &details(value <=> Settings::show_details) {
-                row &details_toggle(
-                    key: "details-toggle",
-                    skin: DetailsSwitch,
-                    a11y_label: "Show details",
-                ) as export part trigger: Skin<Paint, Typography> {
-                    frame(
-                        key: "details-track",
-                        direction: .ltr,
-                        w: 32dp,
-                        h: 18dp,
-                        radius: $st.radius.track,
-                        bg: $st.surface.track,
-                        hit: .none,
-                        a11y: .decorative,
-                    ) @visual_from(&details_toggle, .checked) {
-                        when .checked { bg: $st.surface.track_checked }
-                        frame(
-                            w: 14dp,
-                            h: 14dp,
-                            radius: $st.radius.thumb,
-                            bg: $st.surface.thumb,
-                            anchor: .start,
-                            offset_x: 2dp,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) @visual_from(&details_toggle, .checked) {
-                            when .checked { offset_x: 16dp }
-                        }
-                    }
-                    spacer(8dp)
-                    text(
-                        "Show details",
-                        key: "details-label",
-                        font_size: $st.font.body,
-                        selectable: false,
-                        hit: .none,
-                    )
-                }
-            }
+            DetailsToggle()
             text &details_status(
                 Settings::show_details ? "Connection: online" : "Details are hidden",
                 key: "details-status",
@@ -173,16 +134,7 @@ export component SettingsPage() {
                 .Network => {
                     col(w: .fill, pad: 12dp, gap: 10dp) {
                         text("Network", font_size: $st.font.heading)
-                        switch(value <=> Settings::network.proxy) {
-                            row(key: "proxy", skin: DetailsSwitch, a11y_label: "Use proxy")
-                                as export part trigger: Skin<Paint> {
-                                text(
-                                    Settings::network.proxy ? "Use proxy   On" : "Use proxy   Off",
-                                    selectable: false,
-                                    hit: .none,
-                                )
-                            }
-                        }
+                        ProxyToggle()
                     }
                 }
                 .Profile(id) => {
@@ -202,34 +154,93 @@ export component SettingsPage() {
             }
         }
         if Settings::nav.pending {
-            dialog(
-                w: .fill,
-                h: 1fr,
-                default_open: true,
-                scrim_color: $st.surface.scrim,
-                dismiss_on_escape: false,
-                dismiss_on_backdrop: false,
-            ) {
-                col(
-                    key: "prompt",
-                    w: clamp(0dp, 340dp, 92vw),
-                    h: .fit,
-                    gap: 16dp,
-                    pad: 16dp,
-                    bg: $st.surface.page,
-                    radius: $st.radius.panel,
-                ) as export part content {
-                    text(Settings::nav.pending_reason, key: "reason", selectable: true)
-                    row(gap: 12dp) {
-                        button(key: "stay", skin: ActionButton, a11y_label: "Stay") {
-                            on click => emit Settings::cancel_leave()
-                            text("Stay", selectable: false, hit: .none)
-                        }
-                        button &discard(key: "discard", skin: ActionButton, a11y_label: "Discard") {
-                            on click => emit Settings::confirm_leave()
-                            text("Discard", selectable: false, hit: .none)
-                        }
-                    }
+            LeaveDialog()
+        }
+    }
+}
+
+component DetailsToggle() wraps headless::Switch {
+    col &details(value <=> Settings::show_details) {
+        row &details_toggle(key: "details-toggle", skin: DetailsSwitch, a11y_label: "Show details")
+            @wire(headless::Switch::Trigger)
+            as export part trigger: Skin<Paint, Typography> {
+            frame(
+                key: "details-track",
+                direction: .ltr,
+                w: 32dp,
+                h: 18dp,
+                radius: $st.radius.track,
+                bg: $st.surface.track,
+                hit: .none,
+                a11y: .decorative,
+            ) @wire(headless::Switch::Track) @visual_from(&details_toggle, .checked) {
+                when .checked { bg: $st.surface.track_checked }
+                frame(
+                    w: 14dp,
+                    h: 14dp,
+                    radius: $st.radius.thumb,
+                    bg: $st.surface.thumb,
+                    anchor: .start,
+                    offset_x: 2dp,
+                    hit: .none,
+                    a11y: .decorative,
+                ) @wire(headless::Switch::Thumb) @visual_from(&details_toggle, .checked) {
+                    when .checked { offset_x: 16dp }
+                }
+            }
+            spacer(8dp)
+            text(
+                "Show details",
+                key: "details-label",
+                font_size: $st.font.body,
+                selectable: false,
+                hit: .none,
+            )
+        }
+    }
+}
+
+component ProxyToggle() wraps headless::Switch {
+    col(value <=> Settings::network.proxy) {
+        row(key: "proxy", skin: DetailsSwitch, a11y_label: "Use proxy")
+            @wire(headless::Switch::Trigger)
+            as export part trigger: Skin<Paint> {
+            text(
+                Settings::network.proxy ? "Use proxy   On" : "Use proxy   Off",
+                selectable: false,
+                hit: .none,
+            )
+        }
+    }
+}
+
+component LeaveDialog() wraps headless::Dialog {
+    col(
+        w: .fill,
+        h: 1fr,
+        default_open: true,
+        scrim_color: $st.surface.scrim,
+        dismiss_on_escape: false,
+        dismiss_on_backdrop: false,
+    ) {
+        col(
+            key: "prompt",
+            w: clamp(0dp, 340dp, 92vw),
+            h: .fit,
+            gap: 16dp,
+            pad: 16dp,
+            bg: $st.surface.page,
+            radius: $st.radius.panel,
+        ) @wire(headless::Dialog::Content) as export part content: Skin<Paint> {
+            text(Settings::nav.pending_reason, key: "reason", selectable: true)
+            row(gap: 12dp) {
+                button(key: "stay", skin: ActionButton, a11y_label: "Stay") {
+                    on click => emit Settings::cancel_leave()
+                    text("Stay", selectable: false, hit: .none)
+                }
+                button &discard(key: "discard", skin: ActionButton, a11y_label: "Discard") {
+                    on click => emit Settings::confirm_leave()
+                    text("Discard", selectable: false, hit: .none)
                 }
             }
         }

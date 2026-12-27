@@ -6,11 +6,12 @@ import { OutlinerActions, WorkbenchOutlinerRowProjection } from "../tree_outline
 import {
     TreeOutlinerPoolRow,
     OutlinerInlineRows,
+    OutlinerTree,
     TreeOutlinerRow,
     TreeOutlinerMode,
 } from "../tree_outliner.fret"
 
-import { OutlinerItem, OutlinerPoolRow, outliner_pool_row_height } from "../outliner_row.fret"
+import { OutlinerItem, OutlinerPoolRow } from "../outliner_row.fret"
 
 import {
     StudioCollectionScrollBar,
@@ -62,23 +63,17 @@ export component TreeOutlinerRoot(
             slot tools
         }
         if mode == .Virtual {
-            tree_view(
-                w: 1fr,
-                h: view_height,
-                key: "outline",
-                value <=>? selection,
-                selection_mode: .multiple,
+            OutlinerTree(
+                label: label,
+                view_height: view_height,
+                selection <=> selection,
                 row_template: row_template,
-                row_height: outliner_pool_row_height($view.text_a11y_scale, $env.pointer_coarse),
-                variable_row_height: variable_row_height,
-                indentation: $StudioTokens.space.xl + $StudioTokens.space.sm,
                 row_capacity: row_capacity,
-                row_overscan: 2,
+                variable_row_height: variable_row_height,
                 drag_kind: drag_kind,
                 external_drop_kind: external_drop_kind,
                 activate_on_click: activate_on_click,
                 swipe_toggle: swipe_toggle,
-                a11y_label: label,
             ) {
                 on change(keys) => emit self::change(keys)
                 on select(keys) => emit self::select(keys)
@@ -99,7 +94,7 @@ export component TreeOutlinerRoot(
                         hit: .none,
                         a11y: .decorative,
                         opacity: show_guides ? 1.0 : 0.0,
-                    ) as part indent {}
+                    ) @wire(headless::TreeView::Indent) {}
                     scroll_view &rows(
                         skin: StudioScrollViewportSkin,
                         w: 1fr,
@@ -112,9 +107,10 @@ export component TreeOutlinerRoot(
                     )
                         as export part studio_tree_outliner_scroll: Skin<Paint>
                         @portal_host(space: .local, clip: .surface, modal: .surface) {
-                        host_slot(w: 1fr, h: .fit, key: "outliner-content") as part content
+                        host_slot(w: 1fr, h: .fit, key: "outliner-content")
+                            @wire(headless::TreeView::Content)
                         stack(size: 100%, hit: .passthrough) @portal(to: &rows) {
-                            StudioCollectionScrollBar(label: label, visibility: "hover")
+                            StudioCollectionScrollBar(label: label, visibility: .Overlay)
                         }
                     }
                 }
@@ -132,22 +128,24 @@ export component TreeOutlinerRoot(
                         key: "rows",
                         focusable: false,
                     ) {
-                        OutlinerInlineRows(
-                            show_guides: show_guides,
-                            label: label,
-                            selection <=>? selection,
-                        ) {
-                            on change(keys) => emit self::change(keys)
-                            on select(keys) => emit self::select(keys)
-                            slot {
-                                for item in items ?? [] key item.id {
-                                    TreeOutlinerEntry(item: item, show_guides: show_guides) {
-                                        on expand(key: key, expanded: next) => emit self::expand(
-                                            key,
-                                            next,
-                                        )
-                                        on rename(key, name) => emit self::rename(key, name)
-                                        on cancel_rename(key) => emit self::cancel_rename(key)
+                        slot viewport {
+                            OutlinerInlineRows(
+                                show_guides: show_guides,
+                                label: label,
+                                selection <=>? selection,
+                            ) {
+                                on change(keys) => emit self::change(keys)
+                                on select(keys) => emit self::select(keys)
+                                slot {
+                                    for item in items ?? [] key item.id {
+                                        TreeOutlinerEntry(item: item, show_guides: show_guides) {
+                                            on expand(key: key, expanded: next) => emit self::expand(
+                                                key,
+                                                next,
+                                            )
+                                            on rename(key, name) => emit self::rename(key, name)
+                                            on cancel_rename(key) => emit self::cancel_rename(key)
+                                        }
                                     }
                                 }
                             }
@@ -159,8 +157,7 @@ export component TreeOutlinerRoot(
     }
 }
 
-// Row pools reject any structural branch, even one with an invariant predicate.
-// A supplied body hosts inline entries. Omission instantiates the static pool template.
+// Pool templates keep a static tree and forward their item role to the physical row.
 export component TreeOutlinerViewport(
     row_key: String = "",
     label: String = "",
@@ -169,24 +166,19 @@ export component TreeOutlinerViewport(
     drop_zone: String = "",
     variable_row_height: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
-) {
-    col(w: 1fr, h: .fit, ...root) as export part studio_tree_outliner_viewport: Skin<Paint> {
-        slot {
-            OutlinerPoolRow(
-                row_key: row_key,
-                label: label,
-                label_stem: label_stem,
-                label_suffix: label_suffix,
-                variable_row_height: variable_row_height,
-                drop_zone: drop_zone,
-            ) as export part item = item: Skin<Paint> {
-                export part indent = indent: Skin<Paint>
-                export part trigger = trigger: Skin<Paint>
-                export part input = input: Skin<Paint, Typography>
-                fill accessories {
-                    slot accessories
-                }
-            }
+) wraps headless::TreeView::Item {
+    OutlinerPoolRow(
+        row_key: row_key,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        variable_row_height: variable_row_height,
+        drop_zone: drop_zone,
+        ...root,
+    ) as export part studio_tree_outliner_viewport = item: Skin<Paint> {
+        export part { item, indent, trigger, input }
+        fill accessories {
+            slot accessories
         }
     }
 }
@@ -196,7 +188,7 @@ export component TreeOutlinerEntry(
     label_suffix: String = "",
     drop_zone: String = "",
     show_guides: Bool = false,
-) {
+) wraps headless::Listbox::Option {
     event expand(key: RowKey, expanded: Bool)
     event rename(key: RowKey, label: String)
     event cancel_rename(RowKey)
@@ -230,7 +222,7 @@ export component TreeOutlinerAccessories(...root: Props<Layout, Paint, A11y>) {
 }
 
 // Row pools discover the physical part on the row, not a forwarded alias.
-export(package) component StudioSwipePoolRow() {
+export(package) component StudioSwipePoolRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     state label_stem: String = ""
@@ -260,7 +252,7 @@ export(package) component StudioSwipePoolRow() {
                 checked: actions.visible,
                 disabled: !actions.can_toggle_visibility || (current?.disabled ?? false),
                 a11y_label: label,
-            ) as export part toggle: Skin<Paint> {
+            ) @wire(headless::TreeView::Toggle) as export part toggle: Skin<Paint> {
                 when .hover && !.disabled { bg: $StudioTokens.surface.hover }
                 when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
                 icon(

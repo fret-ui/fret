@@ -16,13 +16,15 @@ import {
     PluginMenu,
     MenuEntry,
     MenuPresentation,
-    MenuItems,
-    PluginBranches,
-    PluginLevel,
+    MenuFlyout,
+    MenuLeaf,
+    ActionMenuOption,
+    plugin_option,
+    leaf,
 } from "../context_menu.fret"
 
 export component ContextMenuPopupRoot(
-    inout open: Bool,
+    inout? open: Bool,
     default_open: Bool = false,
     disabled: Bool = false,
     menu_group: String? = null,
@@ -71,28 +73,57 @@ export component ContextMenuPopupRoot(
         slot target
         slot {
             ContextMenuPopupContent() {
-                PluginLevel(items: plugin_menus, close_on_select: close_on_select) {
-                    on select(key) => emit self::select(key)
-                    fill branch(children) {
-                        PluginBranches(
-                            items: children,
-                            depth_label: depth_label,
-                            palette_label: palette_label,
-                            close_on_select: close_on_select,
-                        ) {
-                            on select(key) => emit self::select(key)
-                            on fallback(key) => emit self::fallback(key)
+                for entry, index in plugin_menus key entry.id {
+                    col(w: 1fr, h: .fit, key: f"entry-{index}") {
+                        if len(entry.items) > 0 {
+                            MenuFlyout(
+                                item: plugin_option(entry),
+                                nested: true,
+                                w: 1fr,
+                                plugin_menus: entry.items,
+                                close_on_select: close_on_select,
+                                depth_label: depth_label,
+                                palette_label: palette_label,
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                                on fallback(key) => emit self::fallback(key)
+                            }
+                        } else {
+                            ActionMenuOption(
+                                close_on_select: close_on_select,
+                                item: plugin_option(entry),
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                            }
                         }
                     }
                 }
-                MenuItems(
-                    start: len(plugin_menus),
-                    presentations: presentations,
-                    items: items,
-                    close_on_select: close_on_select,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on check(request) => emit self::check(request)
+                for entry, index in items key entry.id {
+                    let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+                    col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
+                        if len(entry.items) > 0 {
+                            MenuFlyout(
+                                item: leaf(entry),
+                                presentation: presentation,
+                                nested: true,
+                                w: 1fr,
+                                options: entry.items,
+                                close_on_select: entry.close_on_select ?? close_on_select,
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                                on check(request) => emit self::check(request)
+                            }
+                        } else {
+                            MenuLeaf(
+                                presentation: presentation,
+                                item: leaf(entry),
+                                close_on_select: close_on_select,
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                                on check(request) => emit self::check(request)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -103,14 +134,20 @@ export component ContextMenuTarget(
     label: String = t("fret-ui-studio-context-menu"),
     attached: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
-) {
+) wraps headless::ContextMenu::Trigger {
     row(display: attached ? .contents : .auto, a11y_label: attached ? null : label, ...root)
         as export part trigger: Skin<Paint> {
         slot
     }
 }
 
-export component ContextMenuPopupContent(...root: Props<Layout, Paint, A11y>) {
+export component ContextMenuPopupContent(...root: Props<Layout, Paint, A11y>) wraps headless::ContextMenu::Content {
+    MenuPopupSurface(...root) as export part content = content {
+        fill => slot
+    }
+}
+
+export(package) component MenuPopupSurface(...root: Props<Layout, Paint, A11y>) {
     scroll_view(
         w: clamp(min(192dp, 100vw), .fit, min(320dp, 100vw)),
         h: clamp(0dp, .fit, 320dp),
@@ -142,7 +179,7 @@ export component ContextMenuPopupContent(...root: Props<Layout, Paint, A11y>) {
 export component ContextMenuSubmenu(
     label: String,
     item_key: RowKey,
-    inout open: Bool,
+    inout? open: Bool,
     disabled: Bool = false,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Menu {
@@ -150,7 +187,8 @@ export component ContextMenuSubmenu(
     event dismiss()
     event select(RowKey)
     col(w: 1fr, h: .fit, ...root, value: item_key, open <=>? open, disabled: disabled)
-        @wire(headless::Menu::Entry) as export part entry: Skin<Paint> {
+        @wire(headless::Menu::Entry)
+        as export part entry: Skin<Paint> {
         on open_change(open: next) => emit self::open_change(next)
         on dismiss => emit self::dismiss()
         on select(key) => {
@@ -169,8 +207,10 @@ export component ContextMenuSubmenu(
                 as export part studio_context_menu_submenu: Skin<Paint, Typography>
             icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, hit: .none, a11y: .decorative)
         }
-        ContextMenuPopupContent() {
-            fill => slot
+        slot content {
+            MenuPopupSurface() @wire(headless::Menu::Content) {
+                fill => slot
+            }
         }
     }
 }
@@ -214,7 +254,7 @@ export component ContextMenuAction(
 export component ContextMenuCheck(
     label: String,
     item_key: RowKey,
-    inout checked: Bool,
+    inout? checked: Bool,
     default_checked: Bool = false,
     shortcut: String = "",
     disabled: Bool = false,
@@ -241,6 +281,7 @@ export component ContextMenuCheck(
         on change(value) => emit self::check({ key: item_key, checked: value == true })
         on click => emit self::select(item_key)
         icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
+            @wire(headless::MenuItemCheckbox::Indicator)
             @visual_from(&entry, .checked) {
             when .checked { opacity: 1.0 }
         }
@@ -257,7 +298,7 @@ export component ContextMenuCheck(
 export component ContextMenuRadio(
     label: String,
     item_key: RowKey,
-    inout checked: Bool,
+    inout? checked: Bool,
     default_checked: Bool = false,
     group: String,
     shortcut: String = "",
@@ -287,6 +328,7 @@ export component ContextMenuRadio(
         on change(value) => emit self::check({ key: item_key, checked: value == true })
         on click => emit self::select(item_key)
         icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
+            @wire(headless::MenuItemRadio::Indicator)
             @visual_from(&entry, .checked) {
             when .checked { opacity: 1.0 }
         }

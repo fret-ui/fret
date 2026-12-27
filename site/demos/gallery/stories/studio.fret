@@ -64,16 +64,18 @@ component ToolButton(label: String, selected: Bool) wraps headless::Button {
     event activate()
 
     row(skin: InspectorControl(selected: selected), align_y: .center, a11y_label: label)
-        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, selectable: false)
     }
 }
 
-component CameraSection(inout! open: Bool) wraps headless::Collapsible {
+component CameraSection(inout open: Bool) wraps headless::Collapsible {
     col(w: .fill, gap: 8dp, open <=> open) {
         row(w: .fill, skin: InspectorControl, align_y: .center, a11y_label: "Camera")
-            @wire(headless::Collapsible::Trigger) as export part trigger: Skin<Paint> {
+            @wire(headless::Collapsible::Trigger)
+            as export part trigger: Skin<Paint> {
             text(open ? "Camera ▾" : "Camera ▸", selectable: false)
         }
         col(
@@ -89,13 +91,15 @@ component CameraSection(inout! open: Bool) wraps headless::Collapsible {
     }
 }
 
-component ScrubValue(label: String, inout! value: Number) wraps headless::DragNumber {
+component ScrubValue(label: String, inout value: Number) wraps headless::DragNumber {
     row(w: .fill, value <=> value, step: 0.1, precision: 2, drag_speed: 0.05, align_y: .center) {
-        frame(w: 32dp, h: 32dp, align_x: .center, align_y: .center) @wire(headless::DragNumber::Handle) {
+        frame(w: 32dp, h: 32dp, align_x: .center, align_y: .center)
+            @wire(headless::DragNumber::Handle) {
             text("↔", selectable: false, hit: .none)
         }
         text_input(w: 1fr, direction: .ltr, skin: InspectorControl, a11y_label: label)
-            @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography>
+            @wire(headless::DragNumber::Input)
+            as export part input: Skin<Paint, Typography>
     }
 }
 

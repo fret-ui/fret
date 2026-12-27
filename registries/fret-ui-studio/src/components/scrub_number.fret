@@ -178,7 +178,7 @@ skin ScrubStepperSkin(coarse: Bool) {
 }
 
 export(package) component ScrubField<Value>(
-    inout value: Value,
+    inout? value: Value,
     settings: ScrubSettings,
     allow_empty: Bool,
     label: String = settings.label,
@@ -263,7 +263,9 @@ export(package) component ScrubField<Value>(
                             aria_valuetext: is_provided(value) && value == null ? t(
                                 "fret-ui-studio-mixed",
                             ) : null,
-                        ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography> {
+                        )
+                            @wire(headless::DragNumber::Input)
+                            as export part input: Skin<Paint, Typography> {
                             when invalid && !joined { border_color: $StudioTokens.status.danger }
                         }
                     }
@@ -298,7 +300,9 @@ export(package) component ScrubField<Value>(
                                 args: { label: accessible_name },
                             ) : f"{settings.increase_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
-                        ) @wire(headless::DragNumber::Increase) as export part increase: Skin<Paint> {
+                        )
+                            @wire(headless::DragNumber::Increase)
+                            as export part increase: Skin<Paint> {
                             icon(
                                 $Icons.plus,
                                 size: 12dp,
@@ -319,7 +323,9 @@ export(package) component ScrubField<Value>(
                                 args: { label: accessible_name },
                             ) : f"{settings.decrease_label ?? ""} {accessible_name}",
                             disabled: settings.disabled || settings.read_only,
-                        ) @wire(headless::DragNumber::Decrease) as export part decrease: Skin<Paint> {
+                        )
+                            @wire(headless::DragNumber::Decrease)
+                            as export part decrease: Skin<Paint> {
                             icon(
                                 $Icons.minus,
                                 size: 12dp,
@@ -361,7 +367,7 @@ export(package) component ScrubField<Value>(
 }
 
 export component ScrubNumber(
-    inout value: Number? = state(null),
+    inout? value: Number?,
     label: String = "",
     axis: ScrubAxis = .None,
     disabled: Bool = false,

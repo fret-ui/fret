@@ -106,7 +106,8 @@ export component DockTabBar(
                 key: "dock_strip",
             ) as export part viewport: Skin<Paint> {
                 row(w: .fit, h: 100%, gap: 0dp, a11y_label: label)
-                    @wire(headless::Tabs::Strip) as export part strip: Skin<Paint> {
+                    @wire(headless::Tabs::Strip)
+                    as export part strip: Skin<Paint> {
                     for tab, index in tabs key tab.id {
                         stack &dock_tab(
                             w: clamp(48dp, .fit, 240dp),
@@ -125,7 +126,8 @@ export component DockTabBar(
                                     $StudioTokens.motion.spring_snappy_damping,
                                 ),
                             )
-                            @wire(headless::Tabs::Tab) as export part tab: Skin<Paint> {
+                            @wire(headless::Tabs::Tab)
+                            as export part tab: Skin<Paint> {
                             when container.w < 320dp { w: 134dp }
                             when container.w < 276dp { w: 124dp }
                             when container.w < 240dp { w: clamp(48dp, .fit, 168dp) }
@@ -227,7 +229,9 @@ export component DockTabBar(
                                                         "fret-ui-studio-close-label",
                                                         args: { label: tab.label },
                                                     ),
-                                                ) @wire(headless::Tabs::Close) as export part close: Skin<Paint> {
+                                                )
+                                                    @wire(headless::Tabs::Close)
+                                                    as export part close: Skin<Paint> {
                                                     Icon(
                                                         glyph: $Icons.dock_close,
                                                         size: $StudioTokens.control.icon_size,

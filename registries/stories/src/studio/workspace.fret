@@ -391,7 +391,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
     }
 }
 
-component ExposureRow(inout! value: Number?) {
+component ExposureRow(inout value: Number?) {
     state keyed: Bool = true
     studio::PropertyRow(
         label: "Exposure",

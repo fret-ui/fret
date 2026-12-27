@@ -11,14 +11,9 @@ import { light, dark, high_contrast } from "./support/themes/index.fret"
 export import "./support/themes/index.fret"
 
 export component Story() {
-    state query: String = ""
-    state dialog_open: Bool = false
-    state dialog_query: String = ""
-    state subpage_theme: Bool = false
     state last_command: String = "Ready"
     state sort_asc: Bool = true
     state selected_row: String = "inv-002"
-    let active_pages: List<String> = subpage_theme ? ["Theme"] : []
     stack(
         w: 100%,
         h: clamp(820dp, 100vh, .unbounded),
@@ -45,59 +40,11 @@ export component Story() {
                         selectable: false,
                     )
                 }
-                app::CommandDialog(
-                    key: "wave_e1_dialog",
-                    open <=> dialog_open,
-                    query <=> dialog_query,
-                    title: "Workspace Commands",
-                    description: "Search actions or trigger two-key shortcuts.",
-                ) {
-                    on dismiss => set dialog_open = false
-                    fill trigger {
-                        app::CommandTrigger(key: "wave_e1_dialog_trigger", attached: true) {
-                            app::Button(
-                                key: "wave_e1_open_dialog_btn",
-                                label: "Command Palette",
-                                variant: .Outline,
-                                size: .Sm,
-                            )
-                        }
+                QuickActions() {
+                    on select(key) => set last_command = key
+                    fill footer {
+                        app::CommandFooter(hint: "Esc Close · Enter Run")
                     }
-                    app::CommandInput(
-                        key: "wave_e1_dialog_input",
-                        query <=> dialog_query,
-                        placeholder: "Search modal commands...",
-                    )
-                    app::CommandList(max_height: 220dp) {
-                        app::CommandGroup(heading: "Quick Actions") {
-                            app::CommandItem(
-                                value: "deploy",
-                                label: "Deploy Release",
-                                icon: $Icons.play,
-                                keywords: "ship publish",
-                            ) {
-                                on select(key) => {
-                                    set last_command = key
-                                    set dialog_open = false
-                                }
-                                app::CommandShortcut(strokes: ["Primary+K", "Primary+D"])
-                            }
-                            app::CommandItem(
-                                value: "diagnostics",
-                                label: "Run Diagnostics",
-                                icon: $Icons.search,
-                                keywords: "check lint",
-                            ) {
-                                on select(key) => {
-                                    set last_command = key
-                                    set dialog_open = false
-                                }
-                                app::CommandShortcut(chord: "Primary+Shift+P")
-                            }
-                        }
-                        app::CommandEmpty(label: "No modal commands matched.")
-                    }
-                    app::CommandFooter(hint: "Esc Close · Enter Run")
                 }
             }
             grid(w: 100%, cols: [1fr, 1fr], gap: 16dp) {
@@ -137,90 +84,13 @@ export component Story() {
                             app::Button(label: "Promote", variant: .Solid, size: .Sm)
                         }
                     }
-                    app::CommandRoot(
-                        key: "wave_e1_command_root",
-                        query <=> query,
-                        pages: active_pages,
-                        title: "Embedded Command Palette",
-                    ) {
-                        on back => set subpage_theme = false
-                        app::CommandInput(
-                            key: "wave_e1_command_input",
-                            query <=> query,
-                            placeholder: subpage_theme ? "Select theme..." : "Type a command or search...",
-                        ) {
-                            on back => set subpage_theme = false
+                    WorkspaceCommands() {
+                        on select(key) => set last_command = key
+                        fill footer {
+                            app::CommandFooter(
+                                hint: "Up/Down Navigate · Enter Run · Backspace Back",
+                            )
                         }
-                        app::CommandList(max_height: 250dp) {
-                            app::CommandLoading(label: "Indexing workspace...")
-                            app::CommandError(message: "Failed to load remote commands.")
-                            app::CommandEmpty(label: "No matching commands.")
-                            if subpage_theme {
-                                app::CommandGroup(heading: "Color Themes") {
-                                    app::CommandItem(
-                                        value: "theme_light",
-                                        label: "Zinc Light",
-                                        icon: $Icons.sparkles,
-                                    ) {
-                                        on select(key) => set last_command = key
-                                    }
-                                    app::CommandItem(
-                                        value: "theme_dark",
-                                        label: "Zinc Dark",
-                                        icon: $Icons.palette,
-                                    ) {
-                                        on select(key) => set last_command = key
-                                    }
-                                }
-                            } else {
-                                app::CommandGroup(heading: "Navigation") {
-                                    app::CommandItem(
-                                        value: "open_file",
-                                        label: "Open File",
-                                        icon: $Icons.folder_open,
-                                        keywords: "browse workspace",
-                                    ) {
-                                        on select(key) => set last_command = key
-                                        app::CommandShortcut(strokes: ["Primary+K", "Primary+O"])
-                                    }
-                                    app::CommandItem(
-                                        value: "theme_menu",
-                                        label: "Switch Theme",
-                                        icon: $Icons.settings,
-                                        detail: "Light, Dark, High Contrast",
-                                        has_submenu: true,
-                                    ) {
-                                        on select => {
-                                            set subpage_theme = true
-                                            set query = ""
-                                        }
-                                        app::CommandShortcut(strokes: ["Primary+K", "Primary+T"])
-                                    }
-                                }
-                                app::CommandSeparator(key: "wave_e1_sep_between")
-                                app::CommandGroup(heading: "Actions") {
-                                    app::CommandItem(
-                                        value: "save_all",
-                                        label: "Save All",
-                                        icon: $Icons.check,
-                                        keywords: "write persist",
-                                    ) {
-                                        on select(key) => set last_command = key
-                                        app::CommandShortcut(strokes: ["Primary+K", "Primary+S"])
-                                    }
-                                    app::CommandItem(
-                                        value: "quick_help",
-                                        label: "Quick Reference",
-                                        icon: $Icons.info,
-                                        always_visible: true,
-                                    ) {
-                                        on select(key) => set last_command = key
-                                        app::CommandShortcut(chord: "Primary+?")
-                                    }
-                                }
-                            }
-                        }
-                        app::CommandFooter(hint: "Up/Down Navigate · Enter Run · Backspace Back")
                     }
                 }
                 col(w: 100%, gap: 16dp) {
@@ -347,5 +217,157 @@ export component Story() {
                 }
             }
         }
+    }
+}
+
+component QuickActions() {
+    event select(String)
+    state dialog_open: Bool = false
+    state dialog_query: String = ""
+    app::CommandDialog(
+        key: "wave_e1_dialog",
+        open <=> dialog_open,
+        query <=> dialog_query,
+        title: "Workspace Commands",
+        description: "Search actions or trigger two-key shortcuts.",
+    ) {
+        on dismiss => set dialog_open = false
+        fill trigger {
+            app::CommandTrigger(key: "wave_e1_dialog_trigger", attached: true) {
+                app::Button(
+                    key: "wave_e1_open_dialog_btn",
+                    label: "Command Palette",
+                    variant: .Outline,
+                    size: .Sm,
+                )
+            }
+        }
+        app::CommandInput(
+            key: "wave_e1_dialog_input",
+            query <=> dialog_query,
+            placeholder: "Search modal commands...",
+        )
+        app::CommandList(max_height: 220dp) {
+            app::CommandGroup(heading: "Quick Actions") {
+                app::CommandItem(
+                    value: "deploy",
+                    label: "Deploy Release",
+                    icon: $Icons.play,
+                    keywords: "ship publish",
+                ) {
+                    on select(key) => {
+                        emit self::select(key)
+                        set dialog_open = false
+                    }
+                    app::CommandShortcut(strokes: ["Primary+K", "Primary+D"])
+                }
+                app::CommandItem(
+                    value: "diagnostics",
+                    label: "Run Diagnostics",
+                    icon: $Icons.search,
+                    keywords: "check lint",
+                ) {
+                    on select(key) => {
+                        emit self::select(key)
+                        set dialog_open = false
+                    }
+                    app::CommandShortcut(chord: "Primary+Shift+P")
+                }
+            }
+            app::CommandEmpty(label: "No modal commands matched.")
+        }
+        slot footer
+    }
+}
+
+component WorkspaceCommands() {
+    event select(String)
+    state query: String = ""
+    state subpage_theme: Bool = false
+    let active_pages: List<String> = subpage_theme ? ["Theme"] : []
+    app::CommandRoot(
+        key: "wave_e1_command_root",
+        query <=> query,
+        pages: active_pages,
+        title: "Embedded Command Palette",
+    ) {
+        on back => set subpage_theme = false
+        app::CommandInput(
+            key: "wave_e1_command_input",
+            query <=> query,
+            placeholder: subpage_theme ? "Select theme..." : "Type a command or search...",
+        ) {
+            on back => set subpage_theme = false
+        }
+        app::CommandList(max_height: 250dp) {
+            app::CommandLoading(label: "Indexing workspace...")
+            app::CommandError(message: "Failed to load remote commands.")
+            app::CommandEmpty(label: "No matching commands.")
+            if subpage_theme {
+                app::CommandGroup(heading: "Color Themes") {
+                    app::CommandItem(
+                        value: "theme_light",
+                        label: "Zinc Light",
+                        icon: $Icons.sparkles,
+                    ) {
+                        on select(key) => emit self::select(key)
+                    }
+                    app::CommandItem(
+                        value: "theme_dark",
+                        label: "Zinc Dark",
+                        icon: $Icons.palette,
+                    ) {
+                        on select(key) => emit self::select(key)
+                    }
+                }
+            } else {
+                app::CommandGroup(heading: "Navigation") {
+                    app::CommandItem(
+                        value: "open_file",
+                        label: "Open File",
+                        icon: $Icons.folder_open,
+                        keywords: "browse workspace",
+                    ) {
+                        on select(key) => emit self::select(key)
+                        app::CommandShortcut(strokes: ["Primary+K", "Primary+O"])
+                    }
+                    app::CommandItem(
+                        value: "theme_menu",
+                        label: "Switch Theme",
+                        icon: $Icons.settings,
+                        detail: "Light, Dark, High Contrast",
+                        has_submenu: true,
+                    ) {
+                        on select => {
+                            set subpage_theme = true
+                            set query = ""
+                        }
+                        app::CommandShortcut(strokes: ["Primary+K", "Primary+T"])
+                    }
+                }
+                app::CommandSeparator(key: "wave_e1_sep_between")
+                app::CommandGroup(heading: "Actions") {
+                    app::CommandItem(
+                        value: "save_all",
+                        label: "Save All",
+                        icon: $Icons.check,
+                        keywords: "write persist",
+                    ) {
+                        on select(key) => emit self::select(key)
+                        app::CommandShortcut(strokes: ["Primary+K", "Primary+S"])
+                    }
+                    app::CommandItem(
+                        value: "quick_help",
+                        label: "Quick Reference",
+                        icon: $Icons.info,
+                        always_visible: true,
+                    ) {
+                        on select(key) => emit self::select(key)
+                        app::CommandShortcut(chord: "Primary+?")
+                    }
+                }
+            }
+        }
+        slot footer
     }
 }

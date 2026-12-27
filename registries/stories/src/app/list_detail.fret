@@ -82,12 +82,7 @@ component LibraryRow(item: LibraryItem, ...root: Props<Layout>) {
     }
 }
 
-component LibraryList(
-    inout? selected: RowKey?,
-    items: List<LibraryItem>,
-    query: String,
-    busy: Bool,
-) wraps headless::Listbox {
+component LibraryList(inout? selected: RowKey?, items: List<LibraryItem>, query: String, busy: Bool) wraps headless::Listbox {
     col(
         key: "library_list",
         w: 100%,
@@ -114,12 +109,12 @@ component LibraryList(
                     capacity: 24,
                     overscan: 3,
                 ) {
-                    LibraryRow(item: item) as part option = root
+                    LibraryRow(item: item) @wire(headless::Listbox::Option)
                 }
             } else {
                 for item in items key item.id {
                     if query == "" || query == item.title || query == item.kind {
-                        LibraryRow(item: item, h: .fit) as part option = root
+                        LibraryRow(item: item, h: .fit) @wire(headless::Listbox::Option)
                     }
                 }
             }
@@ -203,7 +198,7 @@ component ItemEditor(
                         align_y: .center,
                         a11y_label: caption,
                         disabled: save_disabled,
-                    ) as part trigger {
+                    ) @wire(headless::Form::Trigger) {
                         text(caption, selectable: false) {
                             when .disabled && .high_contrast { color: $app::AppTokens.text.primary }
                         }
@@ -238,14 +233,7 @@ component LibraryWorkspace(hosted: Bool, inout selected: RowKey? = state(1u64)) 
     ) @theme(apply: app::regular) {
         // Resolve a matching reply or retire the request when its record is deselected.
         if saving != null && (!busy || reply != null) {
-            typewriter(
-                text: "Reply",
-                reduced_motion: true,
-                size: 0dp,
-                overflow: .clip,
-                hit: .none,
-                a11y: .decorative,
-            ) {
+            ReplyCompletion() {
                 on complete => {
                     if let result = reply {
                         if let draft = saving {
@@ -258,20 +246,11 @@ component LibraryWorkspace(hosted: Bool, inout selected: RowKey? = state(1u64)) 
                     }
                     set saving = null
                 }
-                text(selectable: false, a11y: .decorative) as part text
             }
         }
         if failed != null && failed?.id != selected {
-            typewriter(
-                text: "Reply",
-                reduced_motion: true,
-                size: 0dp,
-                overflow: .clip,
-                hit: .none,
-                a11y: .decorative,
-            ) {
+            ReplyCompletion() {
                 on complete => set failed = null
-                text(selectable: false, a11y: .decorative) as part text
             }
         }
         app::PageHeader(
@@ -364,4 +343,19 @@ export component ListDetailWorkbench() {
 
 export component Story() {
     ListDetailWorkbench()
+}
+
+component ReplyCompletion() wraps headless::Typewriter {
+    event complete()
+    row(
+        text: "Reply",
+        reduced_motion: true,
+        size: 0dp,
+        opacity: 0.0,
+        hit: .none,
+        a11y: .decorative,
+    ) {
+        on complete => emit self::complete()
+        text(selectable: false, a11y: .decorative) @wire(headless::Typewriter::Text)
+    }
 }

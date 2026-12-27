@@ -180,7 +180,7 @@ skin PriorityPillSkin(selected: Bool = false, urgent: Bool = false) {
     when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $desk.focus } }
 }
 
-component DispatchInput(inout! value: String) {
+component DispatchInput(inout value: String) {
     text_input(
         w: .fill,
         skin: DispatchInputSkin,
@@ -207,7 +207,8 @@ component AcknowledgeButton(count: Int) wraps headless::Button {
     event activate()
 
     row(w: 1fr, skin: PrimaryActionSkin, align_y: .center, a11y_label: "Acknowledge dispatch")
-        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text("Acknowledge", w: 1fr, font_weight: 600, selectable: false)
         frame(pad_x: 8dp, pad_y: 3dp, radius: $desk.radius_pill, bg: $desk.surface) {

@@ -209,29 +209,6 @@ component MenuCaption(
     }
 }
 
-component MenuOptionRow(item: MenuOption, presentation: MenuPresentation) {
-    if item.kind == .Checkbox {
-        icon(
-            $Icons.check,
-            size: $StudioTokens.control.icon_size,
-            skin: MenuCheckSkin,
-            hit: .none,
-            a11y: .decorative,
-        ) as export part indicator: Skin<Paint>
-    } else if item.kind == .Radio {
-        icon(
-            path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
-            view_box: (0.0, 0.0, 24.0, 24.0),
-            stroke_width: 0px,
-            color: $StudioTokens.accent.text,
-            size: $StudioTokens.control.icon_size,
-            skin: MenuCheckSkin,
-            a11y: .decorative,
-        ) as export part indicator: Skin<Paint>
-    }
-    MenuOptionCaption(item: item, presentation: presentation)
-}
-
 component MenuOptionCaption(
     item: MenuOption,
     presentation: MenuPresentation,
@@ -258,7 +235,7 @@ component CheckMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout checked: Bool = state(item.default_checked),
+    inout? checked: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemCheckbox {
     event change(checked: Bool)
@@ -293,9 +270,14 @@ component CheckMenuOption(
                 emit self::select(item.id)
             }
         }
-        MenuOptionRow(item: item, presentation: presentation) {
-            export part indicator = indicator
-        }
+        icon(
+            $Icons.check,
+            size: $StudioTokens.control.icon_size,
+            skin: MenuCheckSkin,
+            hit: .none,
+            a11y: .decorative,
+        ) @wire(headless::MenuItemCheckbox::Indicator) as export part indicator: Skin<Paint>
+        MenuOptionCaption(item: item, presentation: presentation)
     }
 }
 
@@ -303,7 +285,7 @@ component RadioMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout checked: Bool = state(item.default_checked),
+    inout? checked: Bool,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::MenuItemRadio {
     event change(checked: Bool)
@@ -334,9 +316,16 @@ component RadioMenuOption(
         }
         // Activation also fires for the current winner, unlike a value change.
         on click => emit self::select(item.id)
-        MenuOptionRow(item: item, presentation: presentation) {
-            export part indicator = indicator
-        }
+        icon(
+            path: "M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 Z",
+            view_box: (0.0, 0.0, 24.0, 24.0),
+            stroke_width: 0px,
+            color: $StudioTokens.accent.text,
+            size: $StudioTokens.control.icon_size,
+            skin: MenuCheckSkin,
+            a11y: .decorative,
+        ) @wire(headless::MenuItemRadio::Indicator) as export part indicator: Skin<Paint>
+        MenuOptionCaption(item: item, presentation: presentation)
     }
 }
 
@@ -344,7 +333,7 @@ component CheckableMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
-    inout checked: Bool = state(item.default_checked),
+    inout? checked: Bool,
 ) {
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
@@ -355,7 +344,7 @@ component CheckableMenuOption(
             item: item,
             close_on_select: close_on_select,
             checked <=>? checked,
-        ) as part entry {
+        ) {
             on change(next) => emit self::check({ key: item.id, checked: next })
             on select(key) => emit self::select(key)
         }
@@ -365,14 +354,14 @@ component CheckableMenuOption(
             item: item,
             close_on_select: close_on_select,
             checked <=>? checked,
-        ) as part entry {
+        ) {
             on change(next) => emit self::check({ key: item.id, checked: next })
             on select(key) => emit self::select(key)
         }
     }
 }
 
-component ActionMenuOption(
+export(package) component ActionMenuOption(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool?,
@@ -397,11 +386,11 @@ component ActionMenuOption(
         close_on_select: close_on_select,
     ) {
         on select => emit self::select(item.id)
-        MenuOptionRow(item: item, presentation: presentation)
+        MenuOptionCaption(item: item, presentation: presentation)
     }
 }
 
-component MenuLeaf(
+export(package) component MenuLeaf(
     presentation: MenuPresentation = {},
     item: MenuOption,
     close_on_select: Bool? = null,
@@ -445,21 +434,30 @@ component MenuLeaf(
             }
         }
     } else {
-        ActionMenuOption(presentation: presentation, item: item, close_on_select: close)
-            as part entry {
+        ActionMenuOption(presentation: presentation, item: item, close_on_select: close) {
             on select(key) => emit self::select(key)
         }
     }
 }
 
-component MenuFlyout(
+export(package) component MenuFlyout(
+    options: List<MenuOption> = [],
+    items: List<MenuEntry> = [],
+    presentations: List<MenuPresentation> = [],
+    plugin_menus: List<PluginMenu> = [],
+    depth_label: String = t("fret-ui-studio-menu-depth"),
+    palette_label: String = t("fret-ui-studio-command-palette"),
+    close_on_select: Bool? = null,
     item: MenuOption,
     presentation: MenuPresentation = {},
     menu_group: String? = null,
     nested: Bool = false,
-    inout open: Bool,
+    inout? open: Bool,
     ...root: Props<Layout, Paint, A11y>,
-) wraps headless::Menu {
+) wraps headless::Menu @max_depth(4, remaining as rem) {
+    event select(key: RowKey)
+    event fallback(key: RowKey)
+    event check(request: MenuCheckRequest)
     col(w: .fit, ...root, open <=>? open, disabled: item.disabled, menu_group: menu_group) {
         row(
             w: nested ? 1fr : clamp($StudioDensityTokens.density.row * 2, .fit, 100vw),
@@ -492,7 +490,8 @@ component MenuFlyout(
             skin: StudioPopupSkin,
             a11y_label: item.label,
         )
-            @wire(headless::Menu::Content) as export part content: Skin<Paint>
+            @wire(headless::Menu::Content)
+            as export part content: Skin<Paint>
             @animation(
                 frames: studio_popup_enter,
                 duration: $StudioTokens.motion.popup_enter,
@@ -507,12 +506,115 @@ component MenuFlyout(
                 curve: .ease_out,
                 phase: .exit,
             ) {
-            slot items
+            slot items {
+                for option, child in options key option.id {
+                    MenuLeaf(
+                        item: option,
+                        presentation: child < len(presentation.children) ? presentation.children[child] : {},
+                        close_on_select: close_on_select,
+                    ) @wire(headless::Menu::Entry) {
+                        on select(key) => emit self::select(key)
+                        on check(request) => emit self::check(request)
+                    }
+                }
+                if rem > 0 {
+                    for entry, index in plugin_menus key entry.id {
+                        col(w: 1fr, h: .fit, key: f"entry-{index}") {
+                            if len(entry.items) > 0 {
+                                MenuFlyout(
+                                    item: plugin_option(entry),
+                                    nested: true,
+                                    w: 1fr,
+                                    plugin_menus: entry.items,
+                                    close_on_select: close_on_select,
+                                    depth_label: depth_label,
+                                    palette_label: palette_label,
+                                ) @wire(headless::Menu::Entry) {
+                                    on select(key) => emit self::select(key)
+                                    on fallback(key) => emit self::fallback(key)
+                                }
+                            } else {
+                                ActionMenuOption(
+                                    close_on_select: close_on_select,
+                                    item: plugin_option(entry),
+                                ) @wire(headless::Menu::Entry) {
+                                    on select(key) => emit self::select(key)
+                                }
+                            }
+                        }
+                    }
+                    for entry, index in items key entry.id {
+                        let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+                        col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
+                            if len(entry.items) > 0 {
+                                MenuFlyout(
+                                    item: leaf(entry),
+                                    presentation: presentation,
+                                    nested: true,
+                                    w: 1fr,
+                                    options: entry.items,
+                                    close_on_select: entry.close_on_select ?? close_on_select,
+                                ) @wire(headless::Menu::Entry) {
+                                    on select(key) => emit self::select(key)
+                                    on check(request) => emit self::check(request)
+                                }
+                            } else {
+                                MenuLeaf(
+                                    presentation: presentation,
+                                    item: leaf(entry),
+                                    close_on_select: close_on_select,
+                                ) @wire(headless::Menu::Entry) {
+                                    on select(key) => emit self::select(key)
+                                    on check(request) => emit self::check(request)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for command in plugin_menus key command.id {
+                        let overflow = len(command.items) > 0
+                        if overflow {
+                            row(
+                                w: 1fr,
+                                align_y: .center,
+                                h: clamp($StudioDensityTokens.density.row, .fit, .unbounded),
+                                pad_x: $StudioTokens.space.sm,
+                                color: $StudioTokens.text.disabled,
+                                a11y_role: .menu_item,
+                                a11y_label: f"{command.label} · {depth_label}",
+                                disabled: true,
+                            ) @wire(headless::Menu::Entry) {
+                                MenuCaption(
+                                    label: f"{command.label} · {depth_label}",
+                                    disabled: true,
+                                )
+                            }
+                            ActionMenuOption(
+                                close_on_select: true,
+                                item: {
+                                    id: command.id,
+                                    label: f"{palette_label} · {command.label}",
+                                    disabled: command.disabled,
+                                },
+                            ) @wire(headless::Menu::Entry) {
+                                on select(key) => emit self::fallback(key)
+                            }
+                        } else {
+                            ActionMenuOption(
+                                close_on_select: close_on_select,
+                                item: plugin_option(command),
+                            ) @wire(headless::Menu::Entry) {
+                                on select(key) => emit self::select(key)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
 
-fn menu_trigger(item: MenuItem) -> MenuOption {
+export(package) fn menu_trigger(item: MenuItem) -> MenuOption {
     {
         id: item.id,
         label: item.label,
@@ -522,11 +624,11 @@ fn menu_trigger(item: MenuItem) -> MenuOption {
     }
 }
 
-fn plugin_option(item: PluginMenu) -> MenuOption {
+export(package) fn plugin_option(item: PluginMenu) -> MenuOption {
     { id: item.id, label: item.label, disabled: item.disabled }
 }
 
-fn leaf(entry: MenuEntry) -> MenuOption {
+export(package) fn leaf(entry: MenuEntry) -> MenuOption {
     {
         id: entry.id,
         label: entry.label,
@@ -543,48 +645,6 @@ fn leaf(entry: MenuEntry) -> MenuOption {
     }
 }
 
-export(package) component MenuItems(
-    presentations: List<MenuPresentation> = [],
-    start: Int = 0,
-    items: List<MenuEntry>,
-    close_on_select: Bool? = null,
-) {
-    event select(key: RowKey)
-    event check(request: MenuCheckRequest)
-
-    for entry, index in items key entry.id {
-        let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-        col(w: 1fr, h: .fit, key: f"entry-{start + index}") {
-            if len(entry.items) > 0 {
-                MenuFlyout(item: leaf(entry), presentation: presentation, nested: true, w: 1fr)
-                    as part entry {
-                    fill items {
-                        for option, child in entry.items key option.id {
-                            MenuLeaf(
-                                item: option,
-                                presentation: child < len(presentation.children) ? presentation.children[child] : {},
-                                close_on_select: entry.close_on_select ?? close_on_select,
-                            ) {
-                                on select(key) => emit self::select(key)
-                                on check(request) => emit self::check(request)
-                            }
-                        }
-                    }
-                }
-            } else {
-                MenuLeaf(
-                    presentation: presentation,
-                    item: leaf(entry),
-                    close_on_select: close_on_select,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on check(request) => emit self::check(request)
-                }
-            }
-        }
-    }
-}
-
 export component Submenu(
     presentation: MenuPresentation = {},
     item: MenuItem,
@@ -594,8 +654,15 @@ export component Submenu(
     event select(key: RowKey)
     event check(request: MenuCheckRequest)
 
-    MenuFlyout(item: menu_trigger(item), presentation: presentation, nested: true, ...root)
-        as export part panel = content: Skin<Paint> {
+    MenuFlyout(
+        item: menu_trigger(item),
+        presentation: presentation,
+        nested: true,
+        items: item.items,
+        presentations: presentation.children,
+        close_on_select: item.close_on_select ?? close_on_select,
+        ...root,
+    ) as export part panel = content: Skin<Paint> {
         fill trigger {
             slot trigger {
                 MenuOptionCaption(
@@ -606,18 +673,9 @@ export component Submenu(
                 )
             }
         }
-        fill items {
-            slot items {
-                MenuItems(
-                    items: item.items,
-                    presentations: presentation.children,
-                    close_on_select: item.close_on_select ?? close_on_select,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on check(request) => emit self::check(request)
-                }
-            }
-        }
+        on select(key) => emit self::select(key)
+        on check(request) => emit self::check(request)
+        fill items => slot items
     }
 }
 
@@ -634,7 +692,7 @@ export component ContextMenu(
     placement_point: (Number, Number)? = null,
     menu_group: String? = null,
     disabled: Bool = false,
-    inout open: Bool,
+    inout? open: Bool,
     items: List<MenuEntry> = [],
     presentations: List<MenuPresentation> = [],
     plugin_menus: List<PluginMenu> = [],
@@ -660,7 +718,8 @@ export component ContextMenu(
     ) {
         if show_trigger {
             row(skin: MenuTriggerSkin, align_y: .center, a11y_label: label, disabled: disabled)
-                @wire(headless::ContextMenu::Trigger) as export part trigger: Skin<Paint> {
+                @wire(headless::ContextMenu::Trigger)
+                as export part trigger: Skin<Paint> {
                 on context_menu => {
                     if !disabled {
                         emit self::open()
@@ -684,7 +743,8 @@ export component ContextMenu(
             font_family: $StudioTokens.font.ui,
             a11y_label: label,
         )
-            @wire(headless::ContextMenu::Content) as export part content: Skin<Paint>
+            @wire(headless::ContextMenu::Content)
+            as export part content: Skin<Paint>
             @portal_host(space: .local, clip: .surface, modal: .surface)
             @animation(
                 frames: studio_popup_enter,
@@ -702,28 +762,57 @@ export component ContextMenu(
             ) {
             on dismiss => emit self::dismiss()
             slot items {
-                PluginLevel(items: plugin_menus, close_on_select: close_on_select) {
-                    on select(key) => emit self::select(key)
-                    fill branch(children) {
-                        PluginBranches(
-                            items: children,
-                            depth_label: depth_label,
-                            palette_label: palette_label,
-                            close_on_select: close_on_select,
-                        ) {
-                            on select(key) => emit self::select(key)
-                            on fallback(key) => emit self::fallback(key)
+                for entry, index in plugin_menus key entry.id {
+                    col(w: 1fr, h: .fit, key: f"entry-{index}") {
+                        if len(entry.items) > 0 {
+                            MenuFlyout(
+                                item: plugin_option(entry),
+                                nested: true,
+                                w: 1fr,
+                                plugin_menus: entry.items,
+                                close_on_select: close_on_select,
+                                depth_label: depth_label,
+                                palette_label: palette_label,
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                                on fallback(key) => emit self::fallback(key)
+                            }
+                        } else {
+                            ActionMenuOption(
+                                close_on_select: close_on_select,
+                                item: plugin_option(entry),
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                            }
                         }
                     }
                 }
-                MenuItems(
-                    start: len(plugin_menus),
-                    presentations: presentations,
-                    items: items,
-                    close_on_select: close_on_select,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on check(request) => emit self::check(request)
+                for entry, index in items key entry.id {
+                    let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
+                    col(w: 1fr, h: .fit, key: f"entry-{len(plugin_menus) + index}") {
+                        if len(entry.items) > 0 {
+                            MenuFlyout(
+                                item: leaf(entry),
+                                presentation: presentation,
+                                nested: true,
+                                w: 1fr,
+                                options: entry.items,
+                                close_on_select: entry.close_on_select ?? close_on_select,
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                                on check(request) => emit self::check(request)
+                            }
+                        } else {
+                            MenuLeaf(
+                                presentation: presentation,
+                                item: leaf(entry),
+                                close_on_select: close_on_select,
+                            ) @wire(headless::ContextMenu::Entry) {
+                                on select(key) => emit self::select(key)
+                                on check(request) => emit self::check(request)
+                            }
+                        }
+                    }
                 }
             }
             stack(size: 100%, hit: .passthrough) @portal(to: &panel) {
@@ -739,124 +828,4 @@ export struct PluginMenu {
     label: String
     disabled: Bool = false
     items: List<PluginMenu> = []
-}
-
-export(package) component PluginLevel(items: List<PluginMenu>, close_on_select: Bool? = null) {
-    event select(key: RowKey)
-    for entry, index in items key entry.id {
-        col(w: 1fr, h: .fit, key: f"entry-{index}") {
-            if len(entry.items) > 0 {
-                MenuFlyout(item: plugin_option(entry), nested: true, w: 1fr) as part entry {
-                    fill items {
-                        slot branch(children: entry.items)
-                    }
-                }
-            } else {
-                ActionMenuOption(close_on_select: close_on_select, item: plugin_option(entry))
-                    as part entry {
-                    on select(key) => emit self::select(key)
-                }
-            }
-        }
-    }
-}
-
-export(package) component PluginBranches(
-    items: List<PluginMenu>,
-    depth_label: String,
-    palette_label: String,
-    close_on_select: Bool? = null,
-) @max_depth(4, remaining as rem) {
-    event select(key: RowKey)
-    event fallback(key: RowKey)
-    if rem > 0 {
-        PluginLevel(items: items, close_on_select: close_on_select) {
-            on select(key) => emit self::select(key)
-            fill branch(children) {
-                PluginBranches(
-                    items: children,
-                    depth_label: depth_label,
-                    palette_label: palette_label,
-                    close_on_select: close_on_select,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on fallback(key) => emit self::fallback(key)
-                }
-            }
-        }
-    } else {
-        for command in items key command.id {
-            let overflow = len(command.items) > 0
-            if overflow {
-                row(
-                    w: 1fr,
-                    align_y: .center,
-                    skin: MenuRowSkin(),
-                    a11y_role: .menu_item,
-                    a11y_label: f"{command.label} · {depth_label}",
-                    disabled: true,
-                ) as part entry {
-                    MenuCaption(label: f"{command.label} · {depth_label}", disabled: true)
-                }
-                ActionMenuOption(
-                    close_on_select: true,
-                    item: {
-                        id: command.id,
-                        label: f"{palette_label} · {command.label}",
-                        disabled: command.disabled,
-                    },
-                ) as part entry {
-                    on select(key) => emit self::fallback(key)
-                }
-            } else {
-                ActionMenuOption(close_on_select: close_on_select, item: plugin_option(command))
-                    as part entry {
-                    on select(key) => emit self::select(key)
-                }
-            }
-        }
-    }
-}
-
-export(package) component MenuBarEntries(
-    menus: List<MenuItem>,
-    presentations: List<MenuPresentation>,
-    plugin_menus: List<PluginMenu>,
-    group: String,
-    depth_label: String,
-    palette_label: String,
-) {
-    event select(key: RowKey)
-    event fallback(key: RowKey)
-    event check(request: MenuCheckRequest)
-    for item, index in menus key item.id {
-        let presentation: MenuPresentation = index < len(presentations) ? presentations[index] : {}
-        MenuFlyout(item: menu_trigger(item), presentation: presentation, menu_group: group)
-            as part entry {
-            fill items {
-                MenuItems(
-                    presentations: presentation.children,
-                    items: item.items,
-                    close_on_select: item.close_on_select,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on check(request) => emit self::check(request)
-                }
-            }
-        }
-    }
-    for item in plugin_menus key item.id {
-        MenuFlyout(item: plugin_option(item), menu_group: group) as part entry {
-            fill items {
-                PluginBranches(
-                    items: item.items,
-                    depth_label: depth_label,
-                    palette_label: palette_label,
-                ) {
-                    on select(key) => emit self::select(key)
-                    on fallback(key) => emit self::fallback(key)
-                }
-            }
-        }
-    }
 }

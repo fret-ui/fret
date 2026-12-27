@@ -238,7 +238,7 @@ component Meter(
     }
 }
 
-component CallsignInput(inout! value: String) {
+component CallsignInput(inout value: String) {
     text_input(
         w: .fill,
         align_y: .center,
@@ -253,7 +253,8 @@ component PulseButton(label: String, count: Int) wraps headless::Button {
     event activate()
 
     row(w: .fill, skin: PrimaryPulseControl, align_y: .center, a11y_label: label)
-        @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, w: 1fr, font_weight: 700, selectable: false)
         frame(pad_x: 8dp, pad_y: 3dp, radius: $hud.radius_pill, bg: $hud.surface) {

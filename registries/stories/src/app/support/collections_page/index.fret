@@ -51,7 +51,12 @@ const older: List<app::DataTableRow> = [
     },
 ]
 
-export component CollectionsPage(hosted_collections: Bool = false) {
+export component CollectionsPage(
+    hosted_collections: Bool = false,
+    multiple_previews: Bool = false,
+) {
+    state selected_preview: RowKey? = null
+    state previews: List<RowKey> = []
     state export_page: Int = 1
     col &collections_page(key: "collections_page", skin: GalleryPageSkin) {
         GalleryHeading(
@@ -63,11 +68,11 @@ export component CollectionsPage(hosted_collections: Bool = false) {
                 app::CardFrame &exports_card(title: "Export history") {
                     app::Toolbar &export_tools(label: "Export actions") {
                         app::Button(label: "Export PNG", size: .Sm, variant: .Outline)
-                            as part item = trigger {
+                            @wire(headless::Toolbar::Item) {
                             on activate => emit fret_ui_app_command_export_png()
                         }
                         app::Button(label: "Export JPEG", size: .Sm, variant: .Outline)
-                            as part item = trigger {
+                            @wire(headless::Toolbar::Item) {
                             on activate => emit fret_ui_app_command_export_jpeg()
                         }
                     }
@@ -86,6 +91,9 @@ export component CollectionsPage(hosted_collections: Bool = false) {
             col(w: clamp(280dp, 1fr, 560dp), gap: $app::AppTokens.space.md) {
                 app::CardFrame &previews_card(title: "Preview assets") {
                     app::DataGrid &preview_grid(
+                        multiple: multiple_previews,
+                        selection <=> selected_preview,
+                        selected_keys <=> previews,
                         tile_width: 120,
                         tile_height: 72,
                         viewport_height: 148,

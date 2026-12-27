@@ -201,7 +201,7 @@ component AssetEmptyLabel(label: String) {
     text(label, pad: $StudioTokens.space.md, color: $StudioTokens.text.secondary, selectable: false)
 }
 
-component AssetGridTiles(
+export(package) component AssetGridTiles(
     assets: List<AssetItem>,
     tile_width: Length,
     tile_height: Length,
@@ -240,8 +240,7 @@ component AssetTileGrid<Selection>(
     tile_width: Length,
     tile_height: Length,
     multiple: Bool,
-    initial: Selection,
-    inout selection: Selection = state(initial),
+    inout selection: Selection,
     truncate_caption: Bool = false,
 ) wraps headless::DataGrid {
     event select(value: Selection)
@@ -257,7 +256,7 @@ component AssetTileGrid<Selection>(
         tile_width: tile_width,
         tile_height: tile_height,
         focusable: true,
-        selection <=>? selection,
+        selection <=> selection,
         multiple: multiple,
         a11y_label: label,
     ) as export part grid: Skin<Layout, Paint> {
@@ -277,8 +276,7 @@ component AssetListbox<Selection>(
     view_height: Size,
     content_height: Size,
     multiple: Bool,
-    initial: Selection,
-    inout selection: Selection = state(initial),
+    inout selection: Selection,
 ) wraps headless::Listbox {
     event change(value: Selection)
 
@@ -286,7 +284,7 @@ component AssetListbox<Selection>(
         w: 1fr,
         key: "assets-listbox",
         click_replaces: multiple,
-        value <=>? selection,
+        value <=> selection,
         multiple: multiple,
         a11y_label: label,
     ) {
@@ -322,8 +320,7 @@ component AssetGridViewport<Selection>(
     multiple: Bool,
     virtualized: Bool,
     content_height: Size,
-    initial: Selection,
-    inout selection: Selection = state(initial),
+    inout selection: Selection,
     truncate_caption: Bool = false,
 ) {
     event change(selection: Selection)
@@ -337,8 +334,7 @@ component AssetGridViewport<Selection>(
                 view_height: view_height,
                 content_height: content_height,
                 multiple: multiple,
-                initial: initial,
-                selection <=>? selection,
+                selection <=> selection,
             ) as export part content = content: Skin<Layout, Paint> {
                 export part grid = grid: Skin<Layout, Paint>
                 on change(next) => emit self::change(next)
@@ -361,8 +357,7 @@ component AssetGridViewport<Selection>(
                     tile_height: tile_height,
                     truncate_caption: truncate_caption,
                     multiple: multiple,
-                    initial: initial,
-                    selection <=>? selection,
+                    selection <=> selection,
                 ) as export part grid = grid: Skin<Layout, Paint> {
                     on select(next) => emit self::change(next)
                     fill(truncate_caption: single_line) {
@@ -437,8 +432,7 @@ export component AssetGrid(
                 truncate_caption: truncate_caption,
                 virtualized: virtualized,
                 content_height: content_height,
-                selection <=>? selected_keys,
-                initial: selected_keys,
+                selection <=> selected_keys,
             ) as export part content = content: Skin<Layout, Paint> {
                 export part grid = grid: Skin<Layout, Paint>
                 on change(keys) => emit self::select_multiple(keys)
@@ -473,8 +467,7 @@ export component AssetGrid(
                 truncate_caption: truncate_caption,
                 virtualized: virtualized,
                 content_height: content_height,
-                selection <=>? selection,
-                initial: selection,
+                selection <=> selection,
             ) as export part content = content: Skin<Layout, Paint> {
                 export part grid = grid: Skin<Layout, Paint>
                 on change(key) => emit self::select(key)

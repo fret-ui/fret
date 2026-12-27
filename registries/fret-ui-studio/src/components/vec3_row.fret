@@ -18,8 +18,8 @@ export struct Vec3 {
 component VectorAxisField(
     axis_label: String,
     axis: ScrubAxis,
-    inout value: Number?,
-    inout coordinate: Number,
+    inout? value: Number?,
+    inout? coordinate: Number,
     settings: ScrubSettings,
 ) {
     let accessible_name = f"{settings.label} {axis_label}"
@@ -54,14 +54,14 @@ component VectorAxisField(
 export(package) component VectorRow(
     label: String,
     dimensions: Int,
-    inout x: Number?,
-    inout y: Number?,
-    inout z: Number?,
-    inout w_axis: Number?,
-    inout x_coordinate: Number,
-    inout y_coordinate: Number,
-    inout z_coordinate: Number,
-    inout w_coordinate: Number,
+    inout? x: Number?,
+    inout? y: Number?,
+    inout? z: Number?,
+    inout? w_axis: Number?,
+    inout? x_coordinate: Number,
+    inout? y_coordinate: Number,
+    inout? z_coordinate: Number,
+    inout? w_coordinate: Number,
     min: Number? = null,
     max: Number? = null,
     soft_min: Number? = min,
@@ -354,10 +354,10 @@ export(package) component VectorRow(
 
 export component Vec3Row(
     label: String = t("fret-ui-studio-position"),
-    inout value: Vec3,
-    inout x: Number?,
-    inout y: Number?,
-    inout z: Number?,
+    inout? value: Vec3,
+    inout? x: Number?,
+    inout? y: Number?,
+    inout? z: Number?,
     min: Number? = null,
     max: Number? = null,
     soft_min: Number? = min,
