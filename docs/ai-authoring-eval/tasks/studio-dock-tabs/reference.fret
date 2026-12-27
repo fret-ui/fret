@@ -17,24 +17,26 @@ tokens DockTokens as dock {
     active_tab: Color = #31476c
 }
 
-component SplitPane(inout! value: Number, ...root: Props<Layout>) wraps headless::SplitPane {
+component SplitPane(inout value: Number, ...root: Props<Layout>) wraps headless::SplitPane {
     row(...root, gap: 6dp) {
-        col(w: fr(value)) as part first {
+        col(w: fr(value)) @wire(headless::SplitPane::First) as part first {
             slot first
         }
-        frame(w: 6dp, h: .fill, bg: $dock.handle) as part handle
-        col(w: fr(1.0 - value)) as part second {
+        frame(w: 6dp, h: .fill, bg: $dock.handle) @wire(headless::SplitPane::Handle) as part handle
+        col(w: fr(1.0 - value)) @wire(headless::SplitPane::Second) as part second {
             slot second
         }
     }
 }
 
-component DockTabBar(tabs: List<DockTab>, inout! active: RowKey?) wraps headless::Tabs {
+component DockTabBar(tabs: List<DockTab>, inout active: RowKey?) wraps headless::Tabs {
     event close(document: RowKey)
 
-    row(gap: 4dp, a11y_label: "Documents") as part strip {
+    row(gap: 4dp, a11y_label: "Documents") @wire(headless::Tabs::Strip) as part strip {
         for tab in tabs key tab.id {
-            row &tab_row(gap: 4dp, pad: 4dp, item_key: tab.id) as part tab {
+            row &tab_row(gap: 4dp, pad: 4dp, item_key: tab.id)
+                @wire(headless::Tabs::Tab)
+                as part tab {
                 when tab.id == active { bg: $dock.active_tab }
                 on press => emit write_intent(active, tab.id)
                 text(tab.dirty ? f"{tab.label} •" : tab.label, selectable: false)

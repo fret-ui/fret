@@ -48,7 +48,7 @@
         "externs": [],
         "actions": {},
         "nodes": [
-          { "tag": "component", "name": "Slider", "properties": { "wraps": "headless::Slider", "inout! value": "Number" } },
+          { "tag": "component", "name": "Slider", "properties": { "wraps": "headless::Slider", "inout value": "Number" } },
           { "tag": "Slider", "properties": { "value <=>": null } },
           { "tag": "part", "name": "track" },
           { "tag": "part", "name": "thumb" }
@@ -155,7 +155,7 @@
         ],
         "actions": { "editor.close_document": { "fields": { "document": "RowKey" } } },
         "nodes": [
-          { "tag": "component", "name": "SplitPane", "properties": { "wraps": "headless::SplitPane", "inout! value": "Number" } },
+          { "tag": "component", "name": "SplitPane", "properties": { "wraps": "headless::SplitPane", "inout value": "Number" } },
           { "tag": "SplitPane", "properties": { "value <=>": null } },
           { "tag": "part", "name": "first" },
           { "tag": "part", "name": "handle" },

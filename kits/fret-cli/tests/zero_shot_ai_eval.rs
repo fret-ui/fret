@@ -172,10 +172,11 @@ impl NodeShape {
                 .iter()
                 .flat_map(ast::CompParams::parameters)
             {
-                if param.mode() == ast::ParamMode::RequiredInout
+                if param.mode() == ast::ParamMode::Inout
+                    && param.inout_kind() == Some(ast::InoutKind::Controlled)
                     && let (Some(name), Some(ty)) = (param.name(), param.type_expr())
                 {
-                    properties.insert(format!("inout! {}", authored(&name)), authored(&ty));
+                    properties.insert(format!("inout {}", authored(&name)), authored(&ty));
                 }
             }
             return self.matches(

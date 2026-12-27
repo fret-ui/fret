@@ -7,7 +7,7 @@ components are source packages, while controllers remain headless and hostless.
 | Tier | Use it when | Primary contract |
 | --- | --- | --- |
 | 1. Compose a component | Existing source packages provide behavior and semantics. | Typed props, slots, events, tokens, and actions. |
-| 2. Wrap a headless controller | A controller provides interaction, focus, receipts, and semantics while the visual tree is yours. | `wraps headless::<Control>`, ports, and `as export part`. |
+| 2. Wrap a headless controller | A controller provides interaction, focus, receipts, and semantics while the visual tree is yours. | `wraps headless::<Control>`, `@wire(...)`, ports, and `as export part`. |
 | 3. Register a Rust controller | The interaction or domain geometry is not expressible by a first-party controller. | `CONTROL_TAGS`/`CustomTagSpec`, retained state, and `UiTree` input. |
 
 ## Tier 1: Compose a source package
@@ -83,10 +83,11 @@ skin ActionButtonSkin {
     pad_y: 8dp
     bg: $ui.accent
     @transition(prop: .bg, duration: $ui.motion_fast, curve: .ease_out)
-    when .hover && !.disabled { bg: $ui.accent_hover }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $ui.accent_pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
+    } else when .hover {
+        bg: $ui.accent_hover
     }
     when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
 }
@@ -99,7 +100,7 @@ component ActionButton(label: String, ...root: Props<Layout, Paint>) wraps headl
         skin: ActionButtonSkin(),
         align_y: .center,
         a11y_label: label,
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
         text(label, selectable: false) as export part caption: Skin<Paint, Typography>
     }
@@ -112,11 +113,11 @@ export component SavePanel() {
 }
 ```
 
-Use `inout!` for a required writable port and `<=>` at its call site. Use
-`inout` with `<=>?` when a wrapper must preserve channel presence or a commit
-policy. Use stable non-secret keys for eager loops and use the adapter's keys
-for `@virtual`. Keep high-frequency visual state in `when` predicates and
-read-only projections.
+Use `inout` for a required controlled port and `<=>` at its call site. Use
+`inout?` with `<=>?` for a zero-slot optional relay, and `inout x: T = state(expr)`
+for an explicit local backing slot. Use stable non-secret keys for eager loops and
+the adapter's keys for `@virtual`. Keep high-frequency visual state in `when`
+predicates and read-only projections.
 
 ## Tier 3: Register a Rust controller
 

@@ -16,7 +16,7 @@ export component LocalizedAbilityHint(hold_duration: Duration = 650ms) wraps hea
         a11y_label: "Charge ability",
         bg: $hint.surface,
         color: $hint.ink,
-    ) @input_seat(.hud) as part trigger {
+    ) @input_seat(.hud) @wire(headless::HoldButton::Trigger) as part trigger {
         on press => emit hold_ability()
         rich_text(
             t(

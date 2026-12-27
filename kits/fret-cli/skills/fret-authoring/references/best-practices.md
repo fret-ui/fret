@@ -153,7 +153,7 @@ Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. E
 
 ### State-Indicator Preservation, Focus-Ring Integrity & Tactile Motion
 - **State-indicator preservation**: `.hover` must never overwrite `.focus_visible`, `.selected`, `.checked`, or `.dragging` cues. Guard or layer selection explicitly (`when chosen { ... }` after `.hover`, or use `else when` ladders) so every active state stays legible across Light, Dark, and High Contrast.
-- **Instant tactile press**: because `@transition` deduplicates per `prop:`, apply `@transition(prop: <changed_prop>, duration: 0ms, curve: .linear)` in `when .pressed` (or `else when .pressed`) to each animated property that actually changes on press (e.g., `.bg`, `.border_color`, or `.transform`); keep hover/border/thumb micro-transitions at `80ms`–`120ms` `.ease_out`.
+- **Instant tactile press**: because `@transition` deduplicates per `prop:`, apply `@transition(prop: <changed_prop>, duration: 0ms, curve: .linear)` in `when .pressed` (placed before `else when .hover` so pointer press wins over hover) to each animated property that actually changes on press (e.g., `.bg`, `.border_color`, or `.transform`); keep hover/border/thumb micro-transitions at `80ms`–`120ms` `.ease_out`.
 - **Focus-ring contrast**:
   - In `@fret_ui/app`, prefer outward focus rings with >= 3:1 contrast against both surface and accent fills so `clip_children` never slices them.
   - In `@fret_ui/studio`, use physically snapped inset borders inside dense rows; for opaque canvas widgets (`NodeGraph`, `TimelineEditor`), place the focus indicator as a sibling overlay *after* the canvas in a `stack`.

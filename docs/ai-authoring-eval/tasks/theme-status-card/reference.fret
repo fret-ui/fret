@@ -28,7 +28,7 @@ export theme light for StatusTokens {
     }
 }
 
-export theme high_contrast for StatusTokens {
+export theme high_contrast for StatusTokens @high_contrast {
     surface {
         base = #000
     }

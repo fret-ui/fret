@@ -94,14 +94,14 @@ export skin ActionButtonSkin(tone: ActionTone = .Quiet) {
         },
     }
     @transition(prop: .bg, duration: $ui.motion.fast, curve: .ease_out)
-    when .hover {
+    when .pressed {
+        bg: $ui.surface.pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
+    } else when .hover {
         match tone {
             .Quiet => { bg: $ui.surface.hover },
             .Strong => { bg: $ui.surface.accent_hover },
         }
-    } else when .pressed {
-        bg: $ui.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .focus_visible {
         border_color: $ui.border.focus
@@ -163,7 +163,7 @@ export component SettingsPanel() {
 
 ## Interaction, effects and live data
 
-- A layout node alone cannot emit a button press. Use `wraps headless::Button` with `@wire(headless::Button::Trigger)`. Keep glyphs intrinsic, centering them inside the target. Place pressed feedback cleanly in Tier 3.1 (`else when .pressed`) and draw focus independently. Test `when .high_contrast`, `when .reduced_motion`, and `when .disabled && .focus_visible`.
+- A layout node alone cannot emit a button press. Use `wraps headless::Button` with `@wire(headless::Button::Trigger)`. Keep glyphs intrinsic, centering them inside the target. Place pressed feedback cleanly in Tier 3.1 (`when .pressed` before `else when .hover`) and draw focus independently. Test `when .high_contrast`, `when .reduced_motion`, and `when .disabled && .focus_visible`.
 - Use `corner_smoothing`, `radius: .concentric`, `text_gradient`, and `border_gradient` for local paint. Budget layers for `mask: .clip` / `.invert`, `filter_blur`, and `drop_shadow`. Check both renderers.
 - Put a bounded scroller and sibling fades in one `@scroll_scope`. Gate paint on `scroll.can_scroll_y` and vary it with `scroll.progress_y`. Omitted or null `scroll_bounce` restores defaults.
 - Attach `@flip(duration: 160ms)` once on a node, outside `skin`. Avoid enter, exit, keep, infinite, and choreography on that node. Reduced motion snaps instantly.

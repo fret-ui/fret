@@ -44,7 +44,7 @@ component OrderRadial(orders: List<SquadOrder>, deadzone: Length = $wheel.deadzo
                 radius: $wheel.radius_sm,
                 bg: $wheel.item,
                 color: $wheel.ink,
-            ) as part item {
+            ) @wire(headless::RadialMenu::Item) as part item {
                 when .selected { bg: $wheel.selected }
                 when .disabled { opacity: 0.55 }
                 text(order.label, selectable: false)

@@ -46,11 +46,11 @@ skin ActionButtonSkin {
     radius: $st.radius.md
     bg: $st.surface.action
     @transition(prop: .bg, duration: $st.motion.hover, curve: .ease_out)
-    when .hover {
-        bg: $st.surface.action_hover
-    } else when .pressed {
+    when .pressed {
         bg: $st.surface.action_pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
+    } else when .hover {
+        bg: $st.surface.action_hover
     }
     when .focus_visible {
         outline: { width: 2px, offset: 2dp, color: $st.focus.ring }
@@ -163,11 +163,11 @@ skin ChargeButtonSkin {
     radius: $hud.radius
     bg: $hud.surface
     @transition(prop: .bg, duration: $hud.hover_duration, curve: .ease_out)
-    when .hover {
-        bg: $hud.surface_hover
-    } else when .pressed {
+    when .pressed {
         bg: $hud.surface_pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
+    } else when .hover {
+        bg: $hud.surface_hover
     }
     when .focus_visible {
         outline: { width: 2px, offset: 2dp, color: $hud.focus }

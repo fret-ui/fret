@@ -24,6 +24,7 @@ component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
     col &host(w: 340dp, h: 320dp, gap: 8dp)
         @portal_host(space: .local, clip: .panel, modal: .local) {
         row &trigger(a11y_label: "Delete project", pad: 8dp, bg: $ui.action, color: $ui.ink)
+            @wire(headless::AlertDialog::Trigger)
             as part trigger {
             on press => emit self::request_open()
             text("Delete project", selectable: false)
@@ -39,6 +40,7 @@ component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
             )
                 @portal(to: &host)
                 @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift)
+                @wire(headless::AlertDialog::Content)
                 as part content {
                 on dismiss => emit self::request_cancel()
                 text("Delete project?")
@@ -54,6 +56,8 @@ component ConfirmDialog(open: Bool) wraps headless::AlertDialog {
                     }
                 }
             }
+        } else {
+            frame(display: .none) @wire(headless::AlertDialog::Content)
         }
     }
 }

@@ -15,7 +15,7 @@ tokens FormTokens as form {
     radius_sm: Length = 6dp
 }
 
-component NameInput(inout! value: String) wraps headless::TextInput {
+component NameInput(inout value: String) wraps headless::TextInput {
     frame &editor(
         w: 1fr,
         h: 36dp,
@@ -28,8 +28,10 @@ component NameInput(inout! value: String) wraps headless::TextInput {
     }
 }
 
-component DigestSwitch(inout! checked: Bool) wraps headless::Switch {
-    row &trigger(a11y_label: "Send a weekly digest", pad: 8dp, gap: 8dp) as part trigger {
+component DigestSwitch(inout checked: Bool) wraps headless::Switch {
+    row &trigger(a11y_label: "Send a weekly digest", pad: 8dp, gap: 8dp)
+        @wire(headless::Switch::Trigger)
+        as part trigger {
         on press => emit write_intent(checked, !checked)
         text("Send a weekly digest", selectable: false)
         text(checked ? "On" : "Off", selectable: false)
