@@ -39,6 +39,7 @@ pub(crate) fn state_receiver(b: &BodyHir, id: ExprId) -> Option<StateReceiver> {
 enum Site {
     Prop(u8, String),
     Role(u8),
+    Slot,
 }
 #[derive(Default)]
 struct Counts(BTreeMap<Site, (u32, u32)>);
@@ -307,6 +308,10 @@ impl Check<'_, '_> {
             HirStmt::Slot(id) => {
                 if let Some(slot) = b.slots().get(id) {
                     self.slot(slot.name.and_then(|k| b.text(k)).unwrap_or_default(), &t);
+                    let mut c = Counts::default();
+                    c.add(Site::Slot);
+                    result.push(c);
+                    pending.push(Walk::Merge { alternative: false });
                     pending.push(Walk::Block(slot.contract, t));
                     return;
                 }
@@ -320,6 +325,10 @@ impl Check<'_, '_> {
                                 .unwrap_or_default(),
                             &t,
                         );
+                        let mut c = Counts::default();
+                        c.add(Site::Slot);
+                        result.push(c);
+                        pending.push(Walk::Merge { alternative: false });
                     }
                     pending.push(Walk::Block(f.payload, t));
                     return;
@@ -511,7 +520,7 @@ impl Check<'_, '_> {
                                             bit & !c.root_capability_mask.unwrap_or_default() != 0
                                                 || c.root_exclusions.contains(name)
                                         }
-                                        Site::Role(_) => false,
+                                        Site::Role(_) | Site::Slot => false,
                                     })
                                 {
                                     self.r.error_at(
@@ -585,15 +594,24 @@ impl Check<'_, '_> {
         if !counts.0.keys().any(|k| matches!(k, Site::Role(_))) {
             return;
         }
+        let has_slot = counts.0.contains_key(&Site::Slot);
         for spec in c.roles {
             let (lo, hi) = counts
                 .0
                 .get(&Site::Role(spec.wire.role.0))
                 .copied()
                 .unwrap_or_default();
-            if (lo == 0 && matches!(spec.cardinality, Cardinality::One | Cardinality::OneOrMore))
-                || spec.max_count.is_some_and(|m| hi > u32::from(m))
-            {
+            let missing = !has_slot
+                && ((matches!(spec.cardinality, Cardinality::One) && lo == 0)
+                    || (matches!(spec.cardinality, Cardinality::OneOrMore) && hi == 0));
+            let too_many = spec.max_count.is_some_and(|m| {
+                if m == 1 {
+                    hi > 1
+                } else {
+                    hi != u32::MAX && hi > u32::from(m)
+                }
+            });
+            if missing || too_many {
                 self.r.error_owner(
                     self.owner,
                     "E205",

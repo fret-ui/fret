@@ -650,19 +650,7 @@ impl<'a> ExprChecker<'a> {
             }
             if let Some(def) = param.state_initializer.or(param.default) {
                 self.check_expr_assigned(def, &env, ty);
-                if param.state_initializer.is_some()
-                    && (!self.static_value(def, &env, false)
-                        || self
-                            .resolver
-                            .eval_const_expr(
-                                self.owner,
-                                self.body,
-                                def,
-                                &Default::default(),
-                                Some(ty),
-                            )
-                            .is_none())
-                {
+                if param.state_initializer.is_some() && !self.static_value(def, &env, false, true) {
                     self.push_error(
                         self.expr_span(def),
                         "E413",

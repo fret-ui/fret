@@ -293,13 +293,22 @@ impl Walk<'_> {
 }
 
 pub(super) fn part<'a>(b: &'a BodyHir, n: &HirNode) -> Option<&'a str> {
-    b.block(n.children)?.iter().find_map(|s| {
-        if let HirStmt::Part(h) = *s {
-            b.text(b.parts().get(h)?.name)
-        } else {
-            None
-        }
-    })
+    sema::component::structure::node_items(b, n)
+        .find_map(|s| {
+            let HirStmt::Attach(id) = s else {
+                return None;
+            };
+            Some(b.attachments().get(id)?.wire?.spec()?.name)
+        })
+        .or_else(|| {
+            b.block(n.children)?.iter().find_map(|s| {
+                if let HirStmt::Part(h) = *s {
+                    b.text(b.parts().get(h)?.name)
+                } else {
+                    None
+                }
+            })
+        })
 }
 pub(super) fn is_root(b: &BodyHir, id: NodeId) -> bool {
     sema::component::component_body_block(b)

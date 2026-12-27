@@ -49,7 +49,13 @@ fn anchor_size(b: &BodyHir, e: ExprId) -> Option<u64> {
 }
 
 impl ExprChecker<'_> {
-    pub(super) fn static_value(&self, e: ExprId, env: &LocalEnv, tokens: bool) -> bool {
+    pub(super) fn static_value(
+        &self,
+        e: ExprId,
+        env: &LocalEnv,
+        tokens: bool,
+        allow_readonly_params: bool,
+    ) -> bool {
         let b = self.body;
         !provenance::any(b, e, env, |id, x| match x {
             HirExpr::Literal(Literal::Length(k)) => b
@@ -73,13 +79,15 @@ impl ExprChecker<'_> {
                 {
                     return false;
                 }
-                env.locals.contains_key(&n)
-                    || self.universe.resolve(self.owner.file, &n).is_none_or(|s| {
-                        !matches!(
-                            s.kind,
-                            ItemKind::Const | ItemKind::PureAlias | ItemKind::Enum
-                        )
-                    })
+                if let Some(local) = env.locals.get(&n) {
+                    return !(allow_readonly_params && local.is_param && !local.writable);
+                }
+                self.universe.resolve(self.owner.file, &n).is_none_or(|s| {
+                    !matches!(
+                        s.kind,
+                        ItemKind::Const | ItemKind::PureAlias | ItemKind::Enum
+                    )
+                })
             }),
             HirExpr::Call { callee, .. } => body_path_string(b, callee).is_none_or(|name| {
                 matches!(name.as_str(), "t" | "input_prompt" | "is_provided")
@@ -218,7 +226,7 @@ impl ExprChecker<'_> {
                         "theme patch requires a static ink value",
                     );
                 }
-                if !self.static_value(e, env, token) {
+                if !self.static_value(e, env, token, false) {
                     self.resolver.error_at(
                         self.owner,
                         e,
