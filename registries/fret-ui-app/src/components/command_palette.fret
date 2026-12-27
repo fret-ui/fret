@@ -367,14 +367,14 @@ export component CommandInput(
             placeholder: placeholder,
             a11y_label: placeholder,
             autofocus: modal,
-        ) as export part input: Skin<Paint, Typography>
+        ) @wire(headless::CommandPalette::Input) as export part input: Skin<Paint, Typography>
         slot
         if show_close_btn {
             frame(
                 key: "command_close",
                 skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                 a11y_label: close_label,
-            ) as export part close: Skin<Paint> {
+            ) @wire(headless::CommandPalette::Close) as export part close: Skin<Paint> {
                 Icon(glyph: $Icons.close, size: 14dp, color: null, a11y: .decorative, hit: .none)
             }
         }

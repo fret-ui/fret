@@ -420,7 +420,8 @@ pub struct ComponentContract {
     pub taint_surface: ComponentTaintSummary,
 }
 
-/// Name-only state scope effects. Body-local handles stay in the full summary.
+/// Name-only state scope and cross-component controller wire effects.
+/// Body-local handles stay in the full summary.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct ScopeContract {
@@ -432,6 +433,14 @@ pub struct ScopeContract {
     pub at_slots: BTreeMap<String, BTreeSet<String>>,
     /// Slots that can be rendered under a portal.
     pub portal_slots: BTreeSet<String>,
+    /// Unconsumed `@wire(headless::<Controller>::<Role>)` `(lo, hi)` counts exported to an
+    /// enclosing controller root (`(controller_id, role_id) -> (lo, hi)`).
+    pub wire_roles: BTreeMap<(u8, u8), (u32, u32)>,
+    /// Unconsumed `@wire` counts inside named slot fallback bodies (applied only when a caller
+    /// does not explicitly `fill` that slot).
+    pub slot_wire_roles: BTreeMap<String, BTreeMap<(u8, u8), (u32, u32)>>,
+    /// True if an unconsumed `slot` is exposed to caller-supplied `@wire` roles.
+    pub has_wire_slot: bool,
 }
 
 /// Complete demand-driven summary of one component declaration, including live

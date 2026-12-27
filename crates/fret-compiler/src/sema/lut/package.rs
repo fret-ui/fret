@@ -70,6 +70,21 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                     ),
                 ));
             }
+            if c.package == root
+                && !called.contains(&o)
+                && c.wraps.as_ref().is_none_or(|w| w.wire_role.is_none())
+                && !c.state_scopes.wire_roles.is_empty()
+            {
+                errors.push(CompilerDiagnostic::error(
+                    "E205",
+                    u.path(o.file),
+                    u.snapshot(o.file).and_then(|s| owner_span(s, o)),
+                    format!(
+                        "wrong owner or placement for @wire in {}: {:?}",
+                        c.name, c.state_scopes.wire_roles
+                    ),
+                ));
+            }
         }
     }
     let mut targets = BTreeSet::new();

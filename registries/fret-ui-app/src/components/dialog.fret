@@ -280,7 +280,7 @@ component DialogCloseFace(
         display: attached ? .contents : .auto,
         a11y_label: attached ? null : label,
         ...root,
-    ) as export part close: Skin<Paint, Typography> {
+    ) @wire(headless::Dialog::Close) as export part close: Skin<Paint, Typography> {
         when !attached && size == .Icon { h: icon_side }
         when !attached && coarse && size != .Icon {
             h: clamp(button_extent(size, true), .fit, button_height_limit(size))

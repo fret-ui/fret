@@ -266,7 +266,7 @@ export component AlertDialogAction(
                 align_x: .center,
                 align_y: .center,
                 a11y_label: label,
-            ) as export part close: Skin<Paint, Typography> {
+            ) @wire(headless::AlertDialog::Close) as export part close: Skin<Paint, Typography> {
                 when size == .Icon { h: icon_side }
                 when coarse && size != .Icon {
                     h: clamp(button_extent(size, true), .fit, button_height_limit(size))
@@ -279,7 +279,7 @@ export component AlertDialogAction(
                 slot suffix
             }
         } else if hold_ms != null && auto_close {
-            col(display: .contents) as export part close: Skin<Paint, Typography> {
+            col(display: .contents) @wire(headless::AlertDialog::Close) as export part close: Skin<Paint, Typography> {
                 Button(
                     key: "alert_dialog_action",
                     label: label,
