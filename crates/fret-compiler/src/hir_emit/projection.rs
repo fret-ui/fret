@@ -929,8 +929,7 @@ impl Image {
                         .and_then(|control| {
                             control.outputs.iter().find(|out| out.key == field_name)
                         })
-                        .and_then(|out| crate::model::types::builtin(&out.kind))
-                        .map(NativeOutput::Scalar)
+                        .and_then(|out| NativeOutput::catalog(&out.kind))
                         .or_else(|| {
                             Controller::for_tag(tag).and_then(|c| c.output_type(field_name))
                         })
@@ -990,7 +989,7 @@ impl Image {
                 continue;
             };
 
-            let mut slot_relays = Vec::new();
+            let mut relays = Vec::new();
             let callee_pkg = i.scopes.get(&sym.owner.file).ok_or(INVALID)?.package;
             if let Some(component) = i
                 .libraries
@@ -1017,12 +1016,12 @@ impl Image {
                             && !f.has_binder_list
                         {
                             let slot = f.inner.and_then(|k| b.text(k)).unwrap_or_default();
-                            if f.kind == ForwardKind::Slot {
+                            if matches!(f.kind, ForwardKind::Slot | ForwardKind::Event) {
                                 let outer = f
                                     .effective_outer
                                     .and_then(|k| b.text(k))
                                     .unwrap_or_default();
-                                slot_relays.push((slot, outer));
+                                relays.push((f.kind, slot, outer));
                             }
                             let n = match f.kind {
                                 ForwardKind::Slot => component
@@ -1068,7 +1067,7 @@ impl Image {
                             });
                             let place = xs.iter().find_map(|s| {
                                 if let HirStmt::Control(Control::Place, path) = *s {
-                                    records::target(b, path)
+                                    Some(path)
                                 } else {
                                     None
                                 }
@@ -1086,7 +1085,9 @@ impl Image {
                     else {
                         continue;
                     };
-                    let local = place.or_else(|| sema::body_path_string(b, e?));
+                    let local = place
+                        .and_then(|path| records::target(b, path))
+                        .or_else(|| sema::body_path_string(b, e?));
                     let mut value = local
                         .as_ref()
                         .and_then(|n| {
@@ -1122,6 +1123,44 @@ impl Image {
                                 break;
                             }
                         }
+                    }
+                    // A writable actual has a place instead of an expression.
+                    // Resolve its declaration before inferring generic arguments.
+                    if value.is_none()
+                        && let Some(sym) = local.as_deref().and_then(|n| scope.resolve(n))
+                        && matches!(
+                            sym.kind,
+                            ItemKind::Extern | ItemKind::State | ItemKind::Computed
+                        )
+                        && let Some((_, _, decl)) = r.universe.body(sym.owner)
+                    {
+                        let fields = if sym.bus_member.is_some() {
+                            bus_blocks(decl, sym.owner, Declaration::Extern)?
+                                .into_iter()
+                                .find_map(|(name, fields)| {
+                                    (name == sym.bus_member).then_some(fields)
+                                })
+                        } else {
+                            decl.block(decl.root().fields)
+                        };
+                        if let Some(fields) = fields
+                            && let Some(t) = fields.iter().find_map(|s| match *s {
+                                HirStmt::Type(t) => Some(t),
+                                _ => None,
+                            })
+                        {
+                            value = r
+                                .resolve_hir_type(sym.owner, decl, t, &BTreeMap::new())
+                                .ok();
+                            if fields.iter().any(|s|matches!(*s,HirStmt::Modifier(k) if decl.text(k)==Some("secret"))) {
+                                value = value.and_then(|ty|r.types.secret(ty).ok());
+                            }
+                        }
+                    }
+                    // Infer T from the writable leaf, e.g. rows[i].number_value,
+                    // after resolving the root in the caller's scope.
+                    if let Some(path) = place {
+                        value = value.and_then(|ty| writable_type(&mut r.types, b, path, ty));
                     }
                     if value.is_none()
                         && let Some(label) = e.and_then(|id| {
@@ -1178,13 +1217,21 @@ impl Image {
             )?;
             // Resolve relays in the declaring scope. A private payload type
             // need not be imported by the forwarding component.
-            for (inner, outer) in slot_relays {
-                if let Some(payload) = self
-                    .slot_fields
-                    .get(&(sym.owner, inner.to_owned()))
-                    .cloned()
-                {
-                    self.slot_fields.insert((origin, outer.to_owned()), payload);
+            for (kind, inner, outer) in relays {
+                let fields = match kind {
+                    ForwardKind::Event => &mut self.events,
+                    ForwardKind::Slot => &mut self.slot_fields,
+                    ForwardKind::Part => continue,
+                };
+                if let Some(payload) = fields.get(&(sym.owner, inner.to_owned())).cloned() {
+                    if kind == ForwardKind::Event {
+                        self.projections
+                            .get_mut(&rank)
+                            .ok_or(INVALID)?
+                            .events
+                            .insert(outer.to_owned(), payload.clone());
+                    }
+                    fields.insert((origin, outer.to_owned()), payload);
                 }
             }
             let size = self.next_slot.checked_sub(start).ok_or(CAP)?;
@@ -1474,6 +1521,31 @@ pub(super) fn native_inputs(
 // containing component is later discarded by the application projection.
 pub(super) use sema::lut::row_template_names as row_names;
 
+fn writable_type(
+    types: &mut TypeArena,
+    body: &BodyHir,
+    path: Block,
+    mut ty: TypeId,
+) -> Option<TypeId> {
+    for &stmt in body.block(path)? {
+        match stmt {
+            HirStmt::Control(Control::Index, _) => ty = types.list_elem(ty)?,
+            HirStmt::Control(Control::Field, field) => {
+                let name = body.block(field)?.iter().find_map(|s| match *s {
+                    HirStmt::Modifier(k) | HirStmt::Label(k) | HirStmt::Binder(k) => body.text(k),
+                    _ => None,
+                })?;
+                for member in name.split('.') {
+                    let (_, child) = types.field(types.secret_inner(ty).unwrap_or(ty), member)?;
+                    ty = sema::TaintFirewall::project_field_type(types, ty, child).ok()?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(ty)
+}
+
 fn resolve_label(
     r: &mut HirResolver<'_>,
     file: crate::query::FileId,
@@ -1517,6 +1589,25 @@ fn resolve_label(
             ));
         }
         return Some(r.types.record(fields));
+    }
+    if let Some((name, arguments)) = label.strip_suffix('>').and_then(|s| s.split_once('<')) {
+        let mut depth_in_args = 0usize;
+        let args = arguments
+            .split(|c| match c {
+                '<' | '{' | '(' => {
+                    depth_in_args += 1;
+                    false
+                }
+                '>' | '}' | ')' => {
+                    depth_in_args = depth_in_args.saturating_sub(1);
+                    false
+                }
+                ',' => depth_in_args == 0,
+                _ => false,
+            })
+            .map(|arg| resolve_label(r, file, arg.trim(), subst, depth + 1))
+            .collect::<Option<Vec<_>>>()?;
+        return r.resolve_named_type(file, name, &args, subst).ok();
     }
     r.resolve_named_type(file, label, &[], subst).ok()
 }

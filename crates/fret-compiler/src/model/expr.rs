@@ -49,13 +49,6 @@ pub(crate) fn branch(ty: Ty, condition: Expr, yes: Expr, no: Expr) -> Expr {
 
 pub(crate) const LENGTH_PERCENT: u32 = 6;
 
-pub(crate) fn numeric(text: &str) -> Option<(&str, &str)> {
-    let end = text
-        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '_')))
-        .unwrap_or(text.len());
-    Some((text.get(..end)?, text.get(end..)?))
-}
-
 pub(crate) fn length_bits(tag: u32, value: f32) -> u64 {
     (u64::from(tag) << 32) | u64::from(value.to_bits())
 }

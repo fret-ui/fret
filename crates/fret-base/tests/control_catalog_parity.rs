@@ -133,7 +133,7 @@ fn exported_control_descriptors_match_runtime_and_are_enforced_by_the_compiler()
 fn native_compiler_recognition_matches_the_legacy_base_controls_and_core_editors() {
     // The compiler keeps its native recognition table private. Read only the
     // tag patterns in `Controller::for_tag` so this also detects compiler-only tags.
-    let compiler = include_str!("../../fret-compiler/src/typecheck/nodes.rs");
+    let compiler = include_str!("../../fret-compiler/src/model/nodes.rs");
     let (_, lookup) = compiler.split_once("fn for_tag(tag: &str)").unwrap();
     let (_, patterns) = lookup.split_once("Some(match tag {").unwrap();
     let (patterns, _) = patterns.split_once("_ => return None,").unwrap();

@@ -9,7 +9,6 @@ use super::Taint;
 use crate::Blake3Hasher;
 
 pub(crate) type Ty = u16;
-pub(crate) type Substitution = BTreeMap<String, Ty>;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {
@@ -35,19 +34,7 @@ pub(crate) struct Nominal {
 pub(crate) enum TypeError {
     Unknown,
     NestedSecret,
-    Cycle,
     Capacity,
-}
-
-impl TypeError {
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Self::Unknown => "E201",
-            Self::NestedSecret => "E506",
-            Self::Cycle => "E216",
-            Self::Capacity => "W603",
-        }
-    }
 }
 
 pub(crate) fn base(ty: Ty) -> Ty {
@@ -90,37 +77,14 @@ pub(crate) fn builtin(n: &str) -> Option<Ty> {
         .find_map(|&(name, ty)| (name == n).then_some(ty))
 }
 
-impl Nominal {
-    pub(crate) fn arguments(&self) -> &[Ty] {
-        &self.arguments
-    }
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Types {
     schema_parameters: BTreeMap<Ty, usize>,
     entries: Vec<Nominal>,
     interned: BTreeMap<TypeKey, Ty>,
-    aliases: BTreeMap<TypeKey, Ty>,
-    active: BTreeSet<(usize, u32)>,
 }
 
 impl Types {
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    // Symbols instantiated only for the source interface must not enter the bundle's type table.
-    pub(crate) fn truncate(&mut self, len: usize) {
-        if len < self.entries.len() {
-            self.entries.truncate(len);
-            let retained = |ty| nominal_index(ty).is_none_or(|index| index < len);
-            self.schema_parameters.retain(|&ty, _| retained(ty));
-            self.interned.retain(|_, ty| retained(*ty));
-            self.aliases.retain(|_, ty| retained(*ty));
-        }
-    }
-
     pub(crate) fn type_label(&self, ty: Ty) -> String {
         let mut label = String::new();
         self.write_type_label(ty, &mut label, 0, false);
@@ -385,26 +349,6 @@ impl Types {
         Ok(ty)
     }
 
-    pub(crate) fn has_schema_parameter(&self, ty: Ty) -> bool {
-        if self.schema_parameters.is_empty() {
-            return false;
-        }
-        let mut pending = vec![base(ty)];
-        let mut visited = BTreeSet::new();
-        while let Some(ty) = pending.pop() {
-            if self.schema_parameters.contains_key(&ty) {
-                return true;
-            }
-            if visited.insert(ty)
-                && let Some(nominal) = self.get(ty)
-            {
-                pending.extend(nominal.members.iter().map(|(_, ty)| base(*ty)));
-                pending.extend(nominal.arguments.iter().map(|&ty| base(ty)));
-            }
-        }
-        false
-    }
-
     pub(crate) fn anonymous(
         &mut self,
         kind: NominalTypeKind,
@@ -551,30 +495,6 @@ impl Types {
                 arguments: Vec::new(),
             },
         )
-    }
-
-    pub(crate) fn declared_type(&self, origin: (usize, u32), args: &[Ty]) -> Option<Ty> {
-        let key = TypeKey::Decl(origin.0, origin.1, args.to_vec());
-        self.interned
-            .get(&key)
-            .or_else(|| self.aliases.get(&key))
-            .copied()
-    }
-
-    pub(crate) fn cache_alias(&mut self, origin: (usize, u32), args: &[Ty], ty: Ty) {
-        self.aliases
-            .insert(TypeKey::Decl(origin.0, origin.1, args.to_vec()), ty);
-    }
-
-    pub(crate) fn begin_declaration(&mut self, origin: (usize, u32)) -> Result<(), TypeError> {
-        if self.active.len() >= 128 || !self.active.insert(origin) {
-            return Err(TypeError::Cycle);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn end_declaration(&mut self, origin: (usize, u32)) {
-        self.active.remove(&origin);
     }
 
     pub(crate) fn virtual_adapter(&mut self, ty: Ty) -> Result<Ty, TypeError> {

@@ -276,20 +276,16 @@ pub(crate) fn compile_document<'a>(
 ) -> Parsed<SourceCompilation> {
     let names = host_tag_names(tags);
     let names: Vec<_> = names.iter().map(String::as_str).collect();
-    // Single-document blueprints are ephemeral and have no reusable library graph; keep
-    // their CSTs in a local cache so process-global caches do not retain throwaway trees.
-    let cache = fret_compiler::CompiledPackageCache::new();
     let output = if names.is_empty() {
-        fret_compiler::compile_package_with_cache(fs, "", None, &CompileOptions::default(), &cache)
+        fret_compiler::compile_package(fs, "", None, &CompileOptions::default())
     } else {
-        fret_compiler::compile_package_with_host_contracts_and_cache(
+        fret_compiler::compile_package_with_host_contracts(
             fs,
             "",
             None,
             &CompileOptions::default(),
             None,
             &names,
-            &cache,
         )
     };
     finish_compilation(&output, output.fretb.as_deref(), snapshot)

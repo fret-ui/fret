@@ -169,7 +169,7 @@ struct Image {
     mod_composite_offscreen: u16,
     mod_max_blur: f32,
     tracks: Vec<u8>,
-    frames: Vec<(u16, u32, f32)>,
+    frames: Vec<(u16, u32, f32, bool)>,
 
     next_slot: u16,
     next_state: u16,
@@ -320,6 +320,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     let mut patches = Vec::new();
     let mut pending = vec![(spec.entry.ok_or(INVALID)?, false)];
     let mut reached = BTreeSet::new();
+    // Snapshots expose public spellings, including re-exports. ROM endpoints
+    // distinguish same-named dependency components by their defining owner.
+    let mut public_names = BTreeMap::new();
     let mut public_components = BTreeMap::new();
     let mut reachable = BTreeSet::new();
     let mut calls: Vec<_> = i
@@ -472,6 +475,13 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             }
         }
     }
+    // Retain re-exported owners even when no local body references them.
+    for file in spec.entry.into_iter().chain(spec.exports.values().copied()) {
+        let scope = i.scopes.get(&file).ok_or(INVALID)?;
+        for binding in scope.public_surface.values() {
+            crate::query::collect_binding_owners(binding, &mut calls);
+        }
+    }
     for &file in spec.files.keys() {
         if let Some(snap) = i.snapshots.get(&file) {
             calls.extend(
@@ -548,7 +558,8 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     .get(&sym.package)
                     .and_then(|lib| lib.component(sym.owner))
             {
-                public_components.insert(name.as_str(), c);
+                public_names.insert(name.to_string(), c);
+                public_components.insert(sym.owner, c);
             }
         }
         let snap = i.snapshots.get(&file).ok_or(INVALID)?;
@@ -563,7 +574,8 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 && spec.entry == Some(file)
                 && let Some(c) = lib.component(origin)
             {
-                public_components.insert(c.name(), c);
+                public_names.insert(c.name().to_owned(), c);
+                public_components.insert(origin, c);
             }
             let context = role == BundleRole::App
                 && matches!(
@@ -635,9 +647,34 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         }
     }
     let mut parts = BTreeMap::new();
-    for c in public_components.into_values() {
+    let mut counts = BTreeMap::new();
+    for c in public_components.values() {
+        for part in c.contract.parts.keys() {
+            *counts.entry((c.name(), part)).or_insert(0usize) += 1;
+        }
+    }
+    let mut qualified = BTreeMap::new();
+    for (origin, c) in public_components {
+        let mut endpoint = c.name().to_owned();
+        if c.contract
+            .parts
+            .keys()
+            .any(|part| counts.get(&(c.name(), part)).is_some_and(|&n| n > 1))
+        {
+            let package = i.scopes.get(&origin.file).ok_or(INVALID)?.package;
+            let spec = i.specs.get(&package).ok_or(INVALID)?;
+            let rel = i
+                .paths
+                .get(&origin.file)
+                .ok_or(INVALID)?
+                .strip_prefix(&spec.root)
+                .ok_or(INVALID)?
+                .trim_start_matches('/');
+            endpoint = format!("{}/{rel}::{}", spec.name, c.name());
+            qualified.insert(origin, endpoint.clone());
+        }
         for (part, &caps) in &c.contract.parts {
-            parts.insert((c.name().to_owned(), part.clone()), caps);
+            parts.insert((endpoint.clone(), part.clone()), caps);
         }
     }
     let packages = reached
@@ -645,6 +682,76 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         .map(|f| Ok(i.scopes.get(f).ok_or(INVALID)?.package))
         .collect::<Result<BTreeSet<_>>>()?;
     let mut resources = image.resources(i, &packages, &profile)?;
+    for &owner in &all {
+        if let Some((_, _, body)) = u.body(owner) {
+            // The same Fluent placeable can be text or a rich inline. Bind the
+            // catalog signature to the caller before encoding its DAG operands.
+            for (_, expr) in body.exprs().iter() {
+                let HirExpr::Call { callee, args } = *expr else {
+                    continue;
+                };
+                if sema::body_path_string(body, callee).as_deref() != Some("t") {
+                    continue;
+                }
+                let [HirArg::Value(k), rest @ ..] = args.get(body.args()).ok_or(INVALID)? else {
+                    continue;
+                };
+                let Some(&HirArg::Named(_, inline)) = rest
+                    .iter()
+                    .find(|a| matches!(a, HirArg::Named(n,_) if body.text(*n)==Some("inline")))
+                else {
+                    continue;
+                };
+                let Some(V::String(key)) =
+                    resolver.eval_const_expr(owner, body, *k, &BTreeMap::new(), None)
+                else {
+                    continue;
+                };
+                let package = i.scopes.get(&owner.file).ok_or(INVALID)?.package;
+                let Some(&index) = image.messages.get(&(package, key)) else {
+                    continue;
+                };
+                let message = resources
+                    .messages
+                    .get_mut(usize::from(index))
+                    .ok_or(INVALID)?;
+                let mut fields = BTreeSet::new();
+                if let Some(names) = i
+                    .typed
+                    .get(&owner)
+                    .and_then(|t| t.message_fields.get(&inline.index()))
+                {
+                    fields.extend(names.iter().cloned());
+                } else if let Some(HirExpr::Record(args)) =
+                    body.exprs().get(sema::unwrap_group(body, inline))
+                {
+                    for arg in args.get(body.args()).ok_or(INVALID)? {
+                        if let HirArg::Named(n, _) = *arg {
+                            fields.insert(body.text(n).ok_or(INVALID)?.to_owned());
+                        }
+                    }
+                }
+                let values = message
+                    .canonical
+                    .variables
+                    .difference(&fields)
+                    .cloned()
+                    .collect();
+                if !message.bind_arguments(&values, &fields) {
+                    return Err(INVALID);
+                }
+            }
+            for attr in body.attrs().values() {
+                if let HirAttr::Property(Some(key), value) = *attr
+                    && body.text(key) == Some("lang")
+                    && let Some(V::String(locale)) =
+                        resolver.eval_const_expr(owner, body, value, &BTreeMap::new(), None)
+                {
+                    resources.locales.insert(locale);
+                }
+            }
+        }
+    }
     image.locales.clone_from(&resources.locales);
 
     // Phase 1: Register token schemas, host-schema metadata, external types, and declarations.
@@ -653,7 +760,10 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     let mut live = BTreeSet::new();
     let mut pending_ranks = Vec::new();
     for (&origin, &rank) in &image.ranks {
-        if spec.files.contains_key(&origin.file) || image.row_entries.contains_key(&origin) {
+        if spec.files.contains_key(&origin.file)
+            || mount_entries.contains_key(&origin)
+            || image.row_entries.contains_key(&origin)
+        {
             pending_ranks.push(rank);
         }
     }
@@ -815,6 +925,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             .get(&rank)
             .map(|p| (p.depth, p.pruned_ifs.clone()))
             .unwrap_or_default();
+        let name = qualified.get(&origin).map_or(name, String::as_str);
         let rom_name = if !skin && image.max_depths.contains_key(&origin) {
             format!("{name}#{rec_depth}")
         } else {
@@ -858,19 +969,11 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             owner.bindings = bindings;
             owner.records = records;
         } else {
-            let is_root_facade_export = public && spec.exports.values().any(|&f| f == origin.file);
-            let reflect_parameters = role == BundleRole::App
-                && !skin
-                && rec_depth == 0
-                && origin.local.kind == ItemKind::Component
-                && sema::resolve::extract_type_params(body).is_empty()
-                && (spec.entry == Some(origin.file) || is_root_facade_export);
-            owner.build(
-                name,
-                spec.entry == Some(origin.file) && !skin && rec_depth == 0,
-                public && rec_depth == 0,
-                reflect_parameters,
-            )?;
+            let entries = mount_entries
+                .get(&origin)
+                .filter(|_| rec_depth == 0)
+                .map_or(&[][..], Vec::as_slice);
+            owner.build(name, entries, public)?;
         }
         let built = BuiltOwner {
             name: rom_name,
@@ -966,7 +1069,6 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             .clone();
         let pooled = if meta.style_prop.as_deref() == Some("bg_image") {
             let reference = image.pools.bg_image(
-                meta.dag,
                 &root_expr,
                 &image.types,
                 &resources.assets,
@@ -986,7 +1088,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         {
             image.metric_binding(meta.dag, prop, &root_expr, meta.pkg, role, font_count)?
         } else {
-            let reference = image.pools.binding(meta.dag, &root_expr, role, &profile)?;
+            let reference = image.pools.binding(&root_expr, role, &profile)?;
             if reference.0 != 0 {
                 image.static_refs.insert(meta.dag, reference);
                 true
@@ -1000,11 +1102,14 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     }
 
     // Collect metadata before consuming `built_skins`, `built_templates`, `built_contexts`, and `resources`.
-    let export_parts = if role == BundleRole::App {
-        parts.clone()
-    } else {
-        BTreeMap::new()
-    };
+    let mut export_parts = BTreeMap::new();
+    if role == BundleRole::App {
+        for (name, component) in public_names {
+            for (part, &caps) in &component.contract.parts {
+                export_parts.insert((name.clone(), part.clone()), caps);
+            }
+        }
+    }
     let host_slots = if role == BundleRole::App {
         host_slots::entry_host_slots(&mut resolver, image, &built_templates, &public_mounts)
     } else {
@@ -1138,8 +1243,8 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     image
         .frames
         .sort_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)).then(a.1.cmp(&b.1)));
-    for (id, record, pos) in std::mem::take(&mut image.frames) {
-        halves(&mut style, [id, 0]);
+    for (id, record, pos, emits) in std::mem::take(&mut image.frames) {
+        halves(&mut style, [id, u16::from(emits)]);
         words(&mut style, [record, pos.to_bits()]);
     }
     style.extend(tables);
@@ -1152,12 +1257,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         image.finish_metrics()?,
         section(SectionKind::SkinAndKeyframe, ns, style),
     ];
-    sections.extend(
-        std::mem::take(&mut image.pools.pools)
-            .finish()?
-            .into_iter()
-            .filter(|s| s.kind != SectionKind::TextMetricsPool),
-    );
+    sections.extend(std::mem::take(&mut image.pools.pools).finish()?);
     let (hash, version) = match role {
         BundleRole::App => {
             let mut template = Vec::new();

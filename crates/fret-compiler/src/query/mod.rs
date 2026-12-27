@@ -1,7 +1,7 @@
 //! Session-local query graph with request-scoped topological evaluation.
 mod anchors;
 mod backend;
-pub(crate) use backend::Inputs;
+pub(crate) use backend::{Inputs, collect_binding_owners};
 mod compile;
 mod frontend;
 pub(crate) mod import_suggestions;
@@ -500,7 +500,6 @@ impl QueryDb {
         &self.host_tags.0
     }
 
-    #[allow(dead_code)] // Available to semantic and emission consumers at cutover.
     pub(crate) fn catalogs(&self, root: PackageId) -> Option<&library::LoadedCatalogs> {
         self.catalogs.get(&root)
     }

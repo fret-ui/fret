@@ -5629,7 +5629,8 @@ def raw_syntax_kind_casts(tokens: list[str]) -> Iterator[int]:
 
 def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> None:
     loader = ROOT / "crates" / "fret-loader"
-    emit = ROOT / "crates" / "fret-compiler" / "src" / "emit"
+    compiler = ROOT / "crates" / "fret-compiler" / "src"
+    emitters = (compiler / "emit", compiler / "hir_emit")
     canonical = [token for token, _ in rust_tokens(sources.get(loader / "src" / "expr_dag.rs", ""))]
     mode_names = OTHER_OPERATOR_MODES | {
         name for token, name in zip(canonical, canonical[1:])
@@ -5638,7 +5639,9 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
     for path, source in sorted(sources.items()):
         if path.suffix != ".rs" or path.is_relative_to(loader):
             continue
-        in_emit = path == emit.with_suffix(".rs") or path.is_relative_to(emit)
+        in_emit = path == compiler / "hir" / "lower.rs" or any(
+            path == emit.with_suffix(".rs") or path.is_relative_to(emit) for emit in emitters
+        )
         has_modes = "const" in source and OPERATOR_MODE_CANDIDATE.search(source) is not None
         if not (in_emit or has_modes):
             continue

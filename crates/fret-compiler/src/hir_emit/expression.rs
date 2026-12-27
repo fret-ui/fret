@@ -137,7 +137,26 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
 }
 impl Owner<'_, '_> {
     pub(super) fn expr(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
-        let value = self.expr_inner(id, want)?;
+        self.expr_with_split(id, want, None)
+    }
+
+    pub(super) fn expr_with_split(
+        &mut self,
+        id: ExprId,
+        want: Option<u16>,
+        split_owner: Option<usize>,
+    ) -> Result<Expr> {
+        let value = self.expr_inner(id, want, split_owner)?;
+        if want == Some(TY_NUMBER_ID) && value.ty == TY_INT_ID {
+            return Ok(Expr {
+                ty: TY_NUMBER_ID,
+                kind: E::Unary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_NUMBER,
+                    value: Box::new(value),
+                },
+            });
+        }
         if want == Some(TY_SIZE_SPEC_ID) && value.ty == TY_LENGTH_ID {
             return Ok(as_size(value));
         }
@@ -151,7 +170,12 @@ impl Owner<'_, '_> {
         }
         Ok(value)
     }
-    fn expr_inner(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
+    fn expr_inner(
+        &mut self,
+        id: ExprId,
+        want: Option<u16>,
+        split_owner: Option<usize>,
+    ) -> Result<Expr> {
         let b = self.body;
         let id = sema::unwrap_group(b, id);
         let want = want
@@ -185,16 +209,26 @@ impl Owner<'_, '_> {
                             }
                             let mut v = self.expr(value.ok_or(INVALID)?, hint)?;
                             let name = name.ok_or(INVALID)?;
-                            if self.kind == DagOwnerKind::AppComponent
-                                && v.preorder_with_branch_depth().any(|(_, depth)| depth >= 16)
+                            // An inlined function has no template records of its own.
+                            // Its let bindings must remain in the caller's expression.
+                            if self.origin.local.kind != ItemKind::Fn
+                                && self.kind == DagOwnerKind::AppComponent
+                                && (v.preorder_with_branch_depth().any(|(_, depth)| depth >= 16)
+                                    || v.preorder().nth(127).is_some())
                             {
                                 let slot = self.image.next_state;
                                 self.image.next_state = slot.checked_add(1).ok_or(CAP)?;
                                 let ty = v.ty;
-                                let record = self.start(Tag::Let, None);
-                                self.binder(name)?;
-                                self.bind(record, "let", v, Some(slot))?;
-                                self.end(record)?;
+                                if let Some(record) = split_owner {
+                                    // v1 evaluates these chunks in order in the declaration's
+                                    // scratch space, before its final result binding.
+                                    self.bind(record, "@split_let", v, Some(slot))?;
+                                } else {
+                                    let record = self.start(Tag::Let, None);
+                                    self.binder(name)?;
+                                    self.bind(record, "let", v, Some(slot))?;
+                                    self.end(record)?;
+                                }
                                 v = Expr {
                                     ty,
                                     kind: E::Load {
@@ -342,10 +376,28 @@ impl Owner<'_, '_> {
                     .collect::<Result<Vec<_>>>()?;
                 return self.pack_tuple(values);
             }
+            HirExpr::List(args) if want.is_none() => {
+                let args = args.get(b.args()).ok_or(INVALID)?;
+                let Some(HirArg::Value(e)) = args.first() else {
+                    return Err(INVALID);
+                };
+                let first = self.expr(*e, None)?;
+                let ty = self.image.types.list(first.ty).map_err(|_| CAP)?;
+                return self.expr_inner(id, Some(ty), None);
+            }
             HirExpr::List(args) | HirExpr::Tuple(args) => {
                 let ty = want.ok_or(INVALID)?;
                 let mut slots = Vec::new();
                 for (index, arg) in args.get(b.args()).ok_or(INVALID)?.iter().enumerate() {
+                    if let HirArg::Spread(e) = *arg {
+                        let E::Composite { slots: values } = self.expr(e, Some(ty))?.kind else {
+                            return Err(INVALID);
+                        };
+                        for (_, v) in values {
+                            slots.push((short(slots.len())?, v));
+                        }
+                        continue;
+                    }
                     let &HirArg::Value(e) = arg else {
                         return Err(INVALID);
                     };
@@ -359,7 +411,7 @@ impl Owner<'_, '_> {
                     if hint == TY_TRACK_SIZE_ID {
                         val = as_track_size(val);
                     }
-                    slots.push((short(index)?, val));
+                    slots.push((short(slots.len())?, val));
                 }
                 return Ok(Expr {
                     ty,
@@ -483,7 +535,13 @@ impl Owner<'_, '_> {
                         let (HirArg::Value(e) | HirArg::Named(_, e)) = *arg else {
                             return Err(INVALID);
                         };
-                        slots.push((short(slots.len())?, self.expr(e, None)?));
+                        let expected = self
+                            .image
+                            .types
+                            .get(layout)
+                            .and_then(|t| t.members.get(slots.len()))
+                            .map(|m| m.1);
+                        slots.push((short(slots.len())?, self.expr(e, expected)?));
                     }
                     return Ok(Expr {
                         ty: layout,
@@ -590,6 +648,28 @@ impl Owner<'_, '_> {
                         kind: E::Composite { slots: fields },
                     });
                 }
+                if let Some((owner_name, variant_name)) = name.rsplit_once("::")
+                    && let Some(ty) = want.or_else(|| {
+                        let sym = self
+                            .resolver
+                            .universe
+                            .resolve(self.origin.file, owner_name)?;
+                        let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
+                        self.image.projected.get(&id).copied()
+                    })
+                    && let Some((variant, payload)) = self.image.types.variant(ty, variant_name)
+                {
+                    let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
+                        (None, []) => None,
+                        (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
+                        (Some(t), args) => Some(Box::new(self.record(args, t)?)),
+                        _ => return Err(INVALID),
+                    };
+                    return Ok(Expr {
+                        ty,
+                        kind: E::Enum { variant, payload },
+                    });
+                }
                 if let Some(value) =
                     self.builtin(&name, args.get(b.args()).ok_or(INVALID)?, want)?
                 {
@@ -616,7 +696,41 @@ impl Owner<'_, '_> {
                     } else {
                         QueryRoot::View
                     };
-                    return crate::model::tokens::builtin_token(root, &key).ok_or(INVALID);
+                    let value = crate::model::tokens::builtin_token(root, &key).ok_or(INVALID)?;
+                    if schema == "env" && key == ".color_scheme" && want != Some(TY_STRING_ID) {
+                        // v1 transports the host preference as nullable text.
+                        let ty = self
+                            .image
+                            .types
+                            .prelude_enum("ColorScheme")
+                            .map_err(|_| INVALID)?;
+                        let mut result = bits(TY_NULL_LITERAL, 0);
+                        for &name in fret_loader::schema::COLOR_SCHEME_CASES.iter().rev() {
+                            let (variant, _) = self.image.types.variant(ty, name).ok_or(INVALID)?;
+                            let test = Expr {
+                                ty: TY_BOOL_ID,
+                                kind: E::Binary {
+                                    opcode: OP_EQ_NE_CMP,
+                                    mode: 0,
+                                    left: Box::new(value.clone()),
+                                    right: Box::new(constant(V::String(name.into()), None)?),
+                                },
+                            };
+                            result = branch(
+                                test,
+                                Expr {
+                                    ty,
+                                    kind: E::Enum {
+                                        variant,
+                                        payload: None,
+                                    },
+                                },
+                                result,
+                            );
+                        }
+                        return Ok(result);
+                    }
+                    return Ok(value);
                 }
                 let owner = self
                     .resolver
@@ -644,6 +758,9 @@ impl Owner<'_, '_> {
             }
             HirExpr::Ident(_) | HirExpr::Path(_) => {
                 let name = sema::body_path_string(b, id).ok_or(INVALID)?;
+                if let Some(local) = self.locals.get(&name) {
+                    return Ok(local.clone());
+                }
                 if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
                     && let Some(expr) = self.image.globals.get(&(sym.owner, sym.bus_member.clone()))
                 {
@@ -708,9 +825,7 @@ impl Owner<'_, '_> {
                         });
                     }
                 }
-                if let Some(local) = self.locals.get(&name) {
-                    return Ok(local.clone());
-                }
+
                 if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
                     && let Some(&index) = self.image.skins.get(&sym.owner)
                 {
@@ -831,6 +946,15 @@ impl Owner<'_, '_> {
                 return Ok(result);
             }
             HirExpr::Unary { op, expr } => {
+                // The positive magnitude of i64::MIN cannot be lowered as an Int.
+                if op == UnaryOp::Negate
+                    && let Some(HirExpr::Literal(Literal::Int(k))) = b.exprs().get(expr)
+                    && b.text(*k).is_some_and(|raw| {
+                        raw.replace('_', "").parse::<u64>() == Ok(i64::MIN.unsigned_abs())
+                    })
+                {
+                    return constant(V::Int(i64::MIN), want);
+                }
                 let value = self.expr(expr, want)?;
                 let mode = if op == UnaryOp::Not {
                     dag::ARITH_NOT
@@ -850,14 +974,40 @@ impl Owner<'_, '_> {
                 }));
             }
             HirExpr::Binary { op, lhs, rhs } => {
-                let mut l = self.expr(lhs, None)?;
+                let text_comparison = matches!(op, Op::Equal | Op::NotEqual)
+                    && matches!(
+                        b.exprs().get(sema::unwrap_group(b, rhs)),
+                        Some(HirExpr::Literal(Literal::Str(_)))
+                    );
+                let mut l = self.expr(lhs, text_comparison.then_some(TY_STRING_ID))?;
                 let hint = match op {
                     Op::Divide | Op::Multiply => None,
                     Op::Coalesce | Op::Equal | Op::NotEqual => Some(l.ty & !NULLABLE_TYPE_BIT),
                     _ if l.ty == TY_INT_ID => None,
                     _ => Some(l.ty),
                 };
+                let hint = if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
+                    sema::body_path_string(b, lhs)
+                        .and_then(|name| self.resolver.universe.resolve(self.origin.file, &name))
+                        .and_then(|s| {
+                            let (_, _, body) = self.resolver.universe.body(s.owner)?;
+                            body.block(body.root().fields)?
+                                .iter()
+                                .find_map(|st| match *st {
+                                    HirStmt::Type(t) => {
+                                        self.image.annotations.get(&(s.owner, t)).copied()
+                                    }
+                                    _ => None,
+                                })
+                        })
+                        .or(want)
+                } else {
+                    hint
+                };
                 let mut r = self.expr(rhs, hint)?;
+                if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
+                    return Ok(r);
+                }
                 if matches!(op, Op::Equal | Op::NotEqual)
                     && l.ty & !NULLABLE_TYPE_BIT == TY_U64_ID
                     && r.ty == TY_INT_ID
@@ -910,7 +1060,11 @@ impl Owner<'_, '_> {
                 } else {
                     OP_PURE_ARITH
                 };
-                let ty = if matches!(
+                let ty = if matches!(op, Op::Equal | Op::NotEqual)
+                    && (l.ty == TY_NULL_LITERAL || r.ty == TY_NULL_LITERAL)
+                {
+                    TY_BOOL_ID
+                } else if matches!(
                     op,
                     Op::Equal
                         | Op::NotEqual
@@ -919,7 +1073,7 @@ impl Owner<'_, '_> {
                         | Op::GreaterEqual
                         | Op::LessEqual
                 ) {
-                    TY_BOOL_ID
+                    self.lift_if_secret(TY_BOOL_ID, [&l, &r])?
                 } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
                     && matches!(r.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
                 {
@@ -928,7 +1082,7 @@ impl Owner<'_, '_> {
                     } else {
                         TY_NUMBER_ID
                     }
-                } else if op == Op::Divide && l.ty == r.ty {
+                } else if op == Op::Divide && l.ty == r.ty && l.ty != TY_U64_ID {
                     TY_NUMBER_ID
                 } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID) {
                     r.ty
@@ -950,7 +1104,21 @@ impl Owner<'_, '_> {
         constant(
             self.resolver
                 .eval_const_expr(self.origin, b, id, &BTreeMap::new(), None)
-                .ok_or(INVALID)?,
+                .ok_or_else(|| {
+                    if let Some(name) = sema::body_path_string(b, id) {
+                        let u = self.resolver.universe;
+                        let span = u
+                            .snapshot(self.origin.file)
+                            .and_then(|snap| sema::checked_span(snap, self.origin, id));
+                        self.image.diagnostic = Some(CompilerDiagnostic::error(
+                            "E202",
+                            u.path(self.origin.file),
+                            span,
+                            format!("unresolved value `{name}`"),
+                        ));
+                    }
+                    INVALID
+                })?,
             want,
         )
     }
@@ -987,7 +1155,12 @@ impl Owner<'_, '_> {
 
     // A single layer and a list can share a conditional. Project named records
     // into the same six-field layout as literals before merging the branches.
-    fn shadow_layers(&mut self, value: Expr, list_ty: u16, layer_ty: u16) -> Result<Expr> {
+    pub(super) fn shadow_layers(
+        &mut self,
+        value: Expr,
+        list_ty: u16,
+        layer_ty: u16,
+    ) -> Result<Expr> {
         let Some(elem) = self.image.types.list_elem(value.ty) else {
             return Ok(Expr {
                 ty: list_ty,
@@ -995,6 +1168,21 @@ impl Owner<'_, '_> {
                     slots: vec![(0, value)],
                 },
             });
+        };
+        let value = if crate::model::types::optional(value.ty) {
+            let ty = value.ty & !NULLABLE_TYPE_BIT;
+            Expr {
+                ty,
+                kind: E::Coalesce {
+                    left: Box::new(value),
+                    right: Box::new(Expr {
+                        ty,
+                        kind: E::Composite { slots: Vec::new() },
+                    }),
+                },
+            }
+        } else {
+            value
         };
         let mut slots = Vec::new();
         let members = self
@@ -1185,8 +1373,9 @@ impl Owner<'_, '_> {
                 _ => return Err(INVALID),
             }
         }
+        // v1 interns the canonical text style when completing a contextual record.
+        let text_style = self.image.types.text_style().map_err(|_| CAP)? == ty;
         let nominal = self.image.types.get(ty).ok_or(INVALID)?;
-        let text_style = nominal.name == "TextStyle";
         let anonymous = !self.image.origins.contains_key(&ty);
         let insets = anonymous
             && nominal
@@ -1661,7 +1850,13 @@ impl Owner<'_, '_> {
         let ty = self
             .image
             .types
-            .tuple(values.iter().map(|v| v.ty))
+            .tuple(values.iter().map(|v| {
+                if v.ty == TY_NULL_LITERAL {
+                    TY_U64_ID | NULLABLE_TYPE_BIT
+                } else {
+                    v.ty
+                }
+            }))
             .map_err(|_| CAP)?;
         let slots = values
             .into_iter()
@@ -1802,13 +1997,31 @@ impl Owner<'_, '_> {
             let ty = self.lift_if_secret(TY_RICH_TEXT_ID, &spans)?;
             return Ok(Some(Expr {
                 ty,
-                kind: E::Rich(spans),
+                kind: if spans.is_empty() {
+                    E::Apply {
+                        opcode: OP_BUILD_RICH_TEXT,
+                        mode: 0,
+                        args: vec![Expr {
+                            ty: self.image.types.list(TY_RICH_SPAN_ID).map_err(|_| CAP)?,
+                            kind: E::Composite { slots: Vec::new() },
+                        }],
+                    }
+                } else {
+                    E::Rich(spans)
+                },
             }));
         }
         if name == "asset"
             && let [HirArg::Value(e)] = args
         {
-            return self.expr(*e, want.or(Some(TY_ASSET_IMAGE_ID))).map(Some);
+            let ty = match super::resources::literal_asset_kind(self.body, *e) {
+                Some(1) => TY_ASSET_ICON_ID,
+                Some(3) => TY_ASSET_CUE_ID,
+                Some(4) => TY_ASSET_FONT_ID,
+                Some(5) => TY_ASSET_CURSOR_ID,
+                _ => TY_ASSET_IMAGE_ID,
+            };
+            return self.expr(*e, Some(want.unwrap_or(ty))).map(Some);
         }
         if name == "secret" {
             let [HirArg::Value(e)] = args else {
@@ -2095,7 +2308,7 @@ impl Owner<'_, '_> {
     ) -> Result<u16> {
         if values
             .into_iter()
-            .any(|v| self.image.types.taint(v.ty) == crate::model::Taint::OuterSecret)
+            .any(|v| self.image.types.taint(v.ty) != crate::model::Taint::Public)
         {
             self.image.types.secret(ty).map_err(|_| INVALID)
         } else {

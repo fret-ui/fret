@@ -20,13 +20,18 @@ const SHAPE: &str = "action.payload-shape";
 const TYPE: &str = "action.payload-type";
 
 pub(crate) fn decorate(index: &Index, issue: &mut Diagnostic) -> Option<Location> {
+    let message = issue
+        .message
+        .split_once(": expected ")
+        .map_or(issue.message.as_str(), |(head, _)| head);
     if !matches!(
-        (issue.code, issue.message.as_str()),
+        (issue.code, message),
         (
             "E205",
             "unknown action or event payload argument"
                 | "missing action or event payload argument"
                 | "expression type does not match its destination"
+                | "u64 cannot be negated"
         ) | ("E207", "duplicate action or event payload argument")
     ) {
         return None;
@@ -48,12 +53,13 @@ pub(crate) fn decorate(index: &Index, issue: &mut Diagnostic) -> Option<Location
     let declaration = site.syntax()?;
     let signature = Signature::read(site.index, &declaration)?;
     let args = call.args().collect::<Vec<_>>();
-    if issue.message == "expression type does not match its destination"
-        && !args.iter().any(|arg| {
-            arg.value()
-                .is_some_and(|value| spelling(value.syntax()).1 == issue.span)
-        })
-    {
+    if matches!(
+        message,
+        "expression type does not match its destination" | "u64 cannot be negated"
+    ) && !args.iter().any(|arg| {
+        arg.value()
+            .is_some_and(|value| spelling(value.syntax()).1 == issue.span)
+    }) {
         return None;
     }
     let mut report = Report {

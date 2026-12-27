@@ -1,5 +1,5 @@
 //! Pure-HIR projection of [`PublicInterfaceModel`] and [`crate::LibraryApiSnapshot`]
-//! without CST walks, `typecheck`, or `CompiledPackageCache`.
+//! without CST walks.
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -73,29 +73,34 @@ struct Builder<'a> {
 }
 
 pub(super) fn build(inputs: &Inputs, root: PackageId) -> PublicInterfaceModel {
-    let Some(root_spec) = inputs.specs.get(&root) else {
+    if !inputs.specs.contains_key(&root) {
         return PublicInterfaceModel::default();
-    };
-    let (pkg_order, pkg_index, instances) = compute_package_instances(inputs, root);
+    }
     let universe = inputs.universe();
-    let mut builder = Builder {
-        inputs,
-        root,
-        role: root_spec.role,
-        resolver: HirResolver::new(&universe),
-        types: Types::default(),
-        projected: BTreeMap::new(),
-        origin_to_owner: BTreeMap::new(),
-        pkg_order,
-        pkg_index,
-        instances,
-        symbolic_tokens: Vec::new(),
-        symbolic_globals: Vec::new(),
-        symbolic_i18n: Vec::new(),
-        eval_locals: Vec::new(),
-        active_fns: BTreeSet::new(),
-    };
-    builder.build_model()
+    Builder::new(inputs, root, HirResolver::new(&universe)).build_model()
+}
+
+impl<'a> Builder<'a> {
+    fn new(inputs: &'a Inputs, root: PackageId, resolver: HirResolver<'a>) -> Self {
+        let (pkg_order, pkg_index, instances) = compute_package_instances(inputs, root);
+        Self {
+            inputs,
+            root,
+            role: inputs.specs[&root].role,
+            resolver,
+            types: Types::default(),
+            projected: BTreeMap::new(),
+            origin_to_owner: BTreeMap::new(),
+            pkg_order,
+            pkg_index,
+            instances,
+            symbolic_tokens: Vec::new(),
+            symbolic_globals: Vec::new(),
+            symbolic_i18n: Vec::new(),
+            eval_locals: Vec::new(),
+            active_fns: BTreeSet::new(),
+        }
+    }
 }
 
 /// Recovers the source locations and terminal nodes of verified root spreads.
@@ -769,7 +774,7 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // 3. Collect App mounts and root_entry_names (matching typecheck/structure.rs:1844-1874).
+        // 3. Collect App mounts and root_entry_names.
         let mut mount_entries: BTreeMap<OwnerId, Vec<String>> = BTreeMap::new();
         let mut root_entry_names: BTreeMap<OwnerId, Vec<String>> = BTreeMap::new();
         if self.role == PackageRole::App {
@@ -3387,7 +3392,6 @@ impl<'a> Builder<'a> {
                     hash.update(b"rich");
                     hash.update(&(spans.len() as u64).to_le_bytes());
                 }
-                ExprKind::RichList(_) => hash.update(b"rich-list"),
             }
         }
         Some(CheckedDigest {
@@ -3644,5 +3648,42 @@ mod tests {
             root.forwarded_roots()
                 .any(|(path, _, _)| path == "src/main.fret")
         );
+    }
+
+    #[test]
+    fn dependency_facade_budget_is_monotone_across_namespace_edges() -> Result<(), &'static str> {
+        let mut fs = MemoryPackageFs::new();
+        for (name, deps, source) in [
+            (
+                "root",
+                "[dependencies]\nmodel = { path = '../model' }",
+                "export import \"model\" as types",
+            ),
+            ("model", "", "export struct Actor { id: Int }"),
+        ] {
+            fs.insert_text(format!("{name}/fret.toml"), format!("[package]\nname = '{name}'\nrole = 'library'\nversion = '1.0.0'\n[exports]\n'.' = 'public.fret'\n{deps}\n"));
+            fs.insert_text(
+                format!("{name}/public.fret"),
+                format!("@fret(1)\n{source}\n"),
+            );
+        }
+        let (inputs, root) = QueryDb::editor_inputs(&fs, "root").ok_or("missing test inputs")?;
+        let universe = inputs.universe();
+        let builder = Builder::new(&inputs, root, HirResolver::new(&universe));
+        let mut remaining = 1024;
+        let (_, symbols) = builder
+            .dependency_facades(&mut remaining)
+            .ok_or("test facade exceeded budget")?;
+        assert_eq!(symbols.len(), 1);
+        let cost = 1024 - remaining;
+        for (mut budget, complete) in [
+            (cost - 1, false),
+            (cost, true),
+            (cost + 1, true),
+            (cost * 2, true),
+        ] {
+            assert_eq!(builder.dependency_facades(&mut budget).is_some(), complete);
+        }
+        Ok(())
     }
 }

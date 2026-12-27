@@ -127,31 +127,6 @@ impl PublicInterfaceModel {
         &self.host_bus_namespaces
     }
 
-    pub(crate) fn for_program(program: &crate::linker::LinkedProgram) -> Self {
-        let modules = program
-            .modules
-            .iter()
-            .enumerate()
-            .map(|(id, source)| (source.path.clone(), id))
-            .collect();
-        Self {
-            package: program.packages[program.root].manifest.name.clone(),
-            modules,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn record_forwarding(
-        &mut self,
-        program: &crate::linker::LinkedProgram,
-        structure: &crate::typecheck::structure::Structure,
-    ) {
-        for (origin, root) in structure.root_spreads(program) {
-            self.components.entry(origin).or_default().forwarded_root = Some(root);
-        }
-        self.index_facades();
-    }
-
     fn binding(&self, path: &str, name: &str) -> Option<&InterfaceBinding> {
         self.exports
             .get(path)

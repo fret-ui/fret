@@ -274,3 +274,174 @@ fn portable_size(b: &BodyHir, e: ExprId) -> bool {
         _ => !matches!(number(b, e), Some((_, "fr"))),
     }
 }
+
+impl ExprChecker<'_> {
+    // Presence conditions and input expressions both participate in the output graph.
+    pub(super) fn check_output_dependencies(&mut self, root: Block) {
+        let b = self.body;
+        let mut edges: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        let mut siblings = BTreeSet::new();
+        let mut pending = vec![(root, None, Vec::new(), LocalEnv::default())];
+        while let Some((block, parent, guards, mut env)) = pending.pop() {
+            for &stmt in b.block(block).unwrap_or_default() {
+                match stmt {
+                    HirStmt::Declare(Declaration::Computed | Declaration::Let, decl) => {
+                        let fields = b.block(decl).unwrap_or_default();
+                        let name = fields.iter().find_map(|s| match *s {
+                            HirStmt::Binder(k) => b.text(k),
+                            HirStmt::Pattern(p) => match b.patterns().get(p)? {
+                                HirPattern::Bind(k) => b.text(*k),
+                                _ => None,
+                            },
+                            _ => None,
+                        });
+                        if let (Some(key), Some(value)) = (
+                            name,
+                            fields.iter().find_map(|s| {
+                                if let HirStmt::Expr(e) = *s {
+                                    Some(e)
+                                } else {
+                                    None
+                                }
+                            }),
+                        ) {
+                            env.immutable.insert(key.into(), value);
+                        }
+                    }
+                    HirStmt::Node(id) => {
+                        let Some(node) = b.nodes().get(id) else {
+                            continue;
+                        };
+                        if let Some(reference) = node.handle
+                            && let Some(HirExpr::HandleRef(handle)) = b.exprs().get(reference)
+                        {
+                            if !siblings.insert((parent, *handle)) {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    reference,
+                                    "E202",
+                                    format!(
+                                        "duplicate sibling handle {}",
+                                        b.text(*handle).unwrap_or_default()
+                                    ),
+                                );
+                            }
+                            let reads = edges.entry(*handle).or_default();
+                            for expr in guards.iter().copied().chain(
+                                node_actuals_block(b, node)
+                                    .into_iter()
+                                    .flat_map(|a| b.block(a).unwrap_or_default())
+                                    .filter_map(|s| {
+                                        let HirStmt::Attr(a) = *s else { return None };
+                                        match b.attrs().get(a)? {
+                                            HirAttr::Property(_, e) => Some(*e),
+                                            _ => None,
+                                        }
+                                    }),
+                            ) {
+                                let mut queue = vec![expr];
+                                let mut seen = BTreeSet::new();
+                                while let Some(e) = queue.pop() {
+                                    if !seen.insert(e) {
+                                        continue;
+                                    }
+                                    if let Some(HirExpr::Field { base, .. }) = b.exprs().get(e)
+                                        && let Some(HirExpr::HandleRef(h)) = b.exprs().get(*base)
+                                    {
+                                        reads.insert(*h);
+                                    }
+                                    queue.extend(children(b, e, &env));
+                                }
+                            }
+                            if !guards.is_empty()
+                                && let Some(sym) = nominal_name(b, node.tag)
+                                    .and_then(|n| self.universe.resolve(self.owner.file, &n))
+                                && let Some(c) = self.universe.component_contracts.get(&sym.owner)
+                            {
+                                for (e, x) in b.exprs().iter() {
+                                    if let HirExpr::Field { base, field, .. } = x
+                                        && b.exprs().get(*base)
+                                            == Some(&HirExpr::HandleRef(*handle))
+                                        && b.text(*field)
+                                            .and_then(|k| c.outputs.get(k))
+                                            .is_some_and(|out| !out.ty_label.ends_with('?'))
+                                        && !b
+                                            .block(block)
+                                            .unwrap_or_default()
+                                            .iter()
+                                            .any(|s| matches!(*s,HirStmt::Expr(v) if v==e))
+                                    {
+                                        self.resolver.error_at(
+                                            self.owner,
+                                            e,
+                                            "E216",
+                                            "conditionally absent output must be nullable",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(scope) = crate::sema::component::node_body_block(b, node) {
+                            pending.push((scope, Some(id), guards.clone(), env.clone()));
+                        }
+                    }
+                    HirStmt::Control(
+                        kind @ (Control::If
+                        | Control::Match
+                        | Control::Arm
+                        | Control::Else
+                        | Control::Scope),
+                        inner,
+                    ) => {
+                        let mut nested = guards.clone();
+                        if matches!(kind, Control::If | Control::Match) {
+                            if kind == Control::If
+                                && let Some(HirStmt::Control(Control::Scope, condition)) =
+                                    b.block(inner).and_then(|s| s.first())
+                            {
+                                nested.extend(
+                                    b.block(*condition).unwrap_or_default().iter().filter_map(
+                                        |s| {
+                                            if let HirStmt::Expr(e) = *s {
+                                                Some(e)
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                    ),
+                                );
+                            }
+                            nested.extend(b.block(inner).unwrap_or_default().iter().filter_map(
+                                |s| match *s {
+                                    HirStmt::Expr(e) => Some(e),
+                                    _ => None,
+                                },
+                            ));
+                        }
+                        pending.push((inner, parent, nested, env.clone()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (&key, refs) in &edges {
+            let mut todo = refs.iter().copied().collect::<Vec<_>>();
+            let mut seen = BTreeSet::new();
+            while let Some(dep) = todo.pop() {
+                if dep == key {
+                    self.resolver.error_owner(
+                        self.owner,
+                        "E216",
+                        "cyclic component output dependency",
+                    );
+                    return;
+                }
+                if seen.insert(dep)
+                    && let Some(next) = edges.get(&dep)
+                {
+                    todo.extend(next);
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,8 @@
-//! Freeze A differential gates.
+//! Freeze A v1 snapshots and parity between one-shot and persistent query sessions.
 #![forbid(unsafe_code)]
+#[path = "hir_freeze_a_parity/frozen.rs"]
+mod frozen;
+
 use fret_compiler::{
     CompileOptions, CompileOutput, MemoryPackageFs, PackageFs, Severity, compile_package,
     compile_package_with_host_contracts,
@@ -28,10 +31,10 @@ fn app(body: &str) -> MemoryPackageFs {
     fs
 }
 fn parity(fs: &dyn PackageFs, root: &str) {
-    let legacy = compile_package(fs, root, None, &CompileOptions::default());
-    let expected = legacy
+    let one_shot = compile_package(fs, root, None, &CompileOptions::default());
+    let expected = one_shot
         .fretb
-        .unwrap_or_else(|| panic!("{:?}", legacy.diagnostics));
+        .unwrap_or_else(|| panic!("{:?}", one_shot.diagnostics));
     let mut db = QueryDb::new(32768);
     let p = db.load_package_graph(fs, root, None).unwrap();
     let actual = db.emit_package_rom(p.root).unwrap();
@@ -84,8 +87,8 @@ fn incremental() {
     let file = p.files_by_path["host/src/main.fret"];
     let original = fs.read_utf8("host/src/main.fret").unwrap();
     let cold = db.emit_package_rom(p.root).unwrap();
-    let legacy = compile_package(&fs, "host", None, &CompileOptions::default());
-    assert_eq!(legacy.fretb.unwrap(), cold.as_ref());
+    let one_shot = compile_package(&fs, "host", None, &CompileOptions::default());
+    assert_eq!(one_shot.fretb.unwrap(), cold.as_ref());
     db.reset_stats();
     assert!(Arc::ptr_eq(&cold, &db.emit_package_rom(p.root).unwrap()));
     db.set_source(file, original.replace("row", "/* trivial */ row").into());
@@ -211,17 +214,23 @@ fn p1_8_hir_lint_full_parity() {
 #[test]
 fn zero_cst_leak_gate() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut stack = [
-        "hir",
-        "sema",
-        "query",
-        "hir_emit",
-        "hir_lint",
-        "model",
-        "lint_facts.rs",
-    ]
-    .map(|path| src.join(path))
-    .to_vec();
+    for removed in [
+        "cache.rs",
+        "cache",
+        "linker.rs",
+        "linker",
+        "typecheck.rs",
+        "typecheck",
+        "emit/rom.rs",
+        "emit/rom",
+    ] {
+        let path = src.join(removed);
+        assert!(
+            !path.try_exists().unwrap(),
+            "removed compiler path {path:?}"
+        );
+    }
+    let mut stack = vec![src.clone()];
     while let Some(path) = stack.pop() {
         if path.is_dir() {
             stack.extend(
@@ -239,7 +248,12 @@ fn zero_cst_leak_gate() {
             "typecheck::",
             "crate::typecheck",
             "skip_heavy_lints",
-            "compile_package(",
+            "OnceLock",
+            "CacheStats",
+            "compile_package_with_cache",
+            "compile_package_with_contracts_and_cache",
+            "compile_package_with_host_contracts_and_cache",
+            "crate::cache",
             "crate::linker",
             "CompiledPackageCache",
             "emit::rom",
@@ -247,6 +261,28 @@ fn zero_cst_leak_gate() {
             "crate::emit::encode(",
         ] {
             assert!(!source.contains(banned), "{path:?} leaks {banned}");
+        }
+        let relative = path.strip_prefix(&src).unwrap();
+        let semantic = [
+            "hir",
+            "sema",
+            "query",
+            "hir_emit",
+            "hir_lint",
+            "model",
+            "lint_facts.rs",
+            "public_interface",
+            "public_interface.rs",
+        ]
+        .iter()
+        .any(|scope| relative.starts_with(scope));
+        if semantic {
+            assert!(
+                !source.contains("compile_package("),
+                "{path:?} calls back into the package frontend"
+            );
+        } else if !relative.starts_with("emit") && relative != Path::new("emit.rs") {
+            continue;
         }
         if path.starts_with(src.join("model")) {
             for banned in ["fret_syntax", "linker::", "LinkedProgram"] {
@@ -305,15 +341,15 @@ fn registries() {
         "stories",
     ] {
         let root = format!("registries/{dir}");
-        let legacy = compile_package(&Disk, &root, None, &CompileOptions::default());
+        let one_shot = compile_package(&Disk, &root, None, &CompileOptions::default());
         let p = db.load_package_graph(&Disk, &root, None).unwrap();
         let r = db.lint_package(p.root).unwrap();
         eprintln!(
-            "{dir} legacy {} hir {}",
-            legacy.diagnostics.len(),
+            "{dir} one_shot {} hir {}",
+            one_shot.diagnostics.len(),
             r.diagnostics().len()
         );
-        assert_eq!(legacy.diagnostics, r.diagnostics());
+        assert_eq!(one_shot.diagnostics, r.diagnostics());
     }
 }
 #[test]
@@ -423,16 +459,16 @@ include=['assets/mark.svg']
 skin Overlay { opacity: 0.8 }
 ",
     );
-    let legacy = compile_package(
+    let one_shot = compile_package(
         &fs,
         "patch",
         None,
         &CompileOptions::default().with_pack_mod(true),
     );
-    assert!(legacy.fretpak.is_some(), "{:?}", legacy.diagnostics);
+    assert!(one_shot.fretpak.is_some(), "{:?}", one_shot.diagnostics);
     let asset = fs.read_bytes("patch/assets/mark.svg").unwrap();
     assert!(
-        legacy
+        one_shot
             .fretpak
             .as_ref()
             .unwrap()
@@ -442,11 +478,11 @@ skin Overlay { opacity: 0.8 }
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&fs, "patch", None).unwrap();
     assert_eq!(
-        legacy.fretb.unwrap().as_slice(),
+        one_shot.fretb.unwrap().as_slice(),
         db.emit_package_rom(p.root).unwrap().as_ref()
     );
     assert_eq!(
-        legacy.fretpak.unwrap().as_slice(),
+        one_shot.fretpak.unwrap().as_slice(),
         db.emit_project_archive(p.root).unwrap().as_ref()
     );
 }
@@ -642,16 +678,16 @@ fn registry_mod(name: &str, dir: &str, sub: &str, component: &str, part: &str) {
         &format!(r#"export {{ {component} }} from "@fret_ui/{name}{sub}""#),
     );
     fs.patch = format!("@fret(1)\n@mod override {component} {{ part {part} {{ bg: #fff }} }}\n");
-    let legacy = compile_package(
+    let one_shot = compile_package(
         &fs,
         "patch",
         None,
         &CompileOptions::default().with_pack_mod(true),
     );
-    let expected = legacy
+    let expected = one_shot
         .fretb
-        .unwrap_or_else(|| panic!("{:?}", legacy.diagnostics));
-    let archive = legacy.fretpak.unwrap();
+        .unwrap_or_else(|| panic!("{:?}", one_shot.diagnostics));
+    let archive = one_shot.fretpak.unwrap();
     let mut db = QueryDb::new(32768);
     let p = db.load_package_graph(&fs, "patch", None).unwrap();
     let actual = db.emit_package_rom(p.root).unwrap();
@@ -789,11 +825,11 @@ fn configured_literals_and_source_positions() {
             "{APP}\n[lints]\nno_raw_color='deny'\nno_raw_radius='deny'\nno_raw_duration='deny'\n"
         ),
     );
-    let legacy = compile_package(&fs, "host", None, &CompileOptions::default());
+    let one_shot = compile_package(&fs, "host", None, &CompileOptions::default());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&fs, "host", None).unwrap();
     let report = db.lint_package(p.root).unwrap();
-    assert_eq!(report.diagnostics(), legacy.diagnostics);
+    assert_eq!(report.diagnostics(), one_shot.diagnostics);
     assert_eq!(report.diagnostics().len(), 3);
     let source = fs.read_utf8("host/src/main.fret").unwrap();
     let shifted = source.replace("export component", "/* note */ export component");
@@ -824,13 +860,13 @@ fn override_guard_buckets() {
         }\n".into(),
     };
     let opts = CompileOptions::default().with_pack_mod(true);
-    let legacy = compile_package(&fs, "patch", None, &opts);
+    let one_shot = compile_package(&fs, "patch", None, &opts);
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&fs, "patch", None).unwrap();
     let rom = db.emit_package_rom(p.root).unwrap();
-    assert_eq!(legacy.fretb.unwrap(), rom.as_ref());
+    assert_eq!(one_shot.fretb.unwrap(), rom.as_ref());
     assert_eq!(
-        legacy.fretpak.unwrap(),
+        one_shot.fretpak.unwrap(),
         db.emit_project_archive(p.root).unwrap().as_ref()
     );
 }
@@ -895,12 +931,12 @@ fn redaction_diagnostics() {
         ),
     ] {
         let fs = app(&format!("export component App(value: {ty}) {{ {text} }}"));
-        let legacy = compile_package(&fs, "host", None, &CompileOptions::default());
+        let one_shot = compile_package(&fs, "host", None, &CompileOptions::default());
         let mut db = QueryDb::default();
         let p = db.load_package_graph(&fs, "host", None).unwrap();
         let report = db.lint_package(p.root).unwrap();
-        assert!(legacy.diagnostics.iter().any(|d| d.code == code));
-        assert_eq!(report.diagnostics(), legacy.diagnostics, "{ty}");
+        assert!(one_shot.diagnostics.iter().any(|d| d.code == code));
+        assert_eq!(report.diagnostics(), one_shot.diagnostics, "{ty}");
     }
 }
 
@@ -930,15 +966,15 @@ fn security_lints() {
                 "host/fret.toml",
                 format!("{APP}\n[lints]\n{rule}='{level}'\n"),
             );
-            let legacy = compile_package(&fs, "host", None, &CompileOptions::default());
+            let one_shot = compile_package(&fs, "host", None, &CompileOptions::default());
             let mut db = QueryDb::default();
             let p = db.load_package_graph(&fs, "host", None).unwrap();
             let report = db.lint_package(p.root).unwrap();
             assert_eq!(
-                legacy.diagnostics.iter().any(|d| d.code == rule),
+                one_shot.diagnostics.iter().any(|d| d.code == rule),
                 level != "allow"
             );
-            assert_eq!(report.diagnostics(), legacy.diagnostics, "{rule} {level}");
+            assert_eq!(report.diagnostics(), one_shot.diagnostics, "{rule} {level}");
         }
     }
 }
@@ -1321,18 +1357,18 @@ text("b") } }"#,
             "[package]\nname='host'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/main.fret'\n[i18n]\ncanonical='locales/en.ftl'\nlocales=[]\n"
         } else {APP};
         fs.insert_text("host/fret.toml", format!("{manifest}\n[lints]\n{rule}='deny'\n"));
-        let legacy = compile_package(&fs, "host", None, &CompileOptions::default());
+        let one_shot = compile_package(&fs, "host", None, &CompileOptions::default());
         let mut db = QueryDb::default();
         let result = db
             .load_package_graph(&fs, "host", None)
             .and_then(|p| db.lint_package(p.root));
-        if !legacy.diagnostics.iter().any(|d| d.code == rule) || result.is_err() {
-            differences.push((rule, legacy.diagnostics, Vec::new()));
+        if !one_shot.diagnostics.iter().any(|d| d.code == rule) || result.is_err() {
+            differences.push((rule, one_shot.diagnostics, Vec::new()));
             continue;
         }
         let report = result.unwrap();
-        if report.diagnostics() != legacy.diagnostics {
-            differences.push((rule, legacy.diagnostics, report.diagnostics().to_vec()));
+        if report.diagnostics() != one_shot.diagnostics {
+            differences.push((rule, one_shot.diagnostics, report.diagnostics().to_vec()));
         }
     }
     assert!(differences.is_empty(), "{differences:#?}");
@@ -1591,11 +1627,11 @@ fn native_property_validation_parity() {
         ),
     ] {
         let fs = app(src);
-        let legacy = compile_package(&fs, "host", None, &CompileOptions::default());
+        let one_shot = compile_package(&fs, "host", None, &CompileOptions::default());
         let mut db = QueryDb::default();
         let p = db.load_package_graph(&fs, "host", None).unwrap();
         let report = db.lint_package(p.root).unwrap();
-        assert_eq!(report.diagnostics(), legacy.diagnostics, "{label}");
+        assert_eq!(report.diagnostics(), one_shot.diagnostics, "{label}");
     }
 }
 
@@ -1637,7 +1673,7 @@ host={path='../host'}
 }
 
 fn mod_parity_with(fs: &dyn PackageFs, root: &str, profile: MountProfile) {
-    let legacy = compile_package(
+    let one_shot = compile_package(
         fs,
         root,
         None,
@@ -1645,12 +1681,12 @@ fn mod_parity_with(fs: &dyn PackageFs, root: &str, profile: MountProfile) {
             .with_mount_profile(profile)
             .with_pack_mod(true),
     );
-    let expected_fretb = legacy
+    let expected_fretb = one_shot
         .fretb
-        .unwrap_or_else(|| panic!("legacy fretb failed: {:?}", legacy.diagnostics));
-    let expected_pak = legacy
+        .unwrap_or_else(|| panic!("one_shot fretb failed: {:?}", one_shot.diagnostics));
+    let expected_pak = one_shot
         .fretpak
-        .unwrap_or_else(|| panic!("legacy fretpak failed: {:?}", legacy.diagnostics));
+        .unwrap_or_else(|| panic!("one_shot fretpak failed: {:?}", one_shot.diagnostics));
     let mut db = QueryDb::new(32768);
     db.set_mount_profile(profile);
     let p = db.load_package_graph(fs, root, None).unwrap();
@@ -1728,8 +1764,8 @@ export component App() {
 fn p0_3_emit_package_rom_fail_closed_error_gating() {
     // (a) E205 unknown built-in property.
     let unknown_prop = app("export component App() { row(bogus_prop: 1) }");
-    let legacy = compile_package(&unknown_prop, "host", None, &CompileOptions::default());
-    assert!(legacy.fretb.is_none());
+    let one_shot = compile_package(&unknown_prop, "host", None, &CompileOptions::default());
+    assert!(one_shot.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&unknown_prop, "host", None).unwrap();
     assert!(matches!(
@@ -1747,8 +1783,8 @@ fn p0_3_emit_package_rom_fail_closed_error_gating() {
         "host/src/main.fret",
         "@fret(1)\nexport component App() { row(bg: #ff0000) }\n",
     );
-    let legacy = compile_package(&denied_lint, "host", None, &CompileOptions::default());
-    assert!(legacy.fretb.is_none());
+    let one_shot = compile_package(&denied_lint, "host", None, &CompileOptions::default());
+    assert!(one_shot.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&denied_lint, "host", None).unwrap();
     assert!(matches!(
@@ -1774,8 +1810,8 @@ fn p0_3_emit_package_rom_fail_closed_error_gating() {
         "host/src/main.fret",
         "@fret(1)\nimport { Helper } from \"dep\"\nexport component App() { Helper() }\n",
     );
-    let legacy = compile_package(&dep_err, "host", None, &CompileOptions::default());
-    assert!(legacy.fretb.is_none());
+    let one_shot = compile_package(&dep_err, "host", None, &CompileOptions::default());
+    assert!(one_shot.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&dep_err, "host", None).unwrap();
     assert!(matches!(
@@ -1823,7 +1859,7 @@ keyframes pulse {
     );
     mod_parity_with(&valid, "patch", MountProfile::default());
 
-    // (b) Mod exceeding blur bound (> 64dp) fails closed (`E613`) in both legacy and QueryDb.
+    // (b) Mod exceeding blur bound (> 64dp) fails closed (`E613`) in both one-shot and incremental compilation.
     let too_blurry = mod_pair(
         host_exports,
         host_src,
@@ -1831,13 +1867,13 @@ keyframes pulse {
     part panel { backdrop_blur: 80dp }
 }"#,
     );
-    let legacy = compile_package(&too_blurry, "patch", None, &CompileOptions::default());
-    assert!(legacy.fretb.is_none());
+    let one_shot = compile_package(&too_blurry, "patch", None, &CompileOptions::default());
+    assert!(one_shot.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&too_blurry, "patch", None).unwrap();
     assert!(db.emit_package_rom(p.root).is_err());
 
-    // (c) Mod exceeding peak > 4 concurrent tracks fails closed (`E613`) in both legacy and QueryDb.
+    // (c) Mod exceeding peak > 4 concurrent tracks fails closed (`E613`) in both one-shot and incremental compilation.
     let too_many_tracks = mod_pair(
         host_exports,
         host_src,
@@ -1851,8 +1887,8 @@ keyframes pulse {
     }
 }"#,
     );
-    let legacy = compile_package(&too_many_tracks, "patch", None, &CompileOptions::default());
-    assert!(legacy.fretb.is_none());
+    let one_shot = compile_package(&too_many_tracks, "patch", None, &CompileOptions::default());
+    assert!(one_shot.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db
         .load_package_graph(&too_many_tracks, "patch", None)
@@ -1957,8 +1993,8 @@ export component App() {
         r#"tokens ModPalette { glow: Color = linear_rgba(2.0, 0.2, 0.2, 1.0) }
 @mod override App { part panel { bg: $ModPalette.glow } }"#,
     );
-    let legacy_deny = compile_package(&mod_hdr, "patch", None, &CompileOptions::default());
-    assert!(legacy_deny.fretb.is_none());
+    let one_shot_deny = compile_package(&mod_hdr, "patch", None, &CompileOptions::default());
+    assert!(one_shot_deny.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&mod_hdr, "patch", None).unwrap();
     assert!(db.emit_package_rom(p.root).is_err());
@@ -2013,7 +2049,7 @@ export component App(base: Length = 12dp) {
     );
     parity(&fs, "host");
 
-    // Also verify `$env.hdr_headroom` sets the HDR container flag matching legacy.
+    // Also verify `$env.hdr_headroom` sets the HDR container flag matching the v1 format.
     let hdr_env =
         app("export component App() { row(opacity: $env.hdr_headroom > 1.0 ? 1.0 : 0.8) }");
     parity(&hdr_env, "host");
@@ -2187,8 +2223,8 @@ export component Toggle(inout checked: Bool = false) wraps headless::Checkbox {
         "[package]\nname='host'\nversion='1.0.0'\nrole='app'\nentry='src/renamed.fret'\n[lints]\nno_raw_color='warn'\n",
     );
     renamed_fs.insert_text("host/src/renamed.fret", src);
-    let legacy = compile_package(&renamed_fs, "host", None, &CompileOptions::default());
-    assert_eq!(legacy.fretb.unwrap().as_slice(), rom1.as_ref());
+    let one_shot = compile_package(&renamed_fs, "host", None, &CompileOptions::default());
+    assert_eq!(one_shot.fretb.unwrap().as_slice(), rom1.as_ref());
 
     // Also verify sema diagnostics inside CompiledLibrary carry the renamed path.
     db.set_source(
@@ -2231,8 +2267,8 @@ export component App() {
     let bad = app(r#"enum Payload { A(Int), B }
 skin Bad(p: Payload = .B) { when p == .B { opacity: 0.5 } }
 export component App() { row(skin: Bad) }"#);
-    let legacy = compile_package(&bad, "host", None, &CompileOptions::default());
-    assert!(legacy.fretb.is_none());
+    let one_shot = compile_package(&bad, "host", None, &CompileOptions::default());
+    assert!(one_shot.fretb.is_none());
     let mut db = QueryDb::default();
     let p = db.load_package_graph(&bad, "host", None).unwrap();
     assert!(db.theme_skin_lut(p.root).is_err());
@@ -2442,7 +2478,7 @@ fn p2_2_query_db_mount_profile_input() {
     db.set_mount_profile(custom);
     let rom = db.emit_package_rom(p.root).unwrap();
     let pak = db.emit_project_archive(p.root).unwrap();
-    let legacy = compile_package(
+    let one_shot = compile_package(
         &fs,
         "patch",
         None,
@@ -2450,8 +2486,8 @@ fn p2_2_query_db_mount_profile_input() {
             .with_mount_profile(custom)
             .with_pack_mod(true),
     );
-    assert_eq!(legacy.fretb.unwrap().as_slice(), rom.as_ref());
-    assert_eq!(legacy.fretpak.unwrap().as_slice(), pak.as_ref());
+    assert_eq!(one_shot.fretb.unwrap().as_slice(), rom.as_ref());
+    assert_eq!(one_shot.fretpak.unwrap().as_slice(), pak.as_ref());
 
     // Setting an identical profile must not invalidate memoized emission.
     db.reset_stats();
@@ -2476,7 +2512,7 @@ export component App() {
 
 #[test]
 fn p2_4_mod_multipart_override_and_exports_target() {
-    // (a) Target component exposed via `spec.exports` (not `entry`) matches legacy byte-for-byte.
+    // (a) Target component exposed via `spec.exports` (not `entry`) matches the one-shot build byte-for-byte.
     let mut exp_fs = MemoryPackageFs::new();
     exp_fs.insert_text(
         "host/fret.toml",
@@ -2636,204 +2672,50 @@ export component App() { row(skin: Card) }"#);
     parity(&fs, "host");
 }
 
-fn assert_type_graph_parity(
-    label: &str,
-    actual_snap: &fret_compiler::LibraryApiSnapshot,
-    legacy: &fret_compiler::PublicTypeGraph,
-    actual: &fret_compiler::PublicTypeGraph,
-) {
-    for (id, shape) in actual.iter() {
-        assert_eq!(
-            legacy.get(id),
-            Some(shape),
-            "{label}: type_graph mismatch for node `{id}`"
-        );
-    }
-    let reachable_debug = format!(
-        "{:?}{:?}{:?}{:?}{:?}",
-        actual_snap.exports,
-        actual_snap.namespaces,
-        actual_snap.nominal_types,
-        actual_snap.dependency_exports,
-        actual,
-    );
-    for (id, _) in legacy.iter() {
-        if actual.get(id).is_none() {
-            assert!(
-                !reachable_debug.contains(id),
-                "{label}: actual type_graph is missing reachable node `{id}`"
-            );
-        }
-    }
-}
-
-fn assert_reachable_map_parity<V: PartialEq + std::fmt::Debug>(
-    label: &str,
-    field: &str,
-    actual_snap: &fret_compiler::LibraryApiSnapshot,
-    legacy: &std::collections::BTreeMap<String, V>,
-    actual: &std::collections::BTreeMap<String, V>,
-) {
-    for (id, val) in actual {
-        assert_eq!(
-            legacy.get(id),
-            Some(val),
-            "{label}: {field} mismatch for `{id}`"
-        );
-    }
-    let reachable_debug = format!(
-        "{:?}{:?}{:?}{:?}{:?}",
-        actual_snap.exports,
-        actual_snap.namespaces,
-        actual_snap.nominal_types,
-        actual_snap.dependency_exports,
-        actual_snap.type_graph,
-    );
-    for id in legacy.keys() {
-        if !actual.contains_key(id) {
-            assert!(
-                !reachable_debug.contains(id),
-                "{label}: actual {field} is missing reachable entry `{id}`"
-            );
-        }
-    }
-}
-
-fn assert_compile_output_parity(label: &str, legacy: &CompileOutput, actual: &CompileOutput) {
+fn assert_compile_output_parity(label: &str, one_shot: &CompileOutput, actual: &CompileOutput) {
     assert_eq!(
-        actual.diagnostics, legacy.diagnostics,
+        actual.diagnostics, one_shot.diagnostics,
         "{label}: diagnostics"
     );
-    assert_eq!(actual.fretb, legacy.fretb, "{label}: fretb");
-    assert_eq!(actual.fretpak, legacy.fretpak, "{label}: fretpak");
+    assert_eq!(actual.fretb, one_shot.fretb, "{label}: fretb");
+    assert_eq!(actual.fretpak, one_shot.fretpak, "{label}: fretpak");
     assert_eq!(
-        actual.abi_snapshot, legacy.abi_snapshot,
+        actual.abi_snapshot, one_shot.abi_snapshot,
         "{label}: abi_snapshot"
     );
     assert_eq!(
-        actual.library_api_snapshot.is_some(),
-        legacy.library_api_snapshot.is_some(),
-        "{label}: library_api_snapshot presence"
+        actual.library_api_snapshot, one_shot.library_api_snapshot,
+        "{label}: library API"
     );
-    if let (Some(a), Some(l)) = (&actual.library_api_snapshot, &legacy.library_api_snapshot) {
+    if let (Some(a), Some(l)) = (&actual.library_api_snapshot, &one_shot.library_api_snapshot) {
         assert_eq!(
-            a.schema_version, l.schema_version,
-            "{label}: library_api.schema_version"
-        );
-        assert_eq!(a.package, l.package, "{label}: library_api.package");
-        // Legacy `typecheck/public_interface.rs::reflect_public_interface` creates a fresh
-        // `TokenTables::default()` with `next_schema = 0` (colliding with built-in `$view`),
-        // mis-hashing the first user token referenced in a struct field default
-        // (`ColorPickerView.plane_color = $StudioTokens.picker.hue_red`).
-        // QueryDb hashes the canonical `(module, schema_name, key)`.
-        let normalize_legacy_struct_token_bug = |s: &fret_compiler::LibraryApiSnapshot| {
-            let mut out = s.clone();
-            let fix_fp = |fp: &mut Option<String>| {
-                if let Some(val) = fp
-                    && val
-                        == "v3:9646a0ed340788f1771ee114da8c0ff8:c95d63112263f9aa6854fd5efffb5e9b-expression-only"
-                {
-                    *val = "v3:9646a0ed340788f1771ee114da8c0ff8:3be5f10eb53fc8bbbdd6d85ca1421a2f-expression-only".to_owned();
-                }
-            };
-            let fix_sym = |sym: &mut fret_compiler::LibrarySymbol| match sym {
-                fret_compiler::LibrarySymbol::Struct { fields, .. } => {
-                    for f in fields.values_mut() {
-                        fix_fp(&mut f.default_fingerprint);
-                    }
-                }
-                fret_compiler::LibrarySymbol::Component { parameters, .. } => {
-                    for p in parameters.values_mut() {
-                        fix_fp(&mut p.default_fingerprint);
-                    }
-                }
-                _ => {}
-            };
-            for map in out.exports.values_mut() {
-                for sym in map.values_mut() {
-                    fix_sym(sym);
-                }
-            }
-            for sym in out.nominal_types.values_mut() {
-                fix_sym(sym);
-            }
-            out
-        };
-        let l_norm = normalize_legacy_struct_token_bug(l);
-        assert_eq!(a.exports, l_norm.exports, "{label}: library_api.exports");
-        assert_eq!(
-            a.namespaces, l_norm.namespaces,
-            "{label}: library_api.namespaces"
-        );
-        assert_eq!(
-            a.dependency_packages, l_norm.dependency_packages,
-            "{label}: library_api.dependency_packages"
-        );
-        assert_eq!(
-            a.truncated_dependency_exports, l_norm.truncated_dependency_exports,
-            "{label}: library_api.truncated_dependency_exports"
-        );
-        assert_eq!(
-            a.truncated_types, l_norm.truncated_types,
-            "{label}: library_api.truncated_types"
-        );
-        // Every reachable provenance/nominal/dependency_export/type_graph entry emitted by
-        // QueryDb must match legacy identically. Any extra entry in legacy must be unreachable
-        // (dead leak from legacy's unisolated `InterfaceContracts::record_generic_events`).
-        assert_reachable_map_parity(
-            label,
-            "library_api.provenance",
-            a,
-            &l_norm.provenance,
-            &a.provenance,
-        );
-        assert_reachable_map_parity(
-            label,
-            "library_api.nominal_types",
-            a,
-            &l_norm.nominal_types,
-            &a.nominal_types,
-        );
-        assert_reachable_map_parity(
-            label,
-            "library_api.dependency_exports",
-            a,
-            &l_norm.dependency_exports,
-            &a.dependency_exports,
-        );
-        assert_type_graph_parity(label, a, &l_norm.type_graph, &a.type_graph);
-        assert_eq!(
-            fret_compiler::diff_library_api(&l_norm, a, &actual.lints, "fret.toml"),
+            fret_compiler::diff_library_api(l, a, &actual.lints, "fret.toml"),
             Vec::new(),
-            "{label}: diff_library_api(legacy -> actual) must be empty"
+            "{label}: diff_library_api(one_shot -> actual) must be empty"
         );
         assert_eq!(
-            fret_compiler::diff_library_api(a, &l_norm, &actual.lints, "fret.toml"),
+            fret_compiler::diff_library_api(a, l, &actual.lints, "fret.toml"),
             Vec::new(),
-            "{label}: diff_library_api(actual -> legacy) must be empty"
+            "{label}: diff_library_api(actual -> one_shot) must be empty"
         );
     }
     assert_eq!(
         actual.public_interface.is_some(),
-        legacy.public_interface.is_some(),
+        one_shot.public_interface.is_some(),
         "{label}: public_interface presence"
     );
-    if let (Some(a), Some(l)) = (&actual.public_interface, &legacy.public_interface) {
+    if let (Some(a), Some(l)) = (&actual.public_interface, &one_shot.public_interface) {
         assert_eq!(
             a.host_bus_namespaces(),
             l.host_bus_namespaces(),
             "{label}: public_interface.host_bus_namespaces"
         );
-        if let Some(a_snap) = &actual.library_api_snapshot {
-            assert_type_graph_parity(label, a_snap, l.types(), a.types());
-        } else {
-            assert_eq!(a.types(), l.types(), "{label}: public_interface.types");
-            assert_eq!(
-                a.nominal_types(),
-                l.nominal_types(),
-                "{label}: public_interface.nominal_types"
-            );
-        }
+        assert_eq!(a.types(), l.types(), "{label}: public_interface.types");
+        assert_eq!(
+            a.nominal_types(),
+            l.nominal_types(),
+            "{label}: public_interface.nominal_types"
+        );
         let a_mounts: std::collections::BTreeMap<_, _> = a.mounts().collect();
         let l_mounts: std::collections::BTreeMap<_, _> = l.mounts().collect();
         assert_eq!(a_mounts, l_mounts, "{label}: public_interface.mounts");
@@ -2855,69 +2737,72 @@ fn assert_compile_output_parity(label: &str, legacy: &CompileOutput, actual: &Co
         );
     }
     assert_eq!(
-        actual.component_contracts, legacy.component_contracts,
+        actual.component_contracts, one_shot.component_contracts,
         "{label}: component_contracts"
     );
     assert_eq!(
-        actual.source_links, legacy.source_links,
+        actual.source_links, one_shot.source_links,
         "{label}: source_links"
     );
     assert_eq!(
-        actual.asset_paths, legacy.asset_paths,
+        actual.asset_paths, one_shot.asset_paths,
         "{label}: asset_paths"
     );
     assert_eq!(
-        actual.material_shaders, legacy.material_shaders,
+        actual.material_shaders, one_shot.material_shaders,
         "{label}: material_shaders"
     );
-    assert_eq!(actual.lints, legacy.lints, "{label}: lints");
-    assert_eq!(actual.host_types, legacy.host_types, "{label}: host_types");
+    assert_eq!(actual.lints, one_shot.lints, "{label}: lints");
     assert_eq!(
-        actual.node_sources, legacy.node_sources,
+        actual.host_types, one_shot.host_types,
+        "{label}: host_types"
+    );
+    assert_eq!(
+        actual.node_sources, one_shot.node_sources,
         "{label}: node_sources"
     );
     assert_eq!(
-        actual.global_sources, legacy.global_sources,
+        actual.global_sources, one_shot.global_sources,
         "{label}: global_sources"
     );
     assert_eq!(
-        actual.projected_sources, legacy.projected_sources,
+        actual.projected_sources, one_shot.projected_sources,
         "{label}: projected_sources"
     );
     assert_eq!(
-        actual.emit_sources, legacy.emit_sources,
+        actual.emit_sources, one_shot.emit_sources,
         "{label}: emit_sources"
     );
     assert_eq!(
-        actual.row_templates, legacy.row_templates,
+        actual.row_templates, one_shot.row_templates,
         "{label}: row_templates"
     );
     assert_eq!(
-        actual.internal_row_entries, legacy.internal_row_entries,
+        actual.internal_row_entries, one_shot.internal_row_entries,
         "{label}: internal_row_entries"
     );
     assert_eq!(
-        actual.usage.used_dependencies, legacy.usage.used_dependencies,
+        actual.usage.used_dependencies, one_shot.usage.used_dependencies,
         "{label}: usage.used_dependencies"
     );
     assert_eq!(
-        actual.usage.used_font_families, legacy.usage.used_font_families,
+        actual.usage.used_font_families, one_shot.usage.used_font_families,
         "{label}: usage.used_font_families"
     );
     assert_eq!(
-        actual.usage.used_asset_globs, legacy.usage.used_asset_globs,
+        actual.usage.used_asset_globs, one_shot.usage.used_asset_globs,
         "{label}: usage.used_asset_globs"
     );
     assert_eq!(
-        actual.usage.used_i18n_keys, legacy.usage.used_i18n_keys,
+        actual.usage.used_i18n_keys, one_shot.usage.used_i18n_keys,
         "{label}: usage.used_i18n_keys"
     );
     assert_eq!(
-        actual.usage.declared_i18n_keys, legacy.usage.declared_i18n_keys,
+        actual.usage.declared_i18n_keys, one_shot.usage.declared_i18n_keys,
         "{label}: usage.declared_i18n_keys"
     );
     assert_eq!(
-        actual.icon_assets, legacy.icon_assets,
+        actual.icon_assets, one_shot.icon_assets,
         "{label}: icon_assets"
     );
 }
@@ -3015,36 +2900,36 @@ export component App(show_extra: Bool = false) {
     );
 
     let opts = CompileOptions::default();
-    let legacy = compile_package_with_host_contracts(&fs, "host", None, &opts, None, &[]);
-    assert!(legacy.fretb.is_some(), "{:?}", legacy.diagnostics);
-    assert!(!legacy.host_types.nominal.is_empty());
-    assert!(!legacy.host_types.actions.is_empty());
-    assert!(!legacy.node_sources.is_empty());
-    assert!(!legacy.global_sources.is_empty());
-    assert!(!legacy.projected_sources.is_empty());
-    assert!(!legacy.emit_sources.is_empty());
-    assert!(!legacy.row_templates.is_empty());
-    assert!(!legacy.internal_row_entries.is_empty());
-    assert!(!legacy.material_shaders.is_empty());
-    assert!(!legacy.icon_assets.is_empty());
+    let one_shot = compile_package_with_host_contracts(&fs, "host", None, &opts, None, &[]);
+    assert!(one_shot.fretb.is_some(), "{:?}", one_shot.diagnostics);
+    assert!(!one_shot.host_types.nominal.is_empty());
+    assert!(!one_shot.host_types.actions.is_empty());
+    assert!(!one_shot.node_sources.is_empty());
+    assert!(!one_shot.global_sources.is_empty());
+    assert!(!one_shot.projected_sources.is_empty());
+    assert!(!one_shot.emit_sources.is_empty());
+    assert!(!one_shot.row_templates.is_empty());
+    assert!(!one_shot.internal_row_entries.is_empty());
+    assert!(!one_shot.material_shaders.is_empty());
+    assert!(!one_shot.icon_assets.is_empty());
 
     let mut db = QueryDb::new(32768);
     let actual = db.compile_package_output(&fs, "host", None, &opts, None, &[], true);
-    assert_compile_output_parity("rich_app", &legacy, &actual);
+    assert_compile_output_parity("rich_app", &one_shot, &actual);
 
     // Verify persistent QueryDb early-cutoff on trivia edits while re-projecting shifted spans.
     let project = db
         .load_package_graph_with_options(&fs, "host", None, &opts, None, &[])
         .unwrap();
     let warm = db.compile_loaded_project_output(&project, &opts, true);
-    assert_compile_output_parity("rich_app_loaded", &legacy, &warm);
+    assert_compile_output_parity("rich_app_loaded", &one_shot, &warm);
     let main_file = project.files_by_path["host/src/main.fret"];
     let shifted = format!(
         "// leading comment line 1\n{}",
         fs.read_utf8("host/src/main.fret").unwrap()
     );
     fs.insert_text("host/src/main.fret", &shifted);
-    let legacy_shifted = compile_package_with_host_contracts(&fs, "host", None, &opts, None, &[]);
+    let one_shot_shifted = compile_package_with_host_contracts(&fs, "host", None, &opts, None, &[]);
     db.reset_stats();
     db.set_source(main_file, shifted.into());
     let actual_shifted = db.compile_loaded_project_output(&project, &opts, true);
@@ -3053,7 +2938,7 @@ export component App(show_extra: Bool = false) {
         0,
         "trivia edit must cut off Q::EmitPackageRom while re-projecting shifted spans"
     );
-    assert_compile_output_parity("rich_app_shifted", &legacy_shifted, &actual_shifted);
+    assert_compile_output_parity("rich_app_shifted", &one_shot_shifted, &actual_shifted);
 }
 
 #[test]
@@ -3134,15 +3019,15 @@ export component Card<T>(
     );
 
     let opts = CompileOptions::default();
-    let legacy = compile_package_with_host_contracts(&fs, "ui_lib", None, &opts, None, &[]);
+    let one_shot = compile_package_with_host_contracts(&fs, "ui_lib", None, &opts, None, &[]);
     assert!(
-        legacy.library_api_snapshot.is_some(),
+        one_shot.library_api_snapshot.is_some(),
         "{:?}",
-        legacy.diagnostics
+        one_shot.diagnostics
     );
     let mut db = QueryDb::new(32768);
     let actual = db.compile_package_output(&fs, "ui_lib", None, &opts, None, &[], true);
-    assert_compile_output_parity("library", &legacy, &actual);
+    assert_compile_output_parity("library", &one_shot, &actual);
 }
 
 #[test]
@@ -3186,20 +3071,20 @@ skin Gloss {
 
     for pack_mod in [true, false] {
         let opts = CompileOptions::default().with_pack_mod(pack_mod);
-        let legacy = compile_package_with_host_contracts(&fs, "patch", None, &opts, None, &[]);
-        assert!(legacy.fretb.is_some(), "{:?}", legacy.diagnostics);
-        assert_eq!(legacy.fretpak.is_some(), pack_mod);
+        let one_shot = compile_package_with_host_contracts(&fs, "patch", None, &opts, None, &[]);
+        assert!(one_shot.fretb.is_some(), "{:?}", one_shot.diagnostics);
+        assert_eq!(one_shot.fretpak.is_some(), pack_mod);
         assert!(
-            legacy
+            one_shot
                 .diagnostics
                 .iter()
                 .any(|d| d.code == "mod_quota_near_default_profile"),
             "expected >80% default blur radius warning: {:?}",
-            legacy.diagnostics
+            one_shot.diagnostics
         );
         let mut db = QueryDb::new(32768);
         let actual = db.compile_package_output(&fs, "patch", None, &opts, None, &[], true);
-        assert_compile_output_parity(&format!("mod_pack_{pack_mod}"), &legacy, &actual);
+        assert_compile_output_parity(&format!("mod_pack_{pack_mod}"), &one_shot, &actual);
     }
 }
 
@@ -3216,8 +3101,8 @@ fn w3b_2a_official_registries_full_compile_output_parity() {
         "stories",
     ] {
         let root = format!("registries/{dir}");
-        let legacy = compile_package_with_host_contracts(&Disk, &root, None, &opts, None, &[]);
+        let one_shot = compile_package_with_host_contracts(&Disk, &root, None, &opts, None, &[]);
         let actual = db.compile_package_output(&Disk, &root, None, &opts, None, &[], true);
-        assert_compile_output_parity(&format!("registry_{dir}"), &legacy, &actual);
+        assert_compile_output_parity(&format!("registry_{dir}"), &one_shot, &actual);
     }
 }

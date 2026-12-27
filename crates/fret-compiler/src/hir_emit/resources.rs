@@ -103,7 +103,7 @@ impl Image {
             for (key, message) in read(&c.canonical)? {
                 self.messages
                     .insert((pkg, key.clone()), short(out.messages.len())?);
-                let mut group = MessageGroup::new(pkg.raw() as usize, key, locale.into(), message);
+                let mut group = MessageGroup::new(key, locale.into(), message);
                 group.domain = Some(m.name.clone());
                 out.messages.push(group);
             }
@@ -417,7 +417,19 @@ pub(crate) fn source_assets(
                             match sema::body_path_string(body, callee).as_deref() {
                                 Some("asset") => {
                                     if let [HirArg::Value(e)] = args {
-                                        targets.insert(*e, targets.get(&id).copied().unwrap_or(2));
+                                        let kind = targets
+                                            .get(&id)
+                                            .copied()
+                                            .or_else(|| literal_asset_kind(body, *e))
+                                            .or_else(|| {
+                                                typed?
+                                                    .expr_type_labels
+                                                    .get(id.index())?
+                                                    .as_deref()
+                                                    .and_then(asset_label)
+                                            })
+                                            .unwrap_or(2);
+                                        targets.insert(*e, kind);
                                     } else {
                                         error(
                                             "E205",
@@ -441,6 +453,12 @@ pub(crate) fn source_assets(
                                         };
                                         let mut names = BTreeSet::new();
                                         for arg in args {
+                                            if let HirArg::Named(_, e) = *arg
+                                                && let Some(fields) = typed
+                                                    .and_then(|t| t.message_fields.get(&e.index()))
+                                            {
+                                                names.extend(fields.iter().cloned());
+                                            }
                                             if let HirArg::Named(_, e) = *arg
                                                 && let Some(HirExpr::Record(fields)) =
                                                     body.exprs().get(e)
@@ -507,6 +525,18 @@ pub(crate) fn source_assets(
                 }
             }
             if let Some(table) = inputs.tables.get(&file) {
+                for slot in table
+                    .tokens
+                    .values()
+                    .flat_map(|schema| schema.slots.values())
+                {
+                    if let (Some(kind), Some(V::String(raw))) =
+                        (asset_label(&slot.ty_label), &slot.value)
+                        && seen.insert((raw.clone(), kind))
+                    {
+                        references.push((raw.clone(), kind));
+                    }
+                }
                 for c in table.consts.values() {
                     if let (Some(kind), Some(V::String(raw))) = (asset_label(&c.ty_label), &c.value)
                         && seen.insert((raw.clone(), kind))
@@ -629,6 +659,15 @@ pub(crate) fn source_assets(
     }
     extra
 }
+pub(super) fn literal_asset_kind(body: &BodyHir, e: ExprId) -> Option<u8> {
+    let HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k)) =
+        body.exprs().get(sema::unwrap_group(body, e))?
+    else {
+        return None;
+    };
+    asset_kind(&sema::decode_literal_string(body.text(*k)?)?)
+}
+
 pub(super) fn asset_label(label: &str) -> Option<u8> {
     Some(match label.trim_end_matches('?') {
         "AssetRef<Icon>" => 1,

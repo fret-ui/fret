@@ -299,6 +299,7 @@ impl StyleUse {
                     && let AttachmentKind::Directive(d) = a.kind
                 {
                     let mask = match d.name() {
+                        "flip" if params.is_some_and(|c| c.root_capability_mask.is_none()) => 0,
                         "transition" | "animation" | "flip" => CAP_MOTION,
                         "material" => CAP_COMPOSITE,
                         _ => 0,
@@ -509,6 +510,16 @@ impl SlotWalkCtx<'_, '_> {
                         }
                     }
                 }
+                HirStmt::Control(Control::CommandContext, _)
+                    if callee.is_some_and(|c| !c.single_flow_root) =>
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        id,
+                        "E412",
+                        "command_context requires one concrete component root",
+                    );
+                }
                 HirStmt::Control(_, _) => {}
                 _ if callee.is_some() => root.collect(b, s, callee),
                 _ => {}
@@ -556,6 +567,29 @@ pub(in crate::sema) fn mod_parts(
                 HirStmt::Control(Control::Scope, sc) => pending.push(sc),
                 _ => {}
             }
+        }
+    }
+    for (id, attr) in b.attrs().iter() {
+        if let HirAttr::Property(Some(key), value) = attr
+            && let Some(prop) = b
+                .text(*key)
+                .and_then(fret_loader::schema::BuiltinProp::from_name)
+            && !prop.is_mod_allowed()
+            && !(matches!(
+                prop,
+                fret_loader::schema::BuiltinProp::Border
+                    | fret_loader::schema::BuiltinProp::BorderStart
+                    | fret_loader::schema::BuiltinProp::BorderEnd
+                    | fret_loader::schema::BuiltinProp::BorderTop
+                    | fret_loader::schema::BuiltinProp::BorderBottom
+            ) && crate::sema::property_caps_hir(b, prop.as_str(), Some(*value)) == CAP_PAINT)
+        {
+            diags.push(CompilerDiagnostic::error(
+                "E412",
+                u.path(owner.file),
+                checked_span(snap, owner, id),
+                format!("{} is not allowed in a Mod override", prop.as_str()),
+            ));
         }
     }
     for (_, rule) in b.rules().iter() {

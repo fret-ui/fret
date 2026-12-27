@@ -7,7 +7,8 @@ pub(super) struct Record {
     name: Option<String>,
     pub(super) handle: Option<String>,
     pub(super) source_node: Option<NodeId>,
-    entry: Option<String>,
+    correspondence: Option<[u8; 32]>,
+    entries: Vec<String>,
     symbols: Vec<(usize, String)>,
     type_patches: Vec<(usize, u16)>,
     output_patches: Vec<(usize, String, String)>,
@@ -46,7 +47,8 @@ impl Owner<'_, '_> {
             name: name.map(str::to_owned),
             handle: None,
             source_node: None,
-            entry: None,
+            correspondence: None,
+            entries: Vec::new(),
             symbols: Vec::new(),
             type_patches: Vec::new(),
             output_patches: Vec::new(),
@@ -90,6 +92,14 @@ impl Owner<'_, '_> {
                     mod_property_cost(&self.image.types, &profile, name, &folded).map(|_| folded)
                 };
             let Some(folded) = normalized else {
+                let u = self.resolver.universe;
+                self.image.diagnostic = Some(CompilerDiagnostic::error(
+                    "E613",
+                    u.path(self.origin.file),
+                    u.snapshot(self.origin.file)
+                        .and_then(|snap| sema::owner_span(snap, self.origin)),
+                    format!("`{name}` exceeds the Mod property bounds"),
+                ));
                 return Err(LoadError::ModPolicyOrBoundsViolation);
             };
             if mod_composite_property(name) {
@@ -145,15 +155,11 @@ impl Owner<'_, '_> {
         self.bind_ex(idx, name, value, slot, None)
     }
 
-    pub(super) fn build(
-        &mut self,
-        name: &str,
-        entry: bool,
-        public: bool,
-        reflect_parameters: bool,
-    ) -> Result<()> {
+    pub(super) fn build(&mut self, name: &str, entries: &[String], public: bool) -> Result<()> {
         let skin = self.origin.local.kind == ItemKind::Skin;
-        let host_entry = entry && public;
+        let reflect_parameters = !entries.is_empty();
+        let ports = if public { entries } else { &[] };
+        let host_entry = !ports.is_empty();
         let first_dag = self.image.dags.len();
         let mut param_reflections: Vec<(u16, usize, String, u16)> = Vec::new();
         let root = self.start(
@@ -166,7 +172,7 @@ impl Owner<'_, '_> {
             },
             Some(name),
         );
-        if entry && public {
+        for name in ports {
             for &stmt in self.body.stmts() {
                 let HirStmt::Declare(Declaration::Output, block) = stmt else {
                     continue;
@@ -185,7 +191,7 @@ impl Owner<'_, '_> {
                     });
                 if let Some(&ty) = ty {
                     self.image.bus.entry_ports.insert(
-                        (name.into(), output),
+                        (name.clone(), output),
                         EntryPortDesc {
                             comp_name_hash: 0,
                             port_name_hash: 0,
@@ -222,7 +228,7 @@ impl Owner<'_, '_> {
                     ),
                 };
                 self.image.bus.entry_ports.insert(
-                    (name.into(), event),
+                    (name.clone(), event),
                     EntryPortDesc {
                         comp_name_hash: 0,
                         port_name_hash: 0,
@@ -234,11 +240,16 @@ impl Owner<'_, '_> {
                 );
             }
         }
-        if entry {
-            self.rec_mut(root)?.entry = Some(name.to_owned());
+        self.rec_mut(root)?.entries = if entries.is_empty() {
+            self.image
+                .row_entries
+                .get(&self.origin)
+                .cloned()
+                .into_iter()
+                .collect()
         } else {
-            self.rec_mut(root)?.entry = self.image.row_entries.get(&self.origin).cloned();
-        }
+            entries.to_vec()
+        };
         for &stmt in self.body.block(self.body.root().fields).ok_or(INVALID)? {
             match stmt {
                 HirStmt::Declare(Declaration::Parameter, block) => {
@@ -260,8 +271,7 @@ impl Owner<'_, '_> {
                     );
                     for &s in self.body.block(block).ok_or(INVALID)? {
                         if let HirStmt::Param(p) = s
-                            && let Some((slot, pidx, pname, ty)) =
-                                self.param(p, (entry && public).then_some(name), false)?
+                            && let Some((slot, pidx, pname, ty)) = self.param(p, ports, false)?
                             && reflect_parameters
                             && (crate::model::types::base(ty) >= FIRST_NOMINAL_TYPE_ID
                                 || !host_entry)
@@ -272,7 +282,7 @@ impl Owner<'_, '_> {
                     self.end(index)?;
                 }
                 HirStmt::Param(p) => {
-                    let _ = self.param(p, None, skin)?;
+                    let _ = self.param(p, &[], skin)?;
                 }
                 HirStmt::Wraps(e, _) => {
                     self.start(
@@ -310,10 +320,17 @@ impl Owner<'_, '_> {
                     if !(0.0..=1.0).contains(&pos) {
                         return Err(INVALID);
                     }
+                    let record = self.records.len();
+                    self.block(block, Tag::Frame, None)?;
+                    let emits = self
+                        .records
+                        .get(record + 1..)
+                        .ok_or(INVALID)?
+                        .iter()
+                        .any(|item| item.tag == Tag::EmitOp);
                     self.image
                         .frames
-                        .push((self.id, count(self.records.len())?, pos));
-                    self.block(block, Tag::Frame, None)?;
+                        .push((self.id, count(record)?, pos, emits));
                 }
                 HirStmt::Control(Control::Scope, block) => {
                     self.block(block, Tag::ComponentBody, None)?
@@ -451,7 +468,11 @@ impl Owner<'_, '_> {
         self.rec_mut(idx)?.flags = flags;
         self.rec_mut(idx)?.payload.push(channel.into());
         if tag == Tag::Provide {
-            let value = self.expr(expr.ok_or(INVALID)?, Some(ty))?;
+            let value = if control == Control::Provide(BindOp::Writable) {
+                self.writable(nested(self.body, block, Control::Place)?)?.1
+            } else {
+                self.expr(expr.ok_or(INVALID)?, Some(ty))?
+            };
             self.bind(idx, &name, value, None)?;
         } else {
             let slot = self.image.next_slot;
@@ -485,7 +506,7 @@ impl Owner<'_, '_> {
     fn param(
         &mut self,
         p: Handle<HirParam>,
-        entry: Option<&str>,
+        entries: &[String],
         skin: bool,
     ) -> Result<Option<(u16, usize, String, u16)>> {
         let b = self.body;
@@ -521,11 +542,11 @@ impl Owner<'_, '_> {
                 };
             self.rec_mut(idx)?.payload.push(slot.into());
         }
-        if let Some(entry) = entry {
+        for entry in entries {
             let flags = (u8::from(p.default.is_none()) * ENTRY_PORT_FLAG_REQUIRED)
                 | (u8::from(p.inout.is_some()) * ENTRY_PORT_FLAG_INOUT);
             self.image.bus.entry_ports.insert(
-                (entry.into(), name.into()),
+                (entry.clone(), name.into()),
                 EntryPortDesc {
                     comp_name_hash: 0,
                     port_name_hash: 0,
@@ -570,12 +591,37 @@ impl Owner<'_, '_> {
         tag: Tag,
         mut node: Option<(&str, &mut BTreeMap<String, u32>, Option<Block>)>,
     ) -> Result<()> {
+        let parent_locals =
+            matches!(tag, Tag::Body | Tag::NodeBody | Tag::Handler).then(|| self.locals.clone());
         let idx = if tag == Tag::WhenBlock {
             self.records.len().checked_sub(1).ok_or(INVALID)?
         } else {
             self.start(tag, None)
         };
         let b = self.body;
+        if tag == Tag::ComponentBody {
+            // Native wrappers look up the exported event on the component body
+            // before linking its handler to the inner controller.
+            let exported = b
+                .forwards()
+                .values()
+                .iter()
+                .filter(|f| f.kind == ForwardKind::Event)
+                .filter_map(|f| f.effective_outer.and_then(|k| b.text(k)))
+                .collect::<BTreeSet<_>>();
+            for name in exported {
+                let fields = self
+                    .image
+                    .events
+                    .get(&(self.origin, name.to_owned()))
+                    .cloned()
+                    .ok_or(INVALID)?;
+                let record = self.start(Tag::Event, Some(name));
+                for (key, ty) in fields {
+                    self.event_field(record, key.as_deref(), ty)?;
+                }
+            }
+        }
         let mut delayed = Vec::new();
         let native = node.as_ref().is_some_and(|(tag, _, _)| {
             Controller::for_node_tag(tag).is_some()
@@ -611,7 +657,27 @@ impl Owner<'_, '_> {
                     self.block(nested(b, fields, Control::Scope)?, Tag::SkinLeafBody, None)?;
                     self.end(r)?;
                 }
-                HirStmt::Control(Control::Match, block) => self.match_node(block)?,
+                HirStmt::Control(Control::Mask, block) => {
+                    let key = target(b, block)
+                        .or_else(|| block_modifier(b, block).map(str::to_owned))
+                        .ok_or(INVALID)?;
+                    let r = self.start(Tag::ContextMask, Some(&key));
+                    self.bind(
+                        r,
+                        &format!("@command_mask:{key}"),
+                        Expr {
+                            ty: TY_BOOL_ID,
+                            kind: E::Constant(Constant::Bits(1)),
+                        },
+                        None,
+                    )?;
+                }
+                HirStmt::Control(Control::CommandContext, block) => {
+                    self.block(block, Tag::CommandContext, None)?
+                }
+                HirStmt::Control(Control::Match, block) => {
+                    self.match_node(block, tag == Tag::Handler)?
+                }
                 HirStmt::Control(Control::On(_), block) if native => delayed.push((
                     self.records.len(),
                     block,
@@ -691,12 +757,24 @@ impl Owner<'_, '_> {
                     let key = key.and_then(|k| b.text(k));
                     let label = key
                         .or_else(|| {
-                            node.as_ref()
-                                .map(|n| if n.0 == "spacer" { "len" } else { n.0 })
+                            node.as_ref().map(|n| match n.0 {
+                                "spacer" => "len",
+                                "image" => "src",
+                                other => other,
+                            })
                         })
                         .ok_or(INVALID)?;
                     let actual = tag == Tag::Actuals;
-                    let r = self.start(if actual { Tag::Actual } else { Tag::Property }, key);
+                    let r = self.start(
+                        if actual {
+                            Tag::Actual
+                        } else if tag == Tag::CommandContext {
+                            Tag::ContextEntry
+                        } else {
+                            Tag::Property
+                        },
+                        key,
+                    );
                     let param = if actual {
                         node.as_ref()
                             .and_then(|(tag, _, _)| {
@@ -768,7 +846,10 @@ impl Owner<'_, '_> {
                         }
                     });
                     // Direction keywords share spelling with state predicates.
-                    let hint = hint.or_else(|| (label == "direction").then_some(TY_U64_ID));
+                    let hint = hint.or_else(|| {
+                        (label == "direction" || matches!(native, Some(NativeProperty::Keyword(_))))
+                            .then_some(TY_U64_ID)
+                    });
                     let mut expr = if let Some((op, block)) = channel {
                         let bind = self.start(Tag::Binding, None);
                         let mut value = None;
@@ -780,39 +861,11 @@ impl Owner<'_, '_> {
                         for part in b.block(block).ok_or(INVALID)? {
                             match *part {
                                 HirStmt::Expr(e) => {
-                                    value = Some(
-                                        if let Some(&HirExpr::Binary {
-                                            op: BinaryOp::Coalesce,
-                                            lhs,
-                                            rhs,
-                                        }) = b.exprs().get(e)
-                                            && op == BindOp::Forward
-                                        {
-                                            let yes = self.expr(lhs, hint)?;
-                                            let mut base = &yes;
-                                            while let E::Field { receiver, .. } = &base.kind {
-                                                base = receiver;
-                                            }
-                                            let E::Load { a, .. } = base.kind else {
-                                                return Err(INVALID);
-                                            };
-                                            let no = self.expr(rhs, Some(yes.ty))?;
-                                            expression::branch(
-                                                Expr {
-                                                    ty: TY_BOOL_ID,
-                                                    kind: E::Load {
-                                                        opcode: OP_IS_PROVIDED,
-                                                        a,
-                                                        b: 0,
-                                                    },
-                                                },
-                                                yes,
-                                                no,
-                                            )
-                                        } else {
-                                            self.expr(e, hint)?
-                                        },
-                                    );
+                                    value = Some(if op == BindOp::Forward {
+                                        self.forward_value(e, hint)?
+                                    } else {
+                                        self.expr(e, hint)?
+                                    });
                                 }
                                 HirStmt::Control(Control::Place, path) => {
                                     value = Some(self.writable(path)?.1);
@@ -862,6 +915,33 @@ impl Owner<'_, '_> {
                         && Some(expr.ty & !NULLABLE_TYPE_BIT) == expected
                     {
                         expr = crate::model::nodes::native_keyword(expr, cases).ok_or(INVALID)?;
+                    }
+                    if param.is_none()
+                        && matches!(label, "cols" | "rows")
+                        && expr.ty == TY_TRACK_SIZE_ID
+                    {
+                        expr = Expr {
+                            ty: self.image.types.list(TY_TRACK_SIZE_ID).map_err(|_| CAP)?,
+                            kind: E::Composite {
+                                slots: vec![(0, expr)],
+                            },
+                        };
+                    }
+                    if param.is_none()
+                        && matches!(label, "shadow" | "box_shadow")
+                        && self
+                            .image
+                            .types
+                            .list_elem(expr.ty)
+                            .is_some_and(|ty| ty & NULLABLE_TYPE_BIT == 0)
+                    {
+                        let layer = self.image.record_layout(label, Vec::new())?;
+                        let list = self
+                            .image
+                            .types
+                            .list(layer | NULLABLE_TYPE_BIT)
+                            .map_err(|_| CAP)?;
+                        expr = self.shadow_layers(expr, list, layer)?;
                     }
                     if param.is_none() && label == "scroll_bounce" && expr.ty != TY_NULL_LITERAL {
                         let fields = fret_loader::schema::scroll_bounce_record::FIELDS;
@@ -996,7 +1076,11 @@ impl Owner<'_, '_> {
                         }
                         first
                     } else {
-                        self.bind_ex(r, label, expr, None, style_prop)?
+                        if tag == Tag::CommandContext {
+                            self.bind(r, &format!("@command_context:{label}"), expr, None)?
+                        } else {
+                            self.bind_ex(r, label, expr, None, style_prop)?
+                        }
                     };
                     if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin)
                         && label == "box_shadow"
@@ -1039,6 +1123,18 @@ impl Owner<'_, '_> {
                         .as_ref()
                         .map(|(n, _, children)| (*n, &mut conditional, *children));
                     self.block(rule.effects, Tag::WhenBlock, child_ctx)?;
+                    if let Some((_, values, _)) = &mut node {
+                        for (key, dag) in conditional {
+                            if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
+                                && self.image.dags.get(dag as usize).is_some_and(|d| {
+                                    self.image.types.taint(d.root.ty)
+                                        == crate::model::Taint::OuterSecret
+                                })
+                            {
+                                values.insert("@secret".into(), dag);
+                            }
+                        }
+                    }
                     self.end(r)?;
                 }
                 _ => return Err(INVALID),
@@ -1107,6 +1203,9 @@ impl Owner<'_, '_> {
             }
             self.locals = outer;
         }
+        if let Some(locals) = parent_locals {
+            self.locals = locals;
+        }
         self.end(idx)
     }
 
@@ -1145,7 +1244,7 @@ impl Owner<'_, '_> {
             depth: rec_depth,
             pruned_ifs,
         };
-        owner.build(base_name, false, false, false)?;
+        owner.build(base_name, &[], false)?;
         let staged = (owner.bindings, owner.records);
         self.image.staged.insert(id, staged);
         self.image.next_slot = slots.0.checked_add(reserved).ok_or(CAP)?;
@@ -1232,6 +1331,8 @@ impl Owner<'_, '_> {
                     }
                 }
                 HirStmt::Control(Control::Scope, block) => {
+                    let body = b.block(block).ok_or(INVALID)?;
+                    if callee.is_some() && !body.is_empty() && body.iter().all(|s| matches!(*s,HirStmt::Control(Control::ExportGroup(_),group) if b.block(group).is_some_and(<[_]>::is_empty))) {continue;}
                     let start = self.records.len();
                     self.block(
                         block,
@@ -1291,7 +1392,7 @@ impl Owner<'_, '_> {
                     flags |= flag;
                 }
             }
-            if ["text", "value", "content"].iter().any(|k| {
+            if ["text", "value", "content", "@secret"].iter().any(|k| {
                 self.image.dags.get(get(k) as usize).is_some_and(|d| {
                     self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
                 })
@@ -1353,7 +1454,48 @@ impl Owner<'_, '_> {
         self.end(idx)
     }
 
-    pub(super) fn write(self, name: &str, bytes: &mut Vec<u8>) -> Result<()> {
+    // Match the loader's sibling scopes. Branches are transparent and inactive
+    // arms participate in correspondence just like the selected arm.
+    fn loop_symbols(&mut self) -> Result<()> {
+        let mut scopes = Vec::new();
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (index, record) in self.records.iter().enumerate() {
+            while scopes.last().is_some_and(|&(_, end)| end <= index) {
+                scopes.pop();
+            }
+            if record.tag == Tag::ForNode {
+                let [_, _, _, _, _, lo, hi] = record.payload.as_slice() else {
+                    return Err(INVALID);
+                };
+                groups
+                    .entry((scopes.last().copied(), *lo, *hi))
+                    .or_default()
+                    .push(index);
+            }
+            if matches!(record.tag, Tag::Node | Tag::ForNode | Tag::FillSlot) {
+                scopes.push((index, index.checked_add(record.size as usize).ok_or(CAP)?));
+            }
+        }
+        for members in groups.values().filter(|group| group.len() > 1) {
+            let mut hash = crate::Blake3Hasher::new();
+            let mut seen = BTreeSet::new();
+            for &index in members {
+                let digest = self.rec(index)?.correspondence.ok_or(INVALID)?;
+                seen.insert(digest);
+                hash.update(&digest);
+            }
+            if seen.len() == members.len() {
+                let symbol = format!("loop-group:{}", crate::public_interface::digest_hex(hash));
+                for &index in members {
+                    self.rec_mut(index)?.name = Some(symbol.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn write(mut self, name: &str, bytes: &mut Vec<u8>) -> Result<()> {
+        self.loop_symbols()?;
         let image = self.image;
         if self.kind != DagOwnerKind::ModOverride {
             halves(bytes, [self.id, self.kind as u16]);
@@ -1369,7 +1511,7 @@ impl Owner<'_, '_> {
             words(bytes, [count(self.records.len())?]);
         }
         for mut r in self.records {
-            if let Some(entry) = r.entry {
+            for entry in r.entries {
                 r.payload.push(image.strings.id(&entry)?);
             }
             for (at, symbol) in r.symbols {
@@ -1959,8 +2101,7 @@ fn nested(b: &BodyHir, block: Block, kind: Control) -> Result<Block> {
         .ok_or(INVALID)
 }
 
-/// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation
-/// (matching `typecheck/structure/motion.rs::evaluate_when`).
+/// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation.
 fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u16) -> Option<bool> {
     let e = sema::unwrap_group(b, e);
     match *b.exprs().get(e)? {
@@ -2270,6 +2411,12 @@ impl Image {
                         endpoint = format!("{}/{rel}::{}", spec.name, c.name());
                     }
                     if caps & !c.contract.parts.get(part).copied().ok_or(INVALID)? != 0 {
+                        self.diagnostic = Some(CompilerDiagnostic::error(
+                            "E412",
+                            resolver.universe.path(origin.file),
+                            None,
+                            format!("Mod override exceeds the capabilities of {name}.{part}"),
+                        ));
                         return Err(LoadError::ModPolicyOrBoundsViolation);
                     }
                 }
@@ -2410,7 +2557,6 @@ impl Owner<'_, '_> {
                 _ => {}
             }
         }
-        let v = self.expr(value.ok_or(INVALID)?, ty)?;
         let name = name.ok_or(INVALID)?;
         let tag = match kind {
             Declaration::Let => Tag::Let,
@@ -2418,10 +2564,16 @@ impl Owner<'_, '_> {
             Declaration::Output => Tag::Out,
             _ => Tag::Computed,
         };
-        let root = self.start(tag, (tag != Tag::Let).then_some(name));
-        if tag == Tag::Let {
+        let value = value.ok_or(INVALID)?;
+        let (root, v) = if tag == Tag::Let {
+            let v = self.expr(value, ty)?;
+            let root = self.start(tag, None);
             self.binder(name)?;
-        }
+            (root, v)
+        } else {
+            let root = self.start(tag, Some(name));
+            (root, self.expr_with_split(value, ty, Some(root))?)
+        };
         if self.origin.local.kind == ItemKind::Skin && tag == Tag::Let {
             self.locals.insert(name.into(), v);
             return self.end(root);
@@ -2586,6 +2738,42 @@ impl Owner<'_, '_> {
         self.end(root)
     }
 
+    fn forward_value(&mut self, e: ExprId, hint: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        Ok(
+            if let Some(&HirExpr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            }) = b.exprs().get(sema::unwrap_group(b, e))
+            {
+                let yes = self.expr(lhs, hint)?;
+                let mut base = &yes;
+                while let E::Field { receiver, .. } = &base.kind {
+                    base = receiver;
+                }
+                let E::Load { a, .. } = base.kind else {
+                    return Err(INVALID);
+                };
+                let no = self.forward_value(rhs, Some(yes.ty))?;
+                expression::branch(
+                    Expr {
+                        ty: TY_BOOL_ID,
+                        kind: E::Load {
+                            opcode: OP_IS_PROVIDED,
+                            a,
+                            b: 0,
+                        },
+                    },
+                    yes,
+                    no,
+                )
+            } else {
+                self.expr(e, hint)?
+            },
+        )
+    }
+
     fn forward(&mut self, h: Handle<Forward>, tag: Option<&str>) -> Result<()> {
         let b = self.body;
         let f = b.forwards().get(h).ok_or(INVALID)?;
@@ -2614,10 +2802,46 @@ impl Owner<'_, '_> {
                 if f.has_binder_list {
                     self.fill_args(f.payload, r, inner, tag)?;
                 }
+                let fields = if f.has_binder_list {
+                    Vec::new()
+                } else {
+                    tag.and_then(|tag| self.resolver.universe.resolve(self.origin.file, tag))
+                        .and_then(|c| {
+                            self.image
+                                .slot_fields
+                                .get(&(c.owner, inner.unwrap_or_default().to_owned()))
+                        })
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let mut args = Vec::new();
+                for (i, (_, ty)) in fields.into_iter().enumerate() {
+                    let slot = self.image.next_slot;
+                    self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
+                    let arg = self.start(Tag::FillArg, None);
+                    self.rec_mut(arg)?
+                        .payload
+                        .extend([count(i)?, u32::from(slot)]);
+                    args.push(Expr {
+                        ty,
+                        kind: E::Load {
+                            opcode: OP_LOAD_PARAM,
+                            a: slot,
+                            b: 0,
+                        },
+                    });
+                }
                 let slot = self.start(Tag::Slot, outer);
                 let payload = nested(b, f.payload, Control::Scope)?;
                 if nested(b, payload, Control::Payload(true)).is_ok() {
                     self.slot_args(payload, outer)?;
+                } else if !args.is_empty() {
+                    let head = self.start(Tag::SlotArgs, None);
+                    for (i, value) in args.into_iter().enumerate() {
+                        let rec = self.start(Tag::SlotHeadArg, None);
+                        self.bind(rec, "slot", value, Some(short(i)?))?;
+                    }
+                    self.end(head)?;
                 }
                 if let Ok(body) = nested(b, payload, Control::Scope) {
                     self.block(body, Tag::Body, None)?;
@@ -2630,8 +2854,45 @@ impl Owner<'_, '_> {
             }
             ForwardKind::Event => {
                 let r = self.start(Tag::On, inner);
+                let signature = tag
+                    .and_then(|tag| self.resolver.universe.resolve(self.origin.file, tag))
+                    .and_then(|c| self.image.events.get(&(c.owner, inner?.to_owned())))
+                    .or_else(|| self.image.events.get(&(self.origin, outer?.to_owned())))
+                    .cloned()
+                    .unwrap_or_default();
+                let mut args = Vec::new();
+                for (i, (key, ty)) in signature.into_iter().enumerate() {
+                    let arg = self.start(Tag::BindField, None);
+                    let slot = self.image.next_slot;
+                    self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
+                    self.rec_mut(arg)?
+                        .payload
+                        .extend([count(i)?, u32::from(slot)]);
+                    args.push((
+                        key,
+                        Expr {
+                            ty,
+                            kind: E::Load {
+                                opcode: OP_LOAD_PARAM,
+                                a: slot,
+                                b: 0,
+                            },
+                        },
+                    ));
+                }
                 let body = self.start(Tag::Handler, None);
-                self.start(Tag::EmitOp, outer);
+                let emit = self.start(Tag::EmitOp, outer);
+                self.rec_mut(emit)?.flags =
+                    u16::from(args.first().is_some_and(|(k, _)| k.is_some())) << 1;
+                for (i, (key, v)) in args.into_iter().enumerate() {
+                    let dag = self.bind(emit, outer.ok_or(INVALID)?, v, Some(short(i)?))?;
+                    if let Some(key) = key {
+                        self.rec_mut(emit)?.symbols.push((i * 3 + 2, key));
+                    }
+                    self.rec_mut(emit)?
+                        .payload
+                        .extend([dag, count(i)?, u32::MAX]);
+                }
                 self.end(body)?;
                 self.end(r)
             }
@@ -2790,6 +3051,12 @@ impl Owner<'_, '_> {
         let b = self.body;
         let old = self.locals.clone();
         let root = self.start(Tag::ForNode, None);
+        self.rec_mut(root)?.correspondence = b.exact().iter().find_map(|d| match *d {
+            ExactDigest::Correspondence(DigestOwner::Block(owner), digest) if owner == block => {
+                Some(digest)
+            }
+            _ => None,
+        });
         let source = nested(b, block, Control::Source)?;
         let digest = b
             .digests()
@@ -2911,6 +3178,11 @@ impl Owner<'_, '_> {
         } else {
             u32::MAX
         };
+        for &stmt in b.block(block).ok_or(INVALID)? {
+            if let HirStmt::Attach(id) = stmt {
+                self.directive(id)?;
+            }
+        }
         let body = count(self.records.len())?;
         self.rec_mut(root)?.payload.extend([
             list,
@@ -2928,9 +3200,56 @@ impl Owner<'_, '_> {
 }
 
 impl Owner<'_, '_> {
-    fn match_node(&mut self, block: Block) -> Result<()> {
+    // Only the outer pattern resolves to the arm binding. Payloads have their own subtrees.
+    fn pattern_records(&mut self, p: Handle<HirPattern>, binding: Option<u32>) -> Result<()> {
         let b = self.body;
-        let root = self.start(Tag::MatchNode, None);
+        let pat = self.start(Tag::Pattern, None);
+        let case = self.start(Tag::Case, None);
+        self.rec_mut(pat)?.refs.extend(binding);
+        self.rec_mut(case)?.refs.extend(binding);
+        match *b.patterns().get(p).ok_or(INVALID)? {
+            HirPattern::Variant(e, args, _) => {
+                let tag = if sema::dot_member_name(b, e).is_some() {
+                    Tag::DotCase
+                } else {
+                    Tag::VariantName
+                };
+                let variant = self.start(tag, None);
+                self.rec_mut(variant)?.refs.extend(binding);
+                for &stmt in b.block(args).ok_or(INVALID)? {
+                    let HirStmt::Pattern(arg) = stmt else {
+                        continue;
+                    };
+                    let (name, child) = match *b.patterns().get(arg).ok_or(INVALID)? {
+                        HirPattern::Named(k, child) => (b.text(k), child),
+                        _ => (None, arg),
+                    };
+                    let item = self.start(Tag::PatArg, name);
+                    self.pattern_records(child, None)?;
+                    self.end(item)?;
+                }
+                self.end(variant)?;
+            }
+            HirPattern::Bind(k) => {
+                let local = self.start(Tag::LocalBind, b.text(k));
+                self.rec_mut(local)?.refs.extend(binding);
+            }
+            _ => {}
+        }
+        self.end(case)?;
+        self.end(pat)
+    }
+
+    fn match_node(&mut self, block: Block, handler: bool) -> Result<()> {
+        let b = self.body;
+        let root = self.start(
+            if handler {
+                Tag::MatchHandler
+            } else {
+                Tag::MatchNode
+            },
+            None,
+        );
         let (first, arms) = b
             .block(block)
             .ok_or(INVALID)?
@@ -2940,7 +3259,26 @@ impl Owner<'_, '_> {
             return Err(INVALID);
         };
         let value = self.expr(input, None)?;
-        let dag = self.bind(root, "match", value.clone(), None)?;
+        let (dag, value) = if handler {
+            // A handler snapshots the scrutinee before any arm can mutate state.
+            let slot = self.image.next_state;
+            self.image.next_state = slot.checked_add(1).ok_or(CAP)?;
+            let ty = value.ty;
+            let dag = self.bind(root, "match", value, Some(slot))?;
+            (
+                dag,
+                Expr {
+                    ty,
+                    kind: E::Load {
+                        opcode: OP_LOAD_STATE,
+                        a: slot,
+                        b: 0,
+                    },
+                },
+            )
+        } else {
+            (self.bind(root, "match", value.clone(), None)?, value)
+        };
         self.rec_mut(root)?
             .payload
             .extend([dag, count(root + 1)?, count(arms.len())?]);
@@ -2948,32 +3286,34 @@ impl Owner<'_, '_> {
             let HirStmt::Control(Control::Arm, arm) = arm else {
                 return Err(INVALID);
             };
-            let [HirStmt::Pattern(p), HirStmt::Control(Control::Scope, body)] =
+            let [HirStmt::Pattern(p), HirStmt::Control(kind, body)] =
                 *b.block(arm).ok_or(INVALID)?
             else {
                 return Err(INVALID);
             };
-            let r = self.start(Tag::NodeArm, None);
+            let r = self.start(
+                if handler {
+                    Tag::HandlerArm
+                } else {
+                    Tag::NodeArm
+                },
+                None,
+            );
             let outer = self.locals.clone();
             let test = self.pattern(p, &value)?;
             let dag = self.bind(r, "arm", test, None)?;
-            let pat = self.start(Tag::Pattern, None);
-            let case = self.start(Tag::Case, None);
             let binding = *self.rec(r)?.refs.first().ok_or(INVALID)?;
-            self.rec_mut(pat)?.refs.push(binding);
-            self.rec_mut(case)?.refs.push(binding);
-            if let Some(&HirPattern::Variant(e, ..)) = b.patterns().get(p) {
-                self.start(Tag::DotCase, sema::dot_member_name(b, e));
-            }
-            if let Some(&HirPattern::Bind(k)) = b.patterns().get(p) {
-                let local = self.start(Tag::LocalBind, b.text(k));
-                self.rec_mut(local)?.refs.push(binding);
-            }
-            self.end(case)?;
-            self.end(pat)?;
+            self.pattern_records(p, Some(binding))?;
             let idx = count(self.records.len())?;
             self.rec_mut(r)?.payload.extend([dag, idx]);
-            self.block(body, Tag::Body, None)?;
+            match kind {
+                Control::Scope => self.block(body, Tag::Body, None)?,
+                Control::Handler => self.block(body, Tag::Handler, None)?,
+                Control::Emit => self.emit(body)?,
+                Control::Set => self.set(body)?,
+                Control::WriteIntent => self.write_intent(body)?,
+                _ => return Err(INVALID),
+            }
             self.locals = outer;
             self.end(r)?;
         }
@@ -3022,25 +3362,12 @@ impl Owner<'_, '_> {
                             });
                             if matches_part {
                                 count_parts += 1;
-                                // Look for `key` / `item_key` property on this node.
-                                for &cs in child_stmts {
-                                    let slice = match cs {
-                                        HirStmt::Control(
-                                            Control::Actuals | Control::Scope,
-                                            inner,
-                                        ) => b.block(inner).unwrap_or_default(),
-                                        _ => std::slice::from_ref(&cs),
-                                    };
-                                    for &a in slice {
-                                        if let HirStmt::Attr(ah) = a
-                                            && let Some(&HirAttr::Property(Some(k), e)) =
-                                                b.attrs().get(ah)
-                                            && matches!(b.text(k), Some("key" | "item_key"))
-                                            && key_ty.is_none()
-                                        {
-                                            key_ty = self.infer_key_expr_ty(e);
-                                        }
-                                    }
+                                // An explicit item_key owns the event payload. The node's
+                                // presentation key can have an unrelated type.
+                                if key_ty.is_none() {
+                                    key_ty = sema::component::node_prop_expr(b, node, "item_key")
+                                        .or_else(|| sema::component::node_prop_expr(b, node, "key"))
+                                        .and_then(|e| self.infer_key_expr_ty(e));
                                 }
                             }
                             stack.push(node.children);
@@ -3069,6 +3396,7 @@ impl Owner<'_, '_> {
                 Some(TY_STRING_ID)
             }
             HirExpr::Literal(Literal::Int(_)) => Some(TY_INT_ID),
+            HirExpr::Literal(Literal::U64(_)) => Some(TY_U64_ID),
             HirExpr::Ident(k) => self
                 .locals
                 .get(self.body.text(k)?)
@@ -3077,7 +3405,7 @@ impl Owner<'_, '_> {
         }
     }
 
-    /// Resolve native controller event signature matching `typecheck/nodes.rs::native_event_arguments`.
+    /// Resolve native controller event signature.
     fn native_event_signature(
         &mut self,
         controller: Controller,
@@ -3141,6 +3469,11 @@ impl Owner<'_, '_> {
             value_ty.map(|ty| self.image.types.list_elem(ty).unwrap_or(ty) & !NULLABLE_TYPE_BIT);
         let row_key = part_key
             .or(key_from_val)
+            .or_else(|| {
+                (controller == Sortable)
+                    .then(|| self.part_key_and_thumbs(children, &["sortable_list"]).0)
+                    .flatten()
+            })
             .or_else(|| {
                 (controller == Sortable)
                     .then(|| {
@@ -3457,6 +3790,7 @@ impl Owner<'_, '_> {
                     position += 1;
                 }
                 HirStmt::Control(Control::Handler, body) => self.block(body, Tag::Handler, None)?,
+                HirStmt::Control(Control::Match, block) => self.match_node(block, true)?,
                 HirStmt::Control(Control::Set, s) => self.set(s)?,
                 HirStmt::Control(Control::Emit, fields) => self.emit(fields)?,
                 HirStmt::Control(Control::WriteIntent, fields) => self.write_intent(fields)?,
@@ -3548,6 +3882,17 @@ pub(super) fn target(b: &BodyHir, block: Block) -> Option<String> {
 }
 
 impl Owner<'_, '_> {
+    fn event_field(&mut self, index: usize, key: Option<&str>, ty: u16) -> Result<()> {
+        let record = self.rec_mut(index)?;
+        if let Some(key) = key {
+            record.symbols.push((record.payload.len(), key.to_owned()));
+        }
+        record.payload.push(u32::MAX);
+        record.type_patches.push((record.payload.len(), ty));
+        record.payload.push(0);
+        Ok(())
+    }
+
     fn event(&mut self, fields: Block) -> Result<()> {
         let b = self.body;
         let name = target(b, fields).ok_or(INVALID)?;
@@ -3566,16 +3911,7 @@ impl Owner<'_, '_> {
             if let Some(key) = k {
                 self.start(Tag::PayloadField, Some(key));
             }
-            if let Some(key) = k {
-                let pos = self.rec(r)?.payload.len();
-                self.rec_mut(r)?.symbols.push((pos, key.clone()));
-            }
-            let key = u32::MAX;
-            let rec = self.rec_mut(r)?;
-            rec.payload.push(key);
-            let ty_pos = rec.payload.len();
-            rec.type_patches.push((ty_pos, *t));
-            rec.payload.push(0);
+            self.event_field(r, k.as_deref(), *t)?;
         }
         self.end(r + 1)?;
         self.end(r)
@@ -3722,11 +4058,13 @@ impl Owner<'_, '_> {
         self.rec_mut(root)?
             .payload
             .extend([dag, digest as u32, (digest >> 32) as u32]);
+        let mut coverage: Vec<(Vec<u32>, Vec<u32>, bool)> = Vec::new();
         for &stmt in b.block(fields).ok_or(INVALID)? {
             let HirStmt::Motion(Motion::Transition, edge) = stmt else {
                 continue;
             };
             let r = self.start(Tag::Edge, None);
+            let mut sides = Vec::new();
             for &part in b.block(edge).ok_or(INVALID)? {
                 match part {
                     HirStmt::Motion(Motion::States, states) => {
@@ -3756,6 +4094,14 @@ impl Owner<'_, '_> {
                         let record = self.rec_mut(side)?;
                         record.flags = u16::from(record.payload.is_empty());
                         record.payload.sort_unstable();
+                        if record
+                            .payload
+                            .windows(2)
+                            .any(|pair| pair.first() == pair.last())
+                        {
+                            return Err(INVALID);
+                        }
+                        sides.push(record.payload.clone());
                         self.end(side)?;
                     }
                     HirStmt::Motion(Motion::Handoff, block) => {
@@ -3789,7 +4135,9 @@ impl Owner<'_, '_> {
                         for &s in b.block(block).ok_or(INVALID)? {
                             match s {
                                 HirStmt::Expr(_) => (),
-                                HirStmt::Motion(Motion::Play, track) => self.play_track(track)?,
+                                HirStmt::Motion(kind @ (Motion::Play | Motion::Tween), track) => {
+                                    self.play_track(track, kind == Motion::Play)?
+                                }
                                 _ => return Err(INVALID),
                             }
                         }
@@ -3798,7 +4146,39 @@ impl Owner<'_, '_> {
                     _ => return Err(INVALID),
                 }
             }
+            let [from, to]: [Vec<u32>; 2] = sides.try_into().map_err(|_| INVALID)?;
+            let wildcard = from.is_empty() || to.is_empty();
+            if (from.is_empty() && to.is_empty()) || (from.len() == 1 && from == to) {
+                return Err(INVALID);
+            }
+            coverage.push((from, to, wildcard));
             self.end(r)?;
+        }
+        for (i, (from, to, wildcard)) in coverage.iter().enumerate() {
+            // Only equal-rank edges compete. A shared diagonal is not a transition.
+            for (prev_from, prev_to, rank) in coverage.iter().take(i) {
+                if wildcard == rank && overlaps(from, to, prev_from, prev_to) {
+                    if *wildcard && from.is_empty() != prev_from.is_empty() {
+                        let (sources, destinations) = if from.is_empty() {
+                            (prev_from, to)
+                        } else {
+                            (from, prev_to)
+                        };
+                        if sources.iter().all(|x| {
+                            destinations.iter().all(|y| {
+                                x == y
+                                    || coverage.iter().any(|(a, b, w)| {
+                                        !w && a.binary_search(x).is_ok()
+                                            && b.binary_search(y).is_ok()
+                                    })
+                            })
+                        }) {
+                            continue;
+                        }
+                    }
+                    return Err(INVALID);
+                }
+            }
         }
         self.end(root)
     }
@@ -3844,22 +4224,40 @@ impl Owner<'_, '_> {
             .extend([asset, delay, haptic, param]);
         self.end(rec)
     }
-    fn play_track(&mut self, block: Block) -> Result<()> {
+    fn play_track(&mut self, block: Block, play: bool) -> Result<()> {
         let b = self.body;
-        let name = target(b, block).ok_or(INVALID)?;
-        let def = self
-            .resolver
-            .universe
-            .resolve(self.origin.file, &name)
-            .ok_or(INVALID)?;
-        let frames = *self.image.owners.get(&def.owner).ok_or(INVALID)?;
+        let (name, hash, frames, mut flags) = if play {
+            let name = target(b, block).ok_or(INVALID)?;
+            let def = self
+                .resolver
+                .universe
+                .resolve(self.origin.file, &name)
+                .ok_or(INVALID)?;
+            let frames = *self.image.owners.get(&def.owner).ok_or(INVALID)?;
+            (
+                name,
+                blake3_64(def.name.as_bytes()),
+                frames,
+                ROM_MOTION_CHOREOGRAPHY,
+            )
+        } else {
+            let prop = target(b, block).ok_or(INVALID)?;
+            let prop = prop.trim_start_matches('.');
+            let name = format!(".{prop}");
+            let hash = blake3_64(name.as_bytes());
+            (
+                name,
+                hash,
+                u16::MAX,
+                ROM_MOTION_TRANSITION | ROM_MOTION_CHOREOGRAPHY,
+            )
+        };
         let rec = self.start(Tag::Track, Some(&name));
-        let mut flags = ROM_MOTION_CHOREOGRAPHY;
         let mut refs = [u32::MAX; 5];
         let mut timing = [0f32, 0., 1.];
         for &stmt in b.block(block).ok_or(INVALID)? {
             let (key, field, tag) = match stmt {
-                HirStmt::Expr(_) => continue,
+                HirStmt::Expr(_) | HirStmt::Label(_) | HirStmt::Binder(_) => continue,
                 HirStmt::Motion(Motion::TrackField, f) => {
                     (block_modifier(b, f).ok_or(INVALID)?, f, Tag::TrackField)
                 }
@@ -3898,13 +4296,34 @@ impl Owner<'_, '_> {
         let bytes = &mut self.image.tracks;
         words(bytes, timing.map(f32::to_bits));
         halves(bytes, [flags, self.id]);
-        bytes.extend(blake3_64(def.name.as_bytes()).to_le_bytes());
+        bytes.extend(hash.to_le_bytes());
         halves(bytes, [frames, 0]);
         words(bytes, [count(rec)?]);
         words(bytes, refs);
         Ok(())
     }
 }
+fn overlaps(from: &[u32], to: &[u32], prev_from: &[u32], prev_to: &[u32]) -> bool {
+    // Empty sides denote wildcards. Two distinct shared states suffice to
+    // establish an off-diagonal pair without expanding the Cartesian product.
+    fn shared<'a>(mut a: &'a [u32], mut b: &'a [u32]) -> impl Iterator<Item = u32> + 'a {
+        if a.is_empty() {
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.iter()
+            .copied()
+            .filter(move |x| b.is_empty() || b.binary_search(x).is_ok())
+            .take(2)
+    }
+    if from.is_empty() && prev_from.is_empty() {
+        return shared(to, prev_to).next().is_some();
+    }
+    if to.is_empty() && prev_to.is_empty() {
+        return shared(from, prev_from).next().is_some();
+    }
+    shared(from, prev_from).any(|a| shared(to, prev_to).any(|b| a != b))
+}
+
 fn block_modifier(b: &BodyHir, block: Block) -> Option<&str> {
     b.block(block)?.iter().find_map(|s| {
         if let HirStmt::Modifier(k) = *s {

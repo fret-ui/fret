@@ -39,15 +39,6 @@ const SELECT: u8 = 0x04;
 const SELECT_NAME: u8 = 0;
 const SELECT_NUMBER: u8 = 1;
 
-pub(super) fn resolve_domains(program: &crate::linker::LinkedProgram, groups: &mut [MessageGroup]) {
-    for group in groups {
-        group.domain = program
-            .packages
-            .get(group.package)
-            .map(|package| package.manifest.name.clone());
-    }
-}
-
 /// Encodes declared groups in the order used by localization DAG operands.
 pub(crate) fn encode(groups: &[MessageGroup], strings: &mut Strings) -> Result<Section, LoadError> {
     if groups.len() > MAX_MESSAGE_GROUPS {
@@ -243,7 +234,7 @@ mod tests {
     }
 
     fn group(key: &str, value: &str) -> MessageGroup {
-        MessageGroup::new(0, key.to_owned(), "en".to_owned(), message(key, value))
+        MessageGroup::new(key.to_owned(), "en".to_owned(), message(key, value))
     }
 
     fn string_at<'a>(strings: &'a Strings, bytes: &SafeBytes<'_>, offset: usize) -> &'a str {

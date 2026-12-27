@@ -66,6 +66,55 @@ impl ExprChecker<'_> {
                 );
             }
             let args = a.args.get(b.args()).unwrap_or_default();
+            if d == "animation"
+                && arg(b, args, "restart").is_some()
+                && (arg(b, args, "iterations").and_then(|e| dot_member_name(b, e))
+                    == Some("infinite")
+                    || arg(b, args, "phase").and_then(|e| dot_member_name(b, e)) == Some("exit"))
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E205",
+                    "restart requires a finite non-exit animation",
+                );
+            }
+            if d == "visual_from"
+                && !matches!(args.first(),Some(HirArg::Value(e)) if matches!(b.exprs().get(*e),Some(HirExpr::HandleRef(_))))
+            {
+                self.resolver
+                    .error_at(self.owner, id, "E205", "visual_from requires a handle");
+            }
+            if d == "animation"
+                && let Some(frames) = arg(b, args, "frames")
+            {
+                let target = body_path_string(b, frames)
+                    .and_then(|name| self.universe.resolve(self.owner.file, &name))
+                    .filter(|sym| sym.kind == ItemKind::Keyframes);
+                if let Some(sym) = target {
+                    if matches!(b.root().kind, ItemKind::Skin | ItemKind::ModOverride)
+                        && self.universe.body(sym.owner).is_some_and(|(_, _, body)| {
+                            body.stmts()
+                                .iter()
+                                .any(|s| matches!(s, HirStmt::Control(Control::Emit, _)))
+                        })
+                    {
+                        self.resolver.error_at(
+                            self.owner,
+                            id,
+                            "E504",
+                            "skin or Mod animation cannot reference keyframes that emit actions",
+                        );
+                    }
+                } else {
+                    self.resolver.error_at(
+                        self.owner,
+                        id,
+                        "E212",
+                        "animation frames must resolve to a keyframes declaration",
+                    );
+                }
+            }
             if d == "flip"
                 && (a.container == crate::hir::Container::Standalone
                     || args
@@ -94,6 +143,14 @@ impl ExprChecker<'_> {
                     continue;
                 };
                 let n = dot_member_name(b, e);
+                if d == "focus"
+                    && matches!(k, "up" | "down" | "left" | "right" | "next" | "previous")
+                    && (matches!(b.exprs().get(e), Some(HirExpr::Literal(_)))
+                        || matches!(b.exprs().get(e),Some(HirExpr::HandleRef(h)) if !b.nodes().values().iter().any(|n|n.handle.and_then(|id|b.exprs().get(id))==Some(&HirExpr::HandleRef(*h)))))
+                {
+                    self.resolver
+                        .error_at(self.owner, e, "E205", "expected a visible NodeRef");
+                }
                 let val = number(b, e);
                 let err = match (d, k) {
                     ("transition", "prop")
@@ -103,7 +160,7 @@ impl ExprChecker<'_> {
                     {
                         Some(("E212", "property is not animatable"))
                     }
-                    ("flip", "duration")
+                    ("flip" | "transition" | "animation", "duration")
                         if val.is_some_and(|(v, u)| {
                             v < 0.0
                                 || v > match u {
@@ -115,7 +172,14 @@ impl ExprChecker<'_> {
                     {
                         Some(("E205", "expected a finite Duration"))
                     }
-                    ("flip", "curve") if !curve(b, e) => Some(("E205", "invalid curve")),
+                    ("flip" | "transition", "curve")
+                        if matches!(
+                            b.exprs().get(unwrap_group(b, e)),
+                            Some(HirExpr::DotMember { .. } | HirExpr::Literal(_))
+                        ) && !curve(b, e) =>
+                    {
+                        Some(("E205", "invalid curve"))
+                    }
                     ("flip", "key") if matches!(b.exprs().get(e),Some(HirExpr::Literal(Literal::Str(s))) if b.text(*s)==Some("\"\"")) => {
                         Some(("E205", "expected a non-empty public constant"))
                     }
@@ -134,7 +198,7 @@ impl ExprChecker<'_> {
                         if matches!(
                             b.exprs().get(e),
                             Some(HirExpr::Record(_) | HirExpr::Literal(_))
-                        ) && !matches!(val, Some((_, "dp" | "px" | "rem"))) =>
+                        ) && !matches!(val, Some((_, "dp" | "px" | "rem" | "vw" | "vh"))) =>
                     {
                         Some(("E205", "expected a length"))
                     }
@@ -252,6 +316,13 @@ impl Effects {
                 self.collect(b, s);
             }
         }
+        let dynamic = crate::sema::component::node_prop_expr(b, node, "skin").is_some_and(|e| {
+            matches!(
+                b.exprs().get(unwrap_group(b, e)),
+                Some(HirExpr::Ternary { .. } | HirExpr::Match { .. })
+            )
+        });
+        let direct_conflict = self.conflict;
         let mut pending = collect_attached_skins(u, o.file, b, node)
             .into_iter()
             .filter_map(|s| s.owner)
@@ -267,6 +338,9 @@ impl Effects {
                     self.block(skin, sk.effects);
                 }
             }
+        }
+        if dynamic {
+            self.conflict = direct_conflict;
         }
         if visited.len() < 32
             && let Some(target) = nominal_name(b, node.tag).and_then(|tag| u.resolve(o.file, &tag))
@@ -301,6 +375,15 @@ impl ExprChecker<'_> {
         else {
             if matches!(b.exprs().get(e), Some(HirExpr::Literal(_))) {
                 self.push_error(self.expr_span(e), "E416", "expected a skin");
+            } else if let Some(name) = body_path_string(b, head)
+                && !env.locals.contains_key(&name)
+                && self.universe.resolve(self.owner.file, &name).is_none()
+            {
+                self.push_error(
+                    self.expr_span(head),
+                    "E416",
+                    format!("unknown skin `{name}`"),
+                );
             }
             return;
         };

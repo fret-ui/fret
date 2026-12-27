@@ -1141,13 +1141,16 @@ fn write(node: SyntaxNode, token: SyntaxToken, kind: K) {
         errors = []
         check_boundaries.check_compiled_abi_sources({
             crates / "fret-compiler/src/emit.rs": "\nlet _ = SyntaxKind::Property as u16;",
-            crates / "fret-compiler/src/emit/rom/records.rs": source,
-            crates / "fret-compiler/src/typecheck/rom.rs": source,
+            crates / "fret-compiler/src/emit/pools.rs": source,
+            crates / "fret-compiler/src/hir_emit/records.rs": source,
+            crates / "fret-compiler/src/hir/lower.rs": source,
+            crates / "fret-compiler/src/fmt/layout.rs": source,
         }, errors)
         self.assertCountEqual([error.split(";", 1)[0] for error in errors], [
             "crates/fret-compiler/src/emit.rs:2: raw SyntaxKind as u16",
             *[
-                f"crates/fret-compiler/src/emit/rom/records.rs:{line}: raw SyntaxKind as u16"
+                f"crates/fret-compiler/src/{path}:{line}: raw SyntaxKind as u16"
+                for path in ("emit/pools.rs", "hir_emit/records.rs", "hir/lower.rs")
                 for line in (3, 4, 6, 7)
             ],
         ])

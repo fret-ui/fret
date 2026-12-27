@@ -220,7 +220,7 @@ impl ExprChecker<'_> {
         // The lint walk owns native node name errors, including CSS migration
         // hints. Only skins and forwarded surfaces need a separate name check.
         let unknown = match target {
-            None => !nodes::NodeProperties::STYLES.accepts_with(key, || false),
+            None => !nodes::NodeProperties::STYLES.accepts(key),
             Some(t) if t.forwarded => {
                 nodes::native_property_allowed(&t.tag, key) == Some(false)
                     && nodes::native_property_allowed(&t.element, key) != Some(true)
@@ -230,7 +230,11 @@ impl ExprChecker<'_> {
         if unknown && !key.is_empty() && !matches!(key, "value" | "default_value" | "aria_selected")
         {
             let mut diagnostic = CompilerDiagnostic::error(
-                "E205",
+                if b.root().kind == ItemKind::ModOverride {
+                    "E412"
+                } else {
+                    "E205"
+                },
                 self.universe.path(self.owner.file),
                 checked_span(self.snapshot, self.owner, attribute),
                 format!("unknown built-in property `{key}`"),
@@ -255,6 +259,76 @@ impl ExprChecker<'_> {
             self.push_error(span, "E205", "display expects .auto, .none or .contents");
         }
         self.record_domain(key, e);
+        let numeric = number(b, e);
+        let boolean = matches!(
+            b.exprs().get(unwrap_group(b, e)),
+            Some(HirExpr::Literal(Literal::Bool(_)))
+        );
+        let invalid = match key {
+            "dense" | "selectable" => numeric.is_some(),
+            "opacity" | "role" | "cursor" | "ime_purpose" | "font_size" | "line_height"
+            | "letter_spacing" => boolean,
+            "max_lines" => numeric.is_some_and(|(v, _)| v < 1. || v.fract() != 0.),
+            "min_lines" => {
+                numeric.is_some_and(|(v, _)| !(1.0..=64.0).contains(&v) || v.fract() != 0.)
+            }
+            "max_length" | "caret_blink_ms" => numeric
+                .is_some_and(|(v, _)| !(0.0..=f64::from(u32::MAX)).contains(&v) || v.fract() != 0.),
+            "aspect_ratio" => numeric.is_some_and(|(v, _)| v <= 0.),
+            "fit_tolerance" => dot_member_name(b, e).is_some_and(|m| m != "infinite"),
+            "text_outline" | "text_shadow" => {
+                matches!(b.exprs().get(e),Some(HirExpr::Record(args)) if args.get(b.args()).unwrap_or_default().iter().any(|a|matches!(*a,HirArg::Named(_,v) if matches!(b.exprs().get(v),Some(HirExpr::Literal(Literal::Bool(_)))))))
+            }
+            _ => false,
+        };
+        if invalid {
+            self.push_error(span, "E205", format!("invalid value for {key}"));
+        }
+        if self.body.root().kind == ItemKind::Keyframes
+            && (boolean
+                || numeric.is_some_and(|(v, u)| {
+                    !(v as f32).is_finite()
+                        || match key {
+                            "x" | "y" => {
+                                !matches!(u, "dp" | "px" | "rem" | "vw" | "vh" | "%") && v != 0.
+                            }
+                            "rotate" => !matches!(u, "deg" | "rad" | "turn") && v != 0.,
+                            "opacity" | "scale" => !matches!(u, "" | "%"),
+                            _ => false,
+                        }
+                }))
+        {
+            self.push_error(span, "E205", format!("invalid keyframe value for {key}"));
+        }
+        if matches!(key, "w" | "h" | "size" | "len")
+            && let Some(HirExpr::Call { callee, args }) = b.exprs().get(e)
+            && body_path_string(b, *callee).as_deref() == Some("clamp")
+            && let Some([HirArg::Value(a), _, HirArg::Value(c)]) = args.get(b.args())
+            && let (Some((lo, u)), Some((hi, v))) = (number(b, *a), number(b, *c))
+            && u == v
+            && lo > hi
+        {
+            self.push_error(span, "E215", "clamp minimum exceeds maximum");
+        }
+        if tag == Some("render_slot")
+            && key == "id"
+            && (integer(b, e, env).is_some_and(|v| u32::try_from(v).is_err())
+                || matches!(b.exprs().get(e),Some(HirExpr::Literal(l)) if !matches!(l,Literal::Int(_))))
+        {
+            self.push_error(span, "E205", "render_slot id must fit in u32");
+        }
+        if key == "transform"
+            && let Some(HirExpr::Record(args)) = b.exprs().get(unwrap_group(b, e))
+        {
+            for &arg in args.get(b.args()).unwrap_or_default() {
+                if let HirArg::Named(k, value) = arg
+                    && b.text(k) == Some("rotate")
+                {
+                    let angle = self.prim(PrimitiveType::Angle);
+                    self.check_expr_assigned(value, env, angle);
+                }
+            }
+        }
         if key == "box_shadow" {
             return self.check_shadows(e, env);
         }
@@ -286,9 +360,14 @@ impl ExprChecker<'_> {
         if matches!(key, "text_gradient" | "border_gradient" | "bg_gradient") {
             self.gradient(e);
         }
-        if let Some(choices) =
+        if let Some(choices) = if context != nodes::PropertyAuthoringContext::Skin
+            && matches!(key, "overflow" | "overflow_x" | "overflow_y")
+        {
+            nodes::builtin_property_keywords(key)
+        } else {
             nodes::property_keywords(if native.is_some() { tag } else { element }, key, context)
-                .filter(|c| !c.is_empty())
+        }
+        .filter(|c| !c.is_empty())
         {
             for leaf in branches(b, e) {
                 let invalid = match b.exprs().get(leaf) {
@@ -296,7 +375,9 @@ impl ExprChecker<'_> {
                         b.text(*name).is_none_or(|n| !choices.contains(&n))
                     }
                     Some(HirExpr::Literal(Literal::Str(n) | Literal::RawStr(n))) => {
-                        if matches!(native, Some(Native::Keyword(_))) {
+                        if matches!(native, Some(Native::Keyword(_)))
+                            || matches!(key, "role" | "a11y_role")
+                        {
                             b.text(*n)
                                 .and_then(crate::sema::decode_literal_string)
                                 .is_none_or(|s| !choices.contains(&s.as_str()))
@@ -375,6 +456,22 @@ impl ExprChecker<'_> {
                                 | ("placement", "Placement")
                         ))
                 }
+                _ if matches!(
+                    key,
+                    "w" | "h" | "size" | "len" | "font_size" | "backdrop_blur" | "filter_blur"
+                ) =>
+                {
+                    !matches!(
+                        prim,
+                        Some(
+                            PrimitiveType::Bool
+                                | PrimitiveType::Int
+                                | PrimitiveType::Number
+                                | PrimitiveType::String
+                                | PrimitiveType::Color
+                        )
+                    )
+                }
                 _ if matches!(key, "gap" | "column_gap" | "row_gap" | "min" | "max") => {
                     !scalar
                         || (matches!(key, "min" | "max")
@@ -384,7 +481,7 @@ impl ExprChecker<'_> {
             }
         };
         if !valid {
-            self.push_error(span, "E205", format!("invalid expression type for {key}"));
+            self.push_error(span, "E205", format!("expression type does not match its destination: invalid expression type for {key}"));
         }
         ty
     }
@@ -610,15 +707,25 @@ impl ExprChecker<'_> {
             return;
         }
         let n = if let Some(HirExpr::List(args)) = b.exprs().get(unwrap_group(b, e)) {
-            args.get(b.args())
-                .unwrap_or_default()
-                .iter()
-                .fold(0i64, |acc, a| {
-                    acc.saturating_add(match *a {
-                        HirArg::Value(x) => self.grid_track(x, env, lanes, true),
-                        _ => 1,
-                    })
+            let tracks = args.get(b.args()).unwrap_or_default();
+            let auto_count = tracks.iter().filter(|arg|{
+                let HirArg::Value(id)=**arg else{return false};
+                let Some(HirExpr::Call{callee,args})=b.exprs().get(id) else{return false};
+                body_path_string(b,*callee).as_deref()==Some("repeat") && matches!(args.get(b.args()).and_then(|a|a.first()),Some(HirArg::Value(n)) if matches!(dot_member_name(b,*n),Some("auto_fit"|"auto_fill")))
+            }).count();
+            if auto_count > 1 {
+                self.push_error(
+                    self.expr_span(e),
+                    "E309",
+                    "only one auto-repeat is allowed per axis",
+                );
+            }
+            tracks.iter().fold(0i64, |acc, a| {
+                acc.saturating_add(match *a {
+                    HirArg::Value(x) => self.grid_track(x, env, lanes, true),
+                    _ => 1,
                 })
+            })
         } else {
             self.grid_track(e, env, lanes, true)
         };
@@ -658,7 +765,10 @@ impl ExprChecker<'_> {
                             }
                             true
                         } else {
-                            !matches!(b.exprs().get(*count), Some(HirExpr::Literal(_)))
+                            !matches!(
+                                b.exprs().get(*count),
+                                Some(HirExpr::Literal(_) | HirExpr::DotMember { .. })
+                            )
                         }
                     }
                     (Some("fr"), [HirArg::Value(_)]) => true,

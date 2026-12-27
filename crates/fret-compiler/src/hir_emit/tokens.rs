@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::tokens::{IMPORTED_SCHEMA_ID, TEXT_STYLE_TAG};
+use crate::sema::ThemeSummary;
 
 pub(super) fn slot_kind(ty: u16) -> Result<u8> {
     Ok(match ty {
@@ -221,12 +222,31 @@ impl Image {
                 let schema = t.schema_owner.ok_or(INVALID)?;
                 if !self.schema_ids.contains_key(&schema) {
                     for key in &t.affected {
+                        if self.skip_implicit_host_text_style(schema, t, key) {
+                            continue;
+                        }
                         let _ = self.import_host_token(schema, key)?;
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Host `TextStyle` slots cannot be imported into Mod bundles; skip ones only transitively
+    /// derived from an overridden scalar slot while keeping explicit overrides failing with `E612`.
+    fn skip_implicit_host_text_style(
+        &self,
+        schema: OwnerId,
+        theme: &ThemeSummary,
+        key: &str,
+    ) -> bool {
+        !theme.explicit_overrides.contains(key)
+            && self
+                .host_schemas
+                .get(&schema)
+                .and_then(|meta| meta.slots.get(key))
+                .is_some_and(|slot| slot.tag == TEXT_STYLE_TAG)
     }
 
     /// Lazily allocate an imported host token slot in `IMPORTED_SCHEMA_ID (2)` for Mod bundles.
@@ -259,8 +279,7 @@ impl Image {
         Ok((IMPORTED_SCHEMA_ID, idx, slot.ty))
     }
 
-    /// Compact Mod imported token slots to only those referenced by live DAGs or Mod themes
-    /// (matching `typecheck/projection.rs::project_imported_slots`).
+    /// Compact Mod imported token slots to only those referenced by live DAGs or Mod themes.
     pub(super) fn project_imported_slots(&mut self, i: &Inputs, themes: &[OwnerId]) -> Result<()> {
         if self.imported_tokens.is_empty() {
             return Ok(());
@@ -367,7 +386,7 @@ impl Image {
             for (key, value) in theme_values {
                 let affected = t.affected.contains(key);
                 if imported {
-                    if !affected {
+                    if !affected || self.skip_implicit_host_text_style(schema, t, key) {
                         continue;
                     }
                 } else if !affected && base_values.and_then(|m| m.get(key)) == Some(value) {
@@ -633,7 +652,7 @@ impl Image {
             for (key, value) in theme_values {
                 let affected = t.affected.contains(key);
                 if imported {
-                    if !affected {
+                    if !affected || self.skip_implicit_host_text_style(schema, t, key) {
                         continue;
                     }
                 } else if !affected && base_values.and_then(|m| m.get(key)) == Some(value) {

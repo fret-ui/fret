@@ -31,7 +31,7 @@ impl ExprChecker<'_> {
         env: &LocalEnv,
     ) -> TypeId {
         let Some(p) = control.property(key) else {
-            if !crate::model::nodes::NodeProperties::STYLES.accepts_with(key, || false) {
+            if !crate::model::nodes::NodeProperties::STYLES.accepts(key) {
                 self.resolver.error_at(
                     self.owner,
                     aid,
@@ -66,6 +66,20 @@ impl ExprChecker<'_> {
             self.resolver
                 .error_at(self.owner, aid, "E205", format!("`{key}` expects Duration"));
         }
+        if kind == "Length"
+            && domains::number(self.body, e).is_some_and(|(_, u)| u.is_empty())
+            && Controller::for_tag(&control.key)
+                .and_then(|c| c.property(key))
+                .is_some_and(|prop| {
+                    matches!(
+                        prop,
+                        crate::model::nodes::NativeProperty::Scalar
+                            | crate::model::nodes::NativeProperty::ScalarOr(_)
+                    )
+                })
+        {
+            return self.check_expr(e, env, None);
+        }
         if let Some(abi) = crate::model::types::builtin(kind) {
             let expected = self.type_from_abi_id(
                 abi | if p.ty.nullable {
@@ -90,6 +104,7 @@ impl ExprChecker<'_> {
                 .handle
                 .is_some_and(|h| matches!(b.exprs().get(h),Some(HirExpr::HandleRef(n)) if *n==sym))
             {
+                let mut catalog = None;
                 if let Some(control) = nominal_name(b, node.tag)
                     .and_then(|t| self.universe.control(self.owner.file, &t))
                 {
@@ -98,9 +113,7 @@ impl ExprChecker<'_> {
                         .iter()
                         .find(|o| o.key == member && o.usage == "value" && o.visibility == "public")
                     {
-                        if let Some(abi) = crate::model::types::builtin(&out.kind) {
-                            return self.type_from_abi_id(abi);
-                        }
+                        catalog = NativeOutput::catalog(&out.kind);
                     } else {
                         self.resolver.error_at(
                             self.owner,
@@ -116,7 +129,7 @@ impl ExprChecker<'_> {
                     .filter(|(root, _)| *root == id)
                     .and_then(|(_, t)| Controller::for_tag(t))
                     .or_else(|| Controller::for_tag(&nominal_name(b, node.tag)?));
-                match controller.and_then(|c| c.output_type(member)) {
+                match catalog.or_else(|| controller.and_then(|c| c.output_type(member))) {
                     Some(NativeOutput::Scalar(abi)) => return self.type_from_abi_id(abi),
                     Some(NativeOutput::NullableList(abi)) => {
                         let ty = self.type_from_abi_id(abi);
@@ -315,6 +328,9 @@ impl ExprChecker<'_> {
                             HirStmt::Expr(e) => body_path_string(b, e)
                                 .and_then(|n| env.locals.get(&n))
                                 .map(|l| l.ty),
+                            HirStmt::Control(Control::Place, path) => {
+                                Some(self.check_place_block(path, env))
+                            }
                             _ => None,
                         })
                     }
@@ -377,7 +393,14 @@ impl ExprChecker<'_> {
                                         {
                                             keys.push(k);
                                         }
-                                        if let Some(k) = node_prop_expr(b, child, "key") {
+                                        // A node key supplies a fallback only for a missing or nullable item key.
+                                        if let Some(k) = node_prop_expr(b, child, "key")
+                                            && keys.first().is_none_or(|&primary| {
+                                                let ty = self.check_expr(primary, env, None);
+                                                self.resolver.types.is_option(ty)
+                                                    || self.resolver.types.is_unknown(ty)
+                                            })
+                                        {
                                             keys.push(k);
                                         }
                                         for k in keys {

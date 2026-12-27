@@ -431,14 +431,21 @@ impl QueryDb {
             }
             QueryError::Cycle(cycle) => {
                 let path = cycle
-                    .first()
+                    .iter()
+                    .rev()
+                    .nth(1)
                     .map(|(_, file)| self.file_path(*file))
                     .unwrap_or_else(|| manifest_path(package_root));
+                let chain = cycle
+                    .iter()
+                    .map(|(_, file)| self.file_path(*file))
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
                 vec![CompilerDiagnostic::error(
                     "E602",
                     path,
                     None,
-                    "cyclic module import detected",
+                    format!("cyclic import detected: {chain}"),
                 )]
             }
             QueryError::MissingSource(file) => vec![CompilerDiagnostic::error(
@@ -819,9 +826,7 @@ fn collect_package_usage(inputs: &Inputs) -> BTreeMap<PackageId, ManifestUsageRe
     let mut resolver = HirResolver::new(&u);
     let mut reports: BTreeMap<PackageId, ManifestUsageReport> = BTreeMap::new();
 
-    // Determine which generic components are transitively instantiated by non-generic items
-    // (mirroring legacy typecheck, which skips uninstantiated generic bodies in libraries
-    // while still checking parameter defaults and instantiated generic bodies).
+    // Check parameter defaults and transitively instantiated generic bodies in libraries.
     let mut instantiated_generics: BTreeSet<OwnerId> = BTreeSet::new();
     let mut worklist: Vec<OwnerId> = Vec::new();
     for (&file, snap) in &inputs.snapshots {

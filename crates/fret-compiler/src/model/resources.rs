@@ -3,10 +3,10 @@
 
 pub(crate) mod atlas;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::{
-    expr::{length_parts, scalar},
+    expr::{constant, length_bits, length_parts, scalar},
     i18n::MessageGroup,
     types::Types,
 };
@@ -45,31 +45,9 @@ pub(crate) struct Resources {
     pub(crate) fonts: Vec<Font>,
     pub(crate) locales: BTreeSet<String>,
     pub(crate) messages: Vec<MessageGroup>,
-    pub(crate) asset_ids: BTreeMap<(usize, String, u8), u32>,
-    pub(crate) digest_ids: BTreeMap<(u8, [u8; 16]), u32>,
-    pub(crate) atlases: BTreeMap<String, Option<atlas::Atlas>>,
-    pub(crate) font_ids: BTreeMap<(usize, String), u32>,
-    pub(crate) files: BTreeMap<usize, AssetFiles>,
-    pub(crate) canonical: BTreeMap<(usize, String), u16>,
 }
 
 impl Resources {
-    pub(crate) fn retain_assets(&mut self, retained: BTreeSet<u32>) -> Option<BTreeMap<u32, u32>> {
-        if retained.len() == self.assets.len() {
-            return None;
-        }
-        let relocated: BTreeMap<_, _> = retained.into_iter().zip(0u32..).collect();
-        let mut ids = 0u32..;
-        self.assets
-            .retain(|_| ids.next().is_some_and(|id| relocated.contains_key(&id)));
-        self.asset_ids
-            .retain(|_, id| relocate_asset(id, &relocated));
-        for font in &mut self.fonts {
-            font.assets.retain_mut(|id| relocate_asset(id, &relocated));
-        }
-        Some(relocated)
-    }
-
     pub(crate) fn atlas_bytes(&self) -> Option<(u32, u32)> {
         self.assets
             .iter()
@@ -80,19 +58,6 @@ impl Resources {
                     Some((font, texture.checked_add(asset.decoded_bytes)?))
                 }
             })
-    }
-
-    pub(crate) fn font_id(&self, package: usize, family: &str) -> Option<u32> {
-        self.font_ids.get(&(package, family.to_owned())).copied()
-    }
-}
-
-fn relocate_asset(id: &mut u32, relocated: &BTreeMap<u32, u32>) -> bool {
-    if let Some(&new) = relocated.get(id) {
-        *id = new;
-        true
-    } else {
-        false
     }
 }
 
@@ -107,6 +72,56 @@ pub(crate) fn mod_composite_property(name: &str) -> bool {
             | "blend_mode"
             | "mask"
     )
+}
+
+impl Types {
+    /// Shadow lowering produces canonical records, lists, nulls and conditional
+    /// alternatives. Sum simultaneous layers and take the peak across alternatives.
+    fn mod_shadow_cost(&self, profile: &MountProfile, value: &Expr) -> Option<(u16, f32)> {
+        if let ExprKind::Branch { yes, no, .. } = &value.kind {
+            let (a, x) = self.mod_shadow_cost(profile, yes)?;
+            let (b, y) = self.mod_shadow_cost(profile, no)?;
+            return Some((a.max(b), x.max(y)));
+        }
+        if self.list_elem(value.ty).is_none() {
+            return mod_property_cost(self, profile, "box_shadow", value);
+        }
+        let ExprKind::Composite { slots } = &value.kind else {
+            return None;
+        };
+        let mut count = 0;
+        let mut peak = 0.0_f32;
+        for (_, layer) in slots {
+            let (cost, radius) = self.mod_shadow_cost(profile, layer)?;
+            count += cost;
+            peak = peak.max(radius);
+        }
+        Some((count, peak))
+    }
+
+    pub(crate) fn mod_shadow_list(
+        &mut self,
+        profile: &MountProfile,
+        layers: Expr,
+    ) -> Option<(Expr, u16)> {
+        let (count, peak) = self.mod_shadow_cost(profile, &layers)?;
+        // The v1 admission reader charges one layer for a positive top-level
+        // blur slot. Reserve only the remaining layers at projection time.
+        let blur = constant(TY_LENGTH_ID, length_bits(LEN_TAG_DP, peak));
+        let ty = self
+            .anonymous(
+                NominalTypeKind::Struct,
+                vec![("blur".into(), blur.ty), ("layers".into(), layers.ty)],
+            )
+            .ok()?;
+        let record = Expr {
+            ty,
+            kind: ExprKind::Composite {
+                slots: vec![(0, blur), (1, layers)],
+            },
+        };
+        Some((record, count.saturating_sub(1)))
+    }
 }
 
 pub(crate) fn mod_property_cost(
@@ -253,7 +268,11 @@ impl AssetFiles {
                     if fs.is_symlink_escape(&full) {
                         continue;
                     }
-                    if fs.list_dir(&full).is_some() {
+                    // Virtual providers may return an empty listing for a leaf file.
+                    if fs
+                        .list_dir(&full)
+                        .is_some_and(|children| !children.is_empty())
+                    {
                         dirs.push((path, depth + 1));
                     } else if path.ends_with(".atlas.json") {
                         files.descriptors.insert(path);

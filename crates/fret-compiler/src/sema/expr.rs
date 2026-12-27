@@ -59,6 +59,7 @@ pub struct TypedBody {
     pub expr_taints: Vec<Taint>,
     /// Resolved identifier/call binding targets keyed by `ExprId::index()`.
     pub binding_targets: BTreeMap<usize, BindingTarget>,
+    pub(crate) message_fields: BTreeMap<usize, Vec<String>>,
     /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
     pub secret_layout_requirements: (bool, bool),
 }
@@ -129,6 +130,11 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
         ItemKind::Fn => checker.check_fn_decl(),
         ItemKind::Struct => {
             let params = extract_type_params(body);
+            if params.iter().collect::<BTreeSet<_>>().len() != params.len() {
+                checker
+                    .resolver
+                    .error_owner(owner, "E207", "duplicate type parameter");
+            }
             let subst = schema_subst(&mut checker.resolver.types, owner, &params);
             let env = LocalEnv {
                 subst,
@@ -282,6 +288,7 @@ struct LocalEnv {
     subst: TypeSubst,
     parent_axes: Axes,
     secret_host_root: Option<(NodeId, bool)>,
+    secret_axes: Option<(Axis, Axis)>,
     secret_sink_node: Option<&'static str>,
     attached: Payloads,
     attached_axes: BTreeMap<String, Axes>,
@@ -331,6 +338,7 @@ struct ExprChecker<'a> {
     body: &'a BodyHir,
     resolver: HirResolver<'a>,
     expr_types: Vec<Option<TypeId>>,
+    message_fields: BTreeMap<usize, Vec<String>>,
     binding_targets: BTreeMap<usize, BindingTarget>,
     secret_hosts: Vec<crate::hir::OwnerQualified<HirNode>>,
     layout_requirements: (bool, bool),
@@ -357,6 +365,7 @@ impl<'a> ExprChecker<'a> {
             body,
             resolver: HirResolver::new(universe),
             expr_types: vec![None; len],
+            message_fields: BTreeMap::new(),
             binding_targets: BTreeMap::new(),
             secret_hosts: Vec::new(),
             layout_requirements: (false, false),
@@ -425,6 +434,7 @@ impl<'a> ExprChecker<'a> {
                 expr_type_labels,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
+                message_fields: self.message_fields,
                 secret_layout_requirements: self.layout_requirements,
             },
             taint: BodyTaintFacts {
@@ -668,10 +678,14 @@ impl<'a> ExprChecker<'a> {
                     .unwrap_or_default();
                 let fields = self.resolve_event_payload_types(estmts, subst);
                 self.payloads.events.insert(ename.clone(), fields.clone());
-                env.component_events.insert(ename, fields);
+                if env.component_events.insert(ename, fields).is_some() {
+                    self.resolver
+                        .error_owner(self.owner, "E207", "duplicate event declaration");
+                }
             }
         }
 
+        self.check_output_dependencies(comp_body);
         self.check_block_stmts(comp_body, &mut env, false);
     }
 
@@ -829,7 +843,7 @@ impl<'a> ExprChecker<'a> {
                 self.check_consume_stmt(is_inout, cb, env);
             }
             HirStmt::Control(Control::On(_), ob) => self.check_on_stmt(ob, env),
-            HirStmt::Control(Control::Emit | Control::WriteIntent, _)
+            HirStmt::Control(Control::WriteIntent, _)
                 if self.body.root().kind == ItemKind::Keyframes =>
             {
                 self.resolver
@@ -898,6 +912,18 @@ impl<'a> ExprChecker<'a> {
                     if let Some(expected) = sink_ty {
                         let ty = self.check_expr(*eid, env, Some(expected));
                         self.check_secret_sink_type(*eid, ty, expected);
+                        if self.resolver.types.taint(ty) == Taint::OuterSecret
+                            && let Some(axes) = env.secret_axes
+                            && let Some((w, h)) = TaintFirewall::require_secret_axes(
+                                axes,
+                                self.universe.path(self.owner.file),
+                                self.expr_span(*eid),
+                                &mut self.resolver.diagnostics,
+                            )
+                        {
+                            self.layout_requirements.0 |= w;
+                            self.layout_requirements.1 |= h;
+                        }
                     } else {
                         let ty = self.check_domain(
                             env.property_target.as_ref(),
@@ -954,6 +980,92 @@ impl<'a> ExprChecker<'a> {
             return;
         };
         let tag = nominal_name(self.body, node.tag).unwrap_or_default();
+        if tag == "host_slot" {
+            let key = crate::sema::component::node_prop_expr(self.body, node, "key");
+            if !matches!(key.and_then(|id|self.body.exprs().get(id)), Some(HirExpr::Literal(Literal::Str(v)|Literal::RawStr(v))) if self.body.text(*v).and_then(crate::sema::decode_literal_string).is_some_and(|s|!s.is_empty()))
+                || crate::sema::component::node_prop_expr(self.body, node, "id").is_some()
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    nid,
+                    "E205",
+                    "host_slot requires a nonempty literal key",
+                );
+            }
+        }
+        for stmt in crate::sema::component::structure::node_items(self.body, node) {
+            if let HirStmt::Attach(id) = stmt
+                && let Some(a) = self.body.attachments().get(id)
+                && let crate::hir::AttachmentKind::Directive(d) = a.kind
+            {
+                for &arg in a.args.get(self.body.args()).unwrap_or_default() {
+                    let HirArg::Named(n, e) = arg else { continue };
+                    let Some(field) = self.body.text(n) else {
+                        continue;
+                    };
+                    if !matches!(
+                        (d.name(), field),
+                        ("focus", "request") | ("animation", "restart" | "delay")
+                    ) {
+                        continue;
+                    }
+                    let ty = self.check_expr(e, env, None);
+                    let t = &self.resolver.types;
+                    let inner = t.strip_option(ty);
+                    if t.taint(ty) != Taint::Public {
+                        self.push_error(
+                            self.expr_span(e),
+                            "E501",
+                            "secret values cannot drive an impulse",
+                        );
+                    } else if field == "delay" {
+                        if !t.is_unknown(ty) && t.as_primitive(ty) != Some(PrimitiveType::Duration)
+                        {
+                            self.push_error(self.expr_span(e), "E205", "delay expects Duration");
+                        }
+                    } else if !t.is_unknown(ty)
+                        && !(t.is_enum(inner)
+                            || matches!(
+                                t.as_primitive(inner),
+                                Some(
+                                    PrimitiveType::Int
+                                        | PrimitiveType::U64
+                                        | PrimitiveType::String
+                                        | PrimitiveType::Bool
+                                )
+                            ))
+                    {
+                        self.push_error(
+                            self.expr_span(e),
+                            "E205",
+                            format!("{field} expects a discrete value"),
+                        );
+                    }
+                }
+            }
+        }
+        let mut handlers = BTreeSet::new();
+        for stmt in crate::sema::component::structure::node_items(self.body, node) {
+            if let HirStmt::Control(Control::On(_), block) = stmt
+                && let Some(event) =
+                    self.body
+                        .block(block)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Label(k) => self.body.text(k),
+                            _ => None,
+                        })
+                && !handlers.insert(event)
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    nid,
+                    "E207",
+                    format!("duplicate event handler for {event}"),
+                );
+            }
+        }
         let callee_sym = self
             .universe
             .resolve(self.owner.file, &tag)
@@ -977,9 +1089,16 @@ impl<'a> ExprChecker<'a> {
             .unwrap_or_else(|| tag.clone());
         let target = PropertyTarget {
             tag: native_tag,
-            element: contract
-                .and_then(|c| c.forwarded_root.as_ref())
-                .map_or_else(|| tag.clone(), |r| r.tag.clone()),
+            element: if crate::sema::component::node_prop_expr(self.body, node, "role")
+                .and_then(|e| dot_member_name(self.body, e))
+                == Some("scroll_view")
+            {
+                "scroll_view".to_owned()
+            } else {
+                contract
+                    .and_then(|c| c.forwarded_root.as_ref())
+                    .map_or_else(|| tag.clone(), |r| r.tag.clone())
+            },
             forwarded: callee_owner.is_some()
                 || (env.wrapped.is_none()
                     && crate::sema::component::node_has_root_spread(self.body, node)),
@@ -989,6 +1108,21 @@ impl<'a> ExprChecker<'a> {
         } else {
             None
         };
+        if let Some(c) = contract
+            && !c.events.is_empty()
+            && c.wraps.is_none()
+        {
+            for event in handlers {
+                if !c.events.contains_key(event) {
+                    self.resolver.error_at(
+                        self.owner,
+                        nid,
+                        "E408",
+                        format!("unknown component event {event}"),
+                    );
+                }
+            }
+        }
         self.forwarded_modes(nid, node, contract, env);
         // Prepare callee parameter info & generic substitution.
         let mut callee_params: BTreeMap<String, (Option<Handle<HirType>>, bool, bool)> =
@@ -1026,11 +1160,49 @@ impl<'a> ExprChecker<'a> {
                 for s in self.body.block(a).unwrap_or_default() {
                     if let HirStmt::Attr(id) = *s {
                         let (key, op) = match self.body.attrs().get(id) {
+                            Some(HirAttr::Property(None, _)) => {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    id,
+                                    "E408",
+                                    "component arguments must be named",
+                                );
+                                continue;
+                            }
                             Some(HirAttr::Property(Some(k), _)) => (*k, BindOp::Value),
                             Some(HirAttr::Binding(k, op, _)) => (*k, *op),
                             _ => continue,
                         };
-                        supplied.insert(self.body.text(key).unwrap_or_default(), op);
+                        if supplied
+                            .insert(self.body.text(key).unwrap_or_default(), op)
+                            .is_some()
+                        {
+                            self.resolver.error_at(
+                                self.owner,
+                                id,
+                                "E207",
+                                "duplicate component argument",
+                            );
+                        }
+                    }
+                }
+            }
+            if !extract_param_handles(c_body)
+                .into_iter()
+                .any(|(_, p)| is_root_props_param(&p))
+            {
+                for &arg in supplied.keys() {
+                    if !callee_params.contains_key(arg)
+                        && !matches!(arg, "key" | "skin")
+                        && !crate::model::nodes::NodeProperties::STYLES.accepts(arg)
+                        && contract.is_none_or(|c| c.wraps.is_none())
+                    {
+                        self.resolver.error_at(
+                            self.owner,
+                            nid,
+                            "E408",
+                            format!("unknown argument `{arg}`"),
+                        );
                     }
                 }
             }
@@ -1053,7 +1225,7 @@ impl<'a> ExprChecker<'a> {
                     self.resolver.error_at(
                         self.owner,
                         nid,
-                        "E205",
+                        "E408",
                         format!("missing required property {key}"),
                     );
                 }
@@ -1155,10 +1327,54 @@ impl<'a> ExprChecker<'a> {
                                     );
                                     ty
                                 };
-                            seen_props.insert(k, (eid, ty));
+                            if let Some(root) = contract.and_then(|c| c.forwarded_root.as_ref())
+                                && !callee_params.contains_key(&k)
+                                && k != "key"
+                                && k != "skin"
+                                && crate::sema::property_caps_hir(self.body, &k, Some(eid))
+                                    & !root.capability_mask
+                                    != 0
+                            {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    aid,
+                                    "E412",
+                                    format!("root does not grant {k}"),
+                                );
+                            }
+                            if seen_props.insert(k.clone(), (eid, ty)).is_some()
+                                && !callee_params.contains_key(&k)
+                            {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    aid,
+                                    "E_DUPLICATE_PROP",
+                                    format!("duplicate property {k}"),
+                                );
+                            }
                         }
                         HirAttr::Binding(key_sym, op, bblock) => {
                             let k = self.body.text(key_sym).unwrap_or_default().to_owned();
+                            if tag == "render_slot" && k == "id" {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    aid,
+                                    "E205",
+                                    "render_slot id is read-only",
+                                );
+                            }
+                            if matches!(op, BindOp::Writable | BindOp::Forward)
+                                && control.and_then(|c| c.property(&k)).is_some_and(|p| {
+                                    !p.modes.contains(&crate::catalog::Mode::Write)
+                                })
+                            {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    aid,
+                                    "E205",
+                                    format!("unsupported binding mode for {k}"),
+                                );
+                            }
                             let expected =
                                 if let (Some(c_owner), Some(c_body), Some(&(Some(th), _, _))) =
                                     (callee_owner, callee_body_ref, callee_params.get(&k))
@@ -1218,16 +1434,89 @@ impl<'a> ExprChecker<'a> {
                     );
                 }
             }
-            for part in &control.parts {
-                let count=crate::sema::component::structure::node_items(self.body,node).filter_map(|s|match s { HirStmt::Node(id)=>self.body.nodes().get(id),_=>None }).flat_map(|n|crate::sema::component::structure::node_items(self.body,n)).filter(|s|matches!(*s,HirStmt::Part(id) if self.body.parts().get(id).and_then(|p|self.body.text(p.name))==Some(part.id.as_str()))).count();
-                if count < part.min || part.max.is_some_and(|max| count > max) {
-                    self.resolver.error_at(
-                        self.owner,
-                        nid,
-                        "E205",
-                        format!("`{tag}` requires part `{}`", part.id),
-                    );
+        }
+        let wrapped = env
+            .wrapped
+            .as_ref()
+            .filter(|(root, _)| *root == nid)
+            .and_then(|(_, path)| {
+                let pkg = self.universe.scope(self.owner.file)?.package;
+                let (catalogs, index) = self.universe.catalogs?.get(pkg)?;
+                catalogs.resolve_wrapper(index, path)
+            });
+        if let Some(control) = control.or(wrapped) {
+            let tag = &control.key;
+            let mut counts = BTreeMap::new();
+            let mut deferred = false;
+            let mut pending = vec![node.children];
+            while let Some(block) = pending.pop() {
+                for &stmt in self.body.block(block).unwrap_or_default() {
+                    match stmt {
+                        HirStmt::Node(id) => {
+                            let Some(child) = self.body.nodes().get(id) else {
+                                continue;
+                            };
+                            for &item in self.body.block(child.children).unwrap_or_default() {
+                                if let HirStmt::Part(id) = item
+                                    && let Some(name) = self
+                                        .body
+                                        .parts()
+                                        .get(id)
+                                        .and_then(|p| self.body.text(p.name))
+                                {
+                                    *counts.entry(name).or_insert(0usize) += 1;
+                                }
+                            }
+                            let Some(name) = nominal_name(self.body, child.tag) else {
+                                continue;
+                            };
+                            if self
+                                .universe
+                                .resolve(self.owner.file, &name)
+                                .is_some_and(|sym| sym.kind == ItemKind::Component)
+                            {
+                                deferred = true;
+                            } else if crate::model::nodes::Controller::for_node_tag(&name).is_none()
+                                && self.universe.control(self.owner.file, &name).is_none()
+                            {
+                                pending.push(child.children);
+                            }
+                        }
+                        // Only the mounted tree can determine the number of parts
+                        // contributed by dynamic branches and slot contents.
+                        HirStmt::Control(
+                            Control::If | Control::For | Control::Match | Control::Fill(_),
+                            _,
+                        )
+                        | HirStmt::Slot(_) => deferred = true,
+                        HirStmt::Control(Control::Scope, inner) => pending.push(inner),
+                        _ => {}
+                    }
                 }
+            }
+            let count = |id: &str| {
+                counts
+                    .get(crate::catalog::source_key(id).as_str())
+                    .copied()
+                    .unwrap_or_default()
+            };
+            for part in &control.parts {
+                if part.placement == crate::catalog::Placement::Root {
+                    continue;
+                }
+                let actual = count(&part.id);
+                let required = part
+                    .required_when
+                    .as_deref()
+                    .is_none_or(|id| id == "root" || count(id) > 0);
+                let message = if !deferred && required && actual < part.min {
+                    format!("`{tag}` requires part `{}`", part.id)
+                } else if part.max.is_some_and(|max| actual > max) {
+                    format!("`{tag}` has too many `{}` parts", part.id)
+                } else {
+                    continue;
+                };
+                self.resolver.error_at(self.owner, nid, "E205", message);
             }
         }
         // Compute axes of this node for child/secret-text containment.
@@ -1365,6 +1654,7 @@ impl<'a> ExprChecker<'a> {
             child_env.native_node = Some(nid);
             child_env.property_target = Some(target);
             child_env.secret_sink_node = secret_sink_node;
+            child_env.secret_axes = Some((width, if one_line { Axis::Extrinsic } else { height }));
             child_env.attached = attached;
             child_env.attached_axes = attached_axes
                 .into_iter()
@@ -1710,6 +2000,19 @@ impl<'a> ExprChecker<'a> {
                     HirStmt::Expr(eid) => {
                         let bool_ty = self.prim(PrimitiveType::Bool);
                         let ty = self.check_expr(eid, env, Some(bool_ty));
+                        if self.resolver.types.taint(ty) == Taint::Public
+                            && self
+                                .resolver
+                                .types
+                                .as_primitive(ty)
+                                .is_some_and(|p| p != PrimitiveType::Bool)
+                        {
+                            self.push_error(
+                                self.expr_span(eid),
+                                "E205",
+                                "if condition must be Bool",
+                            );
+                        }
                         self.reject_scroll(eid, env);
                         self.assume(eid, true, &mut yes_env);
                         self.assume(eid, false, &mut no_env);
@@ -1863,6 +2166,19 @@ impl<'a> ExprChecker<'a> {
             let iter_expr = if let Some(att) = virtual_att {
                 for arg in att.args.get(self.body.args()).unwrap_or_default() {
                     if let HirArg::Named(k, x) = *arg
+                        && self.body.text(k) == Some("when")
+                    {
+                        let ty = self.check_expr(x, env, None);
+                        TaintFirewall::check_sink(
+                            &self.resolver.types,
+                            ty,
+                            TaintSink::ControlFlowCondition,
+                            self.universe.path(self.owner.file),
+                            self.expr_span(x),
+                            &mut self.resolver.diagnostics,
+                        );
+                    }
+                    if let HirArg::Named(k, x) = *arg
                         && matches!(self.body.text(k), Some("rows" | "cols"))
                     {
                         let count = self.prim(PrimitiveType::Int);
@@ -1896,6 +2212,16 @@ impl<'a> ExprChecker<'a> {
             if let Some(eid) = iter_expr {
                 self.reject_scroll(eid, env);
                 let iter_ty = self.check_expr(eid, env, None);
+                if virtual_att.is_some()
+                    && !self.resolver.types.is_unknown(iter_ty)
+                    && !self.resolver.types.is_virtual_adapter(iter_ty)
+                {
+                    self.push_error(
+                        self.expr_span(eid),
+                        "E205",
+                        "@virtual expects a VirtualAdapter",
+                    );
+                }
                 if TaintFirewall::check_sink(
                     &self.resolver.types,
                     iter_ty,
@@ -1920,6 +2246,13 @@ impl<'a> ExprChecker<'a> {
         }
         if let Some(keid) = key_expr {
             let kty = self.check_expr(keid, &loop_env, None);
+            if self.resolver.types.as_primitive(kty) == Some(PrimitiveType::Bool) {
+                self.push_error(
+                    self.expr_span(keid),
+                    "E205",
+                    "a retained list key cannot be Bool",
+                );
+            }
             TaintFirewall::check_sink(
                 &self.resolver.types,
                 kty,
@@ -2042,7 +2375,19 @@ impl<'a> ExprChecker<'a> {
         {
             self.check_expr_assigned(def_e, env, ctx_ty);
         }
-        env.bind(local_name, ctx_ty, is_inout, true, false);
+        env.bind(local_name.clone(), ctx_ty, is_inout, true, false);
+        if is_inout
+            && let Some(sym) = self.universe.resolve(self.owner.file, ctx_name)
+            && let Some((_, _, ctx)) = self.universe.body(sym.owner)
+            && !ctx
+                .block(ctx.root().fields)
+                .unwrap_or_default()
+                .iter()
+                .any(|s| matches!(s, HirStmt::Expr(_)))
+            && let Some(local) = env.locals.get_mut(&local_name)
+        {
+            local.relay = true;
+        }
     }
 
     fn resolve_context_type(&mut self, name: &str) -> Option<TypeId> {
@@ -2238,9 +2583,32 @@ impl<'a> ExprChecker<'a> {
         let mut ty = match root_expr {
             Some(e) => {
                 if let Some(name) = body_path_string(self.body, e)
+                    && !env.locals.contains_key(&name)
+                    && self.universe.resolve(self.owner.file, &name).is_none()
+                {
+                    self.push_error(
+                        self.expr_span(e),
+                        "E407",
+                        format!("unknown writable place `{name}`"),
+                    );
+                }
+                if let Some(name) = body_path_string(self.body, e)
                     && env.locals.get(&name).is_some_and(|l| !l.writable)
                 {
-                    self.push_error(self.expr_span(e), "E407", "expected a writable place");
+                    self.push_error(
+                        self.expr_span(e),
+                        "E407",
+                        "expected a writable place, this binding is read-only",
+                    );
+                }
+                if let Some(name) = body_path_string(self.body, e)
+                    && !env.locals.contains_key(&name)
+                    && let Some(sym) = self.universe.resolve(self.owner.file, &name)
+                    && sym.kind == ItemKind::Extern
+                    && let Some((_, _, body)) = self.universe.body(sym.owner)
+                    && body.block(body.root().fields).unwrap_or_default().iter().any(|s| matches!(*s, HirStmt::Modifier(k) if body.text(k) == Some("readonly")))
+                {
+                    self.push_error(self.expr_span(e), "E407", format!("cannot write through readonly extern `{name}`"));
                 }
                 self.channel_operand(e, env, None).0
             }
@@ -2358,7 +2726,7 @@ impl<'a> ExprChecker<'a> {
                     HirStmt::Binder(sym) => self.body.text(sym),
                     _ => None,
                 });
-                if native.is_some()
+                if (native.is_some() || env.attached.events.contains_key(event_name))
                     && key.map_or(pos_idx >= fields.len(), |k| {
                         !fields.iter().any(|(n, _)| n.as_deref() == Some(k))
                     })
@@ -2459,6 +2827,31 @@ impl<'a> ExprChecker<'a> {
             })
             .unwrap_or_default();
 
+        if self.body.root().kind == ItemKind::Keyframes
+            && (self
+                .universe
+                .resolve(self.owner.file, &target_name)
+                .is_none_or(|s| s.kind != ItemKind::Action)
+                || stmts.iter().any(|s| {
+                    let HirStmt::Argument(id) = *s else {
+                        return false;
+                    };
+                    let Some(&(HirArg::Value(e) | HirArg::Named(_, e))) =
+                        self.body.args().get(id.index())
+                    else {
+                        return true;
+                    };
+                    self.resolver
+                        .eval_const_expr(self.owner, self.body, e, &Default::default(), None)
+                        .is_none()
+                }))
+        {
+            self.resolver.error_owner(
+                self.owner,
+                "E504",
+                "keyframe emit requires a top-level action and constant arguments",
+            );
+        }
         // Resolve host action or component event payload fields.
         let expected_fields: Option<Vec<(Option<String>, TypeId)>> = if let Some(sym) = self
             .universe
@@ -2492,7 +2885,13 @@ impl<'a> ExprChecker<'a> {
                         fields.get(arg_index).map(|pair| (arg_index, pair))
                     };
                     if let Some((idx, (_, expected_ty))) = matched {
-                        written.insert(idx);
+                        if !written.insert(idx) {
+                            self.push_error(
+                                self.expr_span(eid),
+                                "E207",
+                                "duplicate action or event payload argument",
+                            );
+                        }
                         // Retain only direct payload relays. A wrapper may declare
                         // unrelated single-field events with independent types.
                         if let Some(event) = target_name.strip_prefix("self::")
@@ -2761,6 +3160,21 @@ impl<'a> ExprChecker<'a> {
             HirExpr::Ident(sym) => self.check_ident(expr_id, sym, env),
             HirExpr::Path(_) | HirExpr::Specialized(_) => self.check_path_expr(expr_id, env),
             HirExpr::TokenRef(segs, ns) => {
+                if self.body.root().kind == ItemKind::Fn
+                    && ns == 0
+                    && matches!(
+                        segs.get(self.body.names())
+                            .and_then(|s| s.first())
+                            .and_then(|k| self.body.text(*k)),
+                        Some("env" | "view")
+                    )
+                {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "pure functions cannot read ambient tokens",
+                    );
+                }
                 if self.body.root().kind == ItemKind::Computed {
                     self.push_error(
                         self.expr_span(expr_id),
@@ -2797,7 +3211,7 @@ impl<'a> ExprChecker<'a> {
             HirExpr::Index { base, index, .. } => self.check_index(expr_id, base, index, env),
             HirExpr::List(args) => self.check_list(expr_id, args, env, want),
             HirExpr::Tuple(args) => self.check_tuple(args, env, want),
-            HirExpr::Record(args) => self.check_record(args, env, want),
+            HirExpr::Record(args) => self.check_record(expr_id, args, env, want),
             HirExpr::FmtString(args) => self.check_fmt_string(expr_id, args, env),
             HirExpr::Call { callee, args } => self.check_call(expr_id, callee, args, env, want),
             HirExpr::Match { input, arms } => self.check_match_expr(input, arms, env, want),
@@ -2964,6 +3378,42 @@ impl<'a> ExprChecker<'a> {
 
     fn resolve_global_value(&mut self, expr_id: ExprId, name: &str, env: &LocalEnv) -> TypeId {
         if let Some(sym) = self.universe.resolve(self.owner.file, name) {
+            if let Some((_, _, declaration)) = self.universe.body(sym.owner) {
+                for &stmt in declaration
+                    .block(declaration.root().fields)
+                    .unwrap_or_default()
+                {
+                    if let HirStmt::Suffix(id) = stmt
+                        && let Some(suffix) = declaration.attachments().get(id)
+                        && suffix.kind
+                            == crate::hir::AttachmentKind::Directive(
+                                fret_syntax::BuiltinDirective::Deprecated,
+                            )
+                    {
+                        for &arg in suffix.args.get(declaration.args()).unwrap_or_default() {
+                            if let HirArg::Named(k, e) = arg
+                                && declaration.text(k) == Some("note")
+                                && let Some(HirExpr::Literal(
+                                    Literal::Str(text) | Literal::RawStr(text),
+                                )) = declaration.exprs().get(e)
+                                && let Some(message) = declaration
+                                    .text(*text)
+                                    .and_then(crate::sema::decode_literal_string)
+                            {
+                                self.resolver.diagnostics.push(CompilerDiagnostic {
+                                    code: "deprecated".into(),
+                                    severity: crate::Severity::Warning,
+                                    path: self.universe.path(self.owner.file).to_owned(),
+                                    span: self.expr_span(expr_id),
+                                    message,
+                                    suggestion: None,
+                                    related_spans: Default::default(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             if matches!(
                 sym.kind,
                 ItemKind::Extern | ItemKind::State | ItemKind::Computed | ItemKind::Context
@@ -2976,13 +3426,29 @@ impl<'a> ExprChecker<'a> {
                     } else {
                         "E417"
                     },
-                    "live reads are forbidden in static styles",
+                    "a mutable binding is forbidden in static styles",
                 );
             }
             self.binding_targets.insert(
                 expr_id.index(),
                 BindingTarget::Declaration(sym.owner, sym.kind),
             );
+            if matches!(self.body.root().kind, ItemKind::Fn | ItemKind::Const)
+                && matches!(
+                    sym.kind,
+                    ItemKind::Action
+                        | ItemKind::Extern
+                        | ItemKind::Computed
+                        | ItemKind::State
+                        | ItemKind::Context
+                )
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E205",
+                    "pure functions cannot read host bindings",
+                );
+            }
             return match sym.kind {
                 ItemKind::Skin | ItemKind::Tokens | ItemKind::Theme | ItemKind::Keyframes => {
                     self.prim(PrimitiveType::U64)
@@ -3109,6 +3575,11 @@ impl<'a> ExprChecker<'a> {
             .resolve(self.owner.file, &schema_name)
             .filter(|s| s.kind == ItemKind::Tokens)
         else {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E413",
+                format!("unknown token schema `{schema_name}`"),
+            );
             return self.resolver.types.unknown();
         };
         self.binding_targets.insert(
@@ -3130,6 +3601,11 @@ impl<'a> ExprChecker<'a> {
                 .resolve_hir_type(sym.owner, schema_body, th, &TypeSubst::new())
                 .unwrap_or_else(|_| self.resolver.types.unknown())
         } else {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E413",
+                format!("unknown token slot `${schema_name}{key}`"),
+            );
             self.resolver.types.unknown()
         }
     }
@@ -3245,8 +3721,19 @@ impl<'a> ExprChecker<'a> {
         let secret = self.resolver.types.secret_inner(sub_ty);
         let inner = secret.unwrap_or(sub_ty);
         let out = match op {
+            crate::hir::UnaryOp::Not
+                if matches!(
+                    self.resolver.types.get(inner),
+                    crate::sema::types::TypeKind::TypeParam { .. }
+                ) =>
+            {
+                self.resolver.types.unknown()
+            }
             crate::hir::UnaryOp::Not => self.prim(PrimitiveType::Bool),
             crate::hir::UnaryOp::Negate => {
+                if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::U64) {
+                    self.push_error(self.expr_span(expr_id), "E205", "u64 cannot be negated");
+                }
                 if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::Ratio) {
                     self.prim(PrimitiveType::Number)
                 } else {
@@ -3376,6 +3863,31 @@ impl<'a> ExprChecker<'a> {
         } else {
             let lp = self.resolver.types.as_primitive(left_inner);
             let rp = self.resolver.types.as_primitive(right_inner);
+            if matches!(
+                self.resolver.types.get(left_inner),
+                TypeKind::TypeParam { .. }
+            ) && matches!(
+                self.resolver.types.get(right_inner),
+                TypeKind::TypeParam { .. }
+            ) {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E205",
+                    "arithmetic requires concrete operand types",
+                );
+            }
+            if [lhs, rhs].iter().any(|&e| {
+                matches!(
+                    dot_member_name(self.body, unwrap_group(self.body, e)),
+                    Some("fit" | "fill" | "auto" | "unbounded")
+                )
+            }) {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E205",
+                    "intrinsic sizes cannot participate in arithmetic",
+                );
+            }
             match (lp, rp, op) {
                 (Some(a), Some(b), _) if a.is_ordinary_numeric() && b.is_ordinary_numeric() => {
                     if a == PrimitiveType::Int && b == PrimitiveType::Int && op != Op::Divide {
@@ -3524,6 +4036,22 @@ impl<'a> ExprChecker<'a> {
         }
         if let Some(HirExpr::HandleRef(sym)) = self.body.exprs().get(unwrap_group(self.body, base))
         {
+            if matches!(member, "width" | "height" | "x" | "y")
+                && self.body.nodes().values().iter().any(|n| {
+                    n.handle.and_then(|e| self.body.exprs().get(e))
+                        == Some(&HirExpr::HandleRef(*sym))
+                        && nominal_name(self.body, n.tag)
+                            .and_then(|tag| self.universe.resolve(self.owner.file, &tag))
+                            .and_then(|s| self.universe.component_contracts.get(&s.owner))
+                            .is_some_and(|c| !c.outputs.contains_key(member))
+                })
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E202",
+                    format!("unknown component output {member}"),
+                );
+            }
             return self.controller_output(*sym, member, env);
         }
         let mut recv_ty = self.check_expr(base, env, None);
@@ -3540,6 +4068,16 @@ impl<'a> ExprChecker<'a> {
                             field_ty
                         });
             } else {
+                if (self.body.root().kind == ItemKind::Fn
+                    || matches!(self.resolver.types.get(inner), TypeKind::Nominal(def) if def.kind == NominalKind::Struct))
+                    && !self.resolver.types.is_unknown(inner)
+                {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        format!("unknown field `{seg}`"),
+                    );
+                }
                 return self.resolver.types.unknown();
             }
         }
@@ -3590,9 +4128,7 @@ impl<'a> ExprChecker<'a> {
             return self.resolver.types.unknown();
         }
         let Some(elem) = self.resolver.types.list_elem(list_ty) else {
-            if !self.resolver.types.is_unknown(list_ty)
-                && !matches!(self.resolver.types.get(list_ty), TypeKind::TypeParam { .. })
-            {
+            if !self.resolver.types.is_unknown(list_ty) {
                 self.push_error(self.expr_span(expr_id), "E205", "indexing requires a list");
             }
             return self.resolver.types.unknown();
@@ -3712,6 +4248,7 @@ impl<'a> ExprChecker<'a> {
 
     fn check_record(
         &mut self,
+        site: ExprId,
         args: crate::hir::Slice<HirArg>,
         env: &LocalEnv,
         want: Option<TypeId>,
@@ -3728,9 +4265,13 @@ impl<'a> ExprChecker<'a> {
                 _ => None,
             });
         let mut fields = BTreeMap::new();
+        let mut explicit = BTreeSet::new();
         for arg in args.get(self.body.args()).unwrap_or_default() {
             match *arg {
                 HirArg::Named(k, e) => {
+                    if !explicit.insert(self.body.text(k)) {
+                        self.push_error(self.expr_span(e), "E207", "duplicate record field");
+                    }
                     let fname = self.body.text(k).unwrap_or_default().to_owned();
                     let hint = want_fields
                         .as_ref()
@@ -3754,7 +4295,11 @@ impl<'a> ExprChecker<'a> {
                     if let TypeKind::Nominal(def) = self
                         .resolver
                         .types
-                        .get(self.resolver.types.strip_option(st))
+                        .get(
+                            self.resolver
+                                .types
+                                .strip_option(self.resolver.types.secret_inner(st).unwrap_or(st)),
+                        )
                         .clone()
                         && def.kind == NominalKind::Struct
                     {
@@ -3769,8 +4314,41 @@ impl<'a> ExprChecker<'a> {
             }
         }
         if let Some(w) = want
-            && want_fields.is_some()
+            && let Some(expected) = want_fields
         {
+            if let TypeKind::Nominal(def) = self.resolver.types.get(w)
+                && let Some(origin) = def.origin
+                && let Some((_, _, decl)) = self.universe.body(origin.owner)
+            {
+                for key in fields.keys() {
+                    if !expected.iter().any(|(name, _)| name == key) {
+                        self.push_error(
+                            self.expr_span(site),
+                            "E205",
+                            format!("unknown record field {key}"),
+                        );
+                    }
+                }
+                for &s in decl.block(decl.root().fields).unwrap_or_default() {
+                    let HirStmt::Declare(Declaration::Field, block) = s else {
+                        continue;
+                    };
+                    let items = decl.block(block).unwrap_or_default();
+                    if !items.iter().any(|s| matches!(s, HirStmt::Expr(_)))
+                        && let Some(name) = items.iter().find_map(|s| match *s {
+                            HirStmt::Binder(k) | HirStmt::Label(k) => decl.text(k),
+                            _ => None,
+                        })
+                        && !fields.contains_key(name)
+                    {
+                        self.push_error(
+                            self.expr_span(site),
+                            "E205",
+                            format!("missing record field {name}"),
+                        );
+                    }
+                }
+            }
             return w;
         }
         self.resolver.types.record(fields.into_iter().collect())
@@ -3884,6 +4462,22 @@ impl<'a> ExprChecker<'a> {
                 for arg in &arg_slice {
                     if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
                         let ty = self.check_expr(e, env, None);
+                        // Preserve lexical resolution, including shadowing and defaulted struct fields.
+                        if let HirArg::Named(..) = *arg {
+                            use crate::sema::types::TypeKind;
+                            let fields = match self.resolver.types.get(ty) {
+                                TypeKind::Nominal(def) => {
+                                    def.members.iter().map(|(name, _)| name.clone()).collect()
+                                }
+                                TypeKind::Record(fields) => {
+                                    fields.iter().map(|(name, _)| name.clone()).collect()
+                                }
+                                _ => Vec::new(),
+                            };
+                            if !fields.is_empty() {
+                                self.message_fields.insert(e.index(), fields);
+                            }
+                        }
                         TaintFirewall::check_sink(
                             &self.resolver.types,
                             ty,
@@ -4350,6 +4944,18 @@ impl<'a> ExprChecker<'a> {
         let base_out = match name {
             "ratio" => self.prim(PrimitiveType::Ratio),
             "abs" | "min" | "max" => {
+                if inner_first.is_some_and(|ty| {
+                    matches!(
+                        self.resolver.types.as_primitive(ty),
+                        Some(PrimitiveType::Bool | PrimitiveType::String)
+                    )
+                }) {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "expected a numeric argument",
+                    );
+                }
                 inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
             }
             "round" | "floor" | "ceil" | "sin" | "cos" | "inverse_lerp" => {
@@ -4413,6 +5019,13 @@ impl<'a> ExprChecker<'a> {
         want: Option<TypeId>,
     ) -> TypeId {
         let scr_ty = self.check_expr(input, env, None);
+        if matches!(self.resolver.types.get(scr_ty), TypeKind::TypeParam { .. }) {
+            self.push_error(
+                self.expr_span(input),
+                "E205",
+                "cannot destructure an opaque type parameter",
+            );
+        }
         TaintFirewall::check_sink(
             &self.resolver.types,
             scr_ty,
@@ -4760,7 +5373,14 @@ impl<'a> ExprChecker<'a> {
         let hint = self.property_hint(prop);
 
         if let Some(expected) = hint
-            && self.resolver.types.as_primitive(expected) == Some(PrimitiveType::NonPercentLength)
+            && matches!(
+                self.resolver.types.as_primitive(expected),
+                Some(
+                    PrimitiveType::NonPercentLength
+                        | PrimitiveType::AssetIcon
+                        | PrimitiveType::AssetImage
+                )
+            )
         {
             self.check_expr_assigned(e, env, expected)
         } else {

@@ -5,66 +5,46 @@ use super::{
     expr::{branch, constant, string_expr, unary},
     types::{Ty, base, nullable, optional},
 };
-use crate::{
-    catalog::ControlId,
-    emit::dag::{Expr, ExprKind},
-};
+use crate::emit::dag::{Expr, ExprKind};
 use fret_loader::{schema::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum RootController {
     Native(Controller),
-    Catalog(ControlId),
-    Host(Option<(usize, u32, u32)>),
+    Host,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeProperties {
     element: &'static [&'static str],
     pub(crate) controller: Option<Controller>,
-    pub(crate) custom: Option<ControlId>,
     pub(crate) closed: bool,
-    pub(crate) requires_fixed_repeat: bool,
 }
 
 impl NodeProperties {
-    pub(crate) fn for_node(
-        tag: &str,
-        wrapped: Option<RootController>,
-        custom: Option<ControlId>,
-    ) -> Self {
+    pub(crate) fn for_node(tag: &str, wrapped: Option<RootController>) -> Self {
         let element = element_properties(tag);
-        let custom = match wrapped {
-            Some(RootController::Catalog(control)) => Some(control),
-            Some(_) => None,
-            None => custom,
-        };
         let controller = match wrapped {
             Some(RootController::Native(controller)) => Some(controller),
-            Some(RootController::Host(_)) | None => Controller::for_tag(tag),
-            Some(RootController::Catalog(_)) => None,
+            Some(RootController::Host) | None => Controller::for_tag(tag),
         };
         Self {
             element: element.unwrap_or_default(),
-            requires_fixed_repeat: tag == "grid",
             controller,
-            custom,
             closed: match wrapped {
-                Some(RootController::Host(_)) => controller.is_some(),
-                _ => element.is_some() || controller.is_some() || custom.is_some(),
+                Some(RootController::Host) => controller.is_some(),
+                _ => element.is_some() || controller.is_some(),
             },
         }
     }
 
     pub(crate) const STYLES: Self = Self {
         element: AuthoringSchema::STYLE_PROPERTIES,
-        requires_fixed_repeat: false,
         controller: None,
-        custom: None,
         closed: true,
     };
 
-    pub(crate) fn accepts_with(self, name: &str, custom: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn accepts(self, name: &str) -> bool {
         if let Some(control) = self.controller {
             if control.property(name).is_some() {
                 return true;
@@ -73,7 +53,7 @@ impl NodeProperties {
                 return false;
             }
         }
-        common_property(name) || self.element.contains(&name) || custom()
+        common_property(name) || self.element.contains(&name)
     }
 }
 
@@ -116,10 +96,8 @@ pub(crate) fn native_property_allowed_for(
         "translate_y" => "y",
         other => other,
     };
-    let properties = NodeProperties::for_node(tag, wrapped, None);
-    properties
-        .closed
-        .then(|| properties.accepts_with(property, || false))
+    let properties = NodeProperties::for_node(tag, wrapped);
+    properties.closed.then(|| properties.accepts(property))
 }
 
 const ROLE_CASES: &[&str] = &[
@@ -346,7 +324,7 @@ pub fn property_keywords(
     let props = if context == Skin {
         NodeProperties::STYLES
     } else {
-        NodeProperties::for_node(tag, None, None)
+        NodeProperties::for_node(tag, None)
     };
     let keywords: &[&str] = match property {
         "dir" if tag == "grid_lanes" => GridLanesDirKeyword::NAMES,
@@ -354,7 +332,7 @@ pub fn property_keywords(
         "h" | "size" | "len" => &["auto", "fill", "fit"],
         "display" if context != Node => STYLE_DISPLAY,
         "overflow" | "overflow_x" | "overflow_y"
-            if context == Skin || !matches!(tag, "scroll" | "scroll_view" | "scroll-view") =>
+            if context == Skin || !matches!(tag, "scroll_view" | "scroll") =>
         {
             STATIC_OVERFLOW
         }
@@ -366,7 +344,7 @@ pub fn property_keywords(
             _ => builtin_property_keywords(property)?,
         },
     };
-    Some(if props.accepts_with(property, || false) {
+    Some(if props.accepts(property) {
         keywords
     } else {
         &[]
@@ -436,6 +414,28 @@ pub(crate) enum Controller {
 pub(crate) enum NativeOutput {
     Scalar(Ty),
     NullableList(Ty),
+}
+
+impl NativeOutput {
+    pub(crate) fn catalog(kind: &str) -> Option<Self> {
+        let scalar = |name: &str| {
+            super::types::builtin(name.trim_end_matches('?')).map(|ty| {
+                if name.ends_with('?') {
+                    nullable(ty)
+                } else {
+                    ty
+                }
+            })
+        };
+        if let Some(inner) = kind
+            .strip_prefix("List<")
+            .and_then(|s| s.strip_suffix(">?"))
+        {
+            scalar(inner).map(Self::NullableList)
+        } else {
+            scalar(kind).map(Self::Scalar)
+        }
+    }
 }
 
 impl Controller {
@@ -754,16 +754,6 @@ pub(crate) enum NativeProperty {
     Scalar,
     ScalarOr(Ty),
     Keyword(&'static [&'static str]),
-}
-
-impl NativeProperty {
-    pub(crate) fn hint(self) -> Option<Ty> {
-        if let Self::Exact(ty @ (TY_LENGTH_ID | TY_DURATION_ID)) = self {
-            Some(nullable(ty))
-        } else {
-            None
-        }
-    }
 }
 
 pub(crate) fn native_keyword(value: Expr, cases: &[&str]) -> Option<Expr> {

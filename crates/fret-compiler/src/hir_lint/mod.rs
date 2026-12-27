@@ -396,8 +396,8 @@ impl Walk<'_> {
             .any(|s| matches!(s, HirStmt::Part(_)));
         let node_wrapped = if is_root {
             self.wrapped_controller
-        } else if matches!(self.wrapped_controller, Some(RootController::Host(_))) && has_part {
-            Some(RootController::Host(None))
+        } else if matches!(self.wrapped_controller, Some(RootController::Host)) && has_part {
+            Some(RootController::Host)
         } else {
             None
         };
@@ -836,24 +836,28 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
     let Some(spec) = i.specs.get(&root) else {
         return report;
     };
-    let levels = spec
-        .manifest
-        .as_ref()
-        .map(|m| m.lints.clone())
-        .unwrap_or_default();
-    let rtl = spec
-        .manifest
-        .as_deref()
-        .is_some_and(crate::lint_facts::rtl_package);
     if let Some(library) = i.libraries.get(&root) {
         report.diagnostics.extend_from_slice(&library.diagnostics);
     }
-    usage::check(spec, i, &resolver, &levels, &mut report);
-    for (&file, spec_path) in &spec.files {
-        let path = i.paths.get(&file).map(String::as_str).unwrap_or(spec_path);
-        let Some(snapshot) = i.snapshots.get(&file) else {
+    let defaults = ResolvedLintConfig::default();
+    let levels = spec.manifest.as_ref().map_or(&defaults, |m| &m.lints);
+    usage::check(spec, i, &resolver, levels, &mut report);
+    for (&file, snapshot) in &i.snapshots {
+        let Some(package) = i.scopes.get(&file).map(|scope| scope.package) else {
             continue;
         };
+        let Some(package_spec) = i.specs.get(&package) else {
+            continue;
+        };
+        let path = u.path(file);
+        let levels = package_spec
+            .manifest
+            .as_ref()
+            .map_or(&defaults, |m| &m.lints);
+        let rtl = package_spec
+            .manifest
+            .as_deref()
+            .is_some_and(crate::lint_facts::rtl_package);
         for (id, h) in snapshot.items().items().iter() {
             if !matches!(
                 h.key.kind,
@@ -874,12 +878,15 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                 continue;
             };
             let owner = OwnerId::new(file, h.key);
+            if package != root && !i.dependency_lint_owners.contains(&owner) {
+                continue;
+            }
             let wrapped_controller = b.stmts().iter().find_map(|s| match *s {
                 HirStmt::Wraps(e, _) => {
                     let path = sema::body_path_string(b, e)?;
                     Some(
                         Controller::for_tag(&path)
-                            .map_or(RootController::Host(None), RootController::Native),
+                            .map_or(RootController::Host, RootController::Native),
                     )
                 }
                 _ => None,
@@ -892,7 +899,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                 b,
                 snapshot,
                 path,
-                levels: &levels,
+                levels,
                 rtl,
                 wrapped: wrapped_controller.is_some(),
                 wrapped_controller,

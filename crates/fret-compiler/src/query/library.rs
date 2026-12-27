@@ -1797,6 +1797,19 @@ impl<'a> PackageGraphLoader<'a> {
                     match resolve_relative_import(self.fs, &package.root, &path, import) {
                         Some(relative) => {
                             load_source(db, self.fs, &mut project, &mut specs[index], &relative)
+                                .map_err(|d| {
+                                    if d.code == "E603" {
+                                        error(
+                                            "E603",
+                                            format!(
+                                                "cannot load relative import `{import}`: {}",
+                                                d.message
+                                            ),
+                                        )
+                                    } else {
+                                        d
+                                    }
+                                })
                                 .inspect(|&target| {
                                     if owners.insert(target, index).is_none() {
                                         pending.push_back(target);
@@ -2447,6 +2460,19 @@ mod tests {
             format!("{root}/src/main.fret"),
             "@fret(1)\nexport component Widget() { row }",
         );
+    }
+
+    #[test]
+    fn iterative_graph_order_handles_deep_chains_and_back_edges() {
+        let count = 20_000;
+        let mut chain: Vec<_> = (1..count).map(|next| vec![next]).collect();
+        chain.push(Vec::new());
+        let order = super::dependency_order(&chain, false).unwrap();
+        assert_eq!(order.len(), count);
+        assert_eq!(order.first(), Some(&(count - 1)));
+        assert_eq!(order.last(), Some(&0));
+        chain.last_mut().unwrap().push(1);
+        assert_eq!(super::dependency_order(&chain, false), Err((count - 1, 1)));
     }
 
     #[test]

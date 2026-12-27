@@ -28,7 +28,7 @@ pub(crate) use fret_loader::expr_dag::{
     ARITH_PCT, ARITH_RATIO, ARITH_REM, ARITH_REMAP, ARITH_ROUND, ARITH_SIN, ARITH_SUB,
     COLOR_LINEAR_RGBA, COLOR_MIX, COLOR_OKLCH, COLOR_SRGBA, COLOR_WITH_ALPHA, GRADIENT_CONIC,
     GRADIENT_LINEAR, GRADIENT_RADIAL, SIZE_AUTO_FILL, SIZE_AUTO_FIT, SIZE_FIT_CONTENT,
-    SIZE_FLEX_FIT, SIZE_FR, SIZE_FROM_LENGTH, SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
+    SIZE_FLEX_FIT, SIZE_FR, SIZE_MINMAX, SIZE_REPEAT, SIZE_TRACK_FR,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,8 +72,7 @@ impl Expr {
                 | Reorder {
                     receiver: value, ..
                 }
-                | Wrap(value)
-                | RichList(value) => pending.push(child(value.as_ref())),
+                | Wrap(value) => pending.push(child(value.as_ref())),
                 Binary { left, right, .. } => {
                     pending.extend([child(right.as_ref()), child(left.as_ref())]);
                 }
@@ -122,8 +121,7 @@ impl Expr {
             | Reorder {
                 receiver: value, ..
             }
-            | Wrap(value)
-            | RichList(value) => visit(value),
+            | Wrap(value) => visit(value),
             Binary { left, right, .. }
             | Coalesce { left, right }
             | Index {
@@ -213,7 +211,6 @@ pub(crate) enum ExprKind {
     },
     Format(Vec<(Expr, Option<u8>)>),
     Rich(Vec<Expr>),
-    RichList(Box<Expr>),
     Wrap(Box<Expr>),
 }
 
@@ -577,10 +574,6 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Format(parts) => self.format(parts, ty, depth),
             ExprKind::Rich(spans) => self.rich(spans, ty, depth),
-            ExprKind::RichList(list) => {
-                let list = self.lower(list, depth)?;
-                self.apply(OP_BUILD_RICH_TEXT, 0, &[list], ty)
-            }
             ExprKind::Wrap(value) => {
                 let value = self.lower(value, depth)?;
                 self.emit(OP_WRAP_SECRET, ty, [Reg(value), Imm(ty), ZERO])
@@ -1161,7 +1154,7 @@ impl<'a> Builder<'a> {
                 ],
             )?);
         }
-        // A typed empty list uses RichList, since chained mode needs a span.
+        // A typed empty list uses the single-register form, since chained mode needs a span.
         self.convert(prefix.ok_or(INVALID)?, ty)
     }
 }
@@ -1790,10 +1783,7 @@ mod tests {
         let empty = tuple(span_list, vec![]);
         let output = app(
             &types,
-            Expr {
-                ty: TY_RICH_TEXT_ID,
-                kind: ExprKind::RichList(Box::new(empty)),
-            },
+            apply(TY_RICH_TEXT_ID, OP_BUILD_RICH_TEXT, 0, vec![empty]),
         )?;
         assert_eq!(
             opcodes(ops(&output, 0, BundleRole::App)?),

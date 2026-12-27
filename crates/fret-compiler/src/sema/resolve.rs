@@ -207,6 +207,21 @@ pub fn build_module_scope(
         ..ModuleScope::default()
     };
 
+    let insert_binding =
+        |scope: &mut ModuleScope, owner: OwnerId, name: &str, binding: ResolvedBinding| {
+            if let Some(previous) = scope.local.get(name) {
+                if *previous != binding {
+                    scope.diagnostics.push(CompilerDiagnostic::error(
+                        "E207",
+                        path_label,
+                        owner_span(snapshot, owner),
+                        format!("duplicate module binding `{name}`"),
+                    ));
+                }
+            } else {
+                scope.local.insert(name.to_owned(), binding);
+            }
+        };
     // 1. Collect all imported bus_members from upstream scopes so cross-module `Bus::member` works.
     for up in upstream.values() {
         scope
@@ -250,7 +265,7 @@ pub fn build_module_scope(
                 bus_member: None,
             };
             let binding = ResolvedBinding::Symbol(sym);
-            scope.local.insert(name.to_owned(), binding.clone());
+            insert_binding(&mut scope, owner, name, binding.clone());
             if header.visibility != Visibility::Private {
                 scope
                     .package_surface
@@ -289,10 +304,7 @@ pub fn build_module_scope(
         match spec.selection {
             ImportSelection::All => {
                 for (name, binding) in readable {
-                    scope
-                        .local
-                        .entry(name.clone())
-                        .or_insert_with(|| binding.clone());
+                    insert_binding(&mut scope, owner, name, binding.clone());
                     if is_package_or_pub {
                         scope
                             .package_surface
@@ -317,8 +329,10 @@ pub fn build_module_scope(
                         package: target.package,
                         members: readable.clone(),
                     });
-                    scope.local.insert(
-                        alias.to_owned(),
+                    insert_binding(
+                        &mut scope,
+                        owner,
+                        alias,
                         ResolvedBinding::Namespace(ns_readable.clone()),
                     );
                     if is_package_or_pub {
@@ -348,7 +362,7 @@ pub fn build_module_scope(
                         .and_then(|s| items.text(s))
                         .unwrap_or(local_name);
                     if let Some(binding) = readable.get(imported_name) {
-                        scope.local.insert(local_name.to_owned(), binding.clone());
+                        insert_binding(&mut scope, owner, local_name, binding.clone());
                         if is_package_or_pub {
                             scope
                                 .package_surface
@@ -594,6 +608,8 @@ pub struct ThemeSummary {
     pub values: BTreeMap<String, ConstValue>,
     /// Slots transitively affected by overrides, even when reset to their defaults.
     pub affected: BTreeSet<String>,
+    /// Slots explicitly overridden in this theme or its `extends` chain.
+    pub explicit_overrides: BTreeSet<String>,
 }
 
 /// Resolved summary of a `skin` declaration (parameters + style capability profile).
@@ -2308,17 +2324,12 @@ impl<'a> HirResolver<'a> {
         }
 
         let mut wires = BTreeSet::new();
-        for (&owner, m) in table
-            .externs
-            .iter()
-            .chain(&table.actions)
-            .chain(table.bus_members.iter().map(|((o, _), m)| (o, m)))
-        {
+        for (owner, m) in table.host_members(snapshot) {
             if !m.reserve_wire(owner, &mut wires) {
                 self.error_owner(
                     owner,
                     "E207",
-                    format!("duplicate host wire key {}", m.host_key),
+                    format!("duplicate host key `{}`", m.host_key),
                 );
             }
         }
@@ -2674,6 +2685,7 @@ impl<'a> HirResolver<'a> {
             is_high_contrast,
             values: BTreeMap::new(),
             affected: BTreeSet::new(),
+            explicit_overrides: BTreeSet::new(),
         };
         if matches!(schema_name.as_str(), "view" | "env") {
             self.error_owner(owner, "E409", "built-in host schemas cannot be themed");
@@ -2757,6 +2769,7 @@ impl<'a> HirResolver<'a> {
                             format!("theme overrides unknown token `{key}`"),
                         );
                     } else {
+                        summary.explicit_overrides.insert(key.clone());
                         overlay.insert(key, (theme_owner, expr_id));
                     }
                 }
@@ -3514,4 +3527,22 @@ pub(crate) fn public_default_fingerprint(
         hex.push_str("-expression-only");
     }
     Some(hex)
+}
+
+impl ModuleItemTable {
+    // Owner IDs are stable hashes. A duplicate wire must point at the later declaration.
+    pub(super) fn host_members(
+        &self,
+        snapshot: &ModuleSnapshot,
+    ) -> Vec<(OwnerId, &BusMemberSummary)> {
+        let mut members: Vec<_> = self
+            .externs
+            .iter()
+            .chain(&self.actions)
+            .chain(self.bus_members.iter().map(|((o, _), m)| (o, m)))
+            .map(|(&owner, m)| (owner, m))
+            .collect();
+        members.sort_by_key(|&(owner, _)| super::owner_span(snapshot, owner));
+        members
+    }
 }

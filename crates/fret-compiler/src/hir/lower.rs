@@ -2451,5 +2451,6 @@ mod tests {
             assert_eq!(frozen_token_tag!(kind, K), tag, "{kind:?}");
         }
         assert_eq!(frozen_token_tag!(K::Module, K), u16::MAX);
+        assert_eq!(frozen_token_tag!(K::Choreo, K), u16::MAX);
     }
 }

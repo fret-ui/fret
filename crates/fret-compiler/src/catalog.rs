@@ -7,7 +7,6 @@ use serde::Deserialize;
 use crate::{
     CompilerDiagnostic, PackageFs,
     json::{self, JsonValue},
-    linker::LinkedProgram,
 };
 
 /// Compile-time contracts exported by a host's custom controls.
@@ -121,35 +120,6 @@ pub(crate) struct PackageCatalogs {
 }
 
 impl PackageCatalogs {
-    #[allow(dead_code)] // Legacy program adapter.
-    pub(crate) fn load(
-        fs: &dyn PackageFs,
-        program: &LinkedProgram,
-        supplied: Option<&ControlCatalog>,
-        host_tags: &[&str],
-    ) -> (Self, Vec<CompilerDiagnostic>) {
-        let packages = program
-            .packages
-            .iter()
-            .map(|package| {
-                (
-                    package.root.clone(),
-                    Some(Arc::new(package.manifest.clone())),
-                )
-            })
-            .collect::<Vec<_>>();
-        Self::load_packages(
-            fs,
-            &packages,
-            program.root,
-            supplied,
-            &host_tags
-                .iter()
-                .map(|tag| (*tag).to_owned())
-                .collect::<Vec<_>>(),
-        )
-    }
-
     pub(crate) fn load_packages(
         fs: &dyn PackageFs,
         packages: &[(String, Option<Arc<crate::PackageManifest>>)],
@@ -207,12 +177,10 @@ impl PackageCatalogs {
         )
     }
 
-    pub(crate) fn resolve(&self, package: usize, name: &str) -> Option<ControlId> {
-        if let Some(controller) = name.strip_prefix("headless::") {
-            let key = controller_key(controller);
-            return self.find(package, |control| controller_key(&control.key) == key);
-        }
-        self.resolve_tag(package, name)
+    pub(crate) fn resolve_wrapper(&self, package: usize, wrapper: &str) -> Option<&Control> {
+        self.get(self.find(package, |control| {
+            wrapper_declares_tag(wrapper, &control.key)
+        })?)
     }
 
     pub(crate) fn resolve_tag(&self, package: usize, name: &str) -> Option<ControlId> {
@@ -244,6 +212,7 @@ impl PackageCatalogs {
         self.catalogs.get(id.0)?.0.get(id.1)
     }
 
+    #[cfg(test)]
     pub(crate) fn has_host_tag(&self, name: &str) -> bool {
         self.host_tags.contains(name)
     }
@@ -279,9 +248,11 @@ pub(crate) struct Control {
     pub(crate) events: Vec<Event>,
     pub(crate) outputs: Vec<Output>,
     pub(crate) variants: Vec<Variant>,
-    pub(crate) types: Vec<Record>,
-    #[serde(default)]
-    pub(crate) property_coercions: Vec<Coercion>,
+    // Validate the complete descriptor on input, including runtime-only metadata.
+    #[serde(rename = "types")]
+    _types: Vec<Record>,
+    #[serde(default, rename = "property_coercions")]
+    _property_coercions: Vec<Coercion>,
 }
 
 impl Control {
@@ -403,29 +374,34 @@ pub(crate) struct VariantCase {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct Record {
-    pub(crate) id: String,
-    pub(crate) fields: Vec<RecordField>,
+struct Record {
+    #[serde(rename = "id")]
+    _id: String,
+    #[serde(rename = "fields")]
+    _fields: Vec<RecordField>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct RecordField {
-    pub(crate) key: String,
+struct RecordField {
+    #[serde(rename = "key")]
+    _key: String,
     #[serde(flatten)]
-    pub(crate) ty: ValueType,
+    _ty: ValueType,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct Coercion {
-    pub(crate) property: String,
-    #[serde(default)]
-    pub(crate) runtime: String,
-    pub(crate) conversion: Conversion,
+struct Coercion {
+    #[serde(rename = "property")]
+    _property: String,
+    #[serde(default, rename = "runtime")]
+    _runtime: String,
+    #[serde(rename = "conversion")]
+    _conversion: Conversion,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum Conversion {
+enum Conversion {
     DurationToMs,
     LengthPxToF64,
 }
@@ -436,9 +412,11 @@ pub(crate) struct Part {
     pub(crate) min: usize,
     pub(crate) max: Option<usize>,
     pub(crate) placement: Placement,
-    pub(crate) parent: Option<String>,
+    #[serde(rename = "parent")]
+    _parent: Option<String>,
     pub(crate) required_when: Option<String>,
-    pub(crate) pair: Option<String>,
+    #[serde(rename = "pair")]
+    _pair: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

@@ -238,7 +238,10 @@ impl Image {
                     .map_err(|_| INVALID)?;
             }
             if key == "scroll_bounce" {
-                self.structure(&fret_loader::schema::scroll_bounce_record::FIELDS)?;
+                let ty = self.structure(&fret_loader::schema::scroll_bounce_record::FIELDS)?;
+                if matches!(expr, HirExpr::Ternary { .. }) {
+                    self.layouts.insert((origin, id), ty);
+                }
             }
             if key == "clip_path" {
                 let point = self.tuple([TY_LENGTH_ID; 2])?;
@@ -332,6 +335,7 @@ impl Image {
                         && !matches!(
                             key,
                             "args"
+                                | "inline"
                                 | "border"
                                 | "border_bottom"
                                 | "border_top"
@@ -392,6 +396,7 @@ impl Image {
                             | "outline"
                             | "text_outline"
                             | "args"
+                            | "inline"
                             | "scroll_bounce"
                             | "file_picker"
                             | "bg_image"
@@ -406,7 +411,7 @@ impl Image {
                         let HirArg::Named(k, e) = arg else { continue };
                         let n = b.text(k).ok_or(INVALID)?;
                         let ty = match (key, n) {
-                            ("args" | "params", _) => infer(e),
+                            ("args" | "params" | "inline", _) => infer(e),
                             ("bg_image", "src") => Some(TY_ASSET_IMAGE_ID),
                             ("bg_image", "tint") => Some(TY_COLOR_ID),
                             ("bg_image", "fit" | "repeat" | "sampling") => Some(TY_U64_ID),
@@ -441,7 +446,14 @@ impl Image {
                         continue;
                     };
                     let args = args.get(b.args()).ok_or(INVALID)?;
-                    if name == "key_chord_spoken" {
+                    if name == "rich"
+                        || (name == "t"
+                            && args.iter().any(
+                                |a| matches!(*a,HirArg::Named(k,_) if b.text(k)==Some("inline")),
+                            ))
+                    {
+                        TY_RICH_TEXT_ID
+                    } else if name == "key_chord_spoken" {
                         let pair = self.tuple([TY_STRING_ID; 2])?;
                         let list = self.list(pair)?;
                         self.tuple([TY_STRING_ID, list])?;
@@ -524,11 +536,12 @@ impl Image {
                         "cols" | "rows" if label(id) != Some("List<Int>") => {
                             self.list(TY_TRACK_SIZE_ID)?
                         }
-                        "skin" => self.tuple(
-                            args.iter()
-                                .filter_map(operand)
-                                .map(|e| infer(e).unwrap_or(TY_U64_ID)),
-                        )?,
+                        "skin" => {
+                            self.tuple(args.iter().filter_map(operand).map(|e| match infer(e) {
+                                Some(TY_NULL_LITERAL) => TY_U64_ID | NULLABLE_TYPE_BIT,
+                                ty => ty.unwrap_or(TY_U64_ID),
+                            }))?
+                        }
                         "apply" => {
                             let mut values = args.iter().filter_map(operand).collect::<Vec<_>>();
                             let mut element = TY_U64_ID;
@@ -562,7 +575,10 @@ impl Image {
                             else {
                                 continue;
                             };
-                            let Some(t) = self.named_layout(i, r, origin, elem)? else {
+                            let Some(t) = self
+                                .named_layout(i, r, origin, elem)?
+                                .or_else(|| args.first().and_then(operand).and_then(infer))
+                            else {
                                 continue;
                             };
                             self.list(t)?
@@ -575,6 +591,7 @@ impl Image {
                     has_argument_list: true,
                     ..
                 } => match b.text(name) {
+                    Some("steps") => self.tuple([TY_U64_ID, TY_INT_ID, TY_U64_ID])?,
                     Some("spring") => self.tuple([TY_U64_ID, TY_DURATION_ID, TY_NUMBER_ID])?,
                     Some("cubic_bezier" | "bezier") => self.tuple([
                         TY_U64_ID,

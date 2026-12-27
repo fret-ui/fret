@@ -89,18 +89,13 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
         };
         let path = u.path(file);
         if let Some(table) = i.tables.get(&file) {
-            for (&owner, m) in table
-                .externs
-                .iter()
-                .chain(&table.actions)
-                .chain(table.bus_members.iter().map(|((o, _), m)| (o, m)))
-            {
+            for (owner, m) in table.host_members(snap) {
                 if !m.reserve_wire(owner, &mut wires) {
                     errors.push(CompilerDiagnostic::error(
                         "E207",
                         path,
                         owner_span(snap, owner),
-                        format!("duplicate host wire key {}", m.host_key),
+                        format!("duplicate host key `{}`", m.host_key),
                     ));
                 }
             }
@@ -127,6 +122,38 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
             let Some((_, _, b)) = u.body(owner) else {
                 continue;
             };
+            if spec.role == crate::PackageRole::Mod {
+                if matches!(
+                    owner.local.kind,
+                    ItemKind::Component
+                        | ItemKind::Keymap
+                        | ItemKind::Action
+                        | ItemKind::Bus
+                        | ItemKind::Extern
+                        | ItemKind::State
+                        | ItemKind::Computed
+                        | ItemKind::Context
+                ) {
+                    errors.push(CompilerDiagnostic::error(
+                        "E507",
+                        path,
+                        owner_span(snap, owner),
+                        "Mod packages cannot declare components or host data",
+                    ));
+                }
+                if owner.local.kind == ItemKind::Keyframes
+                    && b.stmts().iter().any(|s| {
+                        matches!(s, HirStmt::Control(Control::Emit | Control::WriteIntent, _))
+                    })
+                {
+                    errors.push(CompilerDiagnostic::error(
+                        "E504",
+                        path,
+                        owner_span(snap, owner),
+                        "Mod keyframes cannot emit actions",
+                    ));
+                }
+            }
             if spec.role == crate::PackageRole::Library {
                 check_abi(&u, owner, b, &mut errors);
             }
@@ -180,20 +207,30 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                     error(
                         *k,
                         "E607",
-                        format!("localization key {key} is missing from the canonical catalog"),
+                        format!("localization key `{key}` is missing from the canonical catalog"),
                     );
                     continue;
                 };
                 let mut vars = BTreeSet::new();
                 let mut inline = BTreeSet::new();
                 for a in args.iter().skip(1) {
-                    if let HirArg::Named(k, e) = *a
-                        && let Some(HirExpr::Record(fields)) = b.exprs().get(unwrap_group(b, e))
-                    {
+                    if let HirArg::Named(k, e) = *a {
                         let dest = if b.text(k) == Some("args") {
                             &mut vars
                         } else {
                             &mut inline
+                        };
+                        if let Some(fields) = i
+                            .typed
+                            .get(&owner)
+                            .and_then(|body| body.message_fields.get(&e.index()))
+                        {
+                            dest.extend(fields.iter().cloned());
+                            continue;
+                        }
+                        let Some(HirExpr::Record(fields)) = b.exprs().get(unwrap_group(b, e))
+                        else {
+                            continue;
                         };
                         for f in fields.get(b.args()).unwrap_or_default() {
                             if let HirArg::Named(n, _) = *f

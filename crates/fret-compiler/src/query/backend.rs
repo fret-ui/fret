@@ -26,6 +26,7 @@ pub(crate) struct Inputs {
     pub(crate) contracts: BTreeMap<OwnerId, Arc<ComponentContract>>,
     pub(crate) skins: BTreeMap<OwnerId, crate::sema::SkinSummary>,
     lut_edges: Vec<MemoKey>,
+    pub(crate) dependency_lint_owners: BTreeSet<OwnerId>,
     lint_edges: Vec<MemoKey>,
     rom_edges: Vec<MemoKey>,
     pub(super) dep_packages: Vec<PackageId>,
@@ -52,12 +53,21 @@ fn push_unique(edges: &mut Vec<MemoKey>, key: MemoKey) {
     }
 }
 
-fn collect_binding_owners(binding: &crate::sema::ResolvedBinding, out: &mut Vec<OwnerId>) {
-    match binding {
-        crate::sema::ResolvedBinding::Symbol(sym) => out.push(sym.owner),
-        crate::sema::ResolvedBinding::Namespace(ns) => {
-            for member in ns.members.values() {
-                collect_binding_owners(member, out);
+pub(crate) fn collect_binding_owners(
+    binding: &crate::sema::ResolvedBinding,
+    out: &mut Vec<OwnerId>,
+) {
+    // Namespace aliases form a DAG. Visit each shared surface once, independent of how
+    // many re-export paths reach it. The traversal order stays in declaration-name order.
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![binding];
+    while let Some(binding) = pending.pop() {
+        match binding {
+            crate::sema::ResolvedBinding::Symbol(sym) => out.push(sym.owner),
+            crate::sema::ResolvedBinding::Namespace(ns) => {
+                if seen.insert(Arc::as_ptr(ns)) {
+                    pending.extend(ns.members.values().rev());
+                }
             }
         }
     }
@@ -308,6 +318,27 @@ impl QueryDb {
             };
             let is_dep = scope.package != root;
             if is_dep {
+                // Lint only reachable library bodies. Unused private edits must still cut off.
+                if data
+                    .specs
+                    .get(&scope.package)
+                    .is_some_and(|dep| dep.role == PackageRole::Library)
+                    && !(root_spec.role == PackageRole::Mod
+                        && owner.local.kind == ItemKind::Component)
+                    && matches!(
+                        owner.local.kind,
+                        ItemKind::Component
+                            | ItemKind::Skin
+                            | ItemKind::Keyframes
+                            | ItemKind::Const
+                            | ItemKind::Fn
+                            | ItemKind::State
+                            | ItemKind::Computed
+                    )
+                {
+                    data.dependency_lint_owners.insert(owner);
+                    push_unique(&mut data.lint_edges, MemoKey::Item(Q::ItemBody, owner));
+                }
                 match owner.local.kind {
                     ItemKind::Component => {
                         let cc = self.component_contract_inner(owner)?;
@@ -432,6 +463,23 @@ impl QueryDb {
             }
         }
 
+        // Lints on dependency bodies need the same type facts as local lints (e.g. List<Color>
+        // is a positional projection). Keep invalidation scoped to the owners visited above.
+        for file in data
+            .dependency_lint_owners
+            .iter()
+            .map(|o| o.file)
+            .collect::<BTreeSet<_>>()
+        {
+            let module = self.module_semantics_inner(file)?;
+            data.typed.extend(
+                module
+                    .bodies
+                    .iter()
+                    .filter(|(id, _)| data.dependency_lint_owners.contains(id))
+                    .map(|(&id, body)| (id, Arc::clone(body))),
+            );
+        }
         Ok(data)
     }
 
