@@ -172,26 +172,183 @@ fn push_tok(out: &mut Vec<RawToken>, token: &SyntaxToken, token_type: u32, modif
 }
 
 fn emit_headless_path(out: &mut Vec<RawToken>, name: &ast::Name) {
-    let segs: Vec<_> = name.segments().collect();
-    if segs.first().is_some_and(|tok| tok.text() == "headless") {
-        push_tok(out, &segs[0], TY_NAMESPACE, MOD_DEFAULT_LIBRARY);
-        if let Some(ctrl) = segs.get(1) {
-            push_tok(out, ctrl, TY_TYPE, MOD_DEFAULT_LIBRARY);
+    let seg_count = name.segments().count();
+    let is_headless = name
+        .segments()
+        .next()
+        .is_some_and(|tok| tok.text() == "headless");
+    let mut seg_idx = 0usize;
+    for el in name.syntax().children_with_tokens() {
+        match el {
+            SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                if is_headless {
+                    match seg_idx {
+                        0 => push_tok(out, &tok, TY_NAMESPACE, MOD_DEFAULT_LIBRARY),
+                        1 => push_tok(out, &tok, TY_TYPE, MOD_DEFAULT_LIBRARY),
+                        2 => push_tok(out, &tok, TY_ENUM_MEMBER, MOD_DEFAULT_LIBRARY),
+                        _ => push_tok(out, &tok, TY_TYPE, 0),
+                    }
+                } else {
+                    let ty = if seg_idx + 1 < seg_count {
+                        TY_NAMESPACE
+                    } else {
+                        TY_TYPE
+                    };
+                    push_tok(out, &tok, ty, 0);
+                }
+                seg_idx += 1;
+            }
+            SyntaxElement::Token(tok)
+                if matches!(tok.kind(), K::LineComment | K::DocComment | K::BlockComment) =>
+            {
+                push_tok(out, &tok, TY_COMMENT, 0);
+            }
+            SyntaxElement::Node(child) => {
+                collect_node(
+                    &child,
+                    ByteSpan {
+                        start: 0,
+                        end: usize::MAX,
+                    },
+                    out,
+                );
+            }
+            _ => {}
         }
-        if let Some(role) = segs.get(2) {
-            push_tok(out, role, TY_ENUM_MEMBER, MOD_DEFAULT_LIBRARY);
+    }
+}
+
+fn collect_wire_payload(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
+    let span = bytes(node.range());
+    if span.end <= visible.start || span.start >= visible.end {
+        return;
+    }
+    if node.kind() == K::Name
+        && let Some(name) = ast::Name::cast(node.clone())
+        && split_headless_path(&crate::syntax::path(&name)).is_some()
+    {
+        emit_headless_path(out, &name);
+        return;
+    }
+    for el in node.children_with_tokens() {
+        match el {
+            SyntaxElement::Node(child) => collect_wire_payload(&child, visible, out),
+            SyntaxElement::Token(tok) => classify_token(&tok, node, out),
         }
-        for extra in segs.iter().skip(3) {
-            push_tok(out, extra, TY_TYPE, 0);
+    }
+}
+
+fn emit_ref_tokens(out: &mut Vec<RawToken>, node: &SyntaxNode, decl: bool) {
+    let mods = if decl { MOD_DECLARATION } else { 0 };
+    let mut pending_amp: Option<ByteSpan> = None;
+    for el in node.children_with_tokens() {
+        match el {
+            SyntaxElement::Token(tok) if tok.kind() == K::Amp => {
+                if let Some(span) = pending_amp.replace(bytes(tok.range())) {
+                    push(out, span, TY_VARIABLE, mods);
+                }
+            }
+            SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                let tok_span = bytes(tok.range());
+                if let Some(amp) = pending_amp.take() {
+                    if amp.end == tok_span.start {
+                        push(
+                            out,
+                            ByteSpan {
+                                start: amp.start,
+                                end: tok_span.end,
+                            },
+                            TY_VARIABLE,
+                            mods,
+                        );
+                    } else {
+                        push(out, amp, TY_VARIABLE, mods);
+                        push(out, tok_span, TY_VARIABLE, mods);
+                    }
+                } else {
+                    push(out, tok_span, TY_VARIABLE, mods);
+                }
+            }
+            SyntaxElement::Token(tok) => {
+                if let Some(amp) = pending_amp.take() {
+                    push(out, amp, TY_VARIABLE, mods);
+                }
+                classify_token(&tok, node, out);
+            }
+            SyntaxElement::Node(child) => {
+                if let Some(amp) = pending_amp.take() {
+                    push(out, amp, TY_VARIABLE, mods);
+                }
+                collect_node(
+                    &child,
+                    ByteSpan {
+                        start: 0,
+                        end: usize::MAX,
+                    },
+                    out,
+                );
+            }
         }
-    } else {
-        for (idx, seg) in segs.iter().enumerate() {
-            let ty = if idx + 1 < segs.len() {
-                TY_NAMESPACE
-            } else {
-                TY_TYPE
-            };
-            push_tok(out, seg, ty, 0);
+    }
+    if let Some(amp) = pending_amp {
+        push(out, amp, TY_VARIABLE, mods);
+    }
+}
+
+fn emit_property_tokens(out: &mut Vec<RawToken>, node: &SyntaxNode) {
+    fn walk(node: &SyntaxNode, out: &mut Vec<RawToken>, pending: &mut Option<ByteSpan>) {
+        for el in node.children_with_tokens() {
+            match el {
+                SyntaxElement::Node(child) => walk(&child, out, pending),
+                SyntaxElement::Token(tok) => match tok.kind() {
+                    K::LineComment | K::DocComment | K::BlockComment => {
+                        if let Some(span) = pending.take() {
+                            push(out, span, TY_PROPERTY, 0);
+                        }
+                        push_tok(out, &tok, TY_COMMENT, 0);
+                    }
+                    K::Whitespace | K::Newline => {
+                        if let Some(span) = pending.take() {
+                            push(out, span, TY_PROPERTY, 0);
+                        }
+                    }
+                    _ => {
+                        let span = bytes(tok.range());
+                        match pending {
+                            Some(cur) if cur.end == span.start => cur.end = span.end,
+                            Some(cur) => {
+                                push(out, *cur, TY_PROPERTY, 0);
+                                *pending = Some(span);
+                            }
+                            None => *pending = Some(span),
+                        }
+                    }
+                },
+            }
+        }
+    }
+    let mut pending = None;
+    walk(node, out, &mut pending);
+    if let Some(span) = pending {
+        push(out, span, TY_PROPERTY, 0);
+    }
+}
+
+fn emit_node_comments_and_idents(
+    out: &mut Vec<RawToken>,
+    node: &SyntaxNode,
+    ident_type: u32,
+    ident_mods: u32,
+) {
+    for el in node.children_with_tokens() {
+        match el {
+            SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                push_tok(out, &tok, ident_type, ident_mods);
+            }
+            SyntaxElement::Token(tok) => classify_token(&tok, node, out),
+            SyntaxElement::Node(child) => {
+                emit_node_comments_and_idents(out, &child, ident_type, ident_mods);
+            }
         }
     }
 }
@@ -293,58 +450,84 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
             let is_wire = ast::DirectiveAttachment::cast(node.clone())
                 .and_then(|d| d.builtin())
                 .is_some_and(|b| b == fret_syntax::BuiltinDirective::Wire);
-            let mut at_start = None;
+            let mut at_span: Option<ByteSpan> = None;
             for el in node.children_with_tokens() {
                 match el {
                     SyntaxElement::Token(tok) if tok.kind() == K::At => {
-                        at_start = Some(tok.range().start as usize);
+                        if let Some(prev) = at_span.replace(bytes(tok.range())) {
+                            push(out, prev, TY_DECORATOR, 0);
+                        }
                     }
                     SyntaxElement::Node(child) if child.kind() == K::SurfaceKey => {
-                        let end = child.range().end as usize;
-                        let start = at_start.take().unwrap_or(child.range().start as usize);
-                        push(out, ByteSpan { start, end }, TY_DECORATOR, 0);
+                        let first_tok = child.children_with_tokens().find_map(|item| match item {
+                            SyntaxElement::Token(tok) if tok.kind() == K::Ident => Some(tok),
+                            _ => None,
+                        });
+                        let has_only_ident = child.children_with_tokens().all(|item| {
+                            matches!(item, SyntaxElement::Token(tok) if tok.kind() == K::Ident)
+                        });
+                        if let (Some(at), Some(id)) = (at_span.take(), first_tok) {
+                            let id_span = bytes(id.range());
+                            if has_only_ident && at.end == id_span.start {
+                                push(
+                                    out,
+                                    ByteSpan {
+                                        start: at.start,
+                                        end: id_span.end,
+                                    },
+                                    TY_DECORATOR,
+                                    0,
+                                );
+                            } else {
+                                push(out, at, TY_DECORATOR, 0);
+                                emit_node_comments_and_idents(out, &child, TY_DECORATOR, 0);
+                            }
+                        } else {
+                            emit_node_comments_and_idents(out, &child, TY_DECORATOR, 0);
+                        }
                     }
-                    SyntaxElement::Token(tok) if tok.kind() == K::Ident && at_start.is_some() => {
-                        let start = at_start.take().unwrap_or(tok.range().start as usize);
-                        push(
-                            out,
-                            ByteSpan {
-                                start,
-                                end: tok.range().end as usize,
-                            },
-                            TY_DECORATOR,
-                            0,
-                        );
+                    SyntaxElement::Token(tok) if tok.kind() == K::Ident && at_span.is_some() => {
+                        let at = at_span.take().unwrap();
+                        let id_span = bytes(tok.range());
+                        if at.end == id_span.start {
+                            push(
+                                out,
+                                ByteSpan {
+                                    start: at.start,
+                                    end: id_span.end,
+                                },
+                                TY_DECORATOR,
+                                0,
+                            );
+                        } else {
+                            push(out, at, TY_DECORATOR, 0);
+                            push(out, id_span, TY_DECORATOR, 0);
+                        }
                     }
                     SyntaxElement::Node(child)
                         if is_wire && child.kind() == K::DirectivePayload =>
                     {
-                        // Highlight `@wire(headless::Controller::Role)` with 3-segment roles.
-                        for sub in child.descendants() {
-                            if sub.kind() == K::Name
-                                && let Some(name) = ast::Name::cast(sub.clone())
-                                && split_headless_path(&crate::syntax::path(&name)).is_some()
-                            {
-                                emit_headless_path(out, &name);
-                                return;
-                            }
+                        if let Some(at) = at_span.take() {
+                            push(out, at, TY_DECORATOR, 0);
+                        }
+                        collect_wire_payload(&child, visible, out);
+                    }
+                    SyntaxElement::Node(child) => {
+                        if let Some(at) = at_span.take() {
+                            push(out, at, TY_DECORATOR, 0);
                         }
                         collect_node(&child, visible, out);
                     }
-                    SyntaxElement::Node(child) => collect_node(&child, visible, out),
-                    SyntaxElement::Token(tok) => classify_token(&tok, node, out),
+                    SyntaxElement::Token(tok) => {
+                        if let Some(at) = at_span.take() {
+                            push(out, at, TY_DECORATOR, 0);
+                        }
+                        classify_token(&tok, node, out);
+                    }
                 }
             }
-            if let Some(start) = at_start {
-                push(
-                    out,
-                    ByteSpan {
-                        start,
-                        end: start + 1,
-                    },
-                    TY_DECORATOR,
-                    0,
-                );
+            if let Some(at) = at_span {
+                push(out, at, TY_DECORATOR, 0);
             }
             return;
         }
@@ -357,11 +540,7 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                         push_tok(out, &tok, TY_KEYWORD, 0);
                     }
                     SyntaxElement::Node(child) if child.kind() == K::Name => {
-                        if let Some(name) = ast::Name::cast(child) {
-                            for seg in name.segments() {
-                                push_tok(out, &seg, TY_VARIABLE, MOD_DECLARATION);
-                            }
-                        }
+                        emit_node_comments_and_idents(out, &child, TY_VARIABLE, MOD_DECLARATION);
                     }
                     SyntaxElement::Node(child) => collect_node(&child, visible, out),
                     SyntaxElement::Token(tok) => classify_token(&tok, node, out),
@@ -371,75 +550,140 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
         }
         K::PostfixField => {
             if let Some(field) = ast::PostfixField::cast(node.clone()) {
-                if let Some(handle) = field.state_handle() {
-                    if let Some(tok) = handle.name() {
-                        let start = ast::token(handle.syntax(), K::Amp)
-                            .map_or(tok.range().start as usize, |a| a.range().start as usize);
-                        push(
-                            out,
-                            ByteSpan {
-                                start,
-                                end: tok.range().end as usize,
-                            },
-                            TY_VARIABLE,
-                            0,
-                        );
-                    }
-                    if let Some(member) = field.member() {
-                        let mods = if is_adr0029_sentinel(member.text()) {
-                            MOD_DEFAULT_LIBRARY
-                        } else {
-                            0
-                        };
-                        push_tok(out, &member, TY_ENUM_MEMBER, mods);
+                if field.state_handle().is_some() {
+                    for el in node.children_with_tokens() {
+                        match el {
+                            SyntaxElement::Node(child) if child.kind() == K::Ref => {
+                                emit_ref_tokens(out, &child, false);
+                            }
+                            SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                                let mods = if is_adr0029_sentinel(tok.text()) {
+                                    MOD_DEFAULT_LIBRARY
+                                } else {
+                                    0
+                                };
+                                push_tok(out, &tok, TY_ENUM_MEMBER, mods);
+                            }
+                            SyntaxElement::Node(child) => collect_node(&child, visible, out),
+                            SyntaxElement::Token(tok) => classify_token(&tok, node, out),
+                        }
                     }
                     return;
                 }
-                if let Some(scope_name) = field.state_scope() {
-                    if let Some(ast::Expr::Name(recv)) = field.receiver()
-                        && let Some(path) = recv.name()
-                        && let Some(scope_kw) = path.segments().next()
-                    {
-                        push_tok(out, &scope_kw, TY_NAMESPACE, MOD_DEFAULT_LIBRARY);
-                    }
-                    push_tok(out, &scope_name, TY_VARIABLE, 0);
-                    if let Some(member) = field.member() {
-                        let mods = if is_adr0029_sentinel(member.text()) {
-                            MOD_DEFAULT_LIBRARY
-                        } else {
-                            0
-                        };
-                        push_tok(out, &member, TY_ENUM_MEMBER, mods);
+                if field.state_scope().is_some() {
+                    for el in node.children_with_tokens() {
+                        match el {
+                            SyntaxElement::Node(child) if child.kind() == K::NameExpr => {
+                                let mut seg_idx = 0usize;
+                                for sub in child.children_with_tokens() {
+                                    match sub {
+                                        SyntaxElement::Node(name_node)
+                                            if name_node.kind() == K::Name =>
+                                        {
+                                            for name_el in name_node.children_with_tokens() {
+                                                match name_el {
+                                                    SyntaxElement::Token(tok)
+                                                        if tok.kind() == K::Ident =>
+                                                    {
+                                                        if seg_idx == 0 {
+                                                            push_tok(
+                                                                out,
+                                                                &tok,
+                                                                TY_NAMESPACE,
+                                                                MOD_DEFAULT_LIBRARY,
+                                                            );
+                                                        } else {
+                                                            push_tok(out, &tok, TY_VARIABLE, 0);
+                                                        }
+                                                        seg_idx += 1;
+                                                    }
+                                                    SyntaxElement::Token(tok) => {
+                                                        classify_token(&tok, &name_node, out);
+                                                    }
+                                                    SyntaxElement::Node(nested) => {
+                                                        collect_node(&nested, visible, out);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        SyntaxElement::Node(other) => {
+                                            collect_node(&other, visible, out);
+                                        }
+                                        SyntaxElement::Token(tok) => {
+                                            classify_token(&tok, &child, out);
+                                        }
+                                    }
+                                }
+                            }
+                            SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                                let mods = if is_adr0029_sentinel(tok.text()) {
+                                    MOD_DEFAULT_LIBRARY
+                                } else {
+                                    0
+                                };
+                                push_tok(out, &tok, TY_ENUM_MEMBER, mods);
+                            }
+                            SyntaxElement::Node(child) => collect_node(&child, visible, out),
+                            SyntaxElement::Token(tok) => classify_token(&tok, node, out),
+                        }
                     }
                     return;
                 }
             }
         }
         K::DotEnum => {
-            if let Some(dot_enum) = ast::DotEnum::cast(node.clone()) {
-                if let Some(member) = dot_enum.member() {
-                    let start = ast::token(node, K::Dot)
-                        .map_or(member.range().start as usize, |d| d.range().start as usize);
-                    let mods = if is_adr0029_sentinel(member.text()) {
-                        MOD_DEFAULT_LIBRARY
-                    } else {
-                        0
-                    };
-                    push(
-                        out,
-                        ByteSpan {
-                            start,
-                            end: member.range().end as usize,
-                        },
-                        TY_ENUM_MEMBER,
-                        mods,
-                    );
+            let mut dot_span: Option<ByteSpan> = None;
+            for el in node.children_with_tokens() {
+                match el {
+                    SyntaxElement::Token(tok) if tok.kind() == K::Dot => {
+                        if let Some(prev) = dot_span.replace(bytes(tok.range())) {
+                            push(out, prev, TY_ENUM_MEMBER, 0);
+                        }
+                    }
+                    SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                        let mods = if is_adr0029_sentinel(tok.text()) {
+                            MOD_DEFAULT_LIBRARY
+                        } else {
+                            0
+                        };
+                        let id_span = bytes(tok.range());
+                        if let Some(dot) = dot_span.take() {
+                            if dot.end == id_span.start {
+                                push(
+                                    out,
+                                    ByteSpan {
+                                        start: dot.start,
+                                        end: id_span.end,
+                                    },
+                                    TY_ENUM_MEMBER,
+                                    mods,
+                                );
+                            } else {
+                                push(out, dot, TY_ENUM_MEMBER, mods);
+                                push(out, id_span, TY_ENUM_MEMBER, mods);
+                            }
+                        } else {
+                            push(out, id_span, TY_ENUM_MEMBER, mods);
+                        }
+                    }
+                    SyntaxElement::Node(child) => {
+                        if let Some(dot) = dot_span.take() {
+                            push(out, dot, TY_ENUM_MEMBER, 0);
+                        }
+                        collect_node(&child, visible, out);
+                    }
+                    SyntaxElement::Token(tok) => {
+                        if let Some(dot) = dot_span.take() {
+                            push(out, dot, TY_ENUM_MEMBER, 0);
+                        }
+                        classify_token(&tok, node, out);
+                    }
                 }
-                for arg in dot_enum.arguments() {
-                    collect_node(arg.syntax(), visible, out);
-                }
-                return;
             }
+            if let Some(dot) = dot_span {
+                push(out, dot, TY_ENUM_MEMBER, 0);
+            }
+            return;
         }
         K::RootSpread => {
             for el in node.children_with_tokens() {
@@ -460,14 +704,18 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
             for el in node.children_with_tokens() {
                 match el {
                     SyntaxElement::Node(child) if child.kind() == K::Name => {
-                        if let Some(name) = ast::Name::cast(child) {
-                            for seg in name.segments() {
-                                let mods = if is_capability_alias(seg.text()) {
-                                    MOD_DEFAULT_LIBRARY
-                                } else {
-                                    0
-                                };
-                                push_tok(out, &seg, TY_TYPE, mods);
+                        for name_el in child.children_with_tokens() {
+                            match name_el {
+                                SyntaxElement::Token(tok) if tok.kind() == K::Ident => {
+                                    let mods = if is_capability_alias(tok.text()) {
+                                        MOD_DEFAULT_LIBRARY
+                                    } else {
+                                        0
+                                    };
+                                    push_tok(out, &tok, TY_TYPE, mods);
+                                }
+                                SyntaxElement::Token(tok) => classify_token(&tok, &child, out),
+                                SyntaxElement::Node(sub) => collect_node(&sub, visible, out),
                             }
                         }
                     }
@@ -475,10 +723,7 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                         push_tok(out, &tok, TY_OPERATOR, 0);
                     }
                     SyntaxElement::Node(child) if child.kind() == K::SurfaceKey => {
-                        if let Some(id) = ast::SurfaceKey::cast(child).and_then(|k| k.identifier())
-                        {
-                            push_tok(out, &id, TY_PROPERTY, 0);
-                        }
+                        emit_node_comments_and_idents(out, &child, TY_PROPERTY, 0);
                     }
                     SyntaxElement::Token(tok) => classify_token(&tok, node, out),
                     SyntaxElement::Node(child) => collect_node(&child, visible, out),
@@ -493,7 +738,7 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                         push_tok(out, &tok, TY_PROPERTY, 0);
                     }
                     SyntaxElement::Node(child) if child.kind() == K::TokenPath => {
-                        push(out, bytes(child.range()), TY_PROPERTY, 0);
+                        emit_property_tokens(out, &child);
                     }
                     SyntaxElement::Node(child) => collect_node(&child, visible, out),
                     SyntaxElement::Token(tok) => classify_token(&tok, node, out),
@@ -507,32 +752,40 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                     param.mode(),
                     ast::ParamMode::Inout | ast::ParamMode::RequiredInout
                 );
-                let mut inout_start = None;
+                let mut inout_span: Option<ByteSpan> = None;
                 for el in node.children_with_tokens() {
                     match el {
                         SyntaxElement::Token(tok)
                             if tok.kind() == K::Ident && tok.text() == "inout" =>
                         {
-                            inout_start = Some(tok.range());
+                            if let Some(prev) = inout_span.replace(bytes(tok.range())) {
+                                push(out, prev, TY_KEYWORD, 0);
+                            }
                         }
                         SyntaxElement::Token(tok)
                             if matches!(tok.kind(), K::Question | K::Bang)
-                                && inout_start.is_some() =>
+                                && inout_span.is_some() =>
                         {
-                            let start = inout_start.take().unwrap().start as usize;
-                            push(
-                                out,
-                                ByteSpan {
-                                    start,
-                                    end: tok.range().end as usize,
-                                },
-                                TY_KEYWORD,
-                                0,
-                            );
+                            let inout = inout_span.take().unwrap();
+                            let op = bytes(tok.range());
+                            if inout.end == op.start {
+                                push(
+                                    out,
+                                    ByteSpan {
+                                        start: inout.start,
+                                        end: op.end,
+                                    },
+                                    TY_KEYWORD,
+                                    0,
+                                );
+                            } else {
+                                push(out, inout, TY_KEYWORD, 0);
+                                push(out, op, TY_KEYWORD, 0);
+                            }
                         }
                         SyntaxElement::Token(tok) => {
-                            if let Some(range) = inout_start.take() {
-                                push(out, bytes(range), TY_KEYWORD, 0);
+                            if let Some(inout) = inout_span.take() {
+                                push(out, inout, TY_KEYWORD, 0);
                             }
                             if tok.kind() == K::Ident && tok.text() == "Props" {
                                 push_tok(out, &tok, TY_TYPE, MOD_DEFAULT_LIBRARY);
@@ -543,8 +796,8 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                             }
                         }
                         SyntaxElement::Node(child) => {
-                            if let Some(range) = inout_start.take() {
-                                push(out, bytes(range), TY_KEYWORD, 0);
+                            if let Some(inout) = inout_span.take() {
+                                push(out, inout, TY_KEYWORD, 0);
                             }
                             if child.kind() == K::Name {
                                 let mods = if is_inout {
@@ -552,19 +805,22 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                                 } else {
                                     MOD_DECLARATION
                                 };
-                                if let Some(name) = ast::Name::cast(child) {
-                                    for seg in name.segments() {
-                                        push_tok(out, &seg, TY_PARAMETER, mods);
-                                    }
-                                }
+                                emit_node_comments_and_idents(out, &child, TY_PARAMETER, mods);
                             } else if child.kind() == K::CallExpr
                                 && param.state_initializer().is_some()
-                                && let Some(call) = ast::CallExpr::cast(child.clone())
-                                && let Some(callee) = call.name()
                             {
-                                push(out, bytes(callee.syntax().range()), TY_KEYWORD, 0);
-                                for arg in call.arguments() {
-                                    collect_node(arg.syntax(), visible, out);
+                                for call_el in child.children_with_tokens() {
+                                    match call_el {
+                                        SyntaxElement::Node(sub) if sub.kind() == K::Name => {
+                                            emit_node_comments_and_idents(out, &sub, TY_KEYWORD, 0);
+                                        }
+                                        SyntaxElement::Node(sub) => {
+                                            collect_node(&sub, visible, out);
+                                        }
+                                        SyntaxElement::Token(tok) => {
+                                            classify_token(&tok, &child, out);
+                                        }
+                                    }
                                 }
                             } else {
                                 collect_node(&child, visible, out);
@@ -572,35 +828,21 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                         }
                     }
                 }
-                if let Some(range) = inout_start {
-                    push(out, bytes(range), TY_KEYWORD, 0);
+                if let Some(inout) = inout_span {
+                    push(out, inout, TY_KEYWORD, 0);
                 }
                 return;
             }
         }
         K::Ref => {
-            if let Some(r) = ast::Ref::cast(node.clone())
-                && let Some(name) = r.name()
-            {
-                let start = ast::token(node, K::Amp)
-                    .map_or(name.range().start as usize, |a| a.range().start as usize);
-                let decl = node
-                    .parent()
-                    .is_some_and(|p| matches!(p.kind(), K::Node | K::SlotHeadArg));
-                push(
-                    out,
-                    ByteSpan {
-                        start,
-                        end: name.range().end as usize,
-                    },
-                    TY_VARIABLE,
-                    if decl { MOD_DECLARATION } else { 0 },
-                );
-                return;
-            }
+            let decl = node
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), K::Node | K::SlotHeadArg));
+            emit_ref_tokens(out, node, decl);
+            return;
         }
         K::Query => {
-            push(out, bytes(node.range()), TY_PROPERTY, 0);
+            emit_property_tokens(out, node);
             return;
         }
         _ => {}

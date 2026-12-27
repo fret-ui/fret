@@ -67,16 +67,8 @@ pub fn find_matching_bracket(rope: &Rope, byte: usize, radius: usize) -> Option<
             if matches!(c, '<' | '>') != angles {
                 return;
             }
-            if angles && c == '<' {
-                let ident = line[..r.start]
-                    .rsplit(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                    .next()
-                    .unwrap_or_default();
-                if !ident.starts_with(|ch: char| ch.is_ascii_uppercase())
-                    && !line[..r.start].ends_with("...root")
-                {
-                    return;
-                }
+            if angles && c == '<' && !crate::syntax::is_generic_angle_open(line, r.start) {
+                return;
             }
             if angles
                 && (line.as_bytes().get(r.end) == Some(&b'=')

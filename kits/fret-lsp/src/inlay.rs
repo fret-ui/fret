@@ -1,17 +1,17 @@
 use fret_syntax::{
-    BuiltinDirective, SyntaxKind as K, SyntaxNode, TextRange,
+    BuiltinDirective, SyntaxKind as K, SyntaxNode,
     ast::{self, AstNode, BindingMode, Expr},
 };
-use fret_tooling::{
-    ByteSpan, Source,
-    semantic::{DocumentIndex, ReferenceKind, SymbolKind},
-};
+use fret_tooling::{ByteSpan, Source, semantic::DocumentIndex};
 use tower_lsp_server::ls_types::{InlayHint, InlayHintTooltip};
 
 use crate::{
     index::Index,
     positions::range,
     syntax::{bytes, path, spelling},
+    theme_patch::{
+        find_local_tokens, find_patch_entry, resolve_query_declaration, resolve_ref, token_key_name,
+    },
 };
 
 const MAX_COUNTER_BYTES: usize = 64;
@@ -96,55 +96,8 @@ fn literal_color_visible(value: &ast::LiteralExpr) -> Option<bool> {
     })
 }
 
-fn token_key_name(key: &ast::TokenKey) -> Option<String> {
-    let token = key.spelling()?;
-    if token.kind() == K::Ident {
-        Some(token.text().to_owned())
-    } else {
-        fret_syntax::decode_string_literal(token.text())
-    }
-}
-
-fn token_segment_name(segment: &ast::TokenSegment) -> Option<String> {
-    match segment {
-        ast::TokenSegment::Field(field) => Some(field.identifier()?.text().to_owned()),
-        ast::TokenSegment::StringIndex(token) => fret_syntax::decode_string_literal(token.text()),
-    }
-}
-
-fn resolve_ref<'a>(
-    workspace: Option<&'a Index>,
-    doc: &'a DocumentIndex,
-    span: TextRange,
-    expected_kind: Option<ReferenceKind>,
-) -> Option<(&'a DocumentIndex, SyntaxNode, SymbolKind)> {
-    let refs = doc.references();
-    let end = refs.partition_point(|r| r.span.bytes.end <= span.end as usize);
-    let reference = refs.get(end.checked_sub(1)?)?;
-    if reference.span.bytes.start < span.start as usize {
-        return None;
-    }
-    if expected_kind.is_some_and(|kind| reference.kind != kind) {
-        return None;
-    }
-    let (target, _) = match workspace {
-        Some(ws) => ws.resolve_reference(doc, reference)?,
-        None => doc.resolve_reference(reference, |_, _| None).ok()??,
-    };
-    Some((target.index, target.syntax()?, target.symbol().kind))
-}
-
 fn is_color_type(ty: Option<ast::TypeExpr>) -> bool {
     ty.is_some_and(|ty| !ty.is_nullable() && ty.name().is_some_and(|name| path(&name) == "Color"))
-}
-
-fn find_local_tokens(root: &SyntaxNode, name_or_alias: &str) -> Option<ast::Tokens> {
-    ast::Module::cast(root.clone())?.tokens().find(|decl| {
-        decl.name().is_some_and(|name| path(&name) == name_or_alias)
-            || decl
-                .alias()
-                .is_some_and(|alias| path(&alias) == name_or_alias)
-    })
 }
 
 fn find_local_theme(root: &SyntaxNode, name: &str) -> Option<ast::Theme> {
@@ -152,27 +105,6 @@ fn find_local_theme(root: &SyntaxNode, name: &str) -> Option<ast::Theme> {
         decl.name()
             .is_some_and(|decl_name| path(&decl_name) == name)
     })
-}
-
-fn find_token_field(tokens: &ast::Tokens, segments: &[String]) -> Option<ast::TokenField> {
-    let (last, parents) = segments.split_last()?;
-    if parents.is_empty() {
-        return tokens.fields().find(|field| {
-            field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last)
-        });
-    }
-    let mut group = tokens.groups().find(|group| {
-        group.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parents[0].as_str())
-    })?;
-    for parent in &parents[1..] {
-        let next = group.groups().find(|nested| {
-            nested.key().and_then(|key| token_key_name(&key)).as_deref() == Some(parent.as_str())
-        })?;
-        group = next;
-    }
-    group
-        .fields()
-        .find(|field| field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last))
 }
 
 fn find_theme_field(theme: &ast::Theme, segments: &[String]) -> Option<Expr> {
@@ -196,47 +128,6 @@ fn find_theme_field(theme: &ast::Theme, segments: &[String]) -> Option<Expr> {
         .fields()
         .find(|field| field.key().and_then(|key| token_key_name(&key)).as_deref() == Some(last))
         .and_then(|field| field.value())
-}
-
-fn resolve_token_declaration<'a>(
-    workspace: Option<&'a Index>,
-    doc: &'a DocumentIndex,
-    query: &ast::Query,
-) -> Option<(&'a DocumentIndex, String, Vec<String>, ast::TokenField)> {
-    let token_path = query.path()?;
-    let head: Vec<_> = token_path.head().collect();
-    let first = head.first()?.text();
-    if matches!(first, "env" | "view" | "container") {
-        return None;
-    }
-    let segments: Vec<String> = token_path
-        .segments()
-        .map(|segment| token_segment_name(&segment))
-        .collect::<Option<_>>()?;
-    if segments.is_empty() {
-        return None;
-    }
-    if let Some((target_doc, syntax, kind)) = resolve_ref(
-        workspace,
-        doc,
-        token_path.syntax().range(),
-        Some(ReferenceKind::Token),
-    ) && kind == SymbolKind::Token
-        && let Some(field) = ast::TokenField::cast(syntax)
-    {
-        let tokens = std::iter::successors(field.syntax().parent(), |node| node.parent())
-            .find_map(|node| ast::Tokens::cast(node.clone()))?;
-        let schema_name = path(&tokens.name()?);
-        return Some((target_doc, schema_name, segments, field));
-    }
-    if head.len() == 1
-        && let Some(tokens) = find_local_tokens(&doc.parse().root(), first)
-        && let Some(field) = find_token_field(&tokens, &segments)
-    {
-        let schema_name = path(&tokens.name()?);
-        return Some((doc, schema_name, segments, field));
-    }
-    None
 }
 
 fn resolve_theme_schema<'a>(
@@ -506,66 +397,6 @@ fn extend_theme_branches<'a>(
     current
 }
 
-fn find_patch_field(
-    patch: &ast::ThemePatch,
-    schema_name: &str,
-    segments: &[String],
-    prefix: &[String],
-) -> Option<Expr> {
-    for entry in patch.entries() {
-        let Some(entry_path) = entry.path() else {
-            continue;
-        };
-        let head = entry_path
-            .head()
-            .map(|tok| {
-                if tok.kind() == K::Ident {
-                    Some(tok.text().to_owned())
-                } else {
-                    fret_syntax::decode_string_literal(tok.text())
-                }
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let tail = entry_path
-            .segments()
-            .map(|seg| token_segment_name(&seg))
-            .collect::<Option<Vec<_>>>()?;
-        if entry.has_dollar() || head.len() > 1 {
-            if !prefix.is_empty() {
-                continue;
-            }
-            let matches_schema = head.last().is_some_and(|s| s == schema_name);
-            if matches_schema && tail == segments {
-                return entry.value();
-            }
-            if matches_schema
-                && segments.starts_with(&tail)
-                && let Some(group) = entry.group()
-                && let Some(found) =
-                    find_patch_field(&group, schema_name, &segments[tail.len()..], &[])
-            {
-                return Some(found);
-            }
-        } else {
-            let mut full = prefix.to_vec();
-            full.extend(head);
-            full.extend(tail);
-            if full == segments
-                && let Some(val) = entry.value()
-            {
-                return Some(val);
-            }
-            if segments.starts_with(&full)
-                && let Some(group) = entry.group()
-                && let Some(found) = find_patch_field(&group, schema_name, segments, &full)
-            {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
 fn expr_color_visible<'a>(
     workspace: Option<&'a Index>,
     doc: &'a DocumentIndex,
@@ -634,8 +465,7 @@ fn expr_color_visible<'a>(
             }
         }
         Expr::Token(query) => {
-            let (target_doc, schema_name, segments, field) =
-                resolve_token_declaration(workspace, doc, query)?;
+            let (target_doc, identity, field) = resolve_query_declaration(workspace, doc, query)?;
             if !is_color_type(field.type_expr()) {
                 return None;
             }
@@ -647,7 +477,7 @@ fn expr_color_visible<'a>(
                         patch,
                     } => {
                         if let Some(override_expr) =
-                            find_patch_field(patch, &schema_name, &segments, &[])
+                            find_patch_entry(workspace, patch_doc, patch, &identity, &[])
                         {
                             return expr_color_visible(
                                 workspace,
@@ -661,7 +491,9 @@ fn expr_color_visible<'a>(
                     ThemeEntry::ResetSchema {
                         schema_uri,
                         schema_name: target_schema,
-                    } if schema_uri == target_doc.uri() && target_schema == &schema_name => {
+                    } if schema_uri == &identity.schema_uri
+                        && target_schema == &identity.schema_name =>
+                    {
                         break;
                     }
                     ThemeEntry::Theme {
@@ -669,12 +501,14 @@ fn expr_color_visible<'a>(
                         schema_uri,
                         schema_name: target_schema,
                         theme,
-                    } if schema_uri == target_doc.uri() && target_schema == &schema_name => {
+                    } if schema_uri == &identity.schema_uri
+                        && target_schema == &identity.schema_name =>
+                    {
                         match resolve_theme_override(
                             workspace,
                             theme_doc,
                             theme.clone(),
-                            &segments,
+                            &identity.segments,
                             remaining,
                         ) {
                             Ok(Some((override_doc, override_expr))) => {

@@ -47,7 +47,7 @@ pub(crate) struct Issue {
     pub(crate) related: Vec<Location>,
 }
 
-type RootInterfaces = BTreeMap<(AssetUri, u32), RootProperties>;
+type RootInterfaces = BTreeMap<(AssetUri, u32), Vec<RootProperties>>;
 
 #[derive(Default)]
 struct EditorPackage<'a> {
@@ -61,11 +61,47 @@ struct EditorSources {
     uris: BTreeMap<String, AssetUri>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct RootProperties {
     pub(crate) uri: AssetUri,
     pub(crate) tag: String,
-    pub(crate) grants: Vec<StyleGroup>,
+    pub(crate) capability_mask: u8,
+    pub(crate) exclusions: BTreeMap<String, u8>,
+    allows: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for RootProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootProperties")
+            .field("uri", &self.uri)
+            .field("tag", &self.tag)
+            .field("capability_mask", &self.capability_mask)
+            .field("exclusions", &self.exclusions)
+            .finish()
+    }
+}
+
+impl RootProperties {
+    pub(crate) fn allows_property(&self, name: &str) -> bool {
+        (self.allows)(name)
+    }
+
+    pub(crate) fn style_groups(&self) -> Vec<StyleGroup> {
+        // Exact mapping of capability mask bits (CAP_LAYOUT..CAP_A11Y) for custom non-builtin tags.
+        let mut groups = Vec::new();
+        for (bit, group) in [
+            (1u8 << 0, StyleGroup::Layout),
+            (1u8 << 1, StyleGroup::Paint),
+            (1u8 << 3, StyleGroup::Typography),
+            (1u8 << 5, StyleGroup::Motion),
+            (1u8 << 6, StyleGroup::A11y),
+        ] {
+            if self.capability_mask & bit != 0 {
+                groups.push(group);
+            }
+        }
+        groups
+    }
 }
 
 #[derive(Debug)]
@@ -138,30 +174,6 @@ fn package_root_interfaces(package: &ProjectCompilation, root: &Path) -> RootInt
     root_interfaces(&fs, &root, &uris)
 }
 
-fn expand_capability_groups(name: &str) -> Vec<StyleGroup> {
-    if let Some(group) = StyleGroup::named(name) {
-        return vec![group];
-    }
-    match name {
-        "Control" => vec![
-            StyleGroup::Layout,
-            StyleGroup::Paint,
-            StyleGroup::Typography,
-            StyleGroup::Motion,
-            StyleGroup::A11y,
-        ],
-        "Surface" => vec![
-            StyleGroup::Layout,
-            StyleGroup::Paint,
-            StyleGroup::Typography,
-            StyleGroup::Motion,
-        ],
-        "Composite" | "Transform" => vec![StyleGroup::Paint],
-        "Hit" => vec![StyleGroup::Layout],
-        _ => Vec::new(),
-    }
-}
-
 fn root_interfaces(
     fs: &MemoryPackageFs,
     root: &str,
@@ -170,27 +182,27 @@ fn root_interfaces(
     let Some(model) = fs.root_prop_interfaces(root) else {
         return RootInterfaces::new();
     };
-    model
-        .forwarded_roots()
-        .filter_map(|(file, start, root)| {
-            let mut grants = Vec::new();
-            for cap in root.capabilities() {
-                for group in expand_capability_groups(cap) {
-                    if !grants.contains(&group) {
-                        grants.push(group);
-                    }
-                }
-            }
-            Some((
-                (uris.get(file)?.clone(), start),
-                RootProperties {
-                    uri: uris.get(&root.path)?.clone(),
-                    tag: root.tag.clone(),
-                    grants,
-                },
-            ))
-        })
-        .collect()
+    let mut map: RootInterfaces = RootInterfaces::new();
+    for (file, start, root) in model.forwarded_roots() {
+        let Some(file_uri) = uris.get(file) else {
+            continue;
+        };
+        let Some(target_uri) = uris.get(&root.path) else {
+            continue;
+        };
+        let owned = root.clone();
+        let props = RootProperties {
+            uri: target_uri.clone(),
+            tag: root.tag.clone(),
+            capability_mask: root.capability_mask,
+            exclusions: root.exclusions.clone(),
+            allows: Arc::new(move |name: &str| owned.allows_property(name)),
+        };
+        map.entry((file_uri.clone(), start))
+            .or_default()
+            .push(props);
+    }
+    map
 }
 
 fn editor_manifest<'a>(
@@ -518,7 +530,7 @@ impl Project {
         entry: &AssetUri,
         uri: &AssetUri,
         start: u32,
-    ) -> Option<RootProperties> {
+    ) -> Vec<RootProperties> {
         let mut interfaces = self.root_interfaces.borrow_mut();
         let roots = match (&self.compilation, &self.manifest) {
             (Some(package), Some(manifest))
@@ -535,7 +547,10 @@ impl Project {
                 .entry(Some(entry.clone()))
                 .or_insert_with(|| self.standalone_root_interfaces(entry)),
         };
-        roots.get(&(uri.clone(), start)).cloned()
+        roots
+            .get(&(uri.clone(), start))
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn standalone_root_interfaces(&self, entry: &AssetUri) -> RootInterfaces {

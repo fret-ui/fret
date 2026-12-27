@@ -3,8 +3,7 @@ use std::{borrow::Cow, collections::BTreeSet, fmt::Write as _};
 use fret_data::{
     asset::AssetUri,
     schema::{
-        DescriptorCatalog, Members, PayloadDescriptor, StyleGroup, TagDescriptor, Type, TypeGraph,
-        TypeId,
+        DescriptorCatalog, Members, PayloadDescriptor, TagDescriptor, Type, TypeGraph, TypeId,
     },
 };
 use fret_syntax::{
@@ -15,7 +14,7 @@ use fret_tooling::{
     ByteSpan,
     catalog::{
         AuthoringSchema, TagScope, canonical_descriptor_property, descriptor_properties,
-        source_property_key,
+        general_descriptor_properties, source_property_key,
     },
     docs::builtin_property_docs,
     semantic::{
@@ -29,7 +28,7 @@ use crate::{
     actions::{Emission, Payload, Signature, field_key, reference},
     files::Files,
     index::Index,
-    project::{LinkedDocument, Project},
+    project::{LinkedDocument, Project, RootProperties},
     syntax::{
         ancestors, argument_gap, argument_key_position, argument_span, bytes, child, contains,
         context, controller_nominal_name, controller_wire_roles, declaration_name, exported_parts,
@@ -323,17 +322,22 @@ impl Assist<'_> {
         self.scope.resolve(self.catalog, owner).ok().flatten()
     }
 
-    fn forwarded_root(
+    fn forwarded_roots(
         &self,
         declaration: &Declaration<'_>,
-    ) -> Option<(&TagDescriptor, Vec<StyleGroup>)> {
-        let uri = AssetUri::new(declaration.document.uri()).ok()?;
-        let root = self
-            .project
-            .root_properties(self.uri, &uri, declaration.node.range().start)?;
-        let scope = self.index.scope(&root.uri, self.catalog, self.files);
-        let tag = scope.resolve(self.catalog, &root.tag).ok().flatten()?;
-        Some((tag, root.grants))
+    ) -> Vec<(&TagDescriptor, RootProperties)> {
+        let Ok(uri) = AssetUri::new(declaration.document.uri()) else {
+            return Vec::new();
+        };
+        self.project
+            .root_properties(self.uri, &uri, declaration.node.range().start)
+            .into_iter()
+            .filter_map(|root| {
+                let scope = self.index.scope(&root.uri, self.catalog, self.files);
+                let tag = scope.resolve(self.catalog, &root.tag).ok().flatten()?;
+                Some((tag, root))
+            })
+            .collect()
     }
 
     fn resolve_headless<'a>(
@@ -602,8 +606,8 @@ impl Assist<'_> {
                 && !after_operator(patch_entry, byte, &[K::Colon, K::LBrace])
             {
                 let start = dollar.range().end as usize;
-                let end = replace.end.max(byte);
-                return Some((ByteSpan { start, end }, self.query_tokens(byte)));
+                let end = token_path_end(patch_entry, text, start, replace.end.max(byte));
+                return Some((ByteSpan { start, end }, self.static_user_tokens(byte)));
             }
             if after_operator(patch_entry, byte, &[K::Colon])
                 && let Some(dot_span) = unary_dot_span(text, replace, byte)
@@ -625,8 +629,9 @@ impl Assist<'_> {
             && dollar_pos >= patch.range().start as usize
         {
             let start = dollar_pos + 1;
-            let end = replace.end.max(byte);
-            return Some((ByteSpan { start, end }, self.query_tokens(byte)));
+            let scope_node = ctx(K::Query).unwrap_or(patch);
+            let end = token_path_end(scope_node, text, start, replace.end.max(byte));
+            return Some((ByteSpan { start, end }, self.static_user_tokens(byte)));
         }
         if let Some(type_args) = ctx(K::TypeArgs)
             && let Some(parent) = type_args.parent()
@@ -669,14 +674,16 @@ impl Assist<'_> {
                 return Some((replace, choices));
             }
         }
-        if let Some(when_node) = ctx(K::WhenBlock).or_else(|| ctx(K::WhenElse))
+        if let Some(when_node) =
+            ancestors(&root).find(|node| matches!(node.kind(), K::WhenBlock | K::WhenElse))
             && in_when_condition(when_node, byte)
         {
-            if let Some(field) =
-                ctx(K::PostfixField).and_then(|n| ast::PostfixField::cast(n.clone()))
-                && after_operator(field.syntax(), byte, &[K::Dot])
-                && (field.state_handle().is_some() || field.state_scope().is_some())
-            {
+            let is_postfix_state_receiver = ctx(K::PostfixField)
+                .and_then(|n| ast::PostfixField::cast(n.clone()))
+                .is_some_and(|field| {
+                    after_operator(field.syntax(), byte, &[K::Dot]) && is_state_receiver(&field)
+                });
+            if is_postfix_state_receiver || after_state_receiver_dot(text, replace.start) {
                 return Some((
                     replace,
                     PSEUDO_STATES
@@ -693,7 +700,7 @@ impl Assist<'_> {
                 .get(replace.start..byte)
                 .is_some_and(|prefix| prefix.starts_with("scope::"))
             {
-                return Some((replace, self.state_scope_candidates()));
+                return Some((replace, self.state_scope_candidates(&root, byte)));
             }
             if let Some(dot_span) = unary_dot_span(text, replace, byte) {
                 return Some((dot_span, sentinel_candidates(PSEUDO_STATES, "Pseudo-state")));
@@ -865,10 +872,11 @@ impl Assist<'_> {
             }
             return Some((span, items));
         }
-        if let Some((span, fields)) = self
-            .document
-            .scroll_query_completions(byte)
-            .or_else(|| self.document.container_query_completions(byte))
+        if ctx(K::ThemePatch).is_none()
+            && let Some((span, fields)) = self
+                .document
+                .scroll_query_completions(byte)
+                .or_else(|| self.document.container_query_completions(byte))
         {
             let items = fields
                 .into_iter()
@@ -886,9 +894,14 @@ impl Assist<'_> {
         }
         if let Some(query) = ctx(K::Query) {
             let start = ast::token(query, K::Dollar)?.range().end as usize;
-            let end = spelling(query).1.end.max(byte);
+            let end = token_path_end(query, text, start, spelling(query).1.end.max(byte));
             if start <= byte {
-                return Some((ByteSpan { start, end }, self.query_tokens(byte)));
+                let candidates = if ctx(K::ThemePatch).is_some() {
+                    self.static_user_tokens(byte)
+                } else {
+                    self.query_tokens(byte)
+                };
+                return Some((ByteSpan { start, end }, candidates));
             }
         }
         if let Some(export_slot) = ctx(K::ExportSlot).or_else(|| ctx(K::ExportSlotGroup))
@@ -1041,12 +1054,12 @@ impl Assist<'_> {
                 .collect::<Vec<_>>();
             let choices = if let Some(declaration) = self.find(byte, &[K::Component], &owner) {
                 let mut choices = component_members(declaration.node.clone(), K::Param);
-                if let Some((tag, grants)) = self.forwarded_root(&declaration) {
-                    let mut names: BTreeSet<_> =
-                        choices.iter().map(|choice| choice.label.clone()).collect();
+                let mut names: BTreeSet<_> =
+                    choices.iter().map(|choice| choice.label.clone()).collect();
+                for (tag, root) in self.forwarded_roots(&declaration) {
                     for property in descriptor_properties(tag) {
                         let key = source_property_key(&property.key);
-                        if forwarded_property(tag, &key, &grants) && names.insert(key.clone()) {
+                        if forwarded_property(tag, &key, &root) && names.insert(key.clone()) {
                             let mut choice = Candidate::new(key, Item::PROPERTY, &property.kind);
                             choice.suffix = ": ";
                             choices.push(choice);
@@ -1177,24 +1190,11 @@ impl Assist<'_> {
         None
     }
 
-    fn query_tokens(&self, byte: usize) -> Vec<Candidate> {
+    fn static_user_tokens(&self, byte: usize) -> Vec<Candidate> {
         let schemas = self.symbols(byte, |kind| {
             matches!(kind, SymbolKind::TokenSchema | SymbolKind::TokenAlias)
         });
-        let mut result: Vec<_> = AuthoringSchema::QUERY_FIELDS
-            .iter()
-            .filter(|field| field.root.token_binding().is_some())
-            .map(|field| {
-                let label = format!(
-                    "{}.{}",
-                    field.root.prefix().trim_start_matches('$'),
-                    field.name
-                );
-                let mut item = Candidate::new(label, Item::FIELD, field.type_name());
-                item.documentation = Some(field.description.to_owned());
-                item
-            })
-            .collect();
+        let mut result = Vec::new();
         for (root, site) in &schemas {
             let scope = site.symbol().declaration.bytes;
             if let Some(schema) = Candidate::symbol(root.clone(), *site, self.index, self.linked) {
@@ -1232,6 +1232,25 @@ impl Assist<'_> {
                 }
             }
         }
+        result
+    }
+
+    fn query_tokens(&self, byte: usize) -> Vec<Candidate> {
+        let mut result: Vec<_> = AuthoringSchema::QUERY_FIELDS
+            .iter()
+            .filter(|field| field.root.token_binding().is_some())
+            .map(|field| {
+                let label = format!(
+                    "{}.{}",
+                    field.root.prefix().trim_start_matches('$'),
+                    field.name
+                );
+                let mut item = Candidate::new(label, Item::FIELD, field.type_name());
+                item.documentation = Some(field.description.to_owned());
+                item
+            })
+            .collect();
+        result.extend(self.static_user_tokens(byte));
         result
     }
 
@@ -1866,26 +1885,171 @@ impl Assist<'_> {
         type_label(graph, ty)
     }
 
-    fn state_scope_candidates(&self) -> Vec<Candidate> {
+    fn state_scope_candidates(&self, site: &SyntaxNode, byte: usize) -> Vec<Candidate> {
         let mut seen = BTreeSet::new();
-        self.document
-            .parse()
-            .root()
-            .descendants()
-            .filter_map(ast::StateScope::cast)
-            .filter_map(|scope| {
-                let name = path(&scope.name()?);
-                if !seen.insert(name.clone()) {
-                    return None;
+        let mut candidates = Vec::new();
+        for ancestor in ancestors(site) {
+            if ancestor.kind() == K::Component {
+                break;
+            }
+            let Some(node) = ast::Node::cast(ancestor.clone()) else {
+                continue;
+            };
+            let owner_tag = node.name().map(|n| path(&n));
+            let scopes = node.state_scopes().chain(
+                node.body()
+                    .into_iter()
+                    .flat_map(|body| body.state_scopes().collect::<Vec<_>>()),
+            );
+            for scope in scopes {
+                if contains(scope.syntax(), byte) {
+                    continue;
                 }
-                Some(Candidate::new(
+                let Some(scope_name) = scope.name() else {
+                    continue;
+                };
+                let name = path(&scope_name);
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                let detail = match &owner_tag {
+                    Some(tag) => format!("state_scope {name} on `{tag}`"),
+                    None => format!("state_scope {name}"),
+                };
+                candidates.push(Candidate::new(
                     format!("scope::{name}"),
                     Item::VARIABLE,
-                    format!("state_scope {name}"),
-                ))
-            })
-            .collect()
+                    detail,
+                ));
+            }
+            if node_has_portal(&node) {
+                break;
+            }
+        }
+        candidates
     }
+}
+
+fn node_has_portal(node: &ast::Node) -> bool {
+    node.directives()
+        .any(|d| d.builtin() == Some(BuiltinDirective::Portal))
+        || node.body().is_some_and(|body| {
+            body.syntax()
+                .children()
+                .filter(|child| child.kind() == K::Directive)
+                .filter_map(|dir| ast::child::<ast::DirectiveAttachment>(&dir))
+                .any(|d| d.builtin() == Some(BuiltinDirective::Portal))
+        })
+}
+
+fn is_state_receiver(field: &ast::PostfixField) -> bool {
+    if field.is_optional() {
+        return false;
+    }
+    if ast::child::<ast::Ref>(field.syntax()).is_some() {
+        return true;
+    }
+    let Some(ast::Expr::Name(receiver)) = field.receiver() else {
+        return false;
+    };
+    let Some(path) = receiver.name() else {
+        return false;
+    };
+    let mut names = path.segments();
+    names.next().is_some_and(|first| first.text() == "scope")
+        && path.turbofishes().next().is_none()
+        && names.next().is_some()
+        && names.next().is_none()
+}
+
+fn after_state_receiver_dot(text: &str, ident_start: usize) -> bool {
+    let Some(before_dot) = text.get(..ident_start).and_then(|s| s.strip_suffix('.')) else {
+        return false;
+    };
+    if before_dot.ends_with('.') || before_dot.ends_with('?') {
+        return false;
+    }
+    let trimmed = before_dot.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    if trimmed.len() == before_dot.len() {
+        return false;
+    }
+    if let Some(before_amp) = trimmed.strip_suffix('&') {
+        return !before_amp.ends_with('&');
+    }
+    if let Some(before_scope) = trimmed.strip_suffix("scope::") {
+        return before_scope
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | ':' | '.'));
+    }
+    false
+}
+
+fn token_path_end(node: &SyntaxNode, text: &str, start: usize, min_end: usize) -> usize {
+    let mut end = min_end;
+    if node.kind() == K::ThemePatchEntry
+        && let Some(tp) = child(node, K::TokenPath)
+        && tp.range().start as usize >= start
+    {
+        end = end.max(spelling(&tp).1.end);
+    } else if node.kind() == K::Query {
+        end = end.max(spelling(node).1.end);
+    }
+    // Also scan forward over contiguous `.ident` / `::ident` / `[...]` continuations
+    // so incomplete token paths like `$Ui|.bg` replace the entire token path.
+    let bytes = text.as_bytes();
+    while end < bytes.len() {
+        if bytes[end] == b'.' && bytes.get(end + 1) != Some(&b'.') {
+            let mut next = end + 1;
+            while next < bytes.len() && (bytes[next].is_ascii_alphanumeric() || bytes[next] == b'_')
+            {
+                next += 1;
+            }
+            end = next;
+            continue;
+        }
+        if bytes.get(end..end + 2) == Some(b"::") {
+            let mut next = end + 2;
+            while next < bytes.len() && (bytes[next].is_ascii_alphanumeric() || bytes[next] == b'_')
+            {
+                next += 1;
+            }
+            if next > end + 2 {
+                end = next;
+                continue;
+            }
+        }
+        if bytes[end] == b'[' {
+            let mut next = end + 1;
+            let mut quote: Option<u8> = None;
+            let mut closed = false;
+            while next < bytes.len() && !matches!(bytes[next], b'\n' | b'\r') {
+                let b = bytes[next];
+                if let Some(q) = quote {
+                    if b == b'\\' && next + 1 < bytes.len() {
+                        next += 2;
+                        continue;
+                    }
+                    if b == q {
+                        quote = None;
+                    }
+                } else if matches!(b, b'"' | b'\'') {
+                    quote = Some(b);
+                } else if b == b']' {
+                    next += 1;
+                    closed = true;
+                    break;
+                }
+                next += 1;
+            }
+            if closed {
+                end = next;
+                continue;
+            }
+        }
+        break;
+    }
+    end
 }
 
 fn unary_dot_span(text: &str, replace: ByteSpan, byte: usize) -> Option<ByteSpan> {
@@ -2004,7 +2168,13 @@ fn exclusion_candidates(capability: Option<&str>) -> Vec<Candidate> {
         ],
         Some("Transform") => &["x", "y", "scale", "rotate", "transform", "mirror_rtl"],
         Some("A11y") => &["a11y", "a11y_label", "a11y_role", "role", "tab_index"],
-        Some("Hit") => &["hit", "hit_slop", "cursor", "focusable"],
+        Some("Hit") => &[
+            "hit",
+            "hit_slop",
+            "touch_action",
+            "forward_focus",
+            "clear_text",
+        ],
         _ => &[
             "w",
             "h",
@@ -2045,8 +2215,18 @@ fn adr0029_sentinel_hover(name: &str) -> Option<String> {
 }
 
 // Descriptor keys use runtime spellings while completions use the v1 surface.
-fn forwarded_property(tag: &TagDescriptor, key: &str, grants: &[StyleGroup]) -> bool {
-    use fret_data::schema::{BindingMode, forward_property};
+fn forwarded_property(tag: &TagDescriptor, key: &str, root: &RootProperties) -> bool {
+    if root.allows_property(key) {
+        return true;
+    }
+    if tag.package == "fret-data"
+        || root.exclusions.contains_key(key)
+        || general_descriptor_properties()
+            .iter()
+            .any(|prop| source_property_key(&prop.key) == key)
+    {
+        return false;
+    }
     let runtime = match key {
         "w" => "width".to_owned(),
         "h" => "height".to_owned(),
@@ -2056,11 +2236,9 @@ fn forwarded_property(tag: &TagDescriptor, key: &str, grants: &[StyleGroup]) -> 
         _ => key.replace('_', "-"),
     };
     let runtime = fret_data::schema::canonical_property(&tag.key, &runtime);
-    grants.iter().any(|&group| {
-        tag.allows_forward(runtime, group, BindingMode::Fixed)
-            || (tag.package == "fret-data"
-                && forward_property(&tag.key, runtime, group.source_name(), &[]))
-    })
+    root.style_groups()
+        .into_iter()
+        .any(|group| tag.allows_forward(runtime, group, fret_data::schema::BindingMode::Fixed))
 }
 
 fn component_members(node: SyntaxNode, kind: K) -> Vec<Candidate> {

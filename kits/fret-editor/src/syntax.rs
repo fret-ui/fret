@@ -511,6 +511,47 @@ fn token_path(b: &[u8], i: &mut usize) -> Kind {
     Kind::TokenRef
 }
 
+/// Returns whether `<` at `open_byte` in `line` starts a generic type list or a
+/// `...root<Capability>` slice rather than a less-than comparison operator.
+pub(crate) fn is_generic_angle_open(line: &str, open_byte: usize) -> bool {
+    if line.as_bytes().get(open_byte) != Some(&b'<')
+        || line.as_bytes().get(open_byte + 1) == Some(&b'=')
+    {
+        return false;
+    }
+    let mut before: Vec<(&str, Kind)> = Vec::new();
+    let mut next_after: Option<(&str, Kind)> = None;
+    FretTokenizer.tokenize_line(line, 0, &mut |r, k| {
+        if k == Kind::Comment {
+            return;
+        }
+        if r.end <= open_byte {
+            before.push((&line[r], k));
+        } else if r.start > open_byte && next_after.is_none() {
+            next_after = Some((&line[r], k));
+        }
+    });
+    let Some(&(prev_text, prev_kind)) = before.last() else {
+        return false;
+    };
+    if prev_kind == Kind::Type {
+        return true;
+    }
+    // `...root /* trivia */ <Layout - pad>` inside node actuals `(` or `,`
+    // (never list spread `[...root<lo || root>hi ? xs : ys]`).
+    if prev_text == "root"
+        && before.len() >= 2
+        && before[before.len() - 2].0 == "..."
+        && before
+            .get(before.len().wrapping_sub(3))
+            .is_none_or(|&(tok, _)| tok != "[")
+        && next_after.is_some_and(|(_, k)| k == Kind::Type)
+    {
+        return true;
+    }
+    false
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScopeStage {
     None,
@@ -618,6 +659,14 @@ impl LineTokenizer for FretTokenizer {
             } else if c == b'$' {
                 next_ends_value = true;
                 token_path(b, &mut i)
+            } else if rest.starts_with(b"&&") || rest.starts_with(b"||") || rest.starts_with(b"??")
+            {
+                i += 2;
+                Kind::Operator
+            } else if rest.starts_with(b"?.") {
+                i += 2;
+                next_ends_value = true;
+                Kind::Operator
             } else if c == b'&'
                 && b.get(i + 1)
                     .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
@@ -650,7 +699,6 @@ impl LineTokenizer for FretTokenizer {
                 } else {
                     i += 1;
                     next_scope = match scope_stage {
-                        ScopeStage::ScopeHead => ScopeStage::ScopeSep,
                         ScopeStage::StateReceiver => ScopeStage::StateDot,
                         _ => ScopeStage::None,
                     };
@@ -688,12 +736,7 @@ impl LineTokenizer for FretTokenizer {
                         } else {
                             Kind::Identifier
                         }
-                    } else if word == "scope"
-                        && (b[i..].starts_with(b"::")
-                            || (b.get(i) == Some(&b'.')
-                                && b.get(i + 1)
-                                    .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')))
-                    {
+                    } else if word == "scope" && b[i..].starts_with(b"::") {
                         next_ends_value = true;
                         next_scope = ScopeStage::ScopeHead;
                         Kind::Keyword
@@ -756,14 +799,14 @@ export component Card(
         @theme(patch: { $pkg::Ui.bg: .transparent, ink: .inherit }) {
         export slot { title, caption = label }
         export on { press, change = updated }
-        when .first_item || &card.hover || scope.panel.focused || scope::panel.pressed {
+        when .first_item || &card.hover || scope::panel.focused || scope::panel.pressed {
             radius: .concentric
             bg: .transparent
         } else when .last_item {
             radius: .parent_radius
             color: .inherit
         }
-        when model.hover {
+        when model.hover || scope.panel.focused {
             opacity: 0.5
         }
     }
@@ -840,6 +883,19 @@ export component Card(
             tokens[model_idx + 2],
             ("hover".to_owned(), Kind::Identifier)
         );
+        // `scope.panel.focused` (dot, not `scope::`) is ordinary field access, not state_scope.
+        let dot_scope_idx = tokens
+            .iter()
+            .position(|(t, k)| t == "scope" && *k == Kind::Identifier)
+            .expect("ordinary scope field receiver");
+        assert_eq!(
+            tokens[dot_scope_idx + 1],
+            (".".to_owned(), Kind::Punctuation)
+        );
+        assert_eq!(
+            tokens[dot_scope_idx + 4],
+            ("focused".to_owned(), Kind::Identifier)
+        );
     }
 
     #[test]
@@ -857,5 +913,62 @@ export component Card(
                 .any(|(t, k)| t == ".trap" && *k == Kind::TokenRef),
             "{tokens:?}"
         );
+    }
+
+    #[test]
+    fn compound_operators_precede_handles_and_dot_members_and_root_angles_are_token_aware() {
+        use crate::{FretGrammar, LanguageGrammar, find_matching_bracket};
+
+        // `a&&b` must NOT swallow `&b` as a handle TokenRef.
+        let and_tokens = tokenize("a&&b");
+        assert_eq!(
+            and_tokens,
+            vec![
+                ("a".to_owned(), Kind::Identifier),
+                ("&&".to_owned(), Kind::Operator),
+                ("b".to_owned(), Kind::Identifier),
+            ]
+        );
+
+        // `(ok&&f"{name ?? "/*"}" == s)` must lex format string cleanly without stealing `&f`.
+        let fmt_line = r#"(ok&&f"{name ?? "/*"}" == s)"#;
+        let fmt_tokens = tokenize(fmt_line);
+        assert!(
+            fmt_tokens
+                .iter()
+                .any(|(t, k)| t == r#"f"{name ?? "/*"}""# && *k == Kind::String),
+            "{fmt_tokens:?}"
+        );
+        assert!(
+            fmt_tokens
+                .iter()
+                .any(|(t, k)| t == "&&" && *k == Kind::Operator),
+            "{fmt_tokens:?}"
+        );
+
+        // `inventory_view?.cells` must lex `?.` as Operator and `cells` as Identifier.
+        let opt_tokens = tokenize("inventory_view?.cells");
+        assert_eq!(
+            opt_tokens,
+            vec![
+                ("inventory_view".to_owned(), Kind::Identifier),
+                ("?.".to_owned(), Kind::Operator),
+                ("cells".to_owned(), Kind::Identifier),
+            ]
+        );
+
+        // Root capability angles with trivia match; list-spread comparisons do NOT match.
+        let root_caps = "row(...root /* caps */ <Layout - pad>)";
+        let open = root_caps.find('<').unwrap();
+        let close = root_caps.find('>').unwrap();
+        let rope = Rope::from(root_caps);
+        assert_eq!(find_matching_bracket(&rope, open, 64), Some(close));
+        assert_eq!(FretGrammar.matching_bracket(&rope, open, 64), Some(close));
+
+        let list_cmp = "[...root<lo || root>hi ? xs : ys]";
+        let cmp_open = list_cmp.find('<').unwrap();
+        let cmp_rope = Rope::from(list_cmp);
+        assert_eq!(find_matching_bracket(&cmp_rope, cmp_open, 64), None);
+        assert_eq!(FretGrammar.matching_bracket(&cmp_rope, cmp_open, 64), None);
     }
 }

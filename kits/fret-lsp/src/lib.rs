@@ -12,6 +12,7 @@ mod positions;
 mod project;
 mod semantic_tokens;
 mod syntax;
+mod theme_patch;
 mod workspace;
 
 use std::{

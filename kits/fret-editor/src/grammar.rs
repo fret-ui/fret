@@ -395,16 +395,8 @@ pub(crate) fn grammar_matching_bracket<G: LanguageGrammar + ?Sized>(
                 }
                 if is_angle {
                     let abs_local = span.start + rel;
-                    if c == '<' {
-                        let ident = line[..abs_local]
-                            .rsplit(|x: char| !x.is_ascii_alphanumeric() && x != '_')
-                            .next()
-                            .unwrap_or_default();
-                        if !ident.starts_with(|x: char| x.is_ascii_uppercase())
-                            && !line[..abs_local].ends_with("...root")
-                        {
-                            continue;
-                        }
+                    if c == '<' && !crate::syntax::is_generic_angle_open(line, abs_local) {
+                        continue;
                     }
                     if line.as_bytes().get(abs_local + 1) == Some(&b'=')
                         || (c == '>' && line[..abs_local].ends_with(['-', '=']))
