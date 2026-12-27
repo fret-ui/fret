@@ -17,13 +17,13 @@ pub(crate) struct Inputs {
     pub typed: BTreeMap<OwnerId, Arc<crate::sema::expr::TypedBody>>,
     pub paths: BTreeMap<FileId, String>,
     pub mount_profile: fret_loader::MountProfile,
-    contracts: BTreeMap<OwnerId, Arc<ComponentContract>>,
-    skins: BTreeMap<OwnerId, crate::sema::SkinSummary>,
+    pub(crate) contracts: BTreeMap<OwnerId, Arc<ComponentContract>>,
+    pub(crate) skins: BTreeMap<OwnerId, crate::sema::SkinSummary>,
     lut_edges: Vec<MemoKey>,
     lint_edges: Vec<MemoKey>,
     rom_edges: Vec<MemoKey>,
-    dep_packages: Vec<PackageId>,
-    reachable_dep_files: Vec<FileId>,
+    pub(super) dep_packages: Vec<PackageId>,
+    pub(super) reachable_dep_files: Vec<FileId>,
 }
 
 impl Inputs {
@@ -57,7 +57,7 @@ fn collect_binding_owners(binding: &crate::sema::ResolvedBinding, out: &mut Vec<
 }
 
 impl QueryDb {
-    fn build_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
+    pub(super) fn build_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
         let mut data = Inputs {
             mount_profile: self.mount_profile(),
             ..Inputs::default()
@@ -426,7 +426,7 @@ impl QueryDb {
         Ok(data)
     }
 
-    fn populate_dep_rom_data(&mut self, inputs: &mut Inputs) -> Result<(), QueryError> {
+    pub(super) fn populate_dep_rom_data(&mut self, inputs: &mut Inputs) -> Result<(), QueryError> {
         let deps = inputs.dep_packages.clone();
         for dep_pkg in deps {
             if !inputs.libraries.contains_key(&dep_pkg) {
@@ -449,7 +449,7 @@ impl QueryDb {
         Ok(())
     }
 
-    fn specialize(
+    pub(super) fn specialize(
         &mut self,
         pkg: PackageId,
         inputs: &Inputs,
@@ -474,7 +474,7 @@ impl QueryDb {
         })
     }
 
-    fn lint_package_inner(
+    pub(super) fn lint_package_inner(
         &mut self,
         pkg: PackageId,
         inputs: &Inputs,
@@ -512,7 +512,10 @@ impl QueryDb {
         self.request(|db| Ok(db.rom(pkg)?.bytes.clone()))
     }
 
-    fn rom(&mut self, pkg: PackageId) -> Result<Arc<crate::hir_emit::Product>, QueryError> {
+    pub(super) fn rom(
+        &mut self,
+        pkg: PackageId,
+    ) -> Result<Arc<crate::hir_emit::Product>, QueryError> {
         let key = MemoKey::Package(Q::EmitPackageRom, pkg);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, Product));

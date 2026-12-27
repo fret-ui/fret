@@ -2,6 +2,7 @@
 mod anchors;
 mod backend;
 pub(crate) use backend::Inputs;
+mod compile;
 mod frontend;
 mod library;
 mod summary;

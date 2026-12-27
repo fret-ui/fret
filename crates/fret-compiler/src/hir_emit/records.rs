@@ -3,9 +3,10 @@ use crate::model::nodes::{Controller, NativeProperty};
 use crate::model::resources::{mod_composite_property, mod_property_cost};
 
 pub(super) struct Record {
-    tag: Tag,
+    pub(super) tag: Tag,
     name: Option<String>,
-    handle: Option<String>,
+    pub(super) handle: Option<String>,
+    pub(super) source_node: Option<NodeId>,
     entry: Option<String>,
     symbols: Vec<(usize, String)>,
     type_patches: Vec<(usize, u16)>,
@@ -44,6 +45,7 @@ impl Owner<'_, '_> {
             tag,
             name: name.map(str::to_owned),
             handle: None,
+            source_node: None,
             entry: None,
             symbols: Vec::new(),
             type_patches: Vec::new(),
@@ -137,8 +139,17 @@ impl Owner<'_, '_> {
         self.bind_ex(idx, name, value, slot, None)
     }
 
-    pub(super) fn build(&mut self, name: &str, entry: bool, public: bool) -> Result<()> {
+    pub(super) fn build(
+        &mut self,
+        name: &str,
+        entry: bool,
+        public: bool,
+        reflect_parameters: bool,
+    ) -> Result<()> {
         let skin = self.origin.local.kind == ItemKind::Skin;
+        let host_entry = entry && public;
+        let first_dag = self.image.dags.len();
+        let mut param_reflections: Vec<(u16, usize, String, u16)> = Vec::new();
         let root = self.start(
             if skin {
                 Tag::Skin
@@ -212,13 +223,21 @@ impl Owner<'_, '_> {
                         None,
                     );
                     for &s in self.body.block(block).ok_or(INVALID)? {
-                        if let HirStmt::Param(p) = s {
-                            self.param(p, (entry && public).then_some(name), false)?;
+                        if let HirStmt::Param(p) = s
+                            && let Some((slot, pidx, pname, ty)) =
+                                self.param(p, (entry && public).then_some(name), false)?
+                            && reflect_parameters
+                            && (crate::model::types::base(ty) >= FIRST_NOMINAL_TYPE_ID
+                                || !host_entry)
+                        {
+                            param_reflections.push((slot, pidx, pname, ty));
                         }
                     }
                     self.end(index)?;
                 }
-                HirStmt::Param(p) => self.param(p, None, skin)?,
+                HirStmt::Param(p) => {
+                    let _ = self.param(p, None, skin)?;
+                }
                 HirStmt::Wraps(e, _) => {
                     self.start(
                         Tag::WrapsClause,
@@ -293,6 +312,42 @@ impl Owner<'_, '_> {
                 | HirStmt::Label(_)
                 | HirStmt::Suffix(_) => {}
                 _ => return Err(INVALID),
+            }
+        }
+        if !param_reflections.is_empty() {
+            let referenced: BTreeSet<u16> = self
+                .image
+                .dags
+                .get(first_dag..)
+                .unwrap_or_default()
+                .iter()
+                .filter(|dag| dag.owner_id == self.id)
+                .flat_map(|dag| dag.root.preorder())
+                .filter_map(|expr| match expr.kind {
+                    E::Load {
+                        opcode: OP_LOAD_PARAM,
+                        a,
+                        ..
+                    } => Some(a),
+                    _ => None,
+                })
+                .collect();
+            for (slot, pidx, pname, ty) in param_reflections {
+                if !referenced.contains(&slot) {
+                    self.bind(
+                        pidx,
+                        &pname,
+                        Expr {
+                            ty,
+                            kind: E::Load {
+                                opcode: OP_LOAD_PARAM,
+                                a: slot,
+                                b: 0,
+                            },
+                        },
+                        None,
+                    )?;
+                }
             }
         }
         for r in &mut self.records {
@@ -391,7 +446,12 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    fn param(&mut self, p: Handle<HirParam>, entry: Option<&str>, skin: bool) -> Result<()> {
+    fn param(
+        &mut self,
+        p: Handle<HirParam>,
+        entry: Option<&str>,
+        skin: bool,
+    ) -> Result<Option<(u16, usize, String, u16)>> {
         let b = self.body;
         let p = b.params().get(p).ok_or(INVALID)?;
         let name = b.text(p.name).ok_or(INVALID)?;
@@ -404,7 +464,8 @@ impl Owner<'_, '_> {
                 .first()
                 .and_then(|cap| b.text(cap.name));
             self.start(Tag::TypeArgs, first);
-            return self.end(r);
+            self.end(r)?;
+            return Ok(None);
         }
         let ty = *self
             .image
@@ -464,7 +525,7 @@ impl Owner<'_, '_> {
                 },
             },
         );
-        Ok(())
+        Ok(Some((slot, idx, name.to_owned(), ty)))
     }
 
     pub(super) fn block(
@@ -656,12 +717,13 @@ impl Owner<'_, '_> {
                             }
                         } else if key.is_none() && label == "len" {
                             Some(TY_SIZE_SPEC_ID)
-                        } else if label == "src"
+                        } else if (label == "src" || (key.is_none() && label == "image"))
                             && node.as_ref().is_some_and(|(tag, _, _)| *tag == "image")
                         {
                             Some(TY_ASSET_IMAGE_ID)
-                        } else if label == "src"
-                            && node.as_ref().is_some_and(|(tag, _, _)| *tag == "icon")
+                        } else if label == "icon"
+                            || (label == "src"
+                                && node.as_ref().is_some_and(|(tag, _, _)| *tag == "icon"))
                         {
                             Some(TY_ASSET_ICON_ID)
                         } else {
@@ -1027,7 +1089,7 @@ impl Owner<'_, '_> {
             depth: rec_depth,
             pruned_ifs,
         };
-        owner.build(base_name, false, false)?;
+        owner.build(base_name, false, false, false)?;
         let staged = (owner.bindings, owner.records);
         self.image.staged.insert(id, staged);
         self.image.next_slot = slots.0.checked_add(reserved).ok_or(CAP)?;
@@ -1040,6 +1102,7 @@ impl Owner<'_, '_> {
         let b = self.body;
         let tag = sema::nominal_name(b, n.tag).ok_or(INVALID)?;
         let idx = self.start(Tag::Node, Some(&tag));
+        self.rec_mut(idx)?.source_node = Some(node);
         let mut values = BTreeMap::new();
         self.rec_mut(idx)?.handle = n.handle.and_then(|id| match *b.exprs().get(id)? {
             HirExpr::HandleRef(s) => b.text(s).map(str::to_owned),
@@ -1563,8 +1626,14 @@ impl Owner<'_, '_> {
                             return Err(INVALID);
                         }
                     } else {
-                        self.image.bus.materials.insert(shader_name, layout);
+                        self.image.bus.materials.insert(shader_name.clone(), layout);
                     }
+                    self.image.material_sites.push((
+                        shader_name,
+                        material_params_ty,
+                        self.origin,
+                        id,
+                    ));
                 }
             }
             self.end(payload)?;
@@ -3346,6 +3415,11 @@ impl Owner<'_, '_> {
             let value = self.expr(e, Some(expected))?;
             let arg = self.start(Tag::Arg, key);
             let dag = self.bind(arg, &name, value, Some(short(index)?))?;
+            self.image.emit_sources.push(EmitSourceSite {
+                dag,
+                origin: self.origin,
+                expr: e,
+            });
             if let Some(key) = key {
                 let pos = self.rec(r)?.payload.len() + 2;
                 self.rec_mut(r)?.symbols.push((pos, key.to_string()));

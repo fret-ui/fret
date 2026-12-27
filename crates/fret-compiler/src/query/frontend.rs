@@ -61,4 +61,32 @@ impl QueryDb {
     pub fn diagnostics(&mut self, file: FileId) -> Result<Arc<[Diagnostic]>, QueryError> {
         Ok(self.parse_file(file)?.diagnostics().into())
     }
+    /// Converts parser and fill-binder diagnostics into structured [`CompilerDiagnostic`] records.
+    pub(super) fn syntax_diagnostics(
+        &mut self,
+        file: FileId,
+        path: &str,
+    ) -> Result<Vec<CompilerDiagnostic>, QueryError> {
+        let parsed = self.parse_file(file)?;
+        Ok(crate::module_syntax_diagnostics(&parsed)
+            .into_iter()
+            .map(|diagnostic| {
+                let (code, message, range) = match diagnostic {
+                    crate::ModuleSyntaxDiagnostic::Fill { error, range } => {
+                        (error.code(), error.message(), range)
+                    }
+                    crate::ModuleSyntaxDiagnostic::Parser(d) => (
+                        if d.code == D::UnsupportedGrammarRevision {
+                            "E102"
+                        } else {
+                            d.spec_code().unwrap_or("E101")
+                        },
+                        d.message.as_str(),
+                        d.range,
+                    ),
+                };
+                CompilerDiagnostic::error(code, path, Some((range.start, range.end)), message)
+            })
+            .collect())
+    }
 }

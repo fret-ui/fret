@@ -1,5 +1,7 @@
 //! Checked package and component interfaces shared by source tools and ABI snapshots.
 
+mod hir;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -71,7 +73,7 @@ impl HostBusMember {
 }
 
 /// Source-only namespace metadata indexed by canonical host wire key.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct HostBusNamespaces {
     pub(crate) externs: BTreeMap<String, HostBusMember>,
     pub(crate) actions: BTreeMap<String, HostBusMember>,
@@ -114,6 +116,12 @@ pub struct PublicInterfaceModel {
 }
 
 impl PublicInterfaceModel {
+    /// Builds a [`PublicInterfaceModel`] purely from Arena HIR snapshots, scopes,
+    /// item tables, and [`crate::query::CompiledLibrary`] summaries (zero CST traversal).
+    pub(crate) fn from_hir(inputs: &crate::query::Inputs, root: crate::query::PackageId) -> Self {
+        hir::build(inputs, root)
+    }
+
     /// Returns source namespace information for the checked host bindings.
     pub fn host_bus_namespaces(&self) -> &HostBusNamespaces {
         &self.host_bus_namespaces
@@ -457,6 +465,11 @@ impl PublicTypeGraph {
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&PublicType> {
         self.nodes.get(id)
+    }
+
+    /// Iterates over all `(id, shape)` entries in deterministic order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &PublicType)> {
+        self.nodes.iter().map(|(id, ty)| (id.as_str(), ty))
     }
 
     pub(crate) fn is_empty(&self) -> bool {

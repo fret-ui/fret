@@ -333,7 +333,7 @@ pub(crate) fn encode(
     })
 }
 
-fn near_mod_quotas(
+pub(crate) fn near_mod_quotas(
     admission: &StaticAdmissionSummary,
     bundle_bytes: usize,
     archive_bytes: usize,

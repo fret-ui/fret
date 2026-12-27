@@ -18,6 +18,7 @@ pub(super) struct Context {
     inline: bool,
     narrow: bool,
     scroll_ancestor: bool,
+    scroll_axis_horizontal: bool,
     scroll: [bool; 2],
     fits: [bool; 2],
 }
@@ -42,6 +43,11 @@ impl Walk<'_> {
             explicit.or(Some(tag)).and_then(builtin_role)
         };
         let axis = dot("axis");
+        let scroll_axis_horizontal = if tag == "scroll_view" {
+            matches!(axis, Some("x" | "row"))
+        } else {
+            parent.scroll_axis_horizontal
+        };
         let scroll = if tag == "scroll_view" {
             [matches!(axis, Some("x" | "both")), axis != Some("x")]
         } else {
@@ -221,6 +227,7 @@ impl Walk<'_> {
             inline: tag == "row",
             role,
             scroll_ancestor: parent.scroll_ancestor || tag == "scroll_view",
+            scroll_axis_horizontal,
             scroll,
             fits,
         }
@@ -330,7 +337,38 @@ impl Walk<'_> {
         }) else {
             return;
         };
-        if source.iter().any(|s| matches!(s, HirStmt::Attach(_))) {
+        let mut has_attach = false;
+        for &stmt in source {
+            if let HirStmt::Attach(aid) = stmt {
+                has_attach = true;
+                if let Some(attach) = b.attachments().get(aid)
+                    && attach.kind
+                        == AttachmentKind::Directive(fret_syntax::BuiltinDirective::Virtual)
+                {
+                    for &arg in attach.args.get(b.args()).unwrap_or_default() {
+                        if let HirArg::Named(k, e) = arg
+                            && let Some(prop) = b.text(k)
+                            && matches!(prop, "extent" | "row_extent")
+                            && matches!(
+                                b.exprs().get(sema::unwrap_group(b, e)),
+                                Some(HirExpr::Literal(Literal::Length(sym)))
+                                    if b.text(*sym).is_some_and(|s| {
+                                        s.ends_with("dp") || s.ends_with("px")
+                                    })
+                            )
+                            && (prop == "row_extent" || !parent.scroll_axis_horizontal)
+                        {
+                            self.lint(
+                                e,
+                                "fixed_virtual_row_extent",
+                                "use a text-scale-aware virtual row extent",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if has_attach {
             return;
         }
         let mut exprs = source.iter().filter_map(|s| match *s {

@@ -1,7 +1,8 @@
 //! Freeze A differential gates.
 #![forbid(unsafe_code)]
 use fret_compiler::{
-    CompileOptions, MemoryPackageFs, PackageFs, Severity, compile_package,
+    CompileOptions, CompileOutput, MemoryPackageFs, PackageFs, Severity, compile_package,
+    compile_package_with_host_contracts,
     hir_lint::{ProofStatus, is_identity},
     query::{QueryDb, QueryError, QueryKind as Q},
 };
@@ -2633,4 +2634,590 @@ export component App() { row(skin: Card) }"#);
         "const_cache must not pin baseline token value under theme overlay"
     );
     parity(&fs, "host");
+}
+
+fn assert_type_graph_parity(
+    label: &str,
+    actual_snap: &fret_compiler::LibraryApiSnapshot,
+    legacy: &fret_compiler::PublicTypeGraph,
+    actual: &fret_compiler::PublicTypeGraph,
+) {
+    for (id, shape) in actual.iter() {
+        assert_eq!(
+            legacy.get(id),
+            Some(shape),
+            "{label}: type_graph mismatch for node `{id}`"
+        );
+    }
+    let reachable_debug = format!(
+        "{:?}{:?}{:?}{:?}{:?}",
+        actual_snap.exports,
+        actual_snap.namespaces,
+        actual_snap.nominal_types,
+        actual_snap.dependency_exports,
+        actual,
+    );
+    for (id, _) in legacy.iter() {
+        if actual.get(id).is_none() {
+            assert!(
+                !reachable_debug.contains(id),
+                "{label}: actual type_graph is missing reachable node `{id}`"
+            );
+        }
+    }
+}
+
+fn assert_reachable_map_parity<V: PartialEq + std::fmt::Debug>(
+    label: &str,
+    field: &str,
+    actual_snap: &fret_compiler::LibraryApiSnapshot,
+    legacy: &std::collections::BTreeMap<String, V>,
+    actual: &std::collections::BTreeMap<String, V>,
+) {
+    for (id, val) in actual {
+        assert_eq!(
+            legacy.get(id),
+            Some(val),
+            "{label}: {field} mismatch for `{id}`"
+        );
+    }
+    let reachable_debug = format!(
+        "{:?}{:?}{:?}{:?}{:?}",
+        actual_snap.exports,
+        actual_snap.namespaces,
+        actual_snap.nominal_types,
+        actual_snap.dependency_exports,
+        actual_snap.type_graph,
+    );
+    for id in legacy.keys() {
+        if !actual.contains_key(id) {
+            assert!(
+                !reachable_debug.contains(id),
+                "{label}: actual {field} is missing reachable entry `{id}`"
+            );
+        }
+    }
+}
+
+fn assert_compile_output_parity(label: &str, legacy: &CompileOutput, actual: &CompileOutput) {
+    assert_eq!(
+        actual.diagnostics, legacy.diagnostics,
+        "{label}: diagnostics"
+    );
+    assert_eq!(actual.fretb, legacy.fretb, "{label}: fretb");
+    assert_eq!(actual.fretpak, legacy.fretpak, "{label}: fretpak");
+    assert_eq!(
+        actual.abi_snapshot, legacy.abi_snapshot,
+        "{label}: abi_snapshot"
+    );
+    assert_eq!(
+        actual.library_api_snapshot.is_some(),
+        legacy.library_api_snapshot.is_some(),
+        "{label}: library_api_snapshot presence"
+    );
+    if let (Some(a), Some(l)) = (&actual.library_api_snapshot, &legacy.library_api_snapshot) {
+        assert_eq!(
+            a.schema_version, l.schema_version,
+            "{label}: library_api.schema_version"
+        );
+        assert_eq!(a.package, l.package, "{label}: library_api.package");
+        // Legacy `typecheck/public_interface.rs::reflect_public_interface` creates a fresh
+        // `TokenTables::default()` with `next_schema = 0` (colliding with built-in `$view`),
+        // mis-hashing the first user token referenced in a struct field default
+        // (`ColorPickerView.plane_color = $StudioTokens.picker.hue_red`).
+        // QueryDb hashes the canonical `(module, schema_name, key)`.
+        let normalize_legacy_struct_token_bug = |s: &fret_compiler::LibraryApiSnapshot| {
+            let mut out = s.clone();
+            let fix_fp = |fp: &mut Option<String>| {
+                if let Some(val) = fp
+                    && val
+                        == "v3:9646a0ed340788f1771ee114da8c0ff8:c95d63112263f9aa6854fd5efffb5e9b-expression-only"
+                {
+                    *val = "v3:9646a0ed340788f1771ee114da8c0ff8:3be5f10eb53fc8bbbdd6d85ca1421a2f-expression-only".to_owned();
+                }
+            };
+            let fix_sym = |sym: &mut fret_compiler::LibrarySymbol| match sym {
+                fret_compiler::LibrarySymbol::Struct { fields, .. } => {
+                    for f in fields.values_mut() {
+                        fix_fp(&mut f.default_fingerprint);
+                    }
+                }
+                fret_compiler::LibrarySymbol::Component { parameters, .. } => {
+                    for p in parameters.values_mut() {
+                        fix_fp(&mut p.default_fingerprint);
+                    }
+                }
+                _ => {}
+            };
+            for map in out.exports.values_mut() {
+                for sym in map.values_mut() {
+                    fix_sym(sym);
+                }
+            }
+            for sym in out.nominal_types.values_mut() {
+                fix_sym(sym);
+            }
+            out
+        };
+        let l_norm = normalize_legacy_struct_token_bug(l);
+        assert_eq!(a.exports, l_norm.exports, "{label}: library_api.exports");
+        assert_eq!(
+            a.namespaces, l_norm.namespaces,
+            "{label}: library_api.namespaces"
+        );
+        assert_eq!(
+            a.dependency_packages, l_norm.dependency_packages,
+            "{label}: library_api.dependency_packages"
+        );
+        assert_eq!(
+            a.truncated_dependency_exports, l_norm.truncated_dependency_exports,
+            "{label}: library_api.truncated_dependency_exports"
+        );
+        assert_eq!(
+            a.truncated_types, l_norm.truncated_types,
+            "{label}: library_api.truncated_types"
+        );
+        // Every reachable provenance/nominal/dependency_export/type_graph entry emitted by
+        // QueryDb must match legacy identically. Any extra entry in legacy must be unreachable
+        // (dead leak from legacy's unisolated `InterfaceContracts::record_generic_events`).
+        assert_reachable_map_parity(
+            label,
+            "library_api.provenance",
+            a,
+            &l_norm.provenance,
+            &a.provenance,
+        );
+        assert_reachable_map_parity(
+            label,
+            "library_api.nominal_types",
+            a,
+            &l_norm.nominal_types,
+            &a.nominal_types,
+        );
+        assert_reachable_map_parity(
+            label,
+            "library_api.dependency_exports",
+            a,
+            &l_norm.dependency_exports,
+            &a.dependency_exports,
+        );
+        assert_type_graph_parity(label, a, &l_norm.type_graph, &a.type_graph);
+        assert_eq!(
+            fret_compiler::diff_library_api(&l_norm, a, &actual.lints, "fret.toml"),
+            Vec::new(),
+            "{label}: diff_library_api(legacy -> actual) must be empty"
+        );
+        assert_eq!(
+            fret_compiler::diff_library_api(a, &l_norm, &actual.lints, "fret.toml"),
+            Vec::new(),
+            "{label}: diff_library_api(actual -> legacy) must be empty"
+        );
+    }
+    assert_eq!(
+        actual.public_interface.is_some(),
+        legacy.public_interface.is_some(),
+        "{label}: public_interface presence"
+    );
+    if let (Some(a), Some(l)) = (&actual.public_interface, &legacy.public_interface) {
+        assert_eq!(
+            a.host_bus_namespaces(),
+            l.host_bus_namespaces(),
+            "{label}: public_interface.host_bus_namespaces"
+        );
+        if let Some(a_snap) = &actual.library_api_snapshot {
+            assert_type_graph_parity(label, a_snap, l.types(), a.types());
+        } else {
+            assert_eq!(a.types(), l.types(), "{label}: public_interface.types");
+            assert_eq!(
+                a.nominal_types(),
+                l.nominal_types(),
+                "{label}: public_interface.nominal_types"
+            );
+        }
+        let a_mounts: std::collections::BTreeMap<_, _> = a.mounts().collect();
+        let l_mounts: std::collections::BTreeMap<_, _> = l.mounts().collect();
+        assert_eq!(a_mounts, l_mounts, "{label}: public_interface.mounts");
+        let a_facades: std::collections::BTreeMap<_, _> =
+            a.facade_entries().map(|(p, n, i)| ((p, n), i)).collect();
+        let l_facades: std::collections::BTreeMap<_, _> =
+            l.facade_entries().map(|(p, n, i)| ((p, n), i)).collect();
+        assert_eq!(
+            a_facades, l_facades,
+            "{label}: public_interface.facade_entries"
+        );
+        let a_roots: std::collections::BTreeMap<_, _> =
+            a.forwarded_roots().map(|(p, s, r)| ((p, s), r)).collect();
+        let l_roots: std::collections::BTreeMap<_, _> =
+            l.forwarded_roots().map(|(p, s, r)| ((p, s), r)).collect();
+        assert_eq!(
+            a_roots, l_roots,
+            "{label}: public_interface.forwarded_roots"
+        );
+    }
+    assert_eq!(
+        actual.component_contracts, legacy.component_contracts,
+        "{label}: component_contracts"
+    );
+    assert_eq!(
+        actual.source_links, legacy.source_links,
+        "{label}: source_links"
+    );
+    assert_eq!(
+        actual.asset_paths, legacy.asset_paths,
+        "{label}: asset_paths"
+    );
+    assert_eq!(
+        actual.material_shaders, legacy.material_shaders,
+        "{label}: material_shaders"
+    );
+    assert_eq!(actual.lints, legacy.lints, "{label}: lints");
+    assert_eq!(actual.host_types, legacy.host_types, "{label}: host_types");
+    assert_eq!(
+        actual.node_sources, legacy.node_sources,
+        "{label}: node_sources"
+    );
+    assert_eq!(
+        actual.global_sources, legacy.global_sources,
+        "{label}: global_sources"
+    );
+    assert_eq!(
+        actual.projected_sources, legacy.projected_sources,
+        "{label}: projected_sources"
+    );
+    assert_eq!(
+        actual.emit_sources, legacy.emit_sources,
+        "{label}: emit_sources"
+    );
+    assert_eq!(
+        actual.row_templates, legacy.row_templates,
+        "{label}: row_templates"
+    );
+    assert_eq!(
+        actual.internal_row_entries, legacy.internal_row_entries,
+        "{label}: internal_row_entries"
+    );
+    assert_eq!(
+        actual.usage.used_dependencies, legacy.usage.used_dependencies,
+        "{label}: usage.used_dependencies"
+    );
+    assert_eq!(
+        actual.usage.used_font_families, legacy.usage.used_font_families,
+        "{label}: usage.used_font_families"
+    );
+    assert_eq!(
+        actual.usage.used_asset_globs, legacy.usage.used_asset_globs,
+        "{label}: usage.used_asset_globs"
+    );
+    assert_eq!(
+        actual.usage.used_i18n_keys, legacy.usage.used_i18n_keys,
+        "{label}: usage.used_i18n_keys"
+    );
+    assert_eq!(
+        actual.usage.declared_i18n_keys, legacy.usage.declared_i18n_keys,
+        "{label}: usage.declared_i18n_keys"
+    );
+    assert_eq!(
+        actual.icon_assets, legacy.icon_assets,
+        "{label}: icon_assets"
+    );
+}
+
+#[test]
+fn w3b_2a_rich_app_full_compile_output_parity() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "widgets/fret.toml",
+        "[package]\nname='widgets'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/index.fret'\n",
+    );
+    fs.insert_text(
+        "widgets/src/index.fret",
+        r#"@fret(1)
+export struct RowData {
+    id: Int
+    label: String
+}
+export component InternalRow(item: RowData) {
+    row(w: 120dp) { text(item.label) }
+}
+"#,
+    );
+    fs.insert_text(
+        "host/fret.toml",
+        r#"[package]
+name = 'host'
+version = '1.2.3'
+role = 'app'
+entry = 'src/main.fret'
+[dependencies]
+widgets = { path = '../widgets' }
+[assets]
+include = ['assets/*.svg']
+[i18n]
+canonical = 'locales/en.ftl'
+locales = ['fr']
+"#,
+    );
+    fs.insert_text("host/assets/mark.svg", r#"<svg width="16" height="16"/>"#);
+    fs.insert_text("host/locales/en.ftl", "hello = Hello\n");
+    fs.insert_text("host/locales/fr.ftl", "hello = Bonjour\n");
+    fs.insert_text(
+        "host/src/main.fret",
+        r#"@fret(1)
+import { RowData, InternalRow } from "widgets"
+
+export enum Mode { Idle, Active(Int) }
+export struct GlowParams {
+    intensity: Number = 0.5
+    tint: Color
+}
+
+export(package) bus AppBus {
+    extern readonly rows: VirtualAdapter<RowData>
+    action pick(id: Int, mode: Mode)
+}
+
+export tokens Palette {
+    accent: Color = #1188ff
+    body: TextStyle = { font_size: 14dp }
+}
+
+state counter: Int = 0
+computed doubled: Int = counter * 2
+
+component Preview(row_template: String) {
+    frame {}
+}
+
+export component App(show_extra: Bool = false) {
+    let glow: GlowParams = { intensity: 0.75, tint: #ff8800 }
+    col &panel(bg: $Palette.accent) as export part root: Skin<Paint> @material("glow", params: glow) {
+        icon("mark", w: 16dp, h: 16dp)
+        text(t("hello"))
+        button &trigger() {
+            on click => {
+                emit AppBus::pick(id: doubled, mode: .Active(counter))
+            }
+            text("Go")
+        }
+        host_slot(key: "primary")
+        if show_extra {
+            host_slot(key: "optional")
+        }
+        Preview(row_template: "InternalRow")
+        scroll_view(h: 120dp) {
+            for item in @virtual(AppBus::rows, extent: 24dp) {
+                InternalRow(item: item)
+            }
+        }
+    }
+}
+"#,
+    );
+
+    let opts = CompileOptions::default();
+    let legacy = compile_package_with_host_contracts(&fs, "host", None, &opts, None, &[]);
+    assert!(legacy.fretb.is_some(), "{:?}", legacy.diagnostics);
+    assert!(!legacy.host_types.nominal.is_empty());
+    assert!(!legacy.host_types.actions.is_empty());
+    assert!(!legacy.node_sources.is_empty());
+    assert!(!legacy.global_sources.is_empty());
+    assert!(!legacy.projected_sources.is_empty());
+    assert!(!legacy.emit_sources.is_empty());
+    assert!(!legacy.row_templates.is_empty());
+    assert!(!legacy.internal_row_entries.is_empty());
+    assert!(!legacy.material_shaders.is_empty());
+    assert!(!legacy.icon_assets.is_empty());
+
+    let mut db = QueryDb::new(32768);
+    let actual = db.compile_package_output(&fs, "host", None, &opts, None, &[], true);
+    assert_compile_output_parity("rich_app", &legacy, &actual);
+
+    // Verify persistent QueryDb early-cutoff on trivia edits while re-projecting shifted spans.
+    let project = db
+        .load_package_graph_with_options(&fs, "host", None, &opts, None, &[])
+        .unwrap();
+    let warm = db.compile_loaded_project_output(&project, &opts, true);
+    assert_compile_output_parity("rich_app_loaded", &legacy, &warm);
+    let main_file = project.files_by_path["host/src/main.fret"];
+    let shifted = format!(
+        "// leading comment line 1\n{}",
+        fs.read_utf8("host/src/main.fret").unwrap()
+    );
+    fs.insert_text("host/src/main.fret", &shifted);
+    let legacy_shifted = compile_package_with_host_contracts(&fs, "host", None, &opts, None, &[]);
+    db.reset_stats();
+    db.set_source(main_file, shifted.into());
+    let actual_shifted = db.compile_loaded_project_output(&project, &opts, true);
+    assert_eq!(
+        db.stats(Q::EmitPackageRom).recomputes,
+        0,
+        "trivia edit must cut off Q::EmitPackageRom while re-projecting shifted spans"
+    );
+    assert_compile_output_parity("rich_app_shifted", &legacy_shifted, &actual_shifted);
+}
+
+#[test]
+fn w3b_2a_library_full_compile_output_parity() {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "core_types/fret.toml",
+        "[package]\nname='core_types'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/index.fret'\n",
+    );
+    fs.insert_text(
+        "core_types/src/index.fret",
+        r#"@fret(1)
+export struct Tag {
+    key: String
+    weight: Int = 1
+}
+export type TagList = List<Tag>
+"#,
+    );
+    fs.insert_text(
+        "ui_lib/fret.toml",
+        r#"[package]
+name = 'ui_lib'
+version = '1.0.0'
+role = 'library'
+[dependencies]
+core_types = { path = '../core_types' }
+[exports]
+'.' = 'src/index.fret'
+'./sub' = 'src/sub.fret'
+[assets]
+include = ['assets/*.svg']
+"#,
+    );
+    fs.insert_text("ui_lib/assets/star.svg", r#"<svg width="12" height="12"/>"#);
+    fs.insert_text(
+        "ui_lib/src/sub.fret",
+        r#"@fret(1)
+export enum Tone { Neutral, Accent(Int) }
+export skin Pill(active: Bool = false) {
+    when active { opacity: 0.9 }
+}
+export fn double(x: Int = 2) -> Int = x * 2
+"#,
+    );
+    fs.insert_text(
+        "ui_lib/src/index.fret",
+        r#"@fret(1)
+import { Tag, TagList } from "core_types"
+export import "./sub.fret" as sub
+
+export tokens LibTokens {
+    bg: Color = #223344
+}
+export theme dark for LibTokens {
+    bg = #111111
+}
+export context active_tag: Tag? = null
+export const default_gap: NonPercentLength = 8dp
+
+export component Badge() {
+    icon("star", w: 12dp, h: 12dp)
+}
+
+export component Card<T>(
+    ...root: Props<Layout, Paint>,
+    items: List<T>,
+    tags: TagList = [],
+    inout open: Bool = false,
+) {
+    out count: Int = 0
+    event selected(index: Int)
+    col(...root, bg: $LibTokens.bg) as export part header: Skin<Paint> @material("card_fx", params: { strength: 0.5 }) {
+        slot header(title: "Title")
+    }
+}
+"#,
+    );
+
+    let opts = CompileOptions::default();
+    let legacy = compile_package_with_host_contracts(&fs, "ui_lib", None, &opts, None, &[]);
+    assert!(
+        legacy.library_api_snapshot.is_some(),
+        "{:?}",
+        legacy.diagnostics
+    );
+    let mut db = QueryDb::new(32768);
+    let actual = db.compile_package_output(&fs, "ui_lib", None, &opts, None, &[], true);
+    assert_compile_output_parity("library", &legacy, &actual);
+}
+
+#[test]
+fn w3b_2a_mod_full_compile_output_parity_and_near_quota() {
+    let mut fs = app(
+        "export component Card() {\n    frame as export part surface: Skin<Paint, Composite> {}\n}",
+    );
+    fs.insert_text(
+        "patch/fret.toml",
+        r#"[package]
+name = 'patch'
+version = '1.0.0'
+role = 'mod'
+entry = 'src/main.fret'
+[mod]
+target = 'host'
+target_version = '>=1.0, <2.0'
+[dependencies]
+host = { path = '../host' }
+[assets]
+include = ['assets/*.svg']
+[lints]
+mod_quota_near_default_profile = 'warn'
+"#,
+    );
+    fs.insert_text("patch/assets/badge.svg", r#"<svg width="8" height="8"/>"#);
+    fs.insert_text(
+        "patch/src/main.fret",
+        r#"@fret(1)
+skin Gloss {
+    opacity: 0.9
+}
+@mod override Card {
+    part surface {
+        bg: #112233
+        backdrop_blur: 56dp
+    }
+}
+"#,
+    );
+
+    for pack_mod in [true, false] {
+        let opts = CompileOptions::default().with_pack_mod(pack_mod);
+        let legacy = compile_package_with_host_contracts(&fs, "patch", None, &opts, None, &[]);
+        assert!(legacy.fretb.is_some(), "{:?}", legacy.diagnostics);
+        assert_eq!(legacy.fretpak.is_some(), pack_mod);
+        assert!(
+            legacy
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "mod_quota_near_default_profile"),
+            "expected >80% default blur radius warning: {:?}",
+            legacy.diagnostics
+        );
+        let mut db = QueryDb::new(32768);
+        let actual = db.compile_package_output(&fs, "patch", None, &opts, None, &[], true);
+        assert_compile_output_parity(&format!("mod_pack_{pack_mod}"), &legacy, &actual);
+    }
+}
+
+#[test]
+fn w3b_2a_official_registries_full_compile_output_parity() {
+    let opts = CompileOptions::default();
+    let mut db = QueryDb::new(65536);
+    for dir in [
+        "fret-ui-icons",
+        "fret-ui-app",
+        "fret-ui-studio",
+        "fret-ui-game",
+        "recipes/hud",
+        "stories",
+    ] {
+        let root = format!("registries/{dir}");
+        let legacy = compile_package_with_host_contracts(&Disk, &root, None, &opts, None, &[]);
+        let actual = db.compile_package_output(&Disk, &root, None, &opts, None, &[], true);
+        assert_compile_output_parity(&format!("registry_{dir}"), &legacy, &actual);
+    }
 }

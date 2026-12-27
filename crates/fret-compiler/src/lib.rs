@@ -359,7 +359,7 @@ pub struct EmitSource {
 }
 
 /// Linker provenance for a source module, keyed by its normalized compiler input path.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceModuleLink {
     /// The owning package's declared identity.
     pub package: String,

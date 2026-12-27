@@ -26,7 +26,9 @@ use fret_loader::{RomRecordTag as Tag, *};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod expression;
+mod host_slots;
 mod layouts;
+pub(crate) mod material_meta;
 mod metrics;
 mod projection;
 mod records;
@@ -94,6 +96,7 @@ struct BindingMeta {
 struct BuiltOwner {
     name: String,
     id: u16,
+    rank: usize,
     origin: OwnerId,
     kind: DagOwnerKind,
     bindings: Vec<Binding>,
@@ -169,6 +172,9 @@ struct Image {
     next_slot: u16,
     next_state: u16,
     survivors: Vec<u8>,
+    emit_sources: Vec<EmitSourceSite>,
+    material_sites: Vec<(String, Option<u16>, OwnerId, Handle<Attachment>)>,
+    exported_tokens: BTreeMap<String, crate::ExportedTokenAbi>,
 }
 
 struct Binding {
@@ -194,9 +200,53 @@ struct Owner<'a, 'u> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeSourceSite {
+    pub component: String,
+    pub handle: Option<String>,
+    pub owner: u16,
+    pub record: u32,
+    pub origin: OwnerId,
+    pub node: Option<NodeId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmitSourceSite {
+    pub dag: u32,
+    pub origin: OwnerId,
+    pub expr: ExprId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MaterialShaderMeta {
+    pub name: String,
+    pub param_schema_hash: u64,
+    pub byte_size: u32,
+    pub params: Vec<crate::MaterialShaderParam>,
+    pub sites: BTreeSet<(OwnerId, Handle<Attachment>)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Product {
     pub bytes: std::sync::Arc<[u8]>,
     pub assets: Vec<(u8, Vec<u8>)>,
+    pub atlas_references: Vec<String>,
+    pub host_schema_hash: [u8; 16],
+    pub presentation_hash: [u8; 16],
+    pub admission: StaticAdmissionSummary,
+    pub export_parts: BTreeMap<(String, String), u8>,
+    pub exported_tokens: BTreeMap<String, crate::ExportedTokenAbi>,
+    pub materials: BTreeMap<String, crate::MaterialAbi>,
+    pub material_shaders: Vec<MaterialShaderMeta>,
+    pub host_slots: BTreeMap<(String, String), crate::HostSlotPresence>,
+    pub host_types: crate::HostTypes,
+    pub node_sources: Vec<NodeSourceSite>,
+    pub global_sources: BTreeMap<u16, String>,
+    pub projected_sources: Vec<OwnerId>,
+    pub emit_sources: Vec<EmitSourceSite>,
+    pub row_templates: Vec<crate::RowTemplateEntry>,
+    pub internal_row_entries: Vec<String>,
+    pub asset_paths: BTreeMap<String, BTreeSet<String>>,
+    pub icon_assets: Vec<([u8; 16], Vec<u8>)>,
 }
 
 fn expr_uses_hdr(expr: &Expr) -> bool {
@@ -291,24 +341,124 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             continue;
         }
         modules.push(file);
-        if role == BundleRole::App {
-            for (id, h) in snap.items().items().iter() {
-                let origin = OwnerId::new(file, h.key);
+    }
+
+    let mut public_mounts: BTreeMap<String, OwnerId> = BTreeMap::new();
+    let mut mount_entries: BTreeMap<OwnerId, Vec<String>> = BTreeMap::new();
+    let mut row_templates: Vec<crate::RowTemplateEntry> = Vec::new();
+    let mut internal_row_entries: BTreeSet<String> = BTreeSet::new();
+    if role == BundleRole::App {
+        let mut mount_names: BTreeMap<String, OwnerId> = BTreeMap::new();
+        if let Some(entry_file) = spec.entry {
+            if let Some(entry_scope) = i.scopes.get(&entry_file) {
+                for (name, binding) in &entry_scope.public_surface {
+                    if let sema::ResolvedBinding::Symbol(sym) = binding
+                        && sym.kind == ItemKind::Component
+                        && u.body(sym.owner).is_some_and(|(_, _, body)| {
+                            sema::resolve::extract_type_params(body).is_empty()
+                        })
+                    {
+                        mount_names.insert(name.clone(), sym.owner);
+                    }
+                }
+            }
+            if let Some(entry_snap) = i.snapshots.get(&entry_file) {
+                for (id, h) in entry_snap.items().items().iter() {
+                    if h.key.kind == ItemKind::Component
+                        && let Some(body) = entry_snap.hir().body(id)
+                        && sema::resolve::extract_type_params(body).is_empty()
+                        && let Some(name) = entry_snap.items().name(id)
+                    {
+                        mount_names.insert(name.to_owned(), OwnerId::new(entry_file, h.key));
+                    }
+                }
+            }
+        }
+        for file in spec.entry.into_iter().chain(spec.exports.values().copied()) {
+            if let Some(scope) = i.scopes.get(&file) {
+                for (name, binding) in &scope.public_surface {
+                    if let sema::ResolvedBinding::Symbol(sym) = binding
+                        && sym.kind == ItemKind::Component
+                        && u.body(sym.owner).is_some_and(|(_, _, body)| {
+                            sema::resolve::extract_type_params(body).is_empty()
+                        })
+                        && *mount_names.entry(name.clone()).or_insert(sym.owner) == sym.owner
+                    {
+                        public_mounts.insert(name.clone(), sym.owner);
+                    }
+                }
+            }
+        }
+        let mut used_entry_names: BTreeSet<String> = mount_names.keys().cloned().collect();
+        for (name, owner) in mount_names {
+            mount_entries.entry(owner).or_default().push(name);
+        }
+
+        let entry_namespaces: BTreeMap<crate::query::FileId, String> = spec
+            .entry
+            .and_then(|entry_file| i.scopes.get(&entry_file))
+            .map(|scope| {
+                let mut map = BTreeMap::new();
+                for (alias, binding) in &scope.local {
+                    if let sema::ResolvedBinding::Namespace(ns) = binding {
+                        map.entry(ns.file).or_insert_with(|| alias.clone());
+                    }
+                }
+                map
+            })
+            .unwrap_or_default();
+
+        let mut seen_refs: BTreeSet<(crate::query::FileId, String)> = BTreeSet::new();
+        for &file in &modules {
+            let snap = i.snapshots.get(&file).ok_or(INVALID)?;
+            let mod_path = i.paths.get(&file).ok_or(INVALID)?;
+            for (id, _) in snap.items().items().iter() {
                 if let Some(b) = snap.hir().body(id) {
                     for name in projection::row_names(b) {
+                        if !seen_refs.insert((file, name.clone())) {
+                            continue;
+                        }
                         if let Some(sym) = u.resolve(file, &name)
                             && sym.kind == ItemKind::Component
                             && let Some((_, _, body)) = u.body(sym.owner)
                             && sema::resolve::extract_type_params(body).is_empty()
                         {
                             calls.push(sym.owner);
-                            let entry = if spec.entry == Some(origin.file) {
-                                name
+                            let rom_entry = if let Some(existing) = mount_entries
+                                .get(&sym.owner)
+                                .and_then(|names| names.first())
+                            {
+                                existing.clone()
+                            } else if let Some(existing) = image.row_entries.get(&sym.owner) {
+                                existing.clone()
                             } else {
-                                let pkg_name = &i.specs.get(&sym.package).ok_or(INVALID)?.name;
-                                format!("{pkg_name}::{}", sym.name)
+                                let preferred = if spec.entry == Some(file)
+                                    && !used_entry_names.contains(&name)
+                                {
+                                    name.clone()
+                                } else if let Some(alias) = entry_namespaces.get(&sym.owner.file)
+                                    && !used_entry_names.contains(&format!("{alias}::{}", sym.name))
+                                {
+                                    format!("{alias}::{}", sym.name)
+                                } else {
+                                    let pkg_name = &i.specs.get(&sym.package).ok_or(INVALID)?.name;
+                                    let base = format!("{pkg_name}::{}", sym.name);
+                                    if !used_entry_names.contains(&base) {
+                                        base
+                                    } else {
+                                        format!("{base}@{}", sym.owner.file.raw())
+                                    }
+                                };
+                                used_entry_names.insert(preferred.clone());
+                                internal_row_entries.insert(preferred.clone());
+                                image.row_entries.insert(sym.owner, preferred.clone());
+                                preferred
                             };
-                            image.row_entries.entry(sym.owner).or_insert(entry);
+                            row_templates.push(crate::RowTemplateEntry {
+                                path: mod_path.clone(),
+                                reference: name,
+                                rom_entry,
+                            });
                         }
                     }
                 }
@@ -651,6 +801,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             built_contexts.push(BuiltOwner {
                 name: name.to_owned(),
                 id: owner.id,
+                rank,
                 origin,
                 kind: DagOwnerKind::AppComponent,
                 bindings: owner.bindings,
@@ -665,15 +816,24 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             owner.bindings = bindings;
             owner.records = records;
         } else {
+            let is_root_facade_export = public && spec.exports.values().any(|&f| f == origin.file);
+            let reflect_parameters = role == BundleRole::App
+                && !skin
+                && rec_depth == 0
+                && origin.local.kind == ItemKind::Component
+                && sema::resolve::extract_type_params(body).is_empty()
+                && (spec.entry == Some(origin.file) || is_root_facade_export);
             owner.build(
                 name,
                 spec.entry == Some(origin.file) && !skin && rec_depth == 0,
                 public && rec_depth == 0,
+                reflect_parameters,
             )?;
         }
         let built = BuiltOwner {
             name: rom_name,
             id: owner.id,
+            rank,
             origin,
             kind,
             bindings: owner.bindings,
@@ -740,7 +900,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
     image.register_pool_tokens()?;
 
     // Phase 4: Encode sections in exact legacy `emit.rs` string-interning order!
-    let schema_table = image.encode_type_and_schema_table(i, &schemas)?;
+    let schema_table = image.encode_type_and_schema_table(i, &schemas, role)?;
     let assets_section = emit::pools::resources(&resources, &mut image.strings)?;
     let font_count = count(resources.fonts.len())?;
     let token_table = image.encode_raw_tokens(i, lut, &schemas, &themes, role, font_count)?;
@@ -786,6 +946,107 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
         };
         if !pooled {
             emit::pools::count_dynamic_slots(&root_expr, &mut admission);
+        }
+    }
+
+    // Collect metadata before consuming `built_skins`, `built_templates`, `built_contexts`, and `resources`.
+    let export_parts = if role == BundleRole::App {
+        parts.clone()
+    } else {
+        BTreeMap::new()
+    };
+    let host_slots = if role == BundleRole::App {
+        host_slots::entry_host_slots(&mut resolver, &image, &built_templates, &public_mounts)
+    } else {
+        BTreeMap::new()
+    };
+    let mut node_sources = Vec::new();
+    if role == BundleRole::App {
+        for comp in &built_templates {
+            for (record_idx, rec) in comp.records.iter().enumerate() {
+                if matches!(rec.tag, Tag::Component | Tag::Node) {
+                    node_sources.push(NodeSourceSite {
+                        component: comp.name.clone(),
+                        handle: rec.handle.clone(),
+                        owner: comp.id,
+                        record: count(record_idx)?,
+                        origin: comp.origin,
+                        node: rec.source_node,
+                    });
+                }
+            }
+        }
+    }
+    let mut global_sources = BTreeMap::new();
+    if role == BundleRole::App {
+        for ctx in &built_contexts {
+            if matches!(ctx.origin.local.kind, ItemKind::State | ItemKind::Computed)
+                && !ctx.bindings.is_empty()
+            {
+                let ctx_pkg = i.scopes.get(&ctx.origin.file).ok_or(INVALID)?.package;
+                let pkg_name = &i.specs.get(&ctx_pkg).ok_or(INVALID)?.name;
+                let path = i.paths.get(&ctx.origin.file).ok_or(INVALID)?;
+                global_sources.insert(ctx.id, format!("{pkg_name}\0{path}"));
+            }
+        }
+    }
+    let mut projected_ranked: Vec<(usize, OwnerId)> = built_skins
+        .iter()
+        .chain(&built_templates)
+        .map(|owner| (owner.rank, owner.origin))
+        .collect();
+    if role == BundleRole::Mod {
+        for &patch in &patches {
+            let rank = image.ranks.get(&patch).copied().unwrap_or(usize::MAX);
+            projected_ranked.push((rank, patch));
+        }
+    }
+    projected_ranked.sort_by_key(|&(rank, _)| rank);
+    let projected_sources: Vec<OwnerId> = projected_ranked
+        .into_iter()
+        .map(|(_, origin)| origin)
+        .collect();
+
+    let mut material_map: BTreeMap<String, MaterialShaderMeta> = BTreeMap::new();
+    for (shader_name, params_ty, origin, attach_id) in std::mem::take(&mut image.material_sites) {
+        let (layout, params) =
+            material_meta::reflect_material_params(i, &image.types, &image.origins, params_ty)?;
+        match material_map.entry(shader_name.clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(MaterialShaderMeta {
+                    name: shader_name,
+                    param_schema_hash: layout.param_schema_hash,
+                    byte_size: layout.byte_size,
+                    params,
+                    sites: BTreeSet::from([(origin, attach_id)]),
+                });
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let existing = entry.get_mut();
+                if existing.param_schema_hash != layout.param_schema_hash
+                    || existing.byte_size != layout.byte_size
+                    || existing.params != params
+                {
+                    return Err(INVALID);
+                }
+                existing.sites.insert((origin, attach_id));
+            }
+        }
+    }
+    let material_shaders: Vec<MaterialShaderMeta> = material_map.into_values().collect();
+    let materials: BTreeMap<String, crate::MaterialAbi> = image
+        .bus
+        .materials
+        .iter()
+        .map(|(name, &layout)| (name.clone(), layout.into()))
+        .collect();
+    let mut asset_paths: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (pkg_id, path, _) in image.asset_entries.keys() {
+        if let Some(pkg_spec) = i.specs.get(pkg_id) {
+            asset_paths
+                .entry(pkg_spec.root.clone())
+                .or_default()
+                .insert(path.clone());
         }
     }
 
@@ -953,6 +1214,11 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
     };
 
     let types = image.encoded.take().ok_or(INVALID)?;
+    let host_types = if role == BundleRole::App {
+        image.types.host_types(&types, &image.bus.action_types)?
+    } else {
+        crate::HostTypes::default()
+    };
     let dags = dag::encode(&image.dags, &types, role, profile.allow_mod_hdr_headroom)?;
     let uses_hdr = image.token_uses_hdr || image.dags.iter().any(|d| expr_uses_hdr(&d.root));
 
@@ -969,18 +1235,52 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> Result<Product> {
             dags.bytes,
         ));
     }
-    let (bytes, _) = container::bundle(role, hash, sections, uses_hdr, version, &profile)?;
+    let (bytes, presentation_hash) =
+        container::bundle(role, hash, sections, uses_hdr, version, &profile)?;
+    let icon_assets: Vec<_> = resources
+        .assets
+        .iter()
+        .filter_map(|asset| match &asset.data {
+            crate::model::resources::AssetData::Encoded(data) if asset.kind == 1 => {
+                Some((asset.digest, data.clone()))
+            }
+            _ => None,
+        })
+        .collect();
     let mut assets = Vec::new();
+    let mut atlas_references = Vec::new();
     if role == BundleRole::Mod {
         for asset in resources.assets {
-            let crate::model::resources::AssetData::Encoded(data) = asset.data else {
-                return Err(INVALID);
-            };
-            assets.push((asset.kind, data));
+            match asset.data {
+                crate::model::resources::AssetData::Encoded(data) => {
+                    assets.push((asset.kind, data))
+                }
+                crate::model::resources::AssetData::AtlasReference { .. } => {
+                    atlas_references.push(asset.path);
+                }
+            }
         }
     }
     Ok(Product {
         bytes: bytes.into(),
         assets,
+        atlas_references,
+        host_schema_hash: hash,
+        presentation_hash,
+        admission,
+        export_parts,
+        exported_tokens: image.exported_tokens,
+        materials,
+        material_shaders,
+        host_slots,
+        host_types,
+        node_sources,
+        global_sources,
+        projected_sources,
+        emit_sources: image.emit_sources,
+        row_templates,
+        internal_row_entries: internal_row_entries.into_iter().collect(),
+        asset_paths,
+        icon_assets,
     })
 }

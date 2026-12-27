@@ -501,6 +501,7 @@ impl Image {
                     | ItemKind::Keymap
                     | ItemKind::Const
                     | ItemKind::PureAlias
+                    | ItemKind::ModOverride
             ) {
                 self.ranks.insert(origin, self.next_rank);
                 self.next_rank += 1;
@@ -568,6 +569,9 @@ impl Image {
                                 0
                             },
                         };
+                        if let Some(ty) = ty.filter(|_| desc.flags == 0) {
+                            self.bus.action_types.insert(m.host_key.clone(), ty);
+                        }
                         if self.bus.actions.insert(m.host_key.clone(), desc).is_some() {
                             return Err(INVALID);
                         }

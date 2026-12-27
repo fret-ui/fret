@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub type ComponentContracts = BTreeMap<String, BTreeMap<u32, ComponentContract>>;
 
 /// The checked slots and exported parts of a component declaration.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ComponentContract {
     /// Declaration-level slot signatures, with generic type parameters left symbolic.
     pub slots: BTreeSet<SlotContract>,
@@ -61,4 +61,187 @@ pub struct SlotField {
     /// The resolved type's source spelling or `<unresolved>` for a symbolic expression.
     #[serde(rename = "type")]
     pub ty: String,
+}
+
+/// Builds source [`ComponentContracts`] purely from Arena HIR snapshots and [`crate::query::Inputs`]
+/// component summaries (zero CST traversal).
+pub(crate) fn from_hir_inputs(inputs: &crate::query::Inputs) -> ComponentContracts {
+    let mut out = ComponentContracts::new();
+    for (&owner, contract) in &inputs.contracts {
+        let Some(snap) = inputs.snapshots.get(&owner.file) else {
+            continue;
+        };
+        let Some(path) = inputs.paths.get(&owner.file) else {
+            continue;
+        };
+        let Some(range) = snap.item_range(owner.local) else {
+            continue;
+        };
+        let slots: BTreeSet<SlotContract> = contract
+            .slots
+            .values()
+            .map(|summary| {
+                let mut slot = summary.to_slot_contract();
+                for field in &mut slot.fields {
+                    field.ty = qualify_slot_type_label(inputs, owner.file, &field.ty, 0);
+                }
+                slot
+            })
+            .collect();
+        if slots.is_empty() && contract.parts.is_empty() && contract.root_capability_mask.is_none()
+        {
+            continue;
+        }
+        out.entry(path.clone()).or_default().insert(
+            range.start,
+            ComponentContract {
+                slots,
+                parts: contract.parts.clone(),
+                root_capability_mask: contract.root_capability_mask,
+            },
+        );
+    }
+    out
+}
+
+fn qualify_slot_type_label(
+    inputs: &crate::query::Inputs,
+    file: crate::query::FileId,
+    raw: &str,
+    depth: usize,
+) -> String {
+    let s = raw.trim();
+    if depth >= 32 || s.is_empty() || s == "<unresolved>" || s == "null" {
+        return s.to_owned();
+    }
+    if let Some(inner) = s.strip_suffix('?') {
+        return format!(
+            "{}?",
+            qualify_slot_type_label(inputs, file, inner, depth + 1)
+        );
+    }
+    if let Some(inner) = s.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        let parts: Vec<String> = split_top_level(inner, ',')
+            .into_iter()
+            .map(|p| qualify_slot_type_label(inputs, file, p, depth + 1))
+            .collect();
+        return format!("({})", parts.join(", "));
+    }
+    if let Some(inner) = s.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        let parts: Vec<String> = split_top_level(inner, ',')
+            .into_iter()
+            .map(|entry| {
+                if let Some((k, v)) = entry.split_once(':') {
+                    format!(
+                        "{}: {}",
+                        k.trim(),
+                        qualify_slot_type_label(inputs, file, v, depth + 1)
+                    )
+                } else {
+                    entry.trim().to_owned()
+                }
+            })
+            .collect();
+        return format!("{{{}}}", parts.join(", "));
+    }
+    if let Some(open) = s.find('<')
+        && s.ends_with('>')
+    {
+        let head = s[..open].trim();
+        let inner = &s[open + 1..s.len() - 1];
+        if head == "AssetRef" {
+            return s.to_owned();
+        }
+        let qualified_head = if matches!(head, "List" | "Secret" | "VirtualAdapter") {
+            head.to_owned()
+        } else {
+            qualify_nominal_head(inputs, file, head)
+        };
+        let args: Vec<String> = split_top_level(inner, ',')
+            .into_iter()
+            .map(|arg| qualify_slot_type_label(inputs, file, arg, depth + 1))
+            .collect();
+        return format!("{qualified_head}<{}>", args.join(", "));
+    }
+    qualify_nominal_head(inputs, file, s)
+}
+
+fn qualify_nominal_head(
+    inputs: &crate::query::Inputs,
+    file: crate::query::FileId,
+    name: &str,
+) -> String {
+    if name.contains("::") {
+        return name.to_owned();
+    }
+    if let Some(scope) = inputs.scopes.get(&file)
+        && let Some(sym) = scope.resolve(name)
+        && matches!(
+            sym.kind,
+            crate::hir::ItemKind::Struct | crate::hir::ItemKind::Enum
+        )
+        && let Some(spec) = inputs.specs.get(&sym.package)
+    {
+        let decl = inputs
+            .tables
+            .get(&sym.owner.file)
+            .and_then(|t| {
+                t.structs
+                    .get(&sym.owner)
+                    .map(|s| s.name.as_str())
+                    .or_else(|| t.enums.get(&sym.owner).map(|e| e.name.as_str()))
+            })
+            .unwrap_or(name);
+        return format!("{}::{decl}", spec.name);
+    }
+    // Fallback for nominal types referenced via alias or transitive return type:
+    // check same-package declarations first, then all packages in the graph.
+    let pkg_id = inputs.scopes.get(&file).map(|sc| sc.package);
+    let mut fallback: Option<(String, String)> = None;
+    for (&f, table) in &inputs.tables {
+        let f_pkg = inputs.scopes.get(&f).map(|sc| sc.package);
+        let found = table
+            .structs
+            .values()
+            .map(|s| s.name.as_str())
+            .chain(table.enums.values().map(|e| e.name.as_str()))
+            .find(|&decl| decl == name);
+        if let Some(decl) = found
+            && let Some(pid) = f_pkg
+            && let Some(spec) = inputs.specs.get(&pid)
+        {
+            if Some(pid) == pkg_id {
+                return format!("{}::{decl}", spec.name);
+            }
+            if fallback.is_none() {
+                fallback = Some((spec.name.clone(), decl.to_owned()));
+            }
+        }
+    }
+    if let Some((pkg, decl)) = fallback {
+        return format!("{pkg}::{decl}");
+    }
+    name.to_owned()
+}
+
+fn split_top_level(s: &str, sep: char) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in s.char_indices() {
+        match ch {
+            '<' | '(' | '{' => depth += 1,
+            '>' | ')' | '}' => depth = depth.saturating_sub(1),
+            c if c == sep && depth == 0 => {
+                parts.push(s[start..idx].trim());
+                start = idx + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
 }

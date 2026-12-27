@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     MaterialAbi, PublicInterfaceModel,
     diagnostics::{CompilerDiagnostic, ResolvedLintConfig},
+    model::types::{Ty, Types, base, optional},
     public_interface::Origin,
-    typecheck::types::{Ty, Types, base, optional},
 };
 
 type EntryAliases = BTreeMap<String, BTreeMap<String, bool>>;

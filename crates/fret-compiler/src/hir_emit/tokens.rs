@@ -424,6 +424,7 @@ impl Image {
         &mut self,
         i: &Inputs,
         schemas: &[OwnerId],
+        role: BundleRole,
     ) -> Result<Section> {
         let encoded = self.encoded.as_ref().ok_or(INVALID)?;
         let mut enum_symbols = BTreeMap::new();
@@ -517,6 +518,15 @@ impl Image {
                 } else {
                     (slot_kind(ty)?, 0u64)
                 };
+                if role == BundleRole::App && schema.visibility == Some(Visibility::Public) {
+                    self.exported_tokens.insert(
+                        format!("{}{key}", schema.name),
+                        crate::ExportedTokenAbi {
+                            slot_type_tag: tag,
+                            type_abi_hash: hash,
+                        },
+                    );
+                }
                 words(&mut types_bytes, [self.strings.id(key)?]);
                 halves(&mut types_bytes, [index, u16::from(tag)]);
                 types_bytes.extend(hash.to_le_bytes());
