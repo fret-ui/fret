@@ -14,7 +14,8 @@ Reference stack: **Blender 4.x, Unreal Engine 5, Figma, Zed, Rerun**.
 - **Unbroken Per-Line Gutter Dividers**: Dual-column editors (`CodeEditor*`, `LogConsole`, `TreeOutliner`) use per-line flex rows (`[Gutter | Content]`) with a continuous `1px` vertical divider so wrapped multi-line content and inline diagnostics NEVER bleed left across the line-number gutter (verified at 2× text scale on narrow panes).
 - **`border_start` Text Clearance (`T18`)**: Any row carrying a colored leading override/state bar (`PropertyRow`, diagnostic banner, active outliner row) MUST reserve `>= 4dp`–`8dp` explicit `pad_start` past the border so glyphs never touch the bar.
 - **Resting Handle Discoverability (`T18`)**: Every split-pane divider, table column resize handle, and reorder grip MUST expose `>= 10dp`–`12dp` effective hit width (`size + 2 * hit_slop`) AND a subtle resting hairline/grip indicator that brightens crisply on `.hover` and `.pressed`.
-- **Two-Column Inspector Alignment (`split_scope`)**: Align label columns through `split_scope` with explicit `min`/`max` bounds and `.split_lead`, keeping label-to-value separation crisp across narrow (`260dp`) panes and RTL.
+- **Two-Column Inspector Alignment (`split_scope`) & Concentric Nesting**: Align label columns through `split_scope` with explicit `min`/`max` bounds and `.split_lead`, keeping label-to-value separation crisp across narrow (`260dp`) panes and RTL. Use paint-domain `radius: .concentric` / `.parent_radius` for nested inspector fields/cards, and `state_scope` / `&handle.<state>` for row-hover reveal actions without stealing child self-hover.
+- **Explicit `@wire` on Replaced Viewport Slots (`T19`)**: When composing `StudioScrollArea` or `VirtualListScrollHost` with a custom `fill viewport(...) { scroll_view(...) }`, attach explicit `@wire(headless::ScrollArea::Viewport)` on the replacement `scroll_view` and use typed Prelude dot-enums (`.always`, `.hover`, `.scrolling`) on controller props — never rely on `as part viewport` or legacy string literals.
 
 ### Interaction & Precision Standards
 - **Scrub & Numeric Inputs (`ScrubNumber`, `Vec2/3/4Row`)**:
@@ -45,8 +46,8 @@ Reference stack: **AAA console/PC HUDs, Destiny 2, Cyberpunk 2077, Elden Ring, D
   - Every interactive overlay (`PauseMenuShell`, `RadialWheel`, `InventoryGrid`) respects its presenting `@input_seat` (multiplayer split-screen isolation), switches prompt glyphs cleanly across Keyboard/Mouse, Xbox, PlayStation, Switch, and Touch, and uses `@portal_host(space: .local)` clipped to ancestor viewport/scroll bounds.
   - `HoldAction` / `HoldButton` supports smooth cancel on release/blur/disable and strips input during `IS_EXITING_SNAPSHOT`.
 - **Zero-Trust Mod Contract Discipline**:
-  - Keep every public `as export part` capability mask exact (`fret api-check` exit `0`, zero accidental widening or narrowing).
-  - Wrap decorative slot art in outer `hit: .none` + `a11y: .decorative` isolation so custom faces cannot hijack pointer hits or focus from the owning slot button.
+  - Keep structural controller wiring (`@wire(headless::<Controller>::<Role>)`, `wraps headless::<Controller>::<Role>`) strictly separate from public visual/Mod `as export part` surfaces (`fret api-check` exit `0`, zero accidental widening or narrowing); Mods cannot inject `@wire`, `state_scope`, `@item_group`, or `@theme(patch:)` (`E507` / `E610`).
+  - Decorative `icon` / `image` slot art automatically resolves `HitMode::Auto -> .none` and `icon` defaults to `a11y: .decorative` when `a11y_label` is omitted; keep outer custom decorative overlays at `hit: .none` + `a11y: .decorative` so custom faces cannot hijack pointer hits or focus from the owning slot button.
   - Clamp fixed-width retained numeric counters (e.g. `999.9s`) strictly at the retained numeric display boundary without mangling longer free-text buff timers (`1800.0s`) or accessible descriptions.
 
 ---

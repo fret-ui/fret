@@ -32,12 +32,13 @@ Avoid React/HTML-style wrapper stacks (`div` inside `div`). Extra wrapper nodes 
 - **Use `split_scope` + `w: .split_lead` for aligned Studio inspectors**: configure an outer panel with `split_scope: { ratio: lead_ratio, min: 120dp, max: 320dp }` and mark label columns `w: .split_lead` instead of hardcoding magic label widths. Always supply both `min` and `max` (`split_scope_unbounded_lead`).
 - **Use `@container` for local responsive layouts**: attach `@container(...)` to size-providing parents (avoid mutating the container's own sizing inside its own breakpoint rule).
 
-### Responsive 2× Text Scaling (WCAG 1.4.4), Inherited Typography & Concentric Geometry
-- **Rely on bounded typography inheritance**: `color`, `font_size`, `line_height`, `font_family`, `font_weight`, `letter_spacing`, `text_align`, `direction`, and `lang` inherit cleanly down the tree into `text` and `rich_text` leaves. Set typography defaults on the container or theme token and override only where hierarchy changes.
+### Responsive 2× Text Scaling (WCAG 1.4.4), Rendered-Host Typography, Safe Leaf Defaults & Concentric Geometry
+- **Rely on rendered-host typography inheritance**: `NodeTypographySlots` (`8 B/node`: `color`, `font_size`, `line_height`, `font_family`, `font_weight`, `letter_spacing`, `text_align`, `font_style`, `font_numeric`, `lang`, `overflow_wrap`) propagates along the **rendered slot host parent** (resetting to `theme_baseline` at `@portal` roots), while `@theme`, `context`, and `Secret<U>` stay strictly lexical. Use `.inherit` and `.transparent` ink sentinels inside inverted slot hosts (`Tooltip`, High Contrast pills) so post-LUT `SlotSurfaceContract` verifies contrast against the real host backdrop.
+- **Safe leaf defaults**: `text` and `rich_text` default to `selectable: false` (set `selectable: true` only on copyable diagnostics, IDs, coordinates, logs, and code); `icon` defaults to `a11y: .decorative` when `a11y_label` is omitted; `icon` and `image` without pointer `on` handlers resolve `HitMode::Auto -> .none`.
 - **Scalable typography**: declare UI font sizes in `rem` tokens and pair them with typed `RatioScale` line heights (`line_height: 1.4x`, never string `"1.4x"` or fixed `px` line heights).
 - **Elastic row height**: never lock single-line controls, scrub handles, or badges holding `rem` text to a rigid `h: 24dp`. Use `h: clamp(24dp, .fit, 64dp)` (or direct `Length` math `h: 0.875rem * 1.4 + 8dp` — there is no `calc(...)` function) so 1× layout stays pixel-exact while 2× text scale expands cleanly without clipping glyphs or collapsing sibling tracks.
 - **Single-edge hairline dividers**: prefer `border_width` / single-edge borders (physically snapped at DPR) over extra 1px dummy nodes.
-- **Concentric corner radii**: nested rounded children inside padded rounded parents must satisfy `inner_radius <= max(0, outer_radius - inset_padding)`. For flush top headers inside a rounded popup (e.g., an embedded search input), use a borderless top bar + bottom divider.
+- **Paint-domain concentric corner radii & pure `@item_group`**: prefer `radius: .concentric` (or `radius: .parent_radius`, optionally combined with per-corner overrides like `radius_start: 4dp`) and logical edge-pair radii (`radius_start`, `radius_end`, `radius_top`, `radius_bottom`) instead of hand-subtracting nested corner radii. `.concentric` computes `max(0, parent_corner - min(border_h + pad_h, border_v + pad_v))` per corner in a `16 B` preorder paint stack without touching Taffy layout. For joined strips (`ButtonGroup`, `ToggleGroup`), attach pure `@item_group` to drive `.first_item` and `.last_item` corners with zero implicit negative margins or z-index mutations.
 
 ### RTL Logical Edges & Single-Pass `@portal` / `@anchor_to`
 - Default to logical edges (`pad_start`/`pad_end`, `text_align: .start`, logical radii). Packages declaring RTL locales can enable `physical_edge_in_rtl_project` in `fret.toml [lints]` to catch accidental physical left/right offsets.
@@ -90,7 +91,7 @@ export component InspectorCard() {
         line_height: 1.4x,
     ) {
         row(w: 1fr, pad_bottom: 6dp, gap: 8dp, align_y: .center, align_x: .space_between) {
-            text("Transform", w: 1fr, truncate: true, selectable: false)
+            text("Transform", w: 1fr, truncate: true)
             frame(
                 h: clamp(20dp, .fit, 36dp),
                 pad_x: 6dp,
@@ -100,7 +101,7 @@ export component InspectorCard() {
                 font_size: $card.font.sm,
                 line_height: 1.3x,
             ) {
-                text("LOCAL", selectable: false)
+                text("LOCAL")
             }
         }
 
@@ -116,7 +117,6 @@ export component InspectorCard() {
                     w: .split_lead,
                     color: $card.text.secondary,
                     truncate: true,
-                    selectable: false,
                 )
                 row(
                     w: 1fr,
@@ -124,7 +124,7 @@ export component InspectorCard() {
                     pad_x: 8dp,
                     align_y: .center,
                     bg: $card.surface.field,
-                    radius: $card.radius.sm,
+                    radius: .concentric,
                     border: { width: 1dp, color: $card.border.axis_x },
                     direction: .ltr,
                 ) {
@@ -138,24 +138,26 @@ export component InspectorCard() {
 
 ---
 
-## 2. Pure-Static `skin`, `@theme`, State Priority & Motion Discipline
+## 2. CVA `match` Skins, 3-Tier Cascade, `state_scope`, `@theme(patch:)` & Motion Discipline
 
-### Pure-Static Skins Instead of CSS Selectors
+### Pure-Static Skins, CVA `match` & 3-Tier Layer 3 Precedence
 Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. Every visual rule evaluates in `O(1)` against one node:
 
-- Factor reusable visual styles into `export skin Name(variant: MyEnum = .Default) { ... }`. Skins are pure-static (`E504`/`E505` forbid runtime heap/state side effects) and compile into flat ROM tables.
-- Express interactive state changes using `when` over the **15 closed canonical pseudo-states**:
-  - Universal (7): `.hover`, `.pressed`, `.focused`, `.focus_visible`, `.disabled`, `.readonly`, `.rtl`
-  - Control projections (8): `.selected`, `.checked`, `.indeterminate`, `.open`, `.active`, `.dragging`, `.drop_target`, `.invalid`
+- Factor reusable visual styles into `export skin Name(variant: MyEnum = .Default) { ... }` using exhaustive CVA `match` (including tuple variants like `match (tone, size) { ... }`, `E213` on missing arms) and `when` / `else when` / `else` ladders compiled into flat static ROM LUTs (`<= 64` discrete variants, `<= 512` specialized entries after constant-false pruning).
+- Express state changes over the **widened 24-bit `u32` `PseudoStateMask`** (including `.first_item` / `.last_item` from `@item_group`) plus `.rtl`, `.high_contrast`, and `.reduced_motion`:
+  - **Tier 3.1**: Regular model and transient interactive states (`.hover`, `.pressed`, `.focused`, `.focus_visible`, `.dragging`, `.drop_target`, etc.) — automatically gated with `auto_disabled_gate` (`&& !.disabled`) whenever `.disabled` is not named, while structural `.rtl`/`.first_item`/`.last_item` rules stay ungated;
+  - **Tier 3.2**: Explicit `.disabled` rules (including `when .disabled && .focus_visible` for focusable `aria-disabled` controls such as loading buttons or roving disabled items);
+  - **Tier 3.3**: Accessibility preference overrides (`.high_contrast`, `.reduced_motion`).
+- Read parent/enclosing states explicitly with intra-component `&handle.<state>` or cross-component same-tree `state_scope <name>` (`when scope::<name>.hover`) without collapsing parent hover and self hover; crossing `@portal` emits `E310`.
 - Never mirror transient visual state (`hovered`, `focused`, animation progress) into `extern` / `DataStore`.
 
 ### State-Indicator Preservation, Focus-Ring Integrity & Tactile Motion
-- **State-indicator preservation**: `.hover` must never overwrite `.focus_visible`, `.selected`, `.checked`, or `.dragging` cues. Exclude higher-priority states (`when .hover && !.disabled && !.selected`) or order higher-priority `when` blocks last.
-- **Instant tactile press**: because `@transition` deduplicates per `prop:`, apply `@transition(prop: <changed_prop>, duration: 0ms, curve: .linear)` in `when .pressed` to each animated property that actually changes on press (e.g., `.bg`, `.border_color`, or `.transform`); keep hover/border/thumb micro-transitions at `80ms`–`120ms` `.ease_out`.
+- **State-indicator preservation**: `.hover` must never overwrite `.focus_visible`, `.selected`, `.checked`, or `.dragging` cues. Guard or layer selection explicitly (`when chosen { ... }` after `.hover`, or use `else when` ladders) so every active state stays legible across Light, Dark, and High Contrast.
+- **Instant tactile press**: because `@transition` deduplicates per `prop:`, apply `@transition(prop: <changed_prop>, duration: 0ms, curve: .linear)` in `when .pressed` (or `else when .pressed`) to each animated property that actually changes on press (e.g., `.bg`, `.border_color`, or `.transform`); keep hover/border/thumb micro-transitions at `80ms`–`120ms` `.ease_out`.
 - **Focus-ring contrast**:
   - In `@fret_ui/app`, prefer outward focus rings with >= 3:1 contrast against both surface and accent fills so `clip_children` never slices them.
   - In `@fret_ui/studio`, use physically snapped inset borders inside dense rows; for opaque canvas widgets (`NodeGraph`, `TimelineEditor`), place the focus indicator as a sibling overlay *after* the canvas in a `stack`.
-- **`@theme` zero-allocation switching**: define one canonical `export tokens ...` schema and derive `export theme light for ...`, `export theme high_contrast for ...` overrides. Apply `@theme(apply: ...)` at subtree boundaries. Keep high-frequency subtrees on paint/color token overrides so `@theme` stays layout-free (`theme_geom_invalidation_hotspot`).
+- **`@theme(apply: ...)` and pure-static `@theme(patch: { ... })`**: define one canonical `export tokens ...` schema and derive `export theme light for ...`, `export theme high_contrast for ... @high_contrast` overrides. Apply `@theme(apply: ...)` and/or pure-static `@theme(patch: { $Ui.surface.panel: #1b2029 })` (`ConstExpr` and static user `$Token` RHS only -> `E413`; deduplicated in `0x11 ThemePatchTable`, `0 B/node` runtime cost; rejected in Mods -> `E507`). Keep high-frequency subtrees on paint/color token overrides so `@theme` stays layout-free (`theme_geom_invalidation_hotspot`).
 - **120 Hz HUD motion & exiting snapshots**:
   - Drive enter/exit overlays with `keyframes` / `choreography` `phase: .enter` / `phase: .exit` (paint/transform/composite only on exit; layout animation on exit is a compile error `E212`).
   - Keep `phase: .exit` animations brisk (`<= 260ms` UX target) so detached exiting snapshots release exclusive pool slots promptly; the compiler lint `exit_snapshot_long_duration` warns when total exit duration (including `delay`, `iterations`, or choreography offset) exceeds `500ms`.
@@ -164,13 +166,17 @@ Fret has **zero CSS selectors, zero cascade layers, and zero `@style-facts`**. E
 
 ---
 
-## 3. Headless Ownership, `<=>` / `<=>?` Ports, `Secret<T>` & Mod/ABI Hygiene
+## 3. 50-Controller `@wire`, Three-State `inout`, Symmetric Forwarding, `Secret<T>` & Mod/ABI Hygiene
 
-### Headless Controllers & Controlled State
-- **Single source of truth**: controllers (`wraps headless::Button`, `wraps headless::Slider`, `wraps headless::Combobox`, etc.) own interaction, keyboard matrices, focus return, receipts, and boundary clamping. Never duplicate clamping or selection bookkeeping inside `.fret` event handlers.
-- **Controlled / uncontrolled forwarding**: use `inout!` (`<=>` only) for required writable bindings and `inout` (`<=>?`) to forward optional caller bindings cleanly with frozen `using` commit policies (`.change` default, `.blur`, `.enter`, combinable via `|`).
+### Headless Controllers, `@wire` Separation & Typed Prelude Enums
+- **Single source of truth & nominal `@wire` separation**: bind headless controller roots with `wraps headless::<Controller>`, exported compound sub-primitives with `wraps headless::<Controller>::<Role>`, and internal nodes with `@wire(headless::<Controller>::<Role>)` (`2 B` ROM `WireAttachment` across all 50 built-in controllers, `0 B/node` RAM). Reserve `as [export] part` strictly for visual skinning and `@mod override` — runtime controllers never inspect visual `part` names. When a caller overrides a slot fallback that carried `@wire` (for example `fill viewport` in `ScrollArea`), re-attach explicit `@wire(headless::ScrollArea::Viewport)` on the replacement node; cross-component `slot_controllers` checks reject mismatched wires inside slot fills with `E205`.
+- **Typed Prelude enums**: pass closed Prelude dot-enums (`.horizontal`, `.vertical`, `.always`, `.hover`, `.scrolling`, `.push`, `.manual`, `.automatic`, `.keep`, `.release`, `.destroy`, `.single`, `.multiple`, `.modal`, `.inline`, `.embedded`, etc.) to built-in headless controller props; legacy string literals emit `E205`.
+- **Three-state `inout` ownership**:
+  - `inout x: T` — required controlled port (`<=> PlaceExpr` only; `= expr` emits `E414`);
+  - `inout? x: T` — zero-slot optional pure relay (`<=>?`; `= expr` emits `E414`; `Bool?` does not coerce to `Bool`; guard reads with `is_provided(x)` -> `E415`);
+  - `inout x: T = state(expr)` — explicit local uncontrolled backing slot (bare `inout x: T = expr` emits `E414`; static initializer only -> `E413`; preserves `using .change | .blur | .enter` commit policies).
+- **Symmetric forwarding & disjoint `...root<...>` partitions**: forward public visual parts, slots, and events explicitly with `export part { a, b = c }`, `export slot` / `export slot { a, b = c }`, `export on { e, a = b }` (wildcard `*` forbidden), and `fill [inner] => slot [outer]`. Use standard capability aliases `Props<Surface>` (`Layout | Paint | Composite | Typography | Transform | Motion`) and `Props<Control>` (`Surface | A11y | Hit`), and partition caller capabilities cleanly across multiple sites via disjoint, path-complete `...root<Layout - pad, Paint, Motion>` + `...root<Typography, A11y>` spreads (`E411` on missing/overlapping caps).
 - **Stable retained identity**: key eager dynamic loops with stable `RowKey` (`for item in items key item.id`); never bake selection state or list index into `key ...`, or toggling selection destroys focus, IME sessions, and active transitions. Virtualized `@virtual(...)` loops obtain stable keys directly from their `VirtualAdapter<T>` and do not take a `key` clause.
-- **Single `...root` receiver & `export(package)` helpers**: accept `...root: Props<Layout, Paint, A11y>` and forward it to the single semantic host node callers expect to size/position. Share complex internal structures across sibling skins with `export(package) component` instead of duplicating 500-line files.
 - **Pure helpers**: move formatting, clamping, and derived labels into pure module `fn` / `const` / `let` bindings (`f"{value:.2}"` — `:.N` precision `0..=18` is valid only on `Number | Ratio` and their `Secret` wraps, `E210`).
 
 ### Two-Level `Secret<T>` Firewall
@@ -231,21 +237,22 @@ export skin OptionRowSkin(tone: PillTone = .Neutral, chosen: Bool = false) {
     radius: $opt.radius.sm
     border: { width: 1dp, color: $opt.border.subtle }
     bg: $opt.surface.row
-    when tone == .Accent {
-        border_color: $opt.border.accent
+    match tone {
+        .Neutral => {},
+        .Accent => { border_color: $opt.border.accent },
     }
     @transition(prop: .bg, duration: $opt.motion.fast, curve: .ease_out)
-    when .hover && !.disabled {
+    when .hover {
         bg: $opt.surface.hover
     }
     when chosen {
         bg: $opt.surface.selected
         border_color: $opt.border.selected
-        when .hover && !.disabled {
+        when .hover {
             bg: $opt.surface.selected
         }
     }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $opt.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
@@ -269,9 +276,9 @@ component OptionButton(item: OptionItem, tone: PillTone, chosen: Bool) wraps hea
         skin: OptionRowSkin(tone: tone, chosen: chosen),
         disabled: item.disabled,
         a11y_label: option_aria(item.label, chosen),
-    ) as export part trigger: Skin<Paint> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::choose()
-        text(item.label, w: 1fr, truncate: true, selectable: false)
+        text(item.label, w: 1fr, truncate: true)
     }
 }
 
@@ -293,7 +300,7 @@ export component OptionStackDemo() {
 export component OptionStack(
     items: List<OptionItem>,
     draft: AccountDraft,
-    inout! active_key: RowKey,
+    inout active_key: RowKey,
     tone: PillTone = .Neutral,
 ) {
     col(
@@ -309,7 +316,7 @@ export component OptionStack(
             text(draft.username, w: 100dp, truncate: true, selectable: true)
             // Extrinsic fixed box + clipping prevents secret length from affecting sibling layout.
             row(w: 180dp, h: 1.75rem, align_y: .center) {
-                text(draft.api_token, w: 100%, truncate: true, selectable: false)
+                text(draft.api_token, w: 100%, truncate: true)
             }
         }
         for item in items key item.id {
@@ -322,7 +329,7 @@ export component OptionStack(
 ```
 
 ### Package Manifests (`fret.toml`), `[lints]` & Mod Compatibility
-- Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `Secret` types or escape `MountProfile` budgets (`E507`).
+- Root every package with exact lowercase `fret.toml` (`role = "library" | "app" | "mod"`). Libraries cannot export public `extern`/`action` bindings (`E109`); Mods cannot declare `Secret` types, `@wire`, `state_scope`, `@item_group`, `@theme(patch:)`, `0x0F..=0x11` sections, or escape `MountProfile` budgets (`E507` / `E610`).
 - Configure team-wide rules via `[workspace.lints]` and per-package overrides in `[lints]` (`allow | warn | deny | forbid`, optional `priority`). Hard errors `E1xx`–`E6xx` can never be weakened.
 - Treat `as export part <name>: Skin<...>` and exported `tokens` (including `DiscreteEnum` token schemas) as public Mod ABI, checked before release by `fret_compiler::diff_app_abi` (`fret semver-check`):
   - `mod_breaking_part_removed`: removing or renaming an `export part` (at mount, any Mod that actually overrides that removed part degrades via `W601` graceful skip).
@@ -335,14 +342,17 @@ export component OptionStack(
 
 | Trap | Why it breaks in `@fret(1)` | Required pattern | Guard |
 | --- | --- | --- | --- |
-| Writing CSS selectors, `style (.cls)`, `layer`, or `@style-facts` | Legacy CSS syntax does not exist in `@fret(1)` | Use pure-static `skin` + `when .hover && !.disabled` + `@theme` | `E101` |
-| Using `visible: false` / `display: .none` when only hiding from screen readers (or vice versa) | `visible: false` hides painting; screen-reader hiding is orthogonal | Use `a11y: .decorative` for visible decorative chrome (hides from AccessKit/focus only, paints normally); use `visible: false` / `display: .none` to hide visuals | Spec §3.2 |
+| Writing CSS selectors, `style (.cls)`, `layer`, or `@style-facts` | Legacy CSS syntax does not exist in `@fret(1)` | Use pure-static `skin` with CVA `match` + 3-tier `when`/`else when` + `@theme` | `E101` |
+| Relying on `as part` for headless controller wiring or passing string headless enums | Controller behavior is strictly decoupled from visual `as export part`; built-in headless enums are typed Prelude dot-enums | Use `@wire(headless::<Controller>::<Role>)` / `wraps headless::<Controller>::<Role>` and Prelude dot-enums (`.horizontal`, `.automatic`, `.always`) | `E205` |
+| Writing bare `inout x: T = default` or initializing `inout?` | Bare `inout = expr` is forbidden; `inout?` is a zero-slot pure relay | Use `inout x: T` (required `<=>`), `inout? x: T` (zero-slot relay `<=>?`), or `inout x: T = state(expr)` (explicit local state) | `E414` |
+| Crossing `@portal` with `state_scope` or reading peer handles | `state_scope` and `&handle.<state>` bind in `O(1)` strictly within the same non-portal ancestor tree | Declare `state_scope <name>` on a non-portal ancestor inside the same tree | `E310` |
+| Using `visible: false` / `display: .none` when only hiding from screen readers (or vice versa) | `visible: false` hides painting; screen-reader hiding is orthogonal | Use `a11y: .decorative` (default on `icon` without `a11y_label`) for visible chrome; use `visible: false` / `display: .none` to hide visuals | Spec §3.2 |
 | Combining `min-width` / `width` / `max-width` or `flex-direction` | `@fret(1)` has single-slot `w`/`h` and explicit topology primitives | Pick `row`/`col`/`flow`/`grid`/`grid_lanes`/`stack`/`frame` and single-slot `w: clamp(min, val, max)` or `w: 1fr` | `E101`, `layout` lints |
 | Putting `1fr`/`.fill` or `scroll_view` directly inside `.fit` | Unconstrained parent collapses or yields zero scroll range | Give the parent a definite or clamped axis (`h: clamp(0dp, .fit, 320dp)` or `h: 1fr`) | `empty_stretch_in_fit`, `unbounded_scroll_viewport` |
 | Leaving `Secret<String>` text/rich_text with intrinsic `.fit` sizing | Secret length or line count leaks through layout geometry | Prove extrinsic `w`, use single-line `truncate: true` or explicit extrinsic `h` (for multi-line), with dual-axis clipping | `E501` |
-| Publishing duplicate interactive roles on wrapper + wrapped control | Causes double announcements and duplicate Tab stops | Use `wraps headless::<Control>`, avoid redundant `role`, and keep one focus owner | `redundant_accessible_role` |
+| Publishing duplicate interactive roles on wrapper + wrapped control | Causes double announcements and duplicate Tab stops | Use `wraps headless::<Control>` + `@wire(...)`, avoid redundant `role`, and keep one focus owner | `redundant_accessible_role` |
 | Dynamic gradients inside `for` loops or long `phase: .exit` animations | Exhausts `dynamic_gradient_slots` or holds detached exiting snapshots too long | Hoist static token/skin gradients and keep exit tracks brisk (`<= 260ms` UX target; lint warns `> 500ms` total) | `hot_list_dynamic_gradient`, `exit_snapshot_long_duration` |
-| Formatting integers/strings with `:.2` in `f"..."` | Precision specifiers `:.N` (`0..=18`) apply strictly to `Number | Ratio` (and their `Secret` wraps) | Pass `Number` or `Ratio` to `:.N`, or omit precision for `Int`/`u64`/`String` | `E210` |
+| Formatting integers/strings with `:.2` in `f"..."` | Precision specifiers `:.N` (`0..=18`) apply strictly to `Number \| Ratio` (and their `Secret` wraps) | Pass `Number` or `Ratio` to `:.N`, or omit precision for `Int`/`u64`/`String` | `E210` |
 | Narrowing `export part` caps or retyping exported `tokens` in an App minor release | Breaks loaded Mods that target the narrowed part or import the changed token (`W602` / `E612`) | Diff App ABI before release via `diff_app_abi` (`fret semver-check`) | `mod_compat` lints |
 
 ---
@@ -374,7 +384,7 @@ export component PageTitle(nav: Navigation = { entry: 1u64, route: .Home, can_ba
     col {
         for page in [nav] key page.entry {
             match page.route {
-                .Home => { text("Home", selectable: false) }
+                .Home => { text("Home") }
                 .Profile(id) => { text(f"Profile {id}", selectable: true) }
             }
         }

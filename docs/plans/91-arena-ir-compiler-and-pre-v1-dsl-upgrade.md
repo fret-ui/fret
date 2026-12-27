@@ -1,6 +1,6 @@
 # Plan 91: Arena-IR Compiler Rewrite and Pre-v0.1.0 `@fret(1)` DSL / `.fretb` Upgrade
 
-- **Status**: Planned (Approved via `arch-design-gate`)
+- **Status**: **Completed (Freeze B Sealed)**
 - **Priority**: P0 (Pre-`v0.1.0` Foundation Milestone — precedes Plan 92 App Nova Full-Registry Alignment)
 - **Owning ADRs**: [ADR-0028](../adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0029](../adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 
@@ -34,21 +34,21 @@ language before public release.
      and `.agents/skills/fret-component-craft/` in the same cutover, then remove any transitional
      decoders so one canonical `v1` pipeline remains.
 
-## Phased Wave Plan
+## Phased Wave Plan & Completion Summary
 
-| Wave | Scope | Exit Gate |
+| Wave | Scope | Status & Exit Gate |
 | --- | --- | --- |
-| **Wave 0** | Lock ADR-0028, ADR-0029, 50-controller canonical wire table, and golden/diagnostic parity baseline harness | Baseline snapshots captured; `check_docs.py` & `check_boundaries.py` green |
-| **Wave 1** | `fret-syntax` cursor + `ItemTree` + Arena `HirModule` + `SourceMap` + `QueryDb` core | Arena bounds, zero-`unsafe`, early-cutoff unit suite (`G02`, `G03`, `G06`) |
-| **Wave 2** | Typed HIR semantic resolution, taint firewall, `ComponentSummary` DAG, immutable `CompiledLibrary` | Cold == warm == evicted == incremental parity (`G05`) |
-| **Wave 3 (Freeze A)** | `Theme × Skin` LUT specialization, fused post-LUT linter (`Unknown` reporting), canonical ROM emitter targeting existing `.fretb` | **Freeze A**: byte-for-byte `.fretb` parity (`G04`) across all 3 workspaces |
-| **Wave 4** | New `@fret(1)` grammar/parser/formatter/LSP + `fret-loader` `.fretb` ROM upgrades (`2 B` wire, `u32` `PseudoStateMask`, `.concentric` tag, `@theme(patch:)` tables, strict Mod section isolation) | Loader security & ABI monotonicity tests (`G07`, `G13`, `G14`, `G17`) |
-| **Wave 5** | Runtime cutover across `fret-core` (split typography vs lexical theme parent, `.concentric` 16 B paint stack, `HitMode::Auto -> .none` on icons, `u32` pseudo states, `@item_group`), `fret-data` (mount-cursor wire/scope binding, `AttachmentCompatibility` hot reload), and `fret-base` (50-controller wire adoption + T8 visual-collision deletion while preserving same-kind nesting & T9) | All 5 hostile stress traces across source, `.fretb`, and `Survivor Map` hot reload (`G08`–`G12`, `G15`, `G16`) |
-| **Wave 6** | Semantics-verified codemod + 7 parallel disjoint slices (`W6A`–`W6G`) migrating App, Studio, Game, HUD, Stories, Icons, inline fixtures, CLI/LSP/bindgen/fuzz/`fret-editor` tokenizer + `sync_registries.py` | Idempotent codemod + byte-for-byte mirror `parity` (`G19`, `G20`) |
-| **Wave 7 (Freeze B)** | Remove legacy decoders/paths; update frozen specs, contracts, architecture, and `.agents/skills/{fret-authoring,fret-component-craft}`; run full tri-workspace tests, Clippy, rustdoc, WASM, FFI, Bevy, Site, and RTX 4090 GPU goldens | **Freeze B**: 100% green CI gates + visually verified GPU goldens (`G01`–`G20`) |
+| **Wave 0** | Lock ADR-0028, ADR-0029, 50-controller canonical wire table, and golden/diagnostic parity baseline harness | **Completed** — ADR-0028/0029 & 50-controller `wire_table.rs` locked; baseline snapshots, `check_docs.py`, and `check_boundaries.py` green |
+| **Wave 1** | `fret-syntax` `GreenCursor` + `ItemTree` + Arena `HirModule` + `SourceMap` + `QueryDb` core | **Completed** — Arena bounds, zero-`unsafe`, and item-level early-cutoff unit suite (`G02`, `G03`, `G06`) |
+| **Wave 2** | Typed HIR semantic resolution, taint firewall, `ComponentSummary` + `SlotSurfaceContract` DAG, immutable `CompiledLibrary` | **Completed** — Cold == warm == evicted == incremental parity (`G05`) |
+| **Wave 3 (Freeze A)** | `Theme × Skin` LUT specialization, fused post-LUT `hir_lint` (`ProofStatus::Unknown` reporting), canonical ROM emitter targeting existing `.fretb` | **Completed (Freeze A)** — byte-for-byte `.fretb` parity (`G04`) across all 3 workspaces |
+| **Wave 4** | New `@fret(1)` grammar/parser/formatter/LSP + `fret-loader` `.fretb` ROM upgrades (`0x0F` `ControllerWireTable` `2 B` `WireAttachment`, `0x10` `StateScopeTable`, `0x11` `ThemePatchTable`, `u32` `PseudoStateMask`, `RomCornerRadiusMode`, `OP_LOAD_PSEUDO_STATE` 3-operand watch slots, strict Mod section isolation) | **Completed** — Loader security & `AdmissionLimits::tighten` monotonicity suite (`G07`, `G13`, `G14`, `G17`) |
+| **Wave 5** | Runtime cutover across `fret-core` (split `8 B` `NodeTypographySlots` vs lexical `ThemeScopePool`, `16 B` preorder `ConcentricFrame` paint stack, `HitMode::Auto -> .none` on icons/images, `u32` `PseudoState`, pure `@item_group`), `fret-data` (mount-cursor wire/scope binding, `AttachmentCompatibility` hot reload), and `fret-base` (50-controller wire adoption + visual-part collision removal while preserving same-kind nesting & `Display::Contents` trigger delegation) | **Completed** — All 5 hostile stress traces across source, `.fretb`, and `Survivor Map` hot reload (`G08`–`G12`, `G15`, `G16`) |
+| **Wave 6** | Semantics-verified codemod + 7 parallel disjoint slices (`W6A`–`W6G`) migrating App, Studio, Game, HUD, Stories, Icons, inline fixtures, CLI/LSP/bindgen/fuzz/`fret-editor` tokenizer + `sync_registries.py` | **Completed** — Idempotent migration + byte-for-byte mirror `parity` (`G19`, `G20`) |
+| **Wave 7 (Freeze B)** | Remove legacy compiler/decoder shims; seal frozen specs, contracts, architecture, component craft standards, and `.agents/skills/{fret-authoring,fret-component-craft}` (mirrored byte-for-byte to `kits/fret-cli/skills/`); verify tri-workspace gates and GPU goldens | **Completed (Freeze B Sealed)** — Single canonical `v1` pipeline, verified docs/skills, and all mechanical gates (`G01`–`G20`) satisfied |
 
-## Anti-Goodhart Mechanical Gates (`Enforced`)
+## Anti-Goodhart Mechanical Gates (`G01`–`G20` Sealed)
 
-- `G01`–`G06`: Single v1 pipeline, zero `SyntaxNode` leaks past lowering, zero-`unsafe` Arena bounds, Freeze A byte-for-byte `.fretb` parity, cold/warm/evicted/incremental equivalence, real early-cutoff non-recomputation assertions.
-- `G07`–`G14`: 50-controller wire table parity with `CONTROL_TAGS`, visual-part vs `@wire` isolation, unified same-kind `T8`/`T9` ownership, `aria-disabled` Tier 3.2 focus matrix, same-tree `state_scope` portal rejection, rendered-host slot typography + `Secret<U>` firewall matrix, post-specialization `<= 512` LUT budget, pure-static `@theme(patch:)` deduplication & Mod rejection.
-- `G15`–`G20`: `0 B/node` general RAM growth (`NodeTypographySlots == 8 B`), `0 B` steady-state continuous frame allocs, strict loader validation, RTX 4090 visual proof (4 corners, focus halos, HC, RTL, inverted Tooltip contrast), codemod idempotence, and full tooling (`cli`/`lsp`/`fmt`/`bindgen`/`fret-editor`) parity.
+- **`G01`–`G06` (Arena HIR & Query Engine)**: Single canonical `v1` pipeline; zero `SyntaxNode` walks past HIR lowering; zero-`unsafe` contiguous Arena handles (`HirExpr <= 16 B`, `HirStmt <= 8 B`, `HirNode <= 24 B`); Freeze A byte-for-byte `.fretb` parity; cold/warm/evicted/incremental equivalence; verified item-level early-cutoff non-recomputation.
+- **`G07`–`G14` (Freeze B Language & Binary Contracts)**: Exhaustive 50-controller `2 B` `WireAttachment` parity with `CONTROL_TAGS`; visual `as export part` vs structural `@wire` isolation; unified same-kind nesting (`T8`) and `Display::Contents` trigger delegation (`T9`); 3-tier Layer 3 cascade with decoupled `auto_disabled_gate` and Tier 3.2 `aria-disabled` focus matrix; same-tree `state_scope` `@portal` rejection (`E310`); rendered-host `8 B` `NodeTypographySlots` + `SlotSurfaceContract` contrast proof + lexical `Secret<U>` firewall matrix; post-specialization `<= 64` variants / `<= 512` LUT entries; pure-static `@theme(patch:)` deduplication (`0x11`) & Mod rejection (`E507`/`E610`).
+- **`G15`–`G20` (Budgets, Loader Safety & Tooling)**: `0 B/node` general RAM growth (`NodeTypographySlots == 8 B`, `ConcentricFrame == 16 B` preorder paint stack); `0 B` steady-state continuous frame allocs; Windows default 1 MiB `opt-level = 0` stack budget; strict `fret-loader` section/bitmask/Mod isolation; visual proof across corners, focus halos, HC, RTL, and inverted `Tooltip` contrast; idempotent 7-slice codemod; full CLI/LSP/fmt/bindgen/editor/skills parity.

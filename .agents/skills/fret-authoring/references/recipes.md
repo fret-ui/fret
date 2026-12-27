@@ -46,29 +46,31 @@ skin ActionButtonSkin {
     radius: $st.radius.md
     bg: $st.surface.action
     @transition(prop: .bg, duration: $st.motion.hover, curve: .ease_out)
-    when .hover && !.disabled {
+    when .hover {
         bg: $st.surface.action_hover
+    } else when .pressed {
+        bg: $st.surface.action_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .focus_visible {
         outline: { width: 2px, offset: 2dp, color: $st.focus.ring }
     }
-    when .pressed && !.disabled {
-        bg: $st.surface.action_pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
 }
 
-component HistoryToggle(inout! checked: Bool) wraps headless::Toggle {
-    row(skin: ActionButtonSkin, value <=> checked, a11y_label: "Toggle export history") as part trigger {
-        text(checked ? "History included" : "History excluded", selectable: false, color: $st.text.primary)
+component HistoryToggle(inout checked: Bool = state(false)) wraps headless::Toggle {
+    row(skin: ActionButtonSkin, value <=> checked, a11y_label: "Toggle export history")
+        @wire(headless::Toggle::Trigger) {
+        text(checked ? "History included" : "History excluded", color: $st.text.primary)
     }
 }
 
 component SaveButton() wraps headless::Button {
     event activate()
-    row(skin: ActionButtonSkin, a11y_label: "Save settings") as export part trigger: Skin<Paint> {
+    row(skin: ActionButtonSkin, a11y_label: "Save settings")
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text("Save", selectable: false, color: $st.text.primary)
+        text("Save", color: $st.text.primary)
     }
 }
 
@@ -76,7 +78,7 @@ export component SettingsScreen() {
     state include_history: Bool = false
 
     col(w: 320dp, pad: $st.space.md, gap: $st.space.sm, bg: $st.surface.card, radius: $st.radius.md)
-        @theme(apply: evening) {
+        @theme(apply: evening, patch: { $st.radius.md: 6dp }) {
         HistoryToggle &toggle(checked <=> include_history)
         SaveButton &save_btn() {
             on activate => emit save(preset: "Desktop", include_history: include_history)
@@ -161,23 +163,24 @@ skin ChargeButtonSkin {
     radius: $hud.radius
     bg: $hud.surface
     @transition(prop: .bg, duration: $hud.hover_duration, curve: .ease_out)
-    when .hover && !.disabled {
+    when .hover {
         bg: $hud.surface_hover
+    } else when .pressed {
+        bg: $hud.surface_pressed
+        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
     when .focus_visible {
         outline: { width: 2px, offset: 2dp, color: $hud.focus }
-    }
-    when .pressed && !.disabled {
-        bg: $hud.surface_pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
 }
 
 component ChargeButton() wraps headless::Button {
     event activate()
-    row(skin: ChargeButtonSkin, a11y_label: "Charge shield") as export part trigger: Skin<Paint, Motion> {
+    row(skin: ChargeButtonSkin, a11y_label: "Charge shield")
+        @wire(headless::Button::Trigger)
+        as export part trigger: Skin<Paint, Motion> {
         on press => emit self::activate()
-        rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]), selectable: false)
+        rich_text(rich([span("Tap ", color: $hud.ink), span("to charge", color: $hud.accent)]))
     }
 }
 
@@ -251,7 +254,7 @@ export component Pages(nav: Navigation = { entry: 1u64, route: .Home, can_back: 
         if nav.can_back {
             button(a11y_label: "Back", skin: LinkButton) {
                 on click => emit back()
-                text("Back", selectable: false, hit: .none)
+                text("Back", hit: .none)
             }
         }
         for page in [nav] key page.entry {
@@ -259,7 +262,7 @@ export component Pages(nav: Navigation = { entry: 1u64, route: .Home, can_back: 
                 .Home => {
                     button(a11y_label: "Open profile", skin: LinkButton) {
                         on click => emit push(.Profile(42u64))
-                        text("Open profile", selectable: false, hit: .none)
+                        text("Open profile", hit: .none)
                             @flip(key: "profile", duration: $rt.flight)
                     }
                 }

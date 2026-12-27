@@ -24,21 +24,22 @@ pass, rasterize 2D UI with optional `fret-cpu`, or run native windows through
 
 ## Frame Pipeline
 
-The diagram shows the frozen v1 architecture. Compiler and loader APIs are
-available in this checkout. The cutover plan tracks the remaining integration
-with retained mounts and tooling. [Cutover plan](plans/23-fret-v1-cutover.md)
+Fret runs one canonical `@fret(1)` v1 pipeline from lossless CST and flat Arena
+HIR through zero-trust `.fretb` verification to retained rendering and
+accessibility. [Arena-IR compiler ADR](adr/0028-arena-ir-compiler-and-query-engine.md) | [DSL & wire separation ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 
 ```mermaid
 flowchart LR
-  Source["@fret(1) source + fret.toml"] --> Syntax["fret-syntax: lossless CST"]
-  Syntax --> Compiler["fret-compiler: link, type-check, lint, emit"]
-  Compiler --> Bundle[".fretb / .fretpak"]
+  Source["@fret(1) source + fret.toml"] --> Syntax["fret-syntax: lossless CST + GreenCursor"]
+  Syntax --> Hir["fret-compiler: ItemTree + Arena HirModule + SourceMap"]
+  Hir --> Query["QueryDb -> CompiledLibrary + Theme x Skin LUT + hir_lint"]
+  Query --> Bundle[".fretb (0x01..=0x11) / .fretpak"]
   Bundle --> Loader["fret-loader: safe binary verification"]
-  Loader --> Data["fret-data: validated mount and DataStore"]
+  Loader --> Data["fret-data: validated mount, wire/scope cursors & DataStore"]
   Data -->|"Reconcile and flush bindings"| Core["fret-core: retained UiTree"]
   Host["Engine or app"] -->|"Input and frame time"| Core
   Host -->|"Host values and assets"| Data
-  Controls["fret-base: headless controllers"] --> Core
+  Controls["fret-base: 50-controller BaseRuntime"] --> Core
   Core -->|"Actions and cues"| Host
   Core -->|"Paint and damage"| Render["fret-render: shared DrawList ABI"]
   Render --> GPU["fret-wgpu: caller-owned pass"]
@@ -46,29 +47,39 @@ flowchart LR
   Core --> A11y["fret-a11y: AccessKit projection"]
 ```
 
-`fret-syntax` selects the frozen revision and preserves source bytes, comments,
-and spans in a lossless CST. `fret-compiler` links packages, checks typed
-bindings and capability contracts, applies manifest lints, and emits deterministic
-ABI v1 bundles. `fret-loader` enforces `#![forbid(unsafe_code)]` and verifies
-`.fretb` bundles and flat `.fretpak` archives using supplied bytes, policy, and
-asset probes. The release path begins at the binary verifier. It checks bounds,
-digests, section order, exact types, taint, and admission budgets before runtime
-attachment. `fret-data` settles bindings and reconciles the verified program
-into the existing `UiTree`. The host supplies time, input, and platform services,
-settles `UiAction`s, and routes `UiCue` feedback. Layout, text shaping, paint
-extraction, and semantic projection read the same retained tree incrementally.
-[Source ADR](adr/0003-fret-source-model.md) | [Hostless runtime ADR](adr/0001-hostless-runtime.md)
+`fret-syntax` selects the frozen revision, preserves source bytes, comments, and
+spans in a lossless CST, and exposes a zero-per-node-allocation `GreenCursor`.
+`fret-compiler` lowers each CST module once into an immutable `ItemTree`, a flat
+typed Arena `HirModule`, and a `SourceMap`, then executes demand-driven semantic
+resolution, `ComponentSummary` / `SlotSurfaceContract` DAG analysis, `Theme × Skin`
+LUT specialization, fused post-LUT `hir_lint` checks (with explicit
+`ProofStatus::Unknown` reporting), and deterministic `.fretb` ABI v1 ROM
+emission through a session-owned `QueryDb` with structural item-level early
+cutoff and immutable `CompiledLibrary` artifacts. Semantic passes never walk
+`SyntaxNode` directly. `fret-loader` enforces `#![forbid(unsafe_code)]` and
+verifies `.fretb` bundles (`0x01..=0x11`) and flat `.fretpak` archives using
+supplied bytes, policy, and asset probes, strictly isolating Mods from App-only
+sections (`0x0A..=0x0C`, `0x0F..=0x11`). The release path begins at the binary
+verifier. It checks bounds, digests, section order, exact types, taint, wire and
+scope tables, static theme patches, and admission budgets before runtime
+attachment. `fret-data` settles bindings, binds nominal `@wire` and same-tree
+`state_scope` tables in `O(1)` mount-cursor order, and reconciles the verified
+program into the existing `UiTree`. The host supplies time, input, and platform
+services, settles `UiAction`s, and routes `UiCue` feedback. Layout, text
+shaping, paint extraction, and semantic projection read the same retained tree
+incrementally.
+[Source ADR](adr/0003-fret-source-model.md) | [Hostless runtime ADR](adr/0001-hostless-runtime.md) | [Arena-IR ADR](adr/0028-arena-ir-compiler-and-query-engine.md)
 
 ## Workspace Topology
 
 | Layer | Crate | Responsibility |
 | --- | --- | --- |
-| Source | [`fret-syntax`](../crates/fret-syntax) | Lossless `@fret(1)` CST and recovery. |
-| Compiler | [`fret-compiler`](../crates/fret-compiler) | Package linking, type checking, lints, ABI emission, formatting, and App/Mod ABI diffs. |
-| Loader | [`fret-loader`](../crates/fret-loader) | `.fretb` and `.fretpak` verification independent of source parsing. |
-| Data | [`fret-data`](../crates/fret-data) | Validated binding graphs, `DataStore`, localization, assets, and in-place reconciliation. |
-| Runtime | [`fret-core`](../crates/fret-core) | Retained SoA `UiTree`, input, layout, text, motion, focus, and semantics. |
-| Controls | [`fret-base`](../crates/fret-base) | `BaseRuntime`, `CONTROL_TAGS`, controller parts, ports, receipts, and virtualization. |
+| Source | [`fret-syntax`](../crates/fret-syntax) | Lossless `@fret(1)` CST, `GreenCursor`, and recovery. |
+| Compiler | [`fret-compiler`](../crates/fret-compiler) | Arena HIR (`ItemTree`, `HirModule`, `SourceMap`), session-owned `QueryDb`, `CompiledLibrary`, `Theme × Skin` LUT specialization, post-LUT `hir_lint`, canonical `.fretb` emission, formatting, and App/Mod ABI diffs. |
+| Loader | [`fret-loader`](../crates/fret-loader) | `.fretb` (`0x01..=0x11`) and `.fretpak` verification independent of source parsing, including 50-controller wire, `state_scope`, and `@theme(patch:)` verification. |
+| Data | [`fret-data`](../crates/fret-data) | Validated binding graphs, `DataStore`, mount-cursor `@wire`/`state_scope` attachment, localization, assets, and in-place `Survivor Map` reconciliation. |
+| Runtime | [`fret-core`](../crates/fret-core) | Retained SoA `UiTree`, split rendered-host typography (`NodeTypographySlots`) vs lexical `ThemeScopePool`, `16 B` preorder `.concentric` paint stack, input, layout, text, motion, focus, and semantics. |
+| Controls | [`fret-base`](../crates/fret-base) | `BaseRuntime`, 50-controller `CONTROL_TAGS` / `WireAttachment` bindings, ports, receipts, and virtualization. |
 | Workbench | [`fret-canvas`](../crates/fret-canvas), [`fret-inspector`](../crates/fret-inspector), [`fret-devtools`](../crates/fret-devtools) | Hostless vector paint and hit testing, reflection and edit transactions, and opt-in runtime inspection. |
 | Paint | [`fret-render`](../crates/fret-render) | `DrawList`, `UiSurface`, `DamageRegion`, and `PaintPayloadBuffer`. |
 | Backend | [`fret-wgpu`](../crates/fret-wgpu), [`fret-cpu`](../crates/fret-cpu) | GPU recording and CPU rasterization of the same paint ABI. |
@@ -77,7 +88,8 @@ extraction, and semantic projection read the same retained tree incrementally.
 | Platform adapter | [`fret-platform-windows`](../platform/fret-platform-windows) | UI-thread Win32 integration for native TSF and direct IMM32 fallback. |
 
 `fret-core` encapsulates Taffy. Public APIs use `fret_core::Direction` and Fret's
-own layout types. The six v1 topologies project one `w` and one `h` sizing slot
+own layout types. The seven v1 topologies (`row`, `col`, `flow`, `grid`,
+`grid_lanes`, `stack`, `frame`) project one `w` and one `h` sizing slot
 per node onto the retained layout solver. [Layout ADR](adr/0015-incremental-layout.md) | [Language layout rules](fret-language-spec.md#2-six-unique-topology-primitives-native-rtl-closed-enums-and-single-slot-size-algebra)
 
 Companion workspaces build on the root runtime.
@@ -128,28 +140,47 @@ committed placement drives pane input and window accessibility. [Docking contrac
 
 ## Retained State, Interaction, and Verification
 
-- **Styling and themes.** Typed `tokens` and `theme ... for` feed pure-static
-  `skin` declarations. A `when` pseudo-state predicate reads one node in `O(1)`.
-  `@visual_from` projects selected read-only states onto that node. A component
-  exposes styling through `as export part name: Skin<...>` and grants caller
-  properties through `...root: Props<...>`. Lexical `@theme` uses `ThemeScopePool`
-  with `0 B/node` overhead. Paint-only changes update scope state and affected
-  payloads. Layout and metrics changes refresh marked lexical descendants.
-  [Skin ADR](adr/0004-single-node-cascade.md) | [Theme ADR](adr/0007-lexical-themes.md)
+- **Styling, themes, and split typography vs lexical scope.** Typed `tokens`
+  and `theme ... for` feed pure-static `skin` declarations supporting CVA
+  `match` and `else when` ladders over a fixed 3-tier Layer 3 cascade with
+  `auto_disabled_gate` decoupled from structural states (`.rtl`, `.first_item`,
+  `.last_item`, `.high_contrast`). A `when` pseudo-state predicate reads one
+  node in `O(1)` (`u32` `PseudoStateMask`), or reads an explicit intra-component
+  `&handle.<state>` or same-tree `state_scope` (`scope::<name>.<state>`,
+  forbidden across `@portal`). Components expose visual skinning exclusively
+  through `as export part name: Skin<...>` and grant caller properties through
+  `...root: Props<...>` (`Props<Control>`, `Props<Surface>`, and disjoint
+  `...root<...>` partitions). Rendered-host typography (`NodeTypographySlots`,
+  `8 B/node`) propagates from the rendered slot host parent (resetting to
+  `theme_baseline` at `@portal` roots) with `.inherit`/`.transparent` sentinels
+  and compile-time `SlotSurfaceContract` contrast checks, while lexical
+  `@theme(apply: ...)` and deduplicated pure-static `@theme(patch: { ... })`
+  (`0x11 ThemePatchTable`), `context`, and `Secret<U>` stay strictly lexical
+  with `0 B/node` `ThemeScopePool(u16)` overhead. Paint-domain `radius:
+  .concentric` / `.parent_radius` resolves in a `16 B` preorder paint stack
+  without perturbing Taffy layout.
+  [Skin ADR](adr/0004-single-node-cascade.md) | [Theme ADR](adr/0007-lexical-themes.md) | [DSL & wire ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 - **Data and privacy.** `DataStore` settles declared dependency edges and the
   host settles domain actions. The two-level firewall treats `Secret<T>` as an
   opaque outer envelope and `ContainsSecret(τ)` as public outer structure with
   tainted fields. The compiler and loader check information flow before attachment.
   Secret text uses proven extrinsic width, constant height, and dual-axis clipping.
   [Reactive-state ADR](adr/0006-reactive-state.md) | [Privacy rules](fret-language-spec.md#33-zero-trust-dual-red-team-defenses-two-level-secret-information-flow-lattice--generic-monomorphization-audit--e412-anti-escalation--e507-mod-envelope)
-- **Controls and lifecycle.** Headless controllers own interaction, focus,
-  write eligibility, receipts, and semantics. Their skins supply visual structure.
-  Required ports use `<=>` and optional forwarding uses `<=>?`. A compatible
-  reload applies the `Survivor Map` in place and preserves eligible focus,
-  drafts, scroll, IME preedit, and motion. Retired nodes leave input and
-  accessibility immediately and can retain bounded exit paint. Virtualized
-  pools preserve business keys independently of reused slots.
-  [Reload ADR](adr/0005-keyed-reconciliation.md) | [Control ADR](adr/0012-skin-agnostic-controls.md) | [Lifecycle ADR](adr/0013-retained-lifecycle.md) | [Virtualization ADR](adr/0014-keyed-virtualization.md)
+- **Controls, 50-controller wire separation, and lifecycle.** Headless
+  controllers own interaction, focus, write eligibility, receipts, and semantics.
+  Structural role binding uses nominal `wraps headless::<Controller>::<Role>`
+  and `@wire(headless::<Controller>::<Role>)`, lowered to a fixed `2 B` ROM
+  `WireAttachment` across all 50 built-in controllers (`0 B/node` RAM) and
+  strictly separated from visual/Mod `as export part` names. Required controlled
+  ports use `inout x: T` (`<=>`), zero-slot optional relays use `inout? x: T`
+  (`<=>?`), and explicit local uncontrolled slots use `inout x: T = state(expr)`.
+  A compatible reload applies the `Survivor Map` in place—verifying
+  `AttachmentCompatibility` across wire roles, wire owners, and `state_scope`
+  watch slots—and preserves eligible focus, drafts, scroll, IME preedit, and
+  motion. Retired nodes leave input and accessibility immediately and can retain
+  bounded exit paint. Virtualized pools preserve business keys independently of
+  reused slots.
+  [Reload ADR](adr/0005-keyed-reconciliation.md) | [Control ADR](adr/0012-skin-agnostic-controls.md) | [Lifecycle ADR](adr/0013-retained-lifecycle.md) | [Virtualization ADR](adr/0014-keyed-virtualization.md) | [DSL & wire ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 - **Input and commands.** Retained ownership governs pointer capture, 3D picking,
   IME key ownership, and per-seat focus. `ScopeTree` owns opening generations
   and focus, modal, dismissal, and command ancestry. `LayerStack` owns paint

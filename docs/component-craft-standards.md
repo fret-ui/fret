@@ -16,12 +16,16 @@ behavior. [Language specification](fret-language-spec.md) | [Design system](desi
 
 ## 2. Default-Behavior Constitution
 
-### Text Selection (`selectable`)
+### Text Selection (`selectable`) & Safe Leaf Defaults
 
-Set `selectable: false` on interactive chrome such as buttons, tabs, menu items,
-choice and field labels, toolbars, and badges. Set `selectable: true` on
-log bodies, validation details, read-only paths, IDs, versions, hashes, Alert
-body copy, and code. Let diagnostic text wrap when users need to read or copy it.
+`text` and `rich_text` default to `selectable: false` for interactive chrome
+(buttons, tabs, menu items, choice and field labels, toolbars, badges); opt in
+explicitly via `selectable: true` on log bodies, validation details, read-only
+paths, IDs, versions, hashes, Alert body copy, and code. Let diagnostic text
+wrap when users need to read or copy it. Likewise, `icon` defaults to
+`a11y: .decorative` when `a11y_label` is omitted, and `icon` / `image` without
+pointer `on` handlers resolve `HitMode::Auto` to `.none` so decorative chrome
+never steals clicks or focus from enclosing triggers.
 
 ### Motion Cadence & Presence
 
@@ -88,9 +92,11 @@ body copy, and code. Let diagnostic text wrap when users need to read or copy it
   can use `overscroll: .propagate` when their scroll should chain to the page.
   At zero overflow, wheel and keyboard scrolling reach the next eligible target
   even when the viewport uses `.contain`.
-- Required controlled inputs use `<=>` on `inout!` ports. Forward optional
-  channels with `<=>?` and preserve `using` commit policies. Test receipt
-  acceptance, veto, and delayed acknowledgment.
+- Required controlled inputs declare `inout x: T` and bind with `<=>`. Forward
+  optional zero-slot channels with `inout? x: T` (`= expr` emits `E414`) and
+  `<=>?`, preserving `using` commit policies; declare explicit local
+  uncontrolled backing slots with `inout x: T = state(expr)` (bare `inout x: T =
+  expr` emits `E414`). Test receipt acceptance, veto, and delayed acknowledgment.
 - Mark password and token fields `Secret<String>`. Track content edits through
   an opaque monotonic revision and an internal baseline. Require extrinsic width,
   constant height, and clipping on both axes, with explicit extrinsic height for
@@ -108,13 +114,20 @@ body copy, and code. Let diagnostic text wrap when users need to read or copy it
 
 ### Visual Geometry, Concentric Radii, Rendering Parity & Focus-Ring Integrity
 
-- **Corners and clipping.** An inset rounded child uses
-  `inner_radius <= max(0, outer_radius - inset_padding)`. When a theme sets
-  base corner radius to `0` (sharp Studio or sci-fi HUD profiles), pill and
-  full-round tokens must degrade cleanly to `0` (`radius_full = 0` when base
-  `radius == 0`) instead of surviving as hardcoded `999dp`/`9999dp` literals.
-  Check flush children at rounded corners. A popup search header flush with the
-  outer contour uses a bottom divider and shares the panel's exposed corners.
+- **Corners, `@item_group`, and clipping.** Prefer paint-domain `radius:
+  .concentric` / `.parent_radius` (resolved in a `16 B` preorder paint stack
+  using `max(0, parent_corner - min(border_h + pad_h, border_v + pad_v))` per
+  corner, with optional per-corner overrides like `radius_start: 4dp`) and
+  logical edge-pair radii (`radius_start`, `radius_end`, `radius_top`,
+  `radius_bottom`) instead of hand-subtracting nested corner radii. Use pure
+  `@item_group` on joined strips (`ButtonGroup`, `ToggleGroup`) to drive
+  structural `.first_item` and `.last_item` corners with zero implicit negative
+  margins or z-index mutations. When a theme sets base corner radius to `0`
+  (sharp Studio or sci-fi HUD profiles), pill and full-round tokens must degrade
+  cleanly to `0` (`radius_full = 0` when base `radius == 0`) instead of
+  surviving as hardcoded `999dp`/`9999dp` literals. Check flush children at
+  rounded corners. A popup search header flush with the outer contour uses a
+  bottom divider and shares the panel's exposed corners.
 - **Desktop-first conventions.** Buttons, tabs, checkboxes, and dense workbench
   controls use the `default` arrow cursor; reserve the `pointer` hand cursor
   for navigation links. Never hide critical actions behind hover-only
@@ -132,11 +145,21 @@ body copy, and code. Let diagnostic text wrap when users need to read or copy it
   under scale changes, rounded ancestor clips, viewport bounds, and isolated
   layers. Outward focus rings bypass ordinary ancestor rounded clips, while
   borders and inset shadows follow the rounded padding box.
-- **State preservation.** Reuse pure-static `skin` and set state paint with
-  single-node `when` predicates. Keep `.selected`, `.active`, `.hover`,
-  `.pressed`, and `.focus_visible` distinguishable in every theme. Publish
-  read-only state through the control contract or `@visual_from`. Expose
-  `as export part name: Skin<...>` only for deliberate customization points.
+- **State preservation & controller wire separation.** Reuse pure-static `skin`
+  with CVA `match` and `else when` ladders over the fixed 3-tier Layer 3 cascade
+  (Tier 3.1 regular/interactive states auto-gated with `auto_disabled_gate`
+  decoupled from structural `.rtl`/`.first_item`/`.last_item` rules, Tier 3.2
+  explicit `.disabled` including `when .disabled && .focus_visible` for
+  focusable `aria-disabled` controls, and Tier 3.3 `.high_contrast`/`.reduced_motion`).
+  Keep `.selected`, `.active`, `.hover`, `.pressed`, and `.focus_visible`
+  distinguishable in every theme. Bind structural headless roles exclusively via
+  `@wire(headless::<Controller>::<Role>)` / `wraps headless::<Controller>::<Role>`
+  across all 50 canonical controllers, and reserve `as export part name: Skin<...>`
+  strictly for deliberate visual skinning and Mod customization points. Read
+  enclosing states explicitly with intra-component `&handle.<state>` or
+  same-tree `state_scope` (`scope::<name>.<state>`, rejected across `@portal`
+  with `E310`), and rely on rendered-host slot typography inheritance plus
+  `.inherit`/`.transparent` for inverted surfaces such as `Tooltip`.
 - **Text and icons.** Set the inherited font with `rem` tokens and
   `line_height: 1.4x` or another `RatioScale`. Give rows elastic height such as
   `h: clamp(24dp, .fit, 64dp)`. Check full glyph coverage at 2× text scale and
@@ -227,9 +250,10 @@ The commits and diagnostic IDs identify the checks used during those audits.
 
 Record the smallest reproduction with its source, viewport, scale, theme,
 input trace, expected result, and suggested correction. The compiler rules
-below run through `fret-compiler` and manifest `[lints]`. Existing preview
-oracles cover the current mounted tooling. The v1 tooling plan tracks wiring
-those probes to compiled packages. [Component craft skill](../.agents/skills/fret-component-craft/SKILL.md) | [Cutover plan](plans/23-fret-v1-cutover.md)
+below run through the fused post-LUT `hir_lint` engine (`crates/fret-compiler/src/hir_lint/`,
+reporting explicit `ProofStatus::Unknown` outcomes alongside configurable
+diagnostics) and manifest `[lints]`, paired with mounted `fret preview --check`
+and GPU craft oracles. [Component craft skill](../.agents/skills/fret-component-craft/SKILL.md) | [Arena-IR ADR](adr/0028-arena-ir-compiler-and-query-engine.md) | [DSL & wire ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 
 ### Selection and close target preview coverage
 
@@ -304,7 +328,11 @@ and [interaction cases](../kits/fret-ui-assets/tests/registries/component_behavi
 | `desynced_bg_color_transition` | A skin or non-decorative node keeps a reachable non-zero `@transition(prop: .bg, ...)` while a `when` branch changes both `bg` and `color` (including composed skin + inline rules). Smallest repro: `TabSkin` / `SegmentSkin` at `380×84` dp (1×, Light/Dark/High Contrast), switching controlled selection `Design -> Preview` after settling `200ms` — `color` jumps immediately to `$AppTokens.text.on_accent` while `bg` lags over `80ms`, dropping 50/108 mid-frame samples below 4.5:1 (down to `1.00:1` on Dark at `0ms`). Overriding `.bg` to `0ms` only inside `when` still lags when leaving the branch back to the base transition. | Remove the base non-zero `.bg` transition (or override it unconditionally to `0ms` on the composed node, as in `DevToolsToggle`) so `bg` and `color` switch atomically on the same frame. Defaults to `warn` (`a11y` group) and is set to `"deny"` across all four official registries. |
 | `border_color_masked_by_gradient` | A reachable state in a node or composed skin changes a solid border color while the resting gradient still paints the border. Reproduce with a gradient-backed inventory tile and a hover color. | Implemented in `fret check`. In the state, clear the gradient with `border_gradient: null` or supply its own gradient. |
 | `conditional_builtin_copy` | In a localized library, a branch or helper returns hard-coded natural-language copy to `text(...)` or `a11y_label`. Reproduce with a fallback shown only when a value is missing. | Implemented in `fret check`. Localize the fallback with `t(...)` at the call site or pass localized text to the helper. |
-| `implicit_icon_color` | A call to an `Icon` component whose optional `color` parameter has a non-null default (such as `@fret_ui/icons::Icon`, which defaults to `$Icons.default_color` = `#757575`) omits the `color` argument, silently falling back to a fixed mid-gray that drops below WCAG 3:1 on dark Studio surfaces (`2.95:1` on `surface.control`, `2.86:1` on `surface.overlay`, `2.54:1` on `surface.hover`). | Pass an explicit semantic token `color:` (or `color: null` to inherit the surrounding text color / apply a custom `skin`). Does not flag the lowercase `icon(...)` primitive or `Icon` components without a non-null `color` default. Defaults to `warn` (`a11y` group) and is set to `"deny"` across all four official registries. |
+| `implicit_icon_color` | A call to an `Icon` component whose optional `color` parameter has a non-null default (such as `@fret_ui/icons::Icon`, which defaults to `$Icons.default_color` = `#757575`) omits the `color` argument, silently falling back to a fixed mid-gray that drops below WCAG 3:1 on dark Studio surfaces (`2.95:1` on `surface.control`, `2.86:1` on `surface.overlay`, `2.54:1` on `surface.hover`). | Pass an explicit semantic token `color:` (or `color: null` / `.inherit` to inherit the surrounding rendered-host text color). Does not flag the lowercase `icon(...)` primitive or `Icon` components without a non-null `color` default. Defaults to `warn` (`a11y` group) and is set to `"deny"` across all four official registries. |
+| `border_start_text_clearance` | Shipped in post-LUT `hir_lint` (`surfaces.rs`). A container declares a visible inline-start border (`border_start_width > 0`) while hosting start-aligned text without positive inline-start padding, causing glyphs to touch the leading bar. | Add a non-zero `pad_start`, `pad_x`, or `pad` floor (for example `pad_start: label_indent + $StudioTokens.space.sm`). Defaults to `warn` (`a11y` group). |
+| `resize_handle_discoverability` | Shipped in post-LUT `hir_lint` (`surfaces.rs`). A resize or drag handle (`cursor: .col_resize` / `.row_resize` / `.ew_resize` / `.ns_resize` / `.grab`) has `0dp` extent, an effective hit target below `10dp` (`size + 2 * hit_slop < 10dp`), or invisible resting paint. | Keep hit extent `>= 10dp`–`12dp` and render a subtle resting hairline or grip indicator that brightens on `.hover` and `.pressed`. Defaults to `warn` (`a11y` group). |
+| `scroll_viewport_padded_outside` | Shipped in post-LUT `hir_lint` (`layout.rs`). Placing padding on an outer scroll viewport shell around flush inner scrolled content puts borders and focus rings on the scroll clip seam at fractional DPI. | Move padding onto the inner scrolled content container or partition root props via disjoint `...root<Layout - pad, Paint, Motion>`. Defaults to `allow` (`craft` group). |
+| `W_REDUNDANT_INOUT_SHADOW_STATE` | Shipped in post-LUT `hir_lint`. A manual local `state` field duplicates the fallback storage of an `inout x: T = state(expr)` parameter. | Remove the shadow `state` and bind directly to the `inout x: T = state(expr)` parameter (or use zero-slot `inout? x: T` for pure relay). Defaults to `warn` (`craft` group). |
 | `mod_quota_near_default_profile`, `W603` | A Mod nears or exceeds a profile resource ceiling. | Trim resource requests or apply the host's intended profile explicitly. Check cumulative and live reservations. |
 
 `large_px_layout_literal`, `non_hc_disabled_dashed_border`,
@@ -372,14 +400,14 @@ above (including `desynced_bg_color_transition` and `implicit_icon_color`) defau
 | Radio anatomy | Registry craft oracle | Share the RadioGroup indicator and dot skins with Gallery's string-bound Render quality field. Match the checked interior to the unchecked interior and require 4.5:1 contrast for the filled center. |
 | Track and fill contrast | App registry regression | Check the resolved track outline against its panel and every progress or meter fill against the interior in all three themes. A 50% Meter fill override must cover half the content width. |
 | Diagnostic and progress text | Registry craft oracle: `app_paint::diagnostics_wrap_and_progress_and_editor_colors_resolve` | Keep diagnostics selectable and wrapping. Clamp out-of-range progress values and give each progress indicator a name. Inspect placeholder and selection contrast on the resolved editor fill. |
-| Container-control part bubbling collision | `fret-base` regression (`compound_overlays`, `compound_popovers`); `fret check` lint candidate | Non-controller display and layout components (`Card`, `SettingsRow`, `Alert`, `PageHeader`, `FieldGroup`, `EmptyState`, `ListRow`, `Field`) export generic Mod skinning parts (`title`, `description`, `header`, `footer`, `body`, `anchor`, `track`) that propagate upward to the nearest enclosing `wraps headless::*` controller. Container-control headless specs (`Dialog`, `AlertDialog`, `Sheet`, `Drawer`, `Popover`, `HoverCard`, `Carousel`) must use controller-scoped part IDs (`overlay_title`, `overlay_description`, `safe_action`, `authored_close`, `popover_anchor`, `carousel_track`) rather than generic Mod part names, and must test nested display components inside every container control so descendant Mod parts never hijack or collide with controller ARIA relations or cardinality limits. |
-| Inverted-surface slotted typography & `Kbd` adaptation | Registry GPU oracle (`gpu_goldens::compound_popovers`) | Because frozen `@fret(1)` preserves lexical theme/typography inheritance across `slot` fills, bare caller `text(...)` inside an inverted-background container (such as `TooltipContent` using `bg: $AppTokens.text.primary`) inherits the caller's `text.primary` ink (1:1 white-on-white / black-on-black). Inverted compound containers must render primary copy lexically (`message` alongside `slot`), provide `inverted_surface: true` so nested `Kbd` switches to translucent borderless inverted chrome, and assert independent pixel contrast on both text and nested badge interiors across Light, Dark, and High Contrast. |
+| Controller wire isolation & cross-component `slot_controllers` | Resolved structurally in Freeze B (`fret-compiler/src/hir/wire_table.rs`, `sema/component/paths.rs`, `fret-base`) | Headless structural binding uses nominal `@wire(headless::<Controller>::<Role>)` / `wraps headless::<Controller>::<Role>` strictly decoupled from visual/Mod `as export part`, eliminating visual-part bubbling collisions from display components (`Card`, `Alert`, `Badge`) into enclosing controllers (`Tabs`, `Menu`, `Dialog`, `ItemSlot`). When a caller overrides a controller slot fallback (such as `fill viewport { scroll_view(...) }` inside `ScrollArea` / `StudioScrollArea`), the replacement node must carry explicit `@wire(headless::ScrollArea::Viewport)`, and cross-component `slot_controllers` tracking rejects mismatched controller wires inside slot fills with `E205`. Nested same-kind controllers (`Tabs` inside `Tabs`) retain unified top-level structural ownership across `Destroy`/`Release`/`Keep`, projection, navigation, and ownership exit. |
+| Rendered-host slotted typography & `SlotSurfaceContract` contrast proof | Resolved structurally in Freeze B (`fret-core` `NodeTypographySlots`, `hir_lint` `ProofStatus`) + GPU oracle (`gpu_goldens::compound_popovers`) | `NodeTypographySlots` (`8 B/node`) propagates from the rendered slot host parent (resetting to `theme_baseline` at `@portal` roots) while `ThemeScopePool`, `context`, and `Secret<U>` stay strictly lexical. Caller slot fills inside inverted surfaces (`TooltipContent`, High Contrast pills) inherit inverted host ink cleanly via `.inherit` / `.transparent` and are verified post-LUT against the real rendered host backdrop via `SlotSurfaceContract` (`Proved` / `Failed` / `Unknown`), alongside independent pixel contrast checks across Light, Dark, and High Contrast. |
 | Tactile physics filmstrip & $C^1$ interruption gate | Registry GPU oracle & `fret-base` kinematics suite (Plans 76, 77, 80, 83) | Extract mathematical equations, damping constants, velocity thresholds, and interruption rules from reference motion libraries (`motion`, `vaul`, `sonner`, `use-gesture`, `base-ui`, Flutter physics) into Fret's `0 B` analytical springs and semantic motion tokens without copying DOM hacks. Verify first-frame movement, mid-flight $C^1$ reversal continuity, 60 Hz vs 120 Hz settle parity, 6-frame RTX 4090 filmstrip inspection, and `WakeDemand::Parked`. |
-| `default_prop_shadowed_by_backed_inout` | `fret check` lint candidate (Plans 73–82, `compound-design-traps.md` T1) | A compound root wrapping `headless::*` declares a self-backed `inout x: T = default`, forwards it via `<=>?`, AND also passes `default_value`/`default_open`/`default_expanded` to the wrapped controller. Omitting `x` at the call site binds the self-backed slot instead of `ValuePort::Local`, silently overriding `default_*`. Require unbacked pure-relay `inout x: T` (no `= default`) whenever a companion `default_*` prop is forwarded. |
-| `compound_root_missing_controller_event_relay` | `fret check` lint candidate (Plan 82, `compound-design-traps.md` T2) | A compound root `wraps headless::*` whose controller emits semantic events (`close`, `change`, `dismiss`, `select`, `submit`) omits matching `event` declarations / `on <ev> => emit self::<ev>` relays while sub-primitives (`TabsClose`, `DialogClose`) rely on those routes. Verify every controller event is relayed or explicitly consumed on the root. |
+| `inout?` zero-slot relay vs `inout = state(...)` ownership (T1) | Enforced at language boundary in Freeze B (`E414`) | `inout? x: T` is a zero-slot optional pure relay (`= expr` emits `E414`), whereas explicit local uncontrolled slots require `inout x: T = state(expr)` (bare `inout x: T = expr` emits `E414`), eliminating silent shadowing of headless `default_*` props. |
+| `compound_root_missing_controller_event_relay` | `fret check` lint candidate (`compound-design-traps.md` T2); reduced by Freeze B `export on { ... }` | A compound root `wraps headless::*` whose controller emits semantic events (`close`, `change`, `dismiss`, `select`, `submit`) should forward them concisely via `export on { ... }` (or explicit `event` + `on` relay) so sub-primitives (`TabsClose`, `DialogClose`) never hit dead routes. |
 | `opaque_hit_on_controller_container_part` | `fret check` lint candidate (Plan 76, `compound-design-traps.md` T4) | Setting `hit: .opaque` (`PointerFilter::Stop`) on a non-trigger container/item part (e.g., `CarouselItem`) stops `PseudoState::HOVERED` propagation to an ancestor controller that observes hover (breaking autoplay pause-on-hover). Keep passive item wrappers at default `PointerFilter::Pass` and check part hover states when child buttons legitimately stop pointer propagation. |
-| `scroll_viewport_padded_outside` (T19) | `fret check` lint candidate (Plan 92 / ADR-0029 Freeze B) + `ZeroSpuriousScrollOracle` & `ZeroFlushClipOracle` (`fret-test`, `universal_ux_sweep`) | Placing outer `pad > 0` on a popup/overlay shell (`PopoverContent`, `HoverCardContent`, `TooltipContent`, `DialogContent`, `SelectContent`) around a flush `pad: 0` inner `scroll_view` puts child borders and focus rings directly on the scroll clip seam. At fractional DPI (`1.25x` / `1.5x` / `1.75x`), 1-ULP `f32` accumulation residue (`~3e-5 dp`) or divergent half-pixel `PixelSnap` rounding can activate spurious scroll/overscroll bounce or slice 1px off a flush child's border. At the engine layer, normalize raw scroll overflow through the single-source sub-half-pixel deadzone in `fret-core`, keep non-overflowing scroll clips bounded by the container's snapped padding box, unproject shared `PixelSnap` far edges consistently in `fret-render`, and verify with `ZeroSpuriousScrollOracle` and `ZeroFlushClipOracle` across `[1.0, 1.25, 1.5]` scale factors. At the component layer, do NOT hardcode inner `scroll_view` padding while `...root: Props<Layout, ...>` still spreads onto the outer panel (which breaks caller `pad: 0dp` / custom `pad` overrides and virtualized absolute rows such as `Select`); migrate overlay shells in Plan 92 once ADR-0029 Freeze B enables a shared `OverlayScrollBody` with disjoint `...root<Layout - pad>` forwarding. |
-| Compound controller lifecycle, delegation & per-frame `0 B` audit | `fret-base` conformance matrix (`compound-design-traps.md` T8–T14) | Enforce one structural top-level ownership set across candidate staging (`Destroy`), mount bindings (`Release`/`Keep`), projection, activation, keyboard nav, and ownership-exit cleanup; refresh `Display::Contents` delegated targets on `MountDelta` and clear `control_focus_mode` on revocation; never clobber `HoldButton` `P::CHECKED`, read stale previous-turn `INVALID`, or copy inherited `DISABLED` onto indicators; bind Space/Hold credentials to `(control, wrapper, item_key)` generation; sync `control_projection.rs` for new projected parts; and enforce strict `0 B` on continuous per-frame paths (idle, active hold/spring/scroll/drag ticks, `paint()`) while keeping discrete keypress/sync paths clean without adding persistent per-widget scratch buffers. |
+| `scroll_viewport_padded_outside` (T19/T20) | Shipped in post-LUT `hir_lint` (`layout.rs`, default `allow`) + `ZeroSpuriousScrollOracle` & `ZeroFlushClipOracle` (`fret-test`, `universal_ux_sweep`) | Placing outer `pad > 0` on a popup/overlay shell (`PopoverContent`, `HoverCardContent`, `TooltipContent`, `DialogContent`, `SelectContent`) around a flush `pad: 0` inner `scroll_view` puts child borders and focus rings directly on the scroll clip seam. At fractional DPI (`1.25x` / `1.5x` / `1.75x`), 1-ULP `f32` accumulation residue or divergent half-pixel `PixelSnap` rounding can activate spurious scroll/overscroll bounce or slice 1px off a flush child's border. Normalize raw scroll overflow through the single-source sub-half-pixel deadzone in `fret-core`, keep non-overflowing scroll clips bounded by the snapped padding box, unproject `PixelSnap` far edges consistently in `fret-render`, and use Freeze B disjoint `...root<Layout - pad, Paint, Motion>` partitioning to route padding cleanly onto the inner scrolled content container without breaking caller `pad: 0dp` overrides. |
+| Compound controller lifecycle, delegation & per-frame `0 B` audit | `fret-base` conformance matrix (`compound-design-traps.md` T8–T14) | Enforce one structural top-level ownership set across candidate staging (`Destroy`), mount bindings (`Release`/`Keep`), projection, activation, keyboard nav, and ownership-exit cleanup; refresh `Display::Contents` delegated targets on `MountDelta` and clear `control_focus_mode` on revocation; never clobber `HoldButton` `P::CHECKED`, read stale previous-turn `INVALID`, or copy inherited `DISABLED` onto indicators; bind Space/Hold credentials to `(control, wrapper, item_key)` generation; keep `hir/wire_table.rs` and `hir_lint/projection.rs` synced for new projected wire roles; and enforce strict `0 B` on continuous per-frame paths (idle, active hold/spring/scroll/drag ticks, `paint()`) while keeping discrete keypress/sync paths clean without adding persistent per-widget scratch buffers. |
 
 Preview JSON records `warmup_frames`, `sampled_frames`, and `text_scale` in
 `repro`. Findings with unknown contrast backdrops or unproven geometry stay

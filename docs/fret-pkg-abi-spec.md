@@ -1,13 +1,13 @@
 # Fret Pre-1.0 Package Manifest, Binary Container ABI, and Zero-Trust Mod Evolution Specification (`fret-pkg-abi-spec` / `RFC v1.0-final`)
 
-> **Status**: `v1.0-final` (**Frozen**; byte-for-byte aligned with the frozen [Core Language and Layout Specification](fret-language-spec.md) `v1.0-final`; 100% self-contained). Incorporates all red-team hardening rounds through `ABI-R7-1`–`ABI-R7-4` and final penetration calibrations `ABI-F1`–`ABI-F4`: (1) `OP_FIELD_OR_TUPLE_GET` natively supports `Secret<Struct>.field` and branchless `Secret<Struct?>?.field` monadic projection (`E506` flattening via `arg_c`), `OP_WRAP_SECRET (0x1F)` provides one-way promotion (`U -> SecretWrap(U)`, `U? -> SecretWrap(U?)`, and `Secret<U>? -> Secret<U?>`), and `OP_EQ_NE_CMP` strips `NULLABLE_TYPE_BIT` both before and after `unwrap_secret_of`; (2) `OP_MAKE_COMPOSITE` enforces exact per-slot `type_assignable_to_slot` matching and locks `NominalTypeKind::Enum` exclusively to single-instruction immutable Forms 1/2 (full `u16` discriminants; multi-field payloads packed into a single `Tuple`/`Struct`; runtime `OP_VARIANT_PAYLOAD_GET` verifies active discriminant), while `is_any_nullable` blocks both outer `T?` and inner `Secret<T?>` from `OP_LIST_LEN` and `_ =>` scalar arithmetic (`rt == joined_taint`), and `0x04 TypeTable` verifies unboxed acyclicity (`child_base < self_id`, forward references allowed only on boxed `List`) and fixed-point taint in non-recursive `O(N+E)` via `verify_type_table`; (3) freezes builtin `TypeId(0..=21)` and 16-bucket `out_coarse_ty`, adds `0 B` chained `OP_BUILD_RICH_TEXT (0x1E)` and `E210`-aligned `OP_FORMAT (0x20)`; (4) hardens `verify_mod_motion_timing` against strobe (`iterations > 16.0`) and zero-duration spin, completes 12-pool `PoolRelocationBase` (adding `type_base: u16`), extends `ImportedTokenSlotDesc` with `type_abi_hash: u64` and `local_type_id: u16` for cross-package `DiscreteEnum` tokens (`E612`), and enforces zeroed `target_min/max_excl_semver` on `ROLE_APP` `StaticAdmission`.
+> **Status**: `v1.0-final` (**Frozen — Plan 91 Freeze B Sealed**; byte-for-byte aligned with the frozen [Core Language and Layout Specification](fret-language-spec.md) `v1.0-final`; 100% self-contained). Incorporates Freeze B `.fretb` ROM upgrades ([ADR-0028](adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0029](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md))—App-only sections `0x0F ControllerWireTable` (`2 B` `WireAttachment` across all 50 canonical controllers + `12 B` sparse verified edges), `0x10 StateScopeTable` (same-tree non-portal `state_scope` declarations & consumer watch bindings), and `0x11 ThemePatchTable` (deduplicated pure-static `@theme(patch:)` contexts), widened `u32` `PseudoStateMask` (`bits 0..=23`, reserved `24..=31 == 0`), 3-operand `OP_LOAD_PSEUDO_STATE(mask_lo, mask_hi, watch_slot)` (Mod `arg_c != 0` rejected), `RomCornerRadiusMode` (`Explicit` / `Concentric` / `ParentRadius`), `.inherit` / `.transparent` static ink sentinels, monotonic `AdmissionLimits::tighten`, and strict Mod isolation—alongside all red-team hardening rounds `ABI-R7-1`–`ABI-R7-4` and `ABI-F1`–`ABI-F4`.
 
 ---
 
 ## 0. Package and Binary ABI Constitution (6 Physical Invariants)
 
 1. **Single Semantic Source of Truth (`fret.toml`, Anti-LSP/Build Split-Brain)**: The sole legal manifest filename stack-wide is exact lowercase **`fret.toml`** (paired with **`fret.lock`**). Opening any single `.fret` file resolves upward to `PACKAGE_ROOT`. **Host build scripts (Rust `build.rs`, C++ CMake, Unreal `.Build.cs`) must never override `role`, `exports`, `dependencies`, `fonts`, `i18n`, or `lints`**, ensuring `fret-lsp`, headless previews, and release `.fretb` share 100% identical semantics.
-2. **Zero-Parser / Zero-`unsafe` / Zero-Panic / Zero-Ambient-I/O Single-Pass Streaming Loader**: `.fretb` and `.fretpak` are little-endian, 16 B zero-gap aligned flat containers, with `.fretb`'s 14 sections ordered in strict single-pass topological ascending order `0x01..=0x0E`. `fret-loader` enforces `#![forbid(unsafe_code)]`, forbids raw pointer casts, unchecked arithmetic, and slice-index panics, bakes `.ftl` messages and primary font baseline metrics offline, and **performs zero ambient filesystem I/O** (all raw texture/font/audio bytes come through host-injected `AssetProvider`).
+2. **Zero-Parser / Zero-`unsafe` / Zero-Panic / Zero-Ambient-I/O Single-Pass Streaming Loader**: `.fretb` and `.fretpak` are little-endian, 16 B zero-gap aligned flat containers, with `.fretb`'s 17 section kinds ordered in strict single-pass topological ascending order `0x01..=0x11` (up to 16 active sections per `App` bundle excluding `0x0E`, up to 11 per `Mod` bundle excluding `0x0A..=0x0C` and `0x0F..=0x11`). `fret-loader` enforces `#![forbid(unsafe_code)]`, forbids raw pointer casts, unchecked arithmetic, and slice-index panics, bakes `.ftl` messages and primary font baseline metrics offline, and **performs zero ambient filesystem I/O** (all raw texture/font/audio bytes come through host-injected `AssetProvider`).
 3. **Defense-in-Depth Zero-Trust Verification (Never Trust Unverified Self-Reported Metadata)**: Enforces header-plus-body domain-separated `BLAKE3-128` integrity, zero-gap all-zero padding, independent static lower-bound `derived_min` calculation across sections and `AssetProvider::probe_decoded_gpu_bytes`, non-recursive `0x04 TypeTable` acyclicity + fixed-point taint verification, zero-orphan structured `FlatExprDag` live-register bitmask + exact `TypeId(u16)` + total `taint_of_type_id` verification, offline ROM dynamic-slot bans + `NaN`/micro-font/negative-delay/strobe/spin-`iterations` bounds, **12-pool watermark relocation** (including `type_base`) + `LocaleInterner` interning, and runtime frame-boundary `ModRuntimeLedger` guards.
 4. **Dual-Hash Zero-Second-Rebuild Isolation (`HostSchemaHash` vs `PresentationHash`)**: `HostSchemaHash` uses domain prefix `*b"fretb-v1-hostabi"` over lexicographically sorted FFI descriptors and `EntryPortDesc` root ports in `0x0A`. Pure presentation edits (layout, `skin`, `tokens`, `theme`, `keyframes`, private `state`) leave `HostSchemaHash` unchanged for **0-second host Rust/C++/C# rebuilds**, hot-reloading in place via `TemplateRom`'s stable `BLAKE3_64` + `value_type_hash` `Survivor Map`.
 5. **Cross-Generation `@fret(N)` Frontend Isolation on One Shared `.fretb` ABI v1**: Major language generations (`@fret(1)`, future `@fret(2)`) isolate purely in frontend desugaring and compile to the same `.fretb` `ABI v1`. All `library` crates link statically into `app.fretb`; runtime `fret-loader` mounts only `ROLE_APP` and `ROLE_MOD`, so an `@fret(2)` host natively runs legacy `@fret(1)` Mods with zero translation.
@@ -32,7 +32,7 @@
 | --- | --- | --- | --- |
 | **`"library"`** | `"library"` | All except `@mod override` (`extern`/`action` restricted to `export(package)` -> `E109`) | Compile-time archive `.fretlib` (statically linked into `app.fretb`) |
 | **`"app"`** | `"library"` | All except `@mod override`; generates host `fret-bindgen` bindings | Self-contained host bundle **`.fretb` (`ROLE_APP`)** |
-| **`"mod"`** | `"library"` (pure tokens/skins/types only) + `[mod] target` pointing to host `"app"` | Strictly bounded by **`E507_MOD_FORBIDDEN_DECL`**: `import`, `const`, constant `let`, `type`, `enum`, `struct`, `fn`, `tokens`, `theme`, `Emit`-free `keyframes`, `skin`, `@mod override` | Zero-trust patch **`.fretb` (`ROLE_MOD`)** or 48 B flat archive **`.fretpak`** |
+| **`"mod"`** | `"library"` (pure tokens/skins/types only) + `[mod] target` pointing to host `"app"` | Strictly bounded by **`E507_MOD_FORBIDDEN_DECL`**: `import`, `const`, constant `let`, `type`, `enum`, `struct`, `fn`, `tokens`, `theme`, `Emit`-free `keyframes`, `skin`, `@mod override` (forbids `@wire`, `state_scope`, `@item_group`, `@theme(patch:)`, `extern`, `action`, `component`, `state`, `computed`, `&handle`) | Zero-trust patch **`.fretb` (`ROLE_MOD`)** or 48 B flat archive **`.fretpak`** |
 
 ### 1.3 `[exports]` Explicit Subpath Facade and Two-Class `import` Resolution
 
@@ -147,9 +147,9 @@ include = ["assets/frames/*.png"]
 | `48..64` | `content_blake3_128` | `[u8; 16]` | **Header+body digest**: `BLAKE3_128(*b"fretb-v1-content" \|\| header[0..48] \|\| raw_file[64..total_byte_len])` |
 | `total..total+64` | `ed25519_sig` (opt) | `[u8; 64]` | Present when `HAS_SIGNATURE == 1`; signs fixed `80 B` `*b"fretb-v1-ed25519" \|\| header[0..64]`; failure -> `E614`; `FretbHeader` exposes only cryptographically verified `signature_verified: bool` |
 
-### 3.2 Strict Single-Pass Ascending 14-Section Directory (`0x01..=0x0E`)
+### 3.2 Strict Single-Pass Ascending 17-Section Directory (`0x01..=0x11`)
 
-Each `SectionEntry` is fixed `16 B`: `(kind: u16, version: u16, elem_count: u32, byte_offset: u32, byte_len: u32)`. Mount enforces: (1) `kind_raw > prev_kind_raw`; (2) `version == 1`; (3) `byte_len > 0`; (4) zero-gap `byte_offset == align16(prev_end)` with all padding zero; (5) `StaticAdmission.byte_len == 48`; (6) `App` requires `{0x01, 0x02, 0x0A, 0x0B}` and forbids `0x0E`; `Mod` requires `{0x01, 0x02, 0x0E}` and forbids `0x0A..=0x0C` (`E610`).
+Each `SectionEntry` is fixed `16 B`: `(kind: u16, version: u16, elem_count: u32, byte_offset: u32, byte_len: u32)`. Mount enforces: (1) `kind_raw > prev_kind_raw`; (2) `version == 1`; (3) `byte_len > 0`; (4) zero-gap `byte_offset == align16(prev_end)` with all padding zero; (5) `StaticAdmission.byte_len == 48`; (6) `App` requires `{0x01, 0x02, 0x0A, 0x0B}` and forbids `0x0E` (maximum 16 sections); `Mod` requires `{0x01, 0x02, 0x0E}` and strictly forbids `0x0A..=0x0C` and `0x0F..=0x11` (`E610`).
 
 | `kind` | Section Name | Role | Single-Pass Verification, Unified `SecretWrap`, and 12-Pool Relocation |
 | --- | --- | --- | --- |
@@ -159,14 +159,17 @@ Each `SectionEntry` is fixed `16 B`: `(kind: u16, version: u16, elem_count: u32,
 | `0x04` | `TypeAndSchemaTable` | Shared | (1) **Shared Exact Nominal `TypeTable`**: defines local `TypeId(32..=32767)` relocated by **`type_base: u16`** (`base + type_base < 0x8000`) covering `Struct`/`Tuple`/`Enum` (multi-field enum variant payloads packed into an anonymous `Tuple`/`Struct` `PayloadTypeId` so every `Enum` variant has `0` or `1` payload)/`List<T>` and **`SecretWrap { inner: TypeId }`** (all `Secret<U>` uniformly encoded as `SecretWrap`); **unboxed value types (`Struct`/`Tuple`/`Enum`/`SecretWrap`) enforce strict backward references `child_base < self_id`** (eliminating infinite value cycles and nested `SecretWrap` -> `E506`), while **only boxed `List { elem }` may forward-reference `elem_base < total_types && elem_base != self_id`** (natively supporting recursive trees like `SceneNode`); non-recursive `O(N+E)` **`verify_type_table`** checks fixed-point taint (`ROLE_MOD` forbids `SecretWrap` and any non-public taint -> `E610`);<br>(2) **`DefinedSchemas`** (`TokenSchemaId(2..=255)`; `App` hot reload reuses same `(pkg_id_hash, schema_name_hash)` in place) + **`ImportedSchemas`** (demand-based `24 B` records `(slot_path_hash: u64, type_abi_hash: u64, local_slot: u16, expected_type_tag: u8, flags: u8, local_type_id: u16, reserved: u16)`, matching host `(global_schema, global_slot)` and verifying `DiscreteEnum` `type_abi_hash` against local `TypeTable[local_type_id]` -> `E612`; `0 = $view`, `1 = $env`). |
 | `0x05` | `SizingAndCalcPool` | Shared | Static `SizingClampPool` & linear `CalcPool` (`<= 8` terms, finite `f32`, cached `has_percent`/`has_viewport_unit`); offline forbids `bit 27 == 1` and `bit 0 == 1`; relocates `sizing_clamp_base`/`calc_base` (`<= 0x07FF_FFFF`). |
 | `0x06` | `RawTokenTables` | Shared | `16 B` `RawTokenSlot([u32; 4])` + `SlotTypeTag(u8)`; forbids `$view`/`$env`; validates & relocates `64 B` `TextStyle` (§3.3) and `Color` (`verify_static_rgba_slot`); Mod `export theme` clones host base and independently recomputes `diff_mask`. |
-| `0x07` | `InkAndGradientPool` | Shared | Static RGBA table (`verify_static_rgba_slot`) + `80 B` `GradientTemplateDesc` + `32 B` `BgImageTemplateDesc` (§3.4); offline forbids `0b10`, gradient `bit 29 == 1`, and nested gradients; relocates `static_ink_base`/`static_grad_base`/`bg_image_base` and token colors. |
+| `0x07` | `InkAndGradientPool` | Shared | Static RGBA table (`verify_static_rgba_slot`) + reserved top-256 ink sentinels (`INK_SENTINEL_INHERIT = 0x3FFF_FF01`, `INK_SENTINEL_TRANSPARENT = 0x3FFF_FF02`) + `80 B` `GradientTemplateDesc` + `32 B` `BgImageTemplateDesc` + `20 B` `RomCornerRadiusSpec` (`Explicit = 0`, `Concentric = 1`, `ParentRadius = 2`; §3.4); offline forbids `0b10`, gradient `bit 29 == 1`, and nested gradients; relocates `static_ink_base`/`static_grad_base`/`bg_image_base` and token colors. |
 | `0x08` | `TextMetricsPool` | Shared | 10-property inheritable typography dedup table (`MetricField<T>`); applies §3.3 bounds & `LocaleInterner`; relocates `text_metrics_base`; excludes leaf `max_lines`. |
-| `0x09` | `SkinAndKeyframeLut` | Shared | Discrete variants (`<= 64`) × 15-bit `PseudoState` LUT (`skin_lut_base`) & pure-static `KeyframeTrack` table (forbids `$view`/`$env`, `keyframe_base`); `ROLE_MOD` `Emit` -> `E504`; enforces **`verify_mod_motion_timing`** and updates `derived_min`. |
+| `0x09` | `SkinAndKeyframeLut` | Shared | Discrete variants (`<= 64`) × widened `u32` `PseudoStateMask` (`bits 0..=23`, `0x00FF_FFFF`, high bits `24..=31 == 0`) LUT (`<= 512` entries, `SKIN_AND_KEYFRAME_WIDE_LUT_BIT`, 3-tier Layer 3 + `WHEN_AUTO_DISABLED`, `skin_lut_base`) & pure-static `KeyframeTrack` table (forbids `$view`/`$env`, `keyframe_base`); `ROLE_MOD` `Emit` -> `E504`; enforces **`verify_mod_motion_timing`** and updates `derived_min`. |
 | `0x0A` | `HostBusBindings` | **[App only, req]** | `32 B` header + **5 lexicographically sorted `32 B` descriptor tables** (§3.5, including `EntryPortDesc`). |
 | `0x0B` | `TemplateRom` | **[App only, req]** | Component templates, `TextLeafPayload`, `ExportPartTable`, `Survivor Map` stable `BLAKE3_64` + `value_type_hash: u64` index, and dynamic binding expected `(TypeId, taint)` records for `0x0D`. |
 | `0x0C` | `I18nCatalog` | **[App only]** | Offline precompiled Fluent messages and inline rich-text slot signatures. |
-| `0x0D` | `FlatExprDag` | Shared | Zero-orphan directory (`dag_base`, 4-state `DagOwnerKind`) + exact `TypeId(u16)` + total `taint_of_type_id` + structured live-mask + zeroed-unused-bits `FlatExprOp` (§3.6). |
-| `0x0E` | `ModOverrides` | **[Mod only, req]** | Target `(comp_name_hash, part_name_hash, required_caps: u8)` + 15-bit `PseudoState` buckets referencing relocated 12-pool handles; verifies §3.8 bounds, `verify_mod_motion_timing`, and final `derived_min` against `0x01`. |
+| `0x0D` | `FlatExprDag` | Shared | Zero-orphan directory (`dag_base`, 4-state `DagOwnerKind`) + exact `TypeId(u16)` + total `taint_of_type_id` + structured live-mask + zeroed-unused-bits `FlatExprOp` including 3-operand `OP_LOAD_PSEUDO_STATE` (§3.6). |
+| `0x0E` | `ModOverrides` | **[Mod only, req]** | Target `(comp_name_hash, part_name_hash, required_caps: u8)` + `u32` `PseudoStateMask` buckets referencing relocated 12-pool handles; verifies §3.8 bounds, `verify_mod_motion_timing`, and final `derived_min` against `0x01`. |
+| `0x0F` | `ControllerWireTable` | **[App only]** | `16 B` header + `8 B` `WireAttachmentRow` (`2 B` `WireAttachment(controller_id: u8, sub_role_id: u8)` across all 50 canonical controllers) + `12 B` `WireSparseEdge` verified multi-role kit metadata (§3.9). Forbidden in Mod (`E610`). |
+| `0x10` | `StateScopeTable` | **[App only]** | `16 B` header + `16 B` `StateScopeDesc` + `16 B` `StateScopeBindingDesc` (`u32` `PseudoStateMask`; `@portal`-crossing bit unconditionally rejected) for `O(1)` mount-cursor same-tree scope binding (§3.9). Forbidden in Mod (`E610`). |
+| `0x11` | `ThemePatchTable` | **[App only]** | `16 B` header + `24 B` deduplicated `ThemePatchContextDesc` (`ThemeContextId(1..=N)`) + `24 B` pure-static `ThemePatchEntryDesc` (forbids `$view`/`$env`, viewport lengths, and dynamic inks/gradients; §3.9). Forbidden in Mod (`E610`). |
 
 #### `I18nCatalog` package domains and message programs
 
@@ -280,7 +283,8 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
 - **Zero-orphan compact directory**: enforces `16 + dag_count * 16 + total_ops * 8 == sec_len`, `op_offset == prev_end`, `1 <= op_len <= 256`, and final `prev_end == total_ops`.
 - **`FlatExprOp.flags` layout**: `bit 0..2 = a/b/c_is_reg`, `bit 3..6 = out_coarse_ty (0..=15)`, `bit 7 = out_is_nullable`. All unused register flags, unused `arg_*` fields, and `OP_BRANCH_FALSE`'s upper 5 flag bits must be strictly zero; every opcode obeys the **`<= 3` explicit register arity invariant** (no implicit `(start_reg, count)` ranges).
 - **Four-state `DagOwnerKind` & opcode zones**:
-  - Shared pure static/algebraic **`0x01..=0x13`**: permitted for `AppComponent`/`AppSkin`/`ModOverride`/`ModSkin` (`ROLE_MOD` bans `$view(0)`, allows `$env(1)` slots `0..=1` only when `allow_mod_hdr_headroom == true`; `ModOverride`/`ModSkin`/`AppSkin` require `expected_result_taint == TAINT_PUBLIC`);
+  - Shared pure static/algebraic **`0x01..=0x13`**: permitted for `AppComponent`/`AppSkin`/`ModOverride`/`ModSkin` (`ROLE_MOD` bans `$view(0)`, allows `$env(1)` slots `0..=1` only when `allow_mod_hdr_headroom == true`; `ModOverride`/`ModSkin`/`AppSkin` require `expected_result_taint == TAINT_PUBLIC`).
+  - **`OP_LOAD_PSEUDO_STATE (0x04)` 3-operand immediate form**: `a_is_reg = b_is_reg = c_is_reg = false`; `(arg_a, arg_b)` splits the widened `u32` `PseudoStateMask` (`lo_u16`, `hi_u16`, rejecting reserved high bits `24..=31` via `PseudoStateMask::from_split_u16`), and **`arg_c` selects the pseudo-state target (`0` = self node, `1..=N` = consumer watch slot `N` bound from `&handle` or `0x10 StateScopeTable`)**. `ROLE_MOD` unconditionally rejects **`arg_c != 0`** (`E613` / `ModPolicyOrBoundsViolation`), guaranteeing Mods inspect only their own target node.
   - `OP_LOAD_PARAM (0x14)`: permitted for `AppComponent`/`AppSkin`/`ModSkin`;
   - Host/secret/rich-text extensions **`0x15..=0x20`**: `AppComponent` only (including `OP_WRAP_SECRET (0x1F)` and `OP_FORMAT (0x20)`).
   - Scroll query extensions **`OP_LOAD_SCROLL_PROGRESS (0x21)`** and
@@ -390,6 +394,28 @@ counts.
 | **`Transform`** | `scale`/`scale_x`/`scale_y ∈ [0.5, 1.5]`; `\|x\|, \|y\| <= 16dp`; `pivot ∈ [0%, 100%]^2`; `\|rotate\| <= 15deg`; bans viewport units | Per-frame animated output clamping |
 | **`Motion`** | Enforces **`verify_mod_motion_timing`**: finite `duration_ms >= 0.0`, `delay_ms >= 0.0`, **`iterations ∈ [0.0, 16.0]`** (and **`iterations <= 1.0` when `duration_ms == 0.0`**), **`delay_ms + duration_ms * iterations <= 2000ms` (`phase: .exit <= 500ms`)**, bans `.infinite`, `reduced_motion: .keep`, and `Emit` (`E504`), `<= 4` tracks/part | Enforces `$env.prefers_reduced_motion` and `ModRuntimeLedger` total track cap |
 
+### 3.9 Freeze B ROM Tables (`0x0F`–`0x11`), `u32` `PseudoStateMask`, `.concentric` Radius Tag, and `AdmissionLimits`
+
+All three Freeze B tables (`0x0F`, `0x10`, `0x11`) are **App-only** and unconditionally rejected in `ROLE_MOD` bundles (`E610_MOD_FORBIDDEN_BINARY_SECTION`).
+
+1. **`0x0F ControllerWireTable` (`2 B` `WireAttachment` + `12 B` Sparse Verified Edges)**:
+   - **`16 B` Header**: `attachment_count: u32`, `sparse_edge_count: u32`, `reserved: [u8; 8] == 0`.
+   - **`8 B` `WireAttachmentRow`**: `owner_id: u16`, `wire: WireAttachment` (`2 B` POD `[controller_id: u8, sub_role_id: u8]`), `record_index: u32`. `(0, 0)` is the canonical absent sentinel (`WireAttachment::ABSENT`); every row in `0x0F` MUST be present with `controller_id ∈ 1..=50` and `sub_role_id ∈ 1..=CONTROLLER_ROLE_COUNTS[controller_id - 1]` (controller `30` `MenuItem` has `0` sub-roles, so no `(30, role)` pair is valid).
+   - **`12 B` `WireSparseEdge`**: `owner_id: u16`, `source_wire: WireAttachment`, `target_wire: WireAttachment`, `kind: WireEdgeKind(u8)` (`0 = PairedRole` [same controller, distinct roles], `1 = DelegatedTrigger`, `2 = RouteForward`, `3 = KitMultiRole`), `flags: u8` (`bit 0 = WIRE_EDGE_FLAG_OPTIONAL`, `bit 1 = WIRE_EDGE_FLAG_PROJECTED`, upper bits `0`), `node_record_index: u32`.
+2. **`0x10 StateScopeTable` (Same-Tree Non-Portal `state_scope` Declarations & Consumer Bindings)**:
+   - **`16 B` Header**: `scope_count: u32`, `binding_count: u32`, `reserved: [u8; 8] == 0`.
+   - **`16 B` `StateScopeDesc`**: `scope_id: u16`, `owner_id: u16`, `name_sym_id: u32`, `anchor_record_index: u32`, `flags: u8` (`bit 0 = EXPORTED_WITHIN_TREE`, upper bits `0`), `reserved: [u8; 3] == 0`.
+   - **`16 B` `StateScopeBindingDesc`**: `scope_id: u16` (`< scope_count`), `owner_id: u16`, `consumer_record_index: u32`, `watched_mask: PseudoStateMask(u32)` (`0x00FF_FFFF`), `flags: u8` (`bit 0 = STATE_SCOPE_BINDING_CROSSES_PORTAL` **ALWAYS REJECTED**, `bit 1 = STATE_SCOPE_BINDING_NEGATED`, upper bits `0`), `reserved: [u8; 3] == 0`.
+3. **`0x11 ThemePatchTable` (Deduplicated Pure-Static `@theme(patch: { ... })` Contexts)**:
+   - **`16 B` Header**: `context_count: u32`, `total_entry_count: u32`, `reserved: [u8; 8] == 0`.
+   - **`24 B` `ThemePatchContextDesc`**: `canonical_hash: u64`, `entry_offset: u32`, `entry_count: u16`, `schema_id: u16` (`>= 2`), `diff_mask: u8` (`bit 0 = PAINT`, `bit 1 = METRICS`, `bit 2 = LAYOUT`, upper bits `0`), `flags: u8` (`bit 0 = HIGH_CONTRAST`, upper bits `0`), `context_id: ThemeContextId(u16)` (`1..=N`; `0 = BASE`), `reserved: u32 == 0`.
+   - **`24 B` `ThemePatchEntryDesc`**: `target_slot: u16`, `slot_type_tag: u8` (`0..=12`), `value_kind: ThemePatchValueKind(u8)` (`0 = ConstScalar`, `1 = StaticUserTokenRef` [`schema >= 2`], `2 = StaticInkSlot` [verified against `0x07` counts; dynamic inks/gradients forbidden]), `reserved: u32 == 0`, `payload: [u32; 4]` (rejects `$view`/`$env` schemas, `%`/viewport lengths, and non-finite/negative RGBA).
+4. **Widened `u32` `PseudoStateMask`, `RomCornerRadiusMode`, Static Ink Sentinels, and `AdmissionLimits`**:
+   - **`PseudoStateMask(u32)` (`4 B`)**: defines bits `0..=23` (`VALID_BITS = 0x00FF_FFFF`, including `FIRST_ITEM = 1 << 22`, `LAST_ITEM = 1 << 23`) aligned bit-for-bit with `fret_core::PseudoState`; reserved high bits `24..=31` (`RESERVED_BITS = 0xFF00_0000`) MUST be zero across `0x09`, `0x0D`, `0x0E`, and `0x10`.
+   - **`RomCornerRadiusMode(u8)` & `RomCornerRadiusSpec` (`20 B`)**: `[mode: u8, pad: [u8; 3] == 0, corners: [f32; 4]]` with `0 = Explicit` (4 finite non-negative corners), `1 = Concentric` (payload MUST be all zero), `2 = ParentRadius` (payload MUST be all zero); `3..=255` rejected.
+   - **Static Ink Sentinels**: top-256 reserved static ink range `0x3FFF_FF00..=0x3FFF_FFFF` defines `INK_SENTINEL_INHERIT = 0x3FFF_FF01` (`.inherit`) and `INK_SENTINEL_TRANSPARENT = 0x3FFF_FF02` (`.transparent`); relocated static RGBA indices cap strictly below `0x3FFF_FF00`.
+   - **`AdmissionLimits` (monotonic `tighten`)**: enforces hard ABI v1 ceilings `MAX_SKIN_LUT_VARIANTS = 64` and `MAX_SKIN_LUT_ENTRIES = 512`, plus configurable structural caps (defaults: `16_384` wire attachments, `4_096` sparse edges, `1_024` state scopes, `16_384` scope bindings, `1_024` theme patch contexts, `8_192` total patch entries, `256` entries/patch). `AdmissionLimits::tighten` monotonically takes the field-wise minimum so any rejected artifact remains rejected under tighter limits.
+
 ---
 
 ## 4. Zero-Trust Mod Mount Admission (`MountProfile`), Frame-Boundary Ledger, and Evolution Matrix
@@ -474,20 +500,23 @@ pub enum BundleRole {
 #[repr(u16)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionKind {
-    StaticAdmission    = 0x01,
-    StringAndSymPool   = 0x02,
-    AssetAndFontTable  = 0x03,
-    TypeAndSchemaTable = 0x04, // Shared TypeTable (unboxed backward refs + unified SecretWrap) + Defined/ImportedSchemas
-    SizingAndCalcPool  = 0x05,
-    RawTokenTables     = 0x06,
-    InkAndGradient     = 0x07,
-    TextMetricsPool    = 0x08,
-    SkinAndKeyframe    = 0x09,
-    HostBusBindings    = 0x0A, // App only (includes 5th EntryPortDesc table) -> Mod emits E610
-    TemplateRom        = 0x0B, // App only -> Mod emits E610
-    I18nCatalog        = 0x0C, // App only -> Mod emits E610
-    FlatExprDag        = 0x0D,
-    ModOverrides       = 0x0E, // Mod only
+    StaticAdmission     = 0x01,
+    StringAndSymPool    = 0x02,
+    AssetAndFontTable   = 0x03,
+    TypeAndSchemaTable  = 0x04, // Shared TypeTable (unboxed backward refs + unified SecretWrap) + Defined/ImportedSchemas
+    SizingAndCalcPool   = 0x05,
+    RawTokenTables      = 0x06,
+    InkAndGradient      = 0x07,
+    TextMetricsPool     = 0x08,
+    SkinAndKeyframe     = 0x09,
+    HostBusBindings     = 0x0A, // App only (includes 5th EntryPortDesc table) -> Mod emits E610
+    TemplateRom         = 0x0B, // App only -> Mod emits E610
+    I18nCatalog         = 0x0C, // App only -> Mod emits E610
+    FlatExprDag         = 0x0D,
+    ModOverrides        = 0x0E, // Mod only
+    ControllerWireTable = 0x0F, // App only (2 B WireAttachment + sparse edges) -> Mod emits E610
+    StateScopeTable     = 0x10, // App only (same-tree non-portal state_scope) -> Mod emits E610
+    ThemePatchTable     = 0x11, // App only (pure-static @theme(patch:)) -> Mod emits E610
 }
 
 impl SectionKind {
@@ -508,6 +537,9 @@ impl SectionKind {
             0x0C => Some(Self::I18nCatalog),
             0x0D => Some(Self::FlatExprDag),
             0x0E => Some(Self::ModOverrides),
+            0x0F => Some(Self::ControllerWireTable),
+            0x10 => Some(Self::StateScopeTable),
+            0x11 => Some(Self::ThemePatchTable),
             _ => None,
         }
     }
@@ -2506,7 +2538,15 @@ pub fn verify_fretb_envelope(
             return Err(LoadError::InvalidHeaderOrDigest);
         }
         if role == BundleRole::Mod
-            && matches!(kind, SectionKind::HostBusBindings | SectionKind::TemplateRom | SectionKind::I18nCatalog)
+            && matches!(
+                kind,
+                SectionKind::HostBusBindings
+                    | SectionKind::TemplateRom
+                    | SectionKind::I18nCatalog
+                    | SectionKind::ControllerWireTable
+                    | SectionKind::StateScopeTable
+                    | SectionKind::ThemePatchTable
+            )
         {
             return Err(LoadError::ModForbiddenBinarySection);
         }
@@ -2569,10 +2609,10 @@ pub fn verify_fretb_envelope(
 | **`E607`** | `E_I18N_CONTRACT_MISMATCH` | Compile/Check | `t("key", ...)` key or `args`/`inline` signature mismatches `.ftl` |
 | **`E608`** | `E_CORRUPT_FRETB_CONTAINER` | Mount | Malformed `.fretb`/`.fretpak`, broken 16 B zero-gap/zero-padding, non-ascending/empty/missing required sections, non-zero `App` target SemVer, `0x04 TypeTable` value-type cycle or taint fixed-point mismatch, or `BLAKE3_128` failure |
 | **`E609`** | `E_BINDING_OR_VERSION_MISMATCH` | Mount | `App` `HostSchemaHash` mismatch, or `Mod` `TargetPkgIdHash` / binary `target_version` SemVer range mismatch |
-| **`E610`** | `E_MOD_FORBIDDEN_BINARY_SECTION` | Mount | `mod.fretb` carries `0x0A..=0x0C`, `0x04` contains `SecretWrap` or non-public taint, illegal `owner_raw`, or non-allowlisted `FlatExprDag` opcode |
+| **`E610`** | `E_MOD_FORBIDDEN_BINARY_SECTION` | Mount | `mod.fretb` carries App-only sections (`0x0A..=0x0C` or `0x0F..=0x11`), `0x04` contains `SecretWrap` or non-public taint, illegal `owner_raw`, or non-allowlisted `FlatExprDag` opcode |
 | **`E611`** | `E_INVALID_EXPR_DAG` | Mount | `0x0D` orphan ops, cross-branch uninitialized register read, crossing branches, non-zero unused flags/args, mixed-`Struct` or cross-variant `Enum` secret laundering, `Secret<T?>` inner-null penetration, illegal `OP_WRAP_SECRET`/`OP_FORMAT` type or precision, `TypeId`/`SecretWrap` taint mismatch, secret `span` style, `AppSkin` privilege escalation, or `OuterSecret` control-flow escape |
-| **`E612`** | `E_TOKEN_ABI_MISMATCH` | Mount | Demand-imported `(slot_path_hash, SlotTypeTag)` missing or retyped, `DiscreteEnum` `type_abi_hash` / `local_type_id` mismatch, illegal `$view`/`$env` ref in `0x06`/`0x09`, or out-of-range `local_schema` |
-| **`E613`** | `E_MOD_BINARY_BOUNDS_VIOLATION` | Mount | Offline ROM dynamic slot or nested gradient, `NaN`/ungranted HDR static RGBA, Mod viewport units / `0.01px` micro-font / negative delay / `iterations > 16` strobe / zero-duration spin / forbidden `$env` slot, `0x01` `declared < derived_min`, or PNG decompression bomb |
+| **`E612`** | `E_TOKEN_ABI_MISMATCH` | Mount | Demand-imported `(slot_path_hash, SlotTypeTag)` missing or retyped, `DiscreteEnum` `type_abi_hash` / `local_type_id` mismatch, illegal `$view`/`$env` ref in `0x06`/`0x09`/`0x11`, or out-of-range `local_schema` |
+| **`E613`** | `E_MOD_BINARY_BOUNDS_VIOLATION` | Mount | Offline ROM dynamic slot or nested gradient, `NaN`/ungranted HDR static RGBA, Mod `OP_LOAD_PSEUDO_STATE` `arg_c != 0`, forged `PseudoStateMask` high bits (`24..=31`), `@portal`-crossing `0x10` scope binding, invalid `RomCornerRadiusMode` payload, Mod viewport units / `0.01px` micro-font / negative delay / `iterations > 16` strobe / zero-duration spin / forbidden `$env` slot, `0x01` `declared < derived_min`, or PNG decompression bomb |
 | **`E614`** | `E_BUNDLE_SIGNATURE_INVALID` | Mount | Policy requires Ed25519 signature but missing or 80 B domain-separated verification fails |
 | **`E615`** | `E_DIAMOND_VERSION_CONFLICT` | Compile/Link | Incompatible major versions of the same package export colliding public symbols |
 | **`E616`** | `E_SYMBOL_HASH_COLLISION` | Compile/Link | 64-bit little-endian `BLAKE3_64` collision among exported symbols in one package |

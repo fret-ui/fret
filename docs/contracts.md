@@ -1,10 +1,10 @@
 # Core Contracts
 
 These contracts describe the behavior visible to a host that compiles, verifies,
-mounts, updates, and presents Fret UI. The source and package contracts follow
-frozen `@fret(1)`. The compiler and loader APIs are available. The plan records
-which mount and tooling paths have adopted those APIs.
-[Language specification](fret-language-spec.md) | [Package and binary ABI](fret-pkg-abi-spec.md) | [Cutover plan](plans/23-fret-v1-cutover.md)
+mounts, updates, and presents Fret UI. All source, compiler, loader, runtime,
+and tooling paths execute one canonical `@fret(1)` / `.fretb` v1 pipeline
+sealed under Plan 91 Freeze B with zero legacy compiler or decoder forks.
+[Language specification](fret-language-spec.md) | [Package and binary ABI](fret-pkg-abi-spec.md) | [Arena-IR ADR](adr/0028-arena-ir-compiler-and-query-engine.md) | [DSL & wire ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 
 ## Contract 1: `DrawList` & Hostless `wgpu` Rendering (`fret-render` + `fret-wgpu`)
 
@@ -200,33 +200,45 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
 
 ### Source and bundle admission
 
-1. **Source.** `fret-syntax` selects the grammar from the first non-trivia line
-   `@fret(1)` and retains original bytes and spans in a lossless CST. Unknown
-   revisions support indexing and saving. `fret-compiler` enforces the exact
-   lowercase `fret.toml` and `fret.lock` filenames. It resolves dependencies from
-   manifest constraints and available candidates, links imports through
-   `[exports]`, and validates types, bindings, skins, language and control
-   contracts, and manifest lints. The frozen Package and Binary ABI
-   specification defines lockfile-pinned selection.
-   Libraries link statically. Apps and Mods produce deterministic ABI v1 `.fretb`
-   bundles, and a Mod can pack assets in a flat `.fretpak`.
-   Source compilation also produces a separate index keyed by template owner
-   and preorder record. `MountedBlueprint::node_debug_origin` and the matching
-   bundle and tree accessors expose the module path, declaration, optional
-   handle, byte span, and one-based line and Unicode scalar column. Reload
-   updates this index even for byte-identical images. A mount created from
-   bare `.fretb` bytes returns `None`.
+1. **Source & single-track Arena-IR compiler.** `fret-syntax` selects the
+   grammar from the first non-trivia line `@fret(1)`, retains original bytes and
+   spans in a lossless CST, and exposes a zero-per-node-allocation `GreenCursor`.
+   `fret-compiler` lowers CST modules once into an immutable `ItemTree`, flat
+   typed Arena `HirModule`, and `SourceMap`, then executes demand-driven linking,
+   semantic resolution, `ComponentSummary` / `SlotSurfaceContract` DAG analysis,
+   `Theme × Skin` LUT specialization, fused post-LUT `hir_lint` checks (with
+   explicit `ProofStatus::Unknown` reporting), and canonical `.fretb` ABI v1
+   emission through a session-owned `QueryDb` and immutable `CompiledLibrary`
+   artifacts. `fret-compiler` enforces the exact lowercase `fret.toml` and
+   `fret.lock` filenames, resolves dependencies from manifest constraints, and
+   links imports through `[exports]`. Set
+   `CompileOptions::projected_library_entry` (`with_projected_library_entry(true)`)
+   when compiling a projected entry preview sourced from a `role = "library"`
+   manifest so exported compound sub-parts retain open `@wire` and `state_scope`
+   library contract semantics. Libraries link statically; Apps and Mods produce
+   deterministic ABI v1 `.fretb` bundles, and a Mod can pack assets in a flat
+   `.fretpak`. Source compilation also produces a separate index keyed by
+   template owner and preorder record (`MountedBlueprint::node_debug_origin`),
+   updated on reload even for byte-identical images (bare `.fretb` mounts return
+   `None`).
 2. **Binary verification.** `fret-loader` enforces `#![forbid(unsafe_code)]` and
    accepts supplied bytes, binding expectations, and profile limits.
-   `verify_fretb_envelope` checks the 64 B header, ascending section directory,
-   16 B alignment, zero padding, domain-separated BLAKE3-128 digest, and
-   signature policy. `verify_fretpak_envelope` checks the 48 B header, ordered
-   directory and its digest, 16 B zero-gap alignment, and the payload digest
-   of entry 0 (`mod.fretb`). Full archive admission checks the asset payload
-   digests in `entries[1..]`. Mount admission uses
-   `AssetProvider::probe_decoded_gpu_bytes` to enforce decoded VRAM budgets.
+   `verify_fretb_envelope` checks the 64 B header, ascending section directory
+   (`0x01..=0x11`), 16 B alignment, zero padding, domain-separated BLAKE3-128
+   digest, and signature policy, rejecting App-only sections (`0x0A..=0x0C`,
+   `0x0F..=0x11`) in Mods (`E610`) and `0x0E` in Apps. `verify_fretpak_envelope`
+   checks the 48 B header, ordered directory and its digest, 16 B zero-gap
+   alignment, and the payload digest of entry 0 (`mod.fretb`). Full archive
+   admission checks the asset payload digests in `entries[1..]`. Mount admission
+   uses `AssetProvider::probe_decoded_gpu_bytes` to enforce decoded VRAM budgets.
    Section verification independently checks `TypeTable` structure and taint,
-   `FlatExprDag` exact types and live registers, and resource minima.
+   `FlatExprDag` exact types and live registers (including 3-operand
+   `OP_LOAD_PSEUDO_STATE` watch slots with Mod `arg_c != 0` rejected),
+   `u32` `PseudoStateMask` reserved high bits, `2 B` `WireAttachment` validity
+   in `0x0F ControllerWireTable`, non-portal `state_scope` bindings in
+   `0x10 StateScopeTable`, pure-static deduplicated `@theme(patch:)` records in
+   `0x11 ThemePatchTable`, `RomCornerRadiusMode` tags, and resource minima
+   bounded by `AdmissionLimits` (with monotonic `AdmissionLimits::tighten`).
    Admission precedes publication of bindings, routes, and runtime state by
    `fret-data`.
 3. **Authority and cost.** Restricted mounts require explicit grants for host
@@ -254,36 +266,64 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
 
 ### Composition, style, and layout
 
-- `component` declares typed inputs, outputs, events and slots. Filled content
-  keeps its caller's lexical context. `...root: Props<...>` grants named
-  capabilities and is spread once on the single root node. `as export part
-  name: Skin<...>` exposes a typed visual endpoint. Single and grouped
-  `export part { a, b = c }` (wildcard `*` forbidden) inherit callee capabilities
-  verbatim or narrow them (`E412`). Single and grouped `export on { e, a = b }`
-  (wildcard `*` forbidden) register forwarded events directly into the public
-  contract and `diff_app_abi`. True slot delegation `fill [inner] => slot
-  [outer]` preserves the inner fallback when the outer caller omits `outer`.
-  `@max_depth(N, remaining as rem)` (`1 <= N <= 8`, `<= 32` SCC clones) compiles
-  bounded top-down `#0..N` recursive clones that preserve `Survivor Map`
-  identity across depth increases, broadcast `@mod override` across all clones,
-  and emit `E216` if recursion survives `#N`. `AppComponent` pure `let` chains
-  auto-split into `<= 256`-op DAG segments while `Skin` and `Mod` remain
-  hard-capped. `W_REDUNDANT_INOUT_SHADOW_STATE` flags manual `state` fields
-  redundantly mirroring self-backed `inout` parameters. `override part` and
-  `@mod override` use explicit public part grants.
-- Pure-static `skin` resolves discrete parameters, token slots, and bounded
-  `when` predicates. A pseudo-state predicate checks one node in `O(1)`.
-  `@visual_from(&handle, .hover)` explicitly supplies a read-only state to the
-  target. The atomic-slot precedence is primitive defaults, resting values,
-  dynamic responses, and authorized external overrides. The winning declaration
-  owns the property and its dependency edges. Controller write routes come from
-  typed channel bindings.
+- `component` declares typed inputs, outputs, events and slots. `...root:
+  Props<...>` grants named capabilities—including standard aliases
+  `Props<Surface>` (`Layout | Paint | Composite | Typography | Transform |
+  Motion`) and `Props<Control>` (`Surface | A11y | Hit`)—and distributes across
+  disjoint, path-complete `...root<...>` partitions (supporting property
+  exclusions such as `...root<Layout - pad, Paint, Motion>`). `as export part
+  name: Skin<...>` exposes a typed visual skinning/Mod endpoint strictly
+  separate from headless controller `@wire` roles. Single and grouped `export
+  part { a, b = c }`, `export slot` / `export slot { a, b = c }`, and `export on
+  { e, a = b }` (wildcard `*` forbidden on all three) forward public visual
+  parts, slots, and events directly into the public contract and `diff_app_abi`
+  (`E412` enforces capability subsets on parts). True slot delegation `fill
+  [inner] => slot [outer]` preserves the inner fallback when the outer caller
+  omits `outer`. `@max_depth(N, remaining as rem)` (`1 <= N <= 8`, `<= 32` SCC
+  clones) compiles bounded top-down `#0..N` recursive clones that preserve
+  `Survivor Map` identity across depth increases, broadcast `@mod override`
+  across all clones, and emit `E216` if recursion survives `#N`. `AppComponent`
+  pure `let` chains auto-split into `<= 256`-op DAG segments while `Skin` and
+  `Mod` remain hard-capped. `W_REDUNDANT_INOUT_SHADOW_STATE` flags manual
+  `state` fields redundantly mirroring `inout x: T = state(expr)` parameters.
+  `override part` and `@mod override` use explicit public part grants.
+- Pure-static `skin` supports exhaustive CVA `match` (including tuple variants),
+  `else when` / `else` ladders, token slots, and bounded `when` predicates
+  compiled into a bounded static ROM LUT (`<= 64` discrete variants, `<= 512`
+  entries after constant-false pruning). Layer 3 dynamic precedence locks into
+  three semantic tiers (never CSS predicate-count specificity): Tier 3.1
+  transient interactive/model states with `auto_disabled_gate` (`&& !.disabled`
+  decoupled from structural `.rtl`/`.first_item`/`.last_item` rules), Tier 3.2
+  explicit `.disabled` rules (including `when .disabled && .focus_visible` for
+  focusable `aria-disabled` controls), and Tier 3.3 accessibility preferences
+  (`.high_contrast`, `.reduced_motion`). A pseudo-state predicate reads one node
+  in `O(1)` (`u32` `PseudoStateMask`), an intra-component `&handle.<state>`, or
+  a cross-component same-tree `state_scope` (`scope::<name>.<state>`, bound in
+  `O(1)` at mount and rejected across `@portal` with `E310`). Pure `@item_group`
+  maintains `.first_item` and `.last_item` in `O(1)` with zero implicit negative
+  margins or z-index mutations. The atomic-slot precedence is primitive
+  defaults, resting values, dynamic responses, and authorized external
+  overrides. Controller write routes come from typed channel bindings.
+- Safe leaf defaults: `text` and `rich_text` default to `selectable: false`
+  (opt in via `selectable: true` for copyable diagnostics/documents); `icon`
+  defaults to `a11y: .decorative` when `a11y_label` is omitted; `icon` and
+  `image` without pointer `on` handlers resolve `HitMode::Auto` to `.none`.
+- Rendered-host typography vs lexical theme/privacy scopes:
+  `NodeTypographySlots` (`== 8 B/node`, `TextMetricsId` + `InkSlotId`)
+  propagates from the rendered slot host parent (resetting to `theme_baseline`
+  at `@portal` roots), paired with `.inherit` / `.transparent` ink sentinels and
+  compile-time `SlotSurfaceContract` summaries for contrast proof against real
+  rendered backdrops. Lexical `ThemeScopePool(u16)`, `context`, and `Secret<U>`
+  remain strictly lexical (`0 B/node` general RAM growth).
 - The read-only host tables expose 18 slots, nine each in `$view` and `$env`
   (indices `0..=8`). `$view.is_rtl` reports root direction at slot 8.
   `$env.color_scheme: ColorScheme?` at slot 7 accepts `.light`, `.dark` or `null`.
   `$env.shortcut_uses_command: Bool` at slot 8 follows the presenting tree.
-  The named Prelude enums are `AnchorSide`, `AnchorAlign`, `Placement`,
-  `Orientation` and `ColorScheme`. Controller distances use `Length` with units.
+  Built-in headless controller props accept closed Prelude dot-enums
+  (`Orientation`, `AnchorSide`, `AnchorAlign`, `Placement`, `ColorScheme`,
+  `Activation`, `Visibility`, `Collision`, `KeepLifecycle`, `SelectionMode`,
+  `Presentation`, etc.); legacy string literals are rejected with `E205`.
+  Controller distances use `Length` with units.
 - `@high_contrast` marks a theme declaration. Stack entries combine by OR.
   A lexical child inherits each contribution until it overrides that schema.
   `when .high_contrast` reads `$env.prefers_high_contrast || scope.is_high_contrast`
@@ -291,12 +331,24 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   typography metric writes mark `SUBTREE_USES_THEME_GEOM` up the lexical chain
   even when inactive. Either contrast transition forces `PAINT | METRICS | LAYOUT`,
   including color-only switches that change a literal border width.
-- `@theme` applies typed token tables in lexical scope. In a list of themes the
+- `@theme` applies typed token tables in lexical scope (`@theme(apply: ...)`)
+  and pure-static inline token patches (`@theme(patch: { ... })`, RHS restricted
+  to `ConstExpr` and static user `$Token` with `TokenSchemaId >= 2`, baked at
+  link time into deduplicated static `ThemeContextId` entries in `0x11
+  ThemePatchTable`, rejected in Mods with `E507`). In a list of themes the
   last applicable table for a schema wins. `ThemeScopePool` keeps scope state at
   `0 B/node` overhead. A paint switch replaces the scope context and refreshes
   its dynamic paint readers. Metrics and layout changes walk only marked lexical
-  branches. Projected slots retain the caller's scope. Portals retain lexical
-  theme, direction, and context while resetting typography to the scope baseline.
+  branches. Projected slots retain the caller's lexical theme, `context`, and
+  `Secret<U>` provenance while inheriting rendered-host `NodeTypographySlots`.
+  Portals retain lexical theme, direction, and context while resetting
+  typography to the scope baseline.
+- Paint-domain corner derivation: logical edge-pair radii (`radius_start`,
+  `radius_end`, `radius_top`, `radius_bottom`) and `radius: .concentric` /
+  `.parent_radius` (with optional mixed per-corner overrides) resolve during
+  paint extraction in a `16 B` preorder `ConcentricFrame` stack using
+  `max(0.0, parent_corner - min(border_h + pad_h, border_v + pad_v))` per corner
+  without perturbing Taffy layout.
 - `fret-core` encapsulates Taffy. Host APIs use `fret_core::Direction` and Fret's
   retained layout types. The seven v1 topologies `row`, `col`, `flow`, `grid`,
   `grid_lanes` (masonry), `stack` and `frame` use one `Size` slot per axis.
@@ -310,8 +362,13 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   `1dp = 1px * hud_scale` is independent of display `scale`, and
   `1rem = root_font_size * font_scale` is independent of `hud_scale`. The 64-bit 10,000-node heap
   limits are 8,350,000 B before layout
-  and 8,600,000 B after layout. The v1 SoA and scope-pool addition stays within
-  200 KiB. Warmed no-op frames and steady-state update paths reuse storage.
+  and 8,600,000 B after layout (`NodeTypographySlots == 8 B`, `0 B/node` general
+  RAM growth for `@wire`, `state_scope`, `@theme(patch:)`, and `.concentric`).
+  The v1 SoA and scope-pool addition stays within 200 KiB. Warmed no-op frames
+  and steady-state continuous update/render paths perform strictly `0 B` heap
+  allocations. Compiler, mount, reload, rollback, and layout hot paths fit
+  within the default Windows **1 MiB `opt-level = 0` thread stack budget**
+  (gated continuously on unoptimized Windows debug builds).
 
 [Skin ADR](adr/0004-single-node-cascade.md) | [Theme ADR](adr/0007-lexical-themes.md) | [Layout ADR](adr/0015-incremental-layout.md)
 
@@ -345,17 +402,21 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   `KeyedVecAdapter<K, T>`. Hostless domain kits derive `#[derive(UiCodec)]`
   with `TYPE_LAYOUT_HASH` layout verification (replacing retired
   `#[derive(UiViewModel)]`).
-- A one-way `:` binding supplies a value. `inout!` requires `<=>` and a writable
-  place. `<=>?` forwards channel presence and any available writer. A supplied
-  null can retain a writer. Omission can select a local backing slot or fall
-  through a relay. `using .change | .blur | .enter` spells the available policies.
-  Validate event effects as a batch. Evaluate operations in order against
-  staged values, then publish successful local changes and ordered host intents
-  together. `set` updates local state and `write_intent` proposes an edit. The
-  host settles domain writes and Undo. A vector-channel write merges the edited
-  channel into the latest accepted parent value. Bindgen preserves the declared
-  action shape, including absent payloads, explicit nullable values, named
-  fields, and lossless `u64`.
+- A one-way `:` binding supplies a value. `inout x: T` requires `<=>` and a
+  writable place (`= expr` emits `E414`). `inout? x: T` is a zero-slot optional
+  pure relay forwarded with `<=>?` (`= expr` emits `E414`; `Bool?` does not
+  silently coerce to `Bool`; reads require `is_provided(x)` narrowing -> `E415`).
+  `inout x: T = state(expr)` explicitly allocates one uncontrolled local backing
+  slot (bare `inout x: T = expr` emits `E414`). A supplied null can retain a
+  writer; omission either selects the explicit `state(...)` slot or falls
+  through an `inout?` relay. `using .change | .blur | .enter` spells the
+  available policies. Validate event effects as a batch. Evaluate operations in
+  order against staged values, then publish successful local changes and ordered
+  host intents together. `set` updates local state and `write_intent` proposes an
+  edit. The host settles domain writes and Undo. A vector-channel write merges
+  the edited channel into the latest accepted parent value. Bindgen preserves
+  the declared action shape, including absent payloads, explicit nullable values,
+  named fields, and lossless `u64`.
 - An outer `Secret<T>` keeps data and discriminants private. Public control flow,
   keys, geometry, action occurrence, Fluent localization arguments, and public
   writes accept public inputs, with actionable `E501` quick-fix guidance (for
@@ -417,10 +478,14 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
 - Reconcile validated assets in place. The `Survivor Map` matches explicit handles
   by component instance, loop-key stack, and handle symbol, and anonymous stateful
   sites by owner, loop-key stack, static lexical call-site ordinal, and callee or
-  tag. Check focus, drafts, IME, captures, and tracks for compatibility before
-  transferring them. `PatchImpactReport` describes affected resources. Consumers
-  that opt into `MountDelta` reset `sessions_reset` before rebinding and release
-  `removed` instances. [Reload ADR](adr/0005-keyed-reconciliation.md)
+  tag. Before transferring live focus, drafts, IME, captures, and tracks, reload
+  enforces `AttachmentCompatibility` (`compatible_attachments`): matching `2 B`
+  `WireAttachment` role, matching owning controller ancestry, and matching bound
+  `state_scope` consumer descriptors `(scope_name_hash, watched_mask, negated,
+  anchor)`. Incompatible attachment changes reset affected sessions cleanly.
+  `PatchImpactReport` describes affected resources. Consumers that opt into
+  `MountDelta` reset `sessions_reset` before rebinding and release `removed`
+  instances. [Reload ADR](adr/0005-keyed-reconciliation.md)
 - `VirtualRowPool` reuses retained slots around a bounded visible window. Adapter
   keys identify items and surviving keys retain their state. `for item in
   @virtual(adapter, ...)` reads a host-injected `VirtualAdapter<T>` under a bounded
@@ -434,9 +499,15 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
 
 ### Headless Controller Authoring
 
-`ControlSpec` and `CONTROL_TAGS` publish built-in contracts for `BaseRuntime`.
-`wraps headless::Control` binds a component to its controller and semantic parts.
-Custom controllers use their registered descriptors. One primary owns activation,
+`ControlSpec` and `CONTROL_TAGS` publish all 50 canonical built-in contracts
+for `BaseRuntime`. `wraps headless::<Controller>` binds a component root to its
+controller, while `wraps headless::<Controller>::<Role>` and
+`@wire(headless::<Controller>::<Role>)` bind structural sub-roles via a fixed
+`2 B` ROM `WireAttachment` (`0 B/node` RAM) strictly decoupled from visual/Mod
+`as [export] part` names (runtime controllers never inspect visual `part` names,
+eliminating cross-component visual collisions while retaining same-kind nested
+controller isolation and `Display::Contents` trigger delegation). Custom
+controllers use their registered descriptors. One primary owns activation,
 focus, role, and geometry. Decorators claim or observe admitted secondary routes,
 with at most one claimant per exclusive route and live generation.
 `MountedParts` consumes mount deltas and `ControlProjector` applies `Projection`
