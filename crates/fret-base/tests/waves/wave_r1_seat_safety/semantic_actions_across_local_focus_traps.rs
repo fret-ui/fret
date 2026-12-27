@@ -376,7 +376,7 @@ fn radio_group_and_segmented_control() {
         RADIO.to_owned(),
         RADIO.replace(
             "default_value",
-            r#"orientation: "horizontal", default_value"#,
+            r#"orientation: .horizontal, default_value"#,
         ),
         RADIO.replace("radio_group", "toggle_group"),
     ] {
@@ -472,7 +472,7 @@ fn single_slider() {
 #[test]
 fn push_slider_with_adjacent_thumbs() {
     matrix(
-        r#"slider(key: "control", value <=> channels, min: 0, max: 100, step: 5, collision: "push", min_steps_between_values: 2) {
+        r#"slider(key: "control", value <=> channels, min: 0, max: 100, step: 5, collision: .push, min_steps_between_values: 2) {
         row(w: 200px, h: 24px) as export part track {
             row(key: "target") as export part thumb
             row(key: "peer") as export part thumb

@@ -140,7 +140,7 @@ fn change_lint_distinguishes_input_slots_from_payloads_and_unrelated_arguments()
             &format!(
                 r#"
 struct Snapshot {{ current: String }}
-export component App(value: String, label: String, inout accepted: String = "") {{
+export component App(value: String, label: String, inout accepted: String = state("")) {{
     state draft: String = ""
     event changed(String)
     event history(previous: String, next: String)
@@ -459,7 +459,7 @@ export component App(inout! page: Int) wraps headless::Carousel {
         (
             r#"
 skin Invalid { when .invalid { bg: #fff } }
-export component App(inout open: Bool = false) wraps headless::AlertDialog {
+export component App(inout open: Bool = state(false)) wraps headless::AlertDialog {
     col &host(open <=>? open, skin: Invalid) @portal_host(space: .local, clip: .surface, modal: .surface) {
         button(skin: Invalid) as part trigger
         col(skin: Invalid) as part content @portal(to: &host) {

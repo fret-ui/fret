@@ -436,7 +436,7 @@ fn tab_removal_only_writes_null_to_a_two_way_port() {
 state active: String? = "a"
 state present: Bool = true
 action select(String?) = "select"
-export component TabStrip(inout selected: String?, present: Bool) {
+export component TabStrip(inout? selected: String?, present: Bool) {
     tabs &tabs(key: "tabs", value <=>? selected) {
         on change(value) => emit select(value)
         if (present) {
@@ -500,7 +500,7 @@ const ROVING: &str = r#"
 export component Main() {
     col {
         button(key: "before", value: "Before")
-        tabs &tabs(key: "tabs", activation: "manual", default_value: "a") {
+        tabs &tabs(key: "tabs", activation: .manual, default_value: "a") {
             row(key: "a") as export part tab
             row(key: "b") as export part tab
             row(key: "panel", item_key: "a") as export part panel {
@@ -556,7 +556,7 @@ fn disabled_tabs_keep_their_selection_and_destroy_policy_panel_occupant() {
 @fret(1)
 state disabled: Bool = false
 export component Main() {
-    tabs &tabs(key: "tabs", disabled: disabled, default_value: "b", keep_lifecycle: "destroy") {
+    tabs &tabs(key: "tabs", disabled: disabled, default_value: "b", keep_lifecycle: .destroy) {
         row(key: "a") as export part tab
         row(key: "b") as export part tab
         row(key: "panel-a", item_key: "a") as export part panel
@@ -583,7 +583,7 @@ export component Main() {
 const DORMANT_PANEL: &str = r#"
 @fret(1)
 export component Main() {
-    tabs &tabs(key: "tabs", default_value: "a", keep_lifecycle: "destroy") {
+    tabs &tabs(key: "tabs", default_value: "a", keep_lifecycle: .destroy) {
         row(key: "a") as export part tab
         row(key: "b") as export part tab
         row(key: "panel-a", item_key: "a") as export part panel
@@ -654,12 +654,12 @@ fn reload_readmits_only_final_destroy_panels_and_prepares_nested_tabs() {
     let source = r#"@fret(1)
 extern readonly selected: String
 export component Main() {
-    tabs(key: "outer", value: selected, keep_lifecycle: "destroy") {
+    tabs(key: "outer", value: selected, keep_lifecycle: .destroy) {
         row(key: "a") as export part tab
         row(key: "b") as export part tab
         row(key: "panel-a", item_key: "a") as export part panel
         row(key: "panel-b", item_key: "b") as export part panel {
-            tabs(key: "inner", default_value: "x", keep_lifecycle: "destroy") {
+            tabs(key: "inner", default_value: "x", keep_lifecycle: .destroy) {
                 row(key: "x") as export part tab
                 row(key: "y") as export part tab
                 row(key: "panel-x", item_key: "x") as export part panel {
@@ -780,7 +780,7 @@ fn removed_active_tab_swaps_destroy_policy_panels_in_one_flush() {
 @fret(1)
 state show_b: Bool = true
 export component Main() {
-    tabs(key: "tabs", default_value: "b", keep_lifecycle: "destroy") {
+    tabs(key: "tabs", default_value: "b", keep_lifecycle: .destroy) {
         row(key: "a") as export part tab
         if (show_b) {
             row(key: "b") as export part tab
@@ -811,7 +811,7 @@ fn reenabling_a_tab_preserves_the_local_fallbacks_destroy_policy_panel() {
 @fret(1)
 state disabled: Bool = false
 export component Main() {
-    tabs(key: "tabs", default_value: "b", keep_lifecycle: "destroy") {
+    tabs(key: "tabs", default_value: "b", keep_lifecycle: .destroy) {
         row(key: "a") as export part tab
         row(key: "b", disabled: disabled) as export part tab
         row(key: "panel-a", item_key: "a") as export part panel {
@@ -841,7 +841,7 @@ fn an_inactive_panel_added_in_a_structural_flush_starts_dormant() {
 state show: Bool = false
 state selected: String = "a"
 export component Main() {
-    tabs(key: "tabs", value <=> selected, keep_lifecycle: "destroy") {
+    tabs(key: "tabs", value <=> selected, keep_lifecycle: .destroy) {
         row(key: "a") as export part tab
         row(key: "b") as export part tab
         row(key: "panel-a", item_key: "a") as export part panel {

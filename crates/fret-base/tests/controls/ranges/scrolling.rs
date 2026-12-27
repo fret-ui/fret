@@ -20,7 +20,7 @@ export component Orrery() {
             default_value: 40,
             content_size: 500,
             viewport_size: 100,
-            orientation: "horizontal",
+            orientation: .horizontal,
             w: 250px,
             h: 24px,
         ) {
@@ -215,7 +215,7 @@ fn viewport_scrollbar_overlays_the_viewport_and_shares_visibility_behavior() {
 @fret(1)
 export component Orrery() {{
     row(w: 320px, h: 220px) {{
-        scroll_bar(visibility: "{visibility}", w: 280px, h: 140px) {{
+        scroll_bar(visibility: .{visibility}, w: 280px, h: 140px) {{
             scroll_view &shelf(key: "shelf", axis: .y, w: 280px, h: 140px) as export part viewport {{
                 row &chart(key: "chart", w: 280px, h: 420px)
             }}

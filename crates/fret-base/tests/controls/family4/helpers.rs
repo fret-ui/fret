@@ -198,7 +198,7 @@ export component Main() {
                 ) as export part item
             }
         }
-        toolbar &toolbar(key: "toolbar", orientation: "vertical", w: 130px, h: 80px) {
+        toolbar &toolbar(key: "toolbar", orientation: .vertical, w: 130px, h: 80px) {
             button &create(key: "create", value: "Create", h: 28px) as export part item
             button &delete(key: "delete", value: "Delete", h: 28px) as export part item
         }

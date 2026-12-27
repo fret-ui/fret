@@ -39,7 +39,7 @@ export component Main() {{
         row_template: "TreeEntry",
         row_capacity: {viewport_rows},
         row_overscan: 0,
-        selection_mode: "{selection}",
+        selection_mode: .{selection},
         w: 260px,
         h: {height}px,
     ) {{

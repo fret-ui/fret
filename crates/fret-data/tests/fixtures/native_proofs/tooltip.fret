@@ -17,7 +17,7 @@ skin OverlayPanel {
 export component Tooltip(message: String = "", trigger_label: String = "Help", open: Bool = false)
 wraps headless::Tooltip {
     stack &tooltip(w: 320dp, h: 160dp) @portal_host(space: .local, clip: .panel, modal: .local) {
-        row &tooltip_trigger(w: 88dp, h: 44dp, align_y: .center, hit: .opaque, a11y_label: trigger_label) as part trigger {
+        row &tooltip_trigger(w: 88dp, h: 44dp, align_y: .center, hit: .opaque, a11y_label: trigger_label) @wire(headless::Tooltip::Trigger) {
             slot trigger(tooltip_text: message) {
                 text(trigger_label, color: $tip.ink)
             }
@@ -25,7 +25,7 @@ wraps headless::Tooltip {
         if open && message != "" {
             col &tooltip_panel(skin: OverlayPanel, hit: .none)
                 @portal(to: &tooltip)
-                @anchor_to(&tooltip_trigger, placement: .bottom_start, collision: .flip_shift) as part content {
+                @anchor_to(&tooltip_trigger, placement: .bottom_start, collision: .flip_shift) @wire(headless::Tooltip::Content) {
                 text &tooltip_message(message, color: $tip.ink)
             }
         }
@@ -41,7 +41,7 @@ export component HoverCard(
     out open_delay: Duration = delay
 
     stack &hover_card(w: 320dp, h: 160dp) @portal_host(space: .local, clip: .panel, modal: .local) {
-        row &hover_card_trigger(w: 100dp, h: 44dp, align_y: .center, hit: .opaque, a11y_label: "Preview") as part trigger {
+        row &hover_card_trigger(w: 100dp, h: 44dp, align_y: .center, hit: .opaque, a11y_label: "Preview") @wire(headless::HoverCard::Trigger) {
             slot trigger {
                 text("Preview", color: $tip.ink)
             }
@@ -49,7 +49,7 @@ export component HoverCard(
         if open {
             col &hover_card_panel(skin: OverlayPanel)
                 @portal(to: &hover_card)
-                @anchor_to(&hover_card_trigger, placement: .bottom_start, collision: .flip_shift) as part content {
+                @anchor_to(&hover_card_trigger, placement: .bottom_start, collision: .flip_shift) @wire(headless::HoverCard::Content) {
                 text &hover_card_title(title, color: $tip.ink)
                 if description != "" {
                     text &hover_card_description(description, color: $tip.muted)

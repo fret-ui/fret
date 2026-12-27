@@ -49,8 +49,8 @@ fn recursive_lists_box_only_the_back_edge() {
 
 const PANEL: &str = r#"@fret(1)
 export tokens Palette { ink: Color = #fff }
-export component Dialog(inout active: Bool = false) { row }
-export component Panel(inout selection: Int = 0) {
+export component Dialog(inout active: Bool = state(false)) { row }
+export component Panel(inout selection: Int = state(0)) {
     event changed(Int)
     out result: Int = selection
     frame &panel(bg: $Palette.ink)

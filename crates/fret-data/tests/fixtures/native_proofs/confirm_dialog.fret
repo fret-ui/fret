@@ -16,7 +16,7 @@ skin DialogPanel {
 }
 
 export component ConfirmDialog(
-    inout open: Bool = false,
+    inout open: Bool = state(false),
     title: String = "Confirm action",
     description: String = "",
     trigger_label: String = "Open confirmation",
@@ -34,12 +34,12 @@ export component ConfirmDialog(
             }
         }
         if open {
-            col &dialog_panel(skin: DialogPanel, anchor: .center, a11y_label: title) @portal(to: &confirm_dialog) as part content {
+            col &dialog_panel(skin: DialogPanel, anchor: .center, a11y_label: title) @portal(to: &confirm_dialog) @wire(headless::AlertDialog::Content) {
                 text &dialog_title(title, color: $dialog.ink) as export part title: Skin<Paint, Typography>
                 text &dialog_description(description == "" ? title : description, color: $dialog.ink) as part description
                 slot body
                 row &dialog_footer(gap: $dialog.gap, align_x: .end) as part footer {
-                    row &confirm_dialog_cancel(h: 44dp, hit: .opaque, a11y_label: cancel_label) as part safe_action {
+                    row &confirm_dialog_cancel(h: 44dp, hit: .opaque, a11y_label: cancel_label) @wire(headless::AlertDialog::SafeAction) {
                         on press => emit write_intent(open, false)
                         text(cancel_label, color: $dialog.ink)
                     }
@@ -70,12 +70,12 @@ export component AlertDialog(
             }
         }
         if open {
-            col &alert_dialog_panel(skin: DialogPanel, anchor: .center, a11y_label: title) @portal(to: &alert_dialog) as part content {
+            col &alert_dialog_panel(skin: DialogPanel, anchor: .center, a11y_label: title) @portal(to: &alert_dialog) @wire(headless::AlertDialog::Content) {
                 text &alert_dialog_title(title, color: $dialog.ink)
                 text &alert_dialog_description(description == "" ? title : description, color: $dialog.ink)
                 slot body
                 row &alert_dialog_footer(gap: $dialog.gap, align_x: .end) as part footer {
-                    row &alert_dialog_cancel(h: 44dp, hit: .opaque, a11y_label: "Cancel") as part safe_action {
+                    row &alert_dialog_cancel(h: 44dp, hit: .opaque, a11y_label: "Cancel") @wire(headless::AlertDialog::SafeAction) {
                         on press => emit self::cancel()
                         text("Cancel", color: $dialog.ink)
                     }

@@ -456,23 +456,23 @@ fn tag_input_backspace_removes_only_the_last_rendered_selected_tag() {
         r#"@fret(1)
 extern readonly items: List<String>
 extern selected: List<String>
-component TagInput(items: List<String>, inout value: List<String> = []) wraps headless::Combobox {
+component TagInput(items: List<String>, inout value: List<String> = state([])) wraps headless::Combobox {
     col(key: "combo", w: 240px, multiple: true, value <=>? value) {
         row {
             for tag in value key tag {
                 for item in items key item {
                     if item == tag {
-                        row(item_key: tag) as export part chip {
+                        row(item_key: tag) @wire(headless::Combobox::Chip) as export part chip {
                             text(item)
-                            frame(item_key: tag, visible: tag != "two", w: 20px, h: 20px) as export part chip_remove
+                            frame(item_key: tag, visible: tag != "two", w: 20px, h: 20px) @wire(headless::Combobox::ChipRemove) as export part chip_remove
                         }
                     }
                 }
             }
-            text_input(key: "search", w: 160px, h: 24px) as export part input
+            text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
         }
-        col as export part content {
-            for item in items key item { text(item, item_key: item) as export part option }
+        col @wire(headless::Combobox::Content) as export part content {
+            for item in items key item { text(item, item_key: item) @wire(headless::Combobox::Option) as export part option }
         }
     }
 }

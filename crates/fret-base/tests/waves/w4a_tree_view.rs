@@ -24,7 +24,7 @@ action moved(sources: List<String>, target: String, zone: String)
 component Outline() wraps headless::TreeView {
     event rename(key: String, label: String)
     event drop(sources: List<String>, target: String, zone: String)
-    col &outline(key: "outline", row_template: "Row", row_height: 20, row_overscan: 0, selection_mode: "multiple", w: 200px, h: 100vh) {
+    col &outline(key: "outline", row_template: "Row", row_height: 20, row_overscan: 0, selection_mode: .multiple, w: 200px, h: 100vh) {
         scroll_view &viewport(key: "viewport", w: 200px, h: 100vh, axis: .y) {
             host_slot(key: "content", w: .fill, h: .fit) as part content
         }

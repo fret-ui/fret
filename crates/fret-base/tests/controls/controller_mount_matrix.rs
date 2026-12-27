@@ -202,7 +202,7 @@ export component Page() {
         field &field(default_value: "hello") {
             text_input &field_editor(w: 120px, h: 28px) as part input
         }
-        pin_input &pin(length: 4, pattern: "numeric", default_value: "12") {
+        pin_input &pin(length: 4, pattern: .numeric, default_value: "12") {
             text_input &pin_editor(w: 120px, h: 28px) as part input
         }
     }

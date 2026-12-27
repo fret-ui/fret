@@ -1,4 +1,7 @@
-use fret_syntax::{SyntaxKind as K, SyntaxNode, SyntaxToken};
+use fret_syntax::{
+    SyntaxKind as K, SyntaxNode, SyntaxToken,
+    ast::{self, AstNode},
+};
 
 use crate::{
     machine_fix::bindings,
@@ -249,10 +252,7 @@ fn forwarding(
     let (accepts_route, required) = match receiver {
         ProjectedTag::Template { .. } => {
             let param = param?;
-            (
-                is_inout(param),
-                tokens(param).any(|token| token.kind() == K::Bang),
-            )
+            (is_inout(param), is_required_inout(param))
         }
         ProjectedTag::Descriptor(tag) => (bindings::writable_port(tag, &key).is_some(), false),
     };
@@ -280,11 +280,11 @@ fn forwarding(
             value.text()
         ),
     )?;
-    let source_requires_writer = inout && tokens(&declaration).any(|token| token.kind() == K::Bang);
+    let source_requires_writer = inout && is_required_inout(&declaration);
     let (op, help) = if inout && required && !source_requires_writer {
         (
             "<=>?",
-            "Use `<=>?` with an `inout!` parameter that guarantees a writer, or bind to compatible writable `state` with `<=>`",
+            "Use `<=>?` with an `inout` parameter that guarantees a writer, or bind to compatible writable `state` with `<=>`",
         )
     } else if inout && !required {
         (
@@ -345,6 +345,11 @@ fn is_inout(param: &SyntaxNode) -> bool {
     tokens(param)
         .next()
         .is_some_and(|token| token.text() == "inout")
+}
+
+fn is_required_inout(param: &SyntaxNode) -> bool {
+    ast::Param::cast(param.clone())
+        .is_some_and(|param| param.inout_kind() == Some(ast::InoutKind::Controlled))
 }
 
 fn parameter_name(param: &SyntaxNode) -> Option<SyntaxToken> {

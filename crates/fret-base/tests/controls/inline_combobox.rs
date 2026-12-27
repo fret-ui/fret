@@ -91,7 +91,7 @@ fn settle_single(
 const COMPOUND_INLINE_COMBOBOX: &str = r#"@fret(1)
 extern chosen: String?
 
-component TestComboboxRoot(inout value: String? = null) wraps headless::Combobox {
+component TestComboboxRoot(inout value: String? = state(null)) wraps headless::Combobox {
     col(key: "combo_root", w: 240px, value <=>? value) {
         slot
     }
@@ -354,7 +354,7 @@ fn compound_select_primitives_propagate_parts_without_manual_rebinding() {
     const SOURCE: &str = r#"@fret(1)
 extern chosen: String?
 
-component TestSelectRoot(inout value: String? = null) wraps headless::Select {
+component TestSelectRoot(inout value: String? = state(null)) wraps headless::Select {
     col(key: "sel_root", w: 220px, value <=>? value) {
         slot
     }
@@ -448,7 +448,7 @@ fn inline_combobox_zero_alloc_across_selected_open_and_empty_states() {
     const SOURCE: &str = r#"@fret(1)
 extern chosen: String?
 
-component TestComboboxRoot(inout value: String? = null) wraps headless::Combobox {
+component TestComboboxRoot(inout value: String? = state(null)) wraps headless::Combobox {
     col(key: "combo_root", w: 240px, value <=>? value) { slot }
 }
 
@@ -532,7 +532,7 @@ struct ChipMeta {
 
 extern chosen: List<RowKey>
 
-component MultiRoot(selected_items: List<ChipMeta>, inout value: List<RowKey> = []) wraps headless::Combobox {
+component MultiRoot(selected_items: List<ChipMeta>, inout value: List<RowKey> = state([])) wraps headless::Combobox {
     col(
         key: "combo_root",
         w: 280px,
@@ -639,7 +639,7 @@ fn read_only_inline_input_blocks_clear_click_and_semantic_activate() {
     const SOURCE: &str = r#"@fret(1)
 extern chosen: String?
 
-component ReadOnlyComboRoot(inout value: String? = null) wraps headless::Combobox {
+component ReadOnlyComboRoot(inout value: String? = state(null)) wraps headless::Combobox {
     col(key: "combo_root", w: 240px, value <=>? value) { slot }
 }
 
@@ -712,7 +712,7 @@ fn inline_combobox_a11y_roles_expand_collapse_and_topology_reset() {
 extern chosen: String?
 extern popup_search: Bool
 
-component TopologyComboRoot(inout value: String? = null) wraps headless::Combobox {
+component TopologyComboRoot(inout value: String? = state(null)) wraps headless::Combobox {
     col(key: "combo_root", w: 240px, value <=>? value) { slot }
 }
 
@@ -952,7 +952,7 @@ fn sibling_anchor_preserves_logical_opener_and_resyncs_while_open() {
 extern chosen: String?
 extern explicit_anchor: Bool
 
-component SiblingAnchorRoot(inout value: String? = null) wraps headless::Combobox {
+component SiblingAnchorRoot(inout value: String? = state(null)) wraps headless::Combobox {
     col(key: "combo_root", w: 340px, gap: 4px, value <=>? value) { slot }
 }
 
@@ -1024,7 +1024,7 @@ fn single_select_combobox_respects_close_on_select_false() {
     const SOURCE: &str = r#"@fret(1)
 extern chosen: String?
 
-component KeepOpenComboRoot(inout value: String? = null) wraps headless::Combobox {
+component KeepOpenComboRoot(inout value: String? = state(null)) wraps headless::Combobox {
     col(key: "combo_root", w: 240px, close_on_select: false, value <=>? value) { slot }
 }
 

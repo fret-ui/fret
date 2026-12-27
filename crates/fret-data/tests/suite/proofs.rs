@@ -127,7 +127,7 @@ impl Scene {
     }
 
     fn find_part(&self, owner: NodeId, part: &str) -> Option<NodeId> {
-        if self.mounted.part(owner) == Some(part) {
+        if node_part_or_wire(&self.mounted, owner) == Some(part) {
             return Some(owner);
         }
         self.tree
@@ -192,6 +192,41 @@ impl Scene {
             "missing controller protocol for {controller}"
         );
     }
+}
+
+fn wire_role_name(mounted: &MountedBundle, node: NodeId) -> Option<&'static str> {
+    let wire = mounted.wire_attachment(node)?;
+    match (wire.controller_id(), wire.sub_role_id()) {
+        (2, 1) => Some("trigger"),
+        (23, 3) => Some("trigger"),
+        (23, 4) => Some("content"),
+        (23, 5) => Some("input"),
+        (23, 6) => Some("option"),
+        (23, 10) => Some("option_label"),
+        (23, 13) => Some("results"),
+        (23, 14) => Some("shortcut"),
+        (23, 17) => Some("close"),
+        (26, 1) => Some("strip"),
+        (26, 2) => Some("tab"),
+        (26, 3) => Some("panel"),
+        (26, 4) => Some("close"),
+        (26, 5) => Some("dirty_indicator"),
+        (26, 6) => Some("indicator"),
+        (33, 1) => Some("item"),
+        (35, 1) => Some("trigger"),
+        (35, 2) => Some("content"),
+        (35, 3) => Some("close"),
+        (35, 4) => Some("safe_action"),
+        (39, 1) => Some("trigger"),
+        (39, 2) => Some("content"),
+        (40, 1) => Some("trigger"),
+        (40, 2) => Some("content"),
+        _ => None,
+    }
+}
+
+fn node_part_or_wire<'a>(mounted: &'a MountedBundle, node: NodeId) -> Option<&'a str> {
+    mounted.part(node).or_else(|| wire_role_name(mounted, node))
 }
 
 fn color(hex: &str) -> Color {
@@ -264,9 +299,10 @@ export component Proof() {
                 || scene.style(child).display_mode == DisplayMode::None)
     );
     assert_eq!(
-        scene
-            .mounted
-            .part(scene.tree.children(scene.node("holding"))[0]),
+        wire_role_name(
+            &scene.mounted,
+            scene.tree.children(scene.node("holding"))[0]
+        ),
         Some("trigger")
     );
     scene.assert_action(&bundle, "proof.simple");
@@ -324,7 +360,7 @@ fn hold_button_projects_duration_and_cancel_distance() {
         )
         .unwrap();
     let trigger = mount.named_node("hold_button").unwrap();
-    assert_eq!(mount.part(trigger), Some("trigger"));
+    assert_eq!(wire_role_name(&mount, trigger), Some("trigger"));
     assert_eq!(
         tree.text_content(tree.children(trigger)[0])
             .unwrap()
@@ -514,7 +550,7 @@ export component Proof() {
         .children(results)
         .iter()
         .copied()
-        .filter(|&node| scene.mounted.part(node) == Some("option"))
+        .filter(|&node| wire_role_name(&scene.mounted, node) == Some("option"))
         .collect();
     assert_eq!(options.len(), 2);
     for (&option, (label, shortcut)) in options
@@ -957,7 +993,7 @@ fn phantom_hud_projects_host_branches_meters_skill_wheel_and_render_slot() {
         .children(wheel)
         .iter()
         .copied()
-        .filter(|&node| scene.mounted.part(node) == Some("item"))
+        .filter(|&node| wire_role_name(&scene.mounted, node) == Some("item"))
         .map(|node| scene.text(scene.tree.children(node)[0]))
         .collect();
     assert_eq!(

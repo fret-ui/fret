@@ -2904,11 +2904,11 @@ mod tests {
         let internal_clip = r#"@fret(1)
 component Choices() wraps headless::Select {
     col(open: true) {
-        row(w: 120px, h: 24px) as export part trigger: Skin<Paint> { text("Pick") }
-        col(w: 160px, h: 100px, overflow: .clip) as export part content: Skin<Paint> {
+        row(w: 120px, h: 24px) @wire(headless::Select::Trigger) as export part trigger: Skin<Paint> { text("Pick") }
+        col(w: 160px, h: 100px, overflow: .clip) @wire(headless::Select::Content) as export part content: Skin<Paint> {
             box(h: 60px)
-            row(item_key: "a", w: 160px, h: 40px) as export part option: Skin<Paint> { text("A") }
-            row(item_key: "b", w: 160px, h: 40px) as export part option: Skin<Paint> { text("B") }
+            row(item_key: "a", w: 160px, h: 40px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("A") }
+            row(item_key: "b", w: 160px, h: 40px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("B") }
         }
     }
 }
@@ -2921,12 +2921,12 @@ export component Main() { col { box(w: 200px, h: 100px); Choices() } }
         let side_help = r#"@fret(1)
 export component Main() wraps headless::Select {
     col(open: true) {
-        row(w: 120px, h: 24px) as export part trigger: Skin<Paint> { text("Pick") }
-        row(w: 240px, h: 80px, overflow: .clip) as export part content: Skin<Paint> {
+        row(w: 120px, h: 24px) @wire(headless::Select::Trigger) as export part trigger: Skin<Paint> { text("Pick") }
+        row(w: 240px, h: 80px, overflow: .clip) @wire(headless::Select::Content) as export part content: Skin<Paint> {
             scroll_view(w: 100px, h: 80px, axis: .y) { box(h: 300px) }
             col(w: 140px, h: 80px, overflow: .clip) {
-                row(item_key: "a", w: 140px, h: 60px) as export part option: Skin<Paint> { text("A") }
-                row(item_key: "b", w: 140px, h: 60px) as export part option: Skin<Paint> { text("B") }
+                row(item_key: "a", w: 140px, h: 60px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("A") }
+                row(item_key: "b", w: 140px, h: 60px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("B") }
             }
         }
     }
@@ -2939,10 +2939,10 @@ export component Main() wraps headless::Select {
         let top_overflow = r#"@fret(1)
 export component Main() wraps headless::Select {
     col(open: true) {
-        row(w: 120px, h: 24px) as export part trigger: Skin<Paint> { text("Pick") }
-        col(w: 160px, h: 80px) as export part content: Skin<Paint> {
-            row(item_key: "a", w: 160px, h: 30px) as export part option: Skin<Paint> { text("A") }
-            row(item_key: "b", w: 160px, h: 30px) as export part option: Skin<Paint> { text("B") }
+        row(w: 120px, h: 24px) @wire(headless::Select::Trigger) as export part trigger: Skin<Paint> { text("Pick") }
+        col(w: 160px, h: 80px) @wire(headless::Select::Content) as export part content: Skin<Paint> {
+            row(item_key: "a", w: 160px, h: 30px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("A") }
+            row(item_key: "b", w: 160px, h: 30px) @wire(headless::Select::Option) as export part option: Skin<Paint> { text("B") }
         }
     }
 }

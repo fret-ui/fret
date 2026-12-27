@@ -361,9 +361,9 @@ export skin Grip(vertical: Bool) {
 import {{ Grip }} from "./handle.fret"
 component Pane(vertical: Bool) wraps headless::SplitPane {{
     flow(dir: vertical ? .col : .row, wrap: false, orientation: vertical ? .vertical : .horizontal) {{
-        box as part first
-        frame(skin: Grip(vertical: vertical)) as part handle {{}}
-        box as part second
+        box @wire(headless::SplitPane::First)
+        frame(skin: Grip(vertical: vertical)) @wire(headless::SplitPane::Handle) {{}}
+        box @wire(headless::SplitPane::Second)
     }}
 }}
 export component Main() {{ row {{ {panes} }} }}

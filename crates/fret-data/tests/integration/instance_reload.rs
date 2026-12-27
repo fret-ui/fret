@@ -165,7 +165,7 @@ fn changing_an_attachment_key_revokes_the_old_attachment_even_with_a_stable_hand
 #[test]
 fn self_backed_inout_drives_loop_structure_and_survives_reload() {
     let source = r#"@fret(1)
-component Collection(inout rows: List<Int> = [1]) {
+component Collection(inout rows: List<Int> = state([1])) {
     col &list {
         button &add(value: "Add") { on click => emit write_intent(rows, [1, 2]) }
         for item in rows key item { text(f"{item}") }
@@ -187,7 +187,7 @@ export component Main() { Collection &collection() }
     assert_eq!(retained, first);
     assert_eq!(text(&tree, second), "2");
     reload(
-        &source.replace("= [1]", "= [99]"),
+        &source.replace("= state([1])", "= state([99])"),
         &mut tree,
         &mut store,
         &mut mount,

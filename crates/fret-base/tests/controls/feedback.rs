@@ -55,13 +55,13 @@ export component Quarry() {
                 row(w: 50px, h: 24px, a11y_label: "Keep record") as export part safe_action
             }
         }
-        sheet &docket(key: "docket", side: "left") {
+        sheet &docket(key: "docket", side: .left) {
             row(w: 40px, h: 24px) as export part trigger
             row(w: 90px, h: 64px) as export part content {
                 row(w: 32px, h: 20px) as export part close
             }
         }
-        drawer &trough(key: "trough", side: "bottom") {
+        drawer &trough(key: "trough", side: .bottom) {
             row(w: 40px, h: 24px) as export part trigger
             row(w: 130px, h: 65px) as export part content {
                 row(w: 84px, h: 28px) as export part handle
@@ -168,7 +168,7 @@ export component Tidepool() {
                     }
                 }
             }
-            sheet &sail(key: "sail", side: "left") {
+            sheet &sail(key: "sail", side: .left) {
                 row {
                     row(w: 48px, h: 22px) as export part trigger
                 }
@@ -178,7 +178,7 @@ export component Tidepool() {
                     }
                 }
             }
-            drawer &locker(key: "locker", side: "bottom") {
+            drawer &locker(key: "locker", side: .bottom) {
                 row {
                     row(w: 48px, h: 22px) as export part trigger
                 }
@@ -884,13 +884,13 @@ fn nested_hover_cards_keep_ancestors_open_while_the_deepest_card_scrolls() {
 @fret(1)
 export component Main() {
     row(w: 420px, h: 340px) {
-        hover_card &outer(key: "outer", delay_ms: 0, side: "right", placement_gap: 16) {
+        hover_card &outer(key: "outer", delay_ms: 0, side: .right, placement_gap: 16) {
             row(w: 35px, h: 28px) as export part trigger
             row(w: 65px, h: 54px) as export part content {
-                hover_card &middle(key: "middle", delay_ms: 0, side: "right", placement_gap: 16) {
+                hover_card &middle(key: "middle", delay_ms: 0, side: .right, placement_gap: 16) {
                     row(w: 42px, h: 28px) as export part trigger
                     row(w: 65px, h: 54px) as export part content {
-                        hover_card &inner(key: "inner", delay_ms: 0, side: "right", placement_gap: 16) {
+                        hover_card &inner(key: "inner", delay_ms: 0, side: .right, placement_gap: 16) {
                             row(w: 42px, h: 28px) as export part trigger
                             row(w: 85px, h: 64px) as export part content {
                                 scroll_view &scroller(key: "scroller", axis: .y, w: 80px, h: 60px) {

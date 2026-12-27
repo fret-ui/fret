@@ -766,7 +766,7 @@ export component Main() {
     row(w: 480px, h: 360px) {
         drawer(
             open: shown,
-            side: "bottom",
+            side: .bottom,
             swipe: true,
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,

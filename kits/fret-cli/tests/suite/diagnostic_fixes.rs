@@ -78,7 +78,7 @@ fn beginner_fixes_replace_only_the_authored_site() {
         ),
         (
             "authoring.missing-inout-forwarding",
-            "component Inner(inout active: Bool = false) { text(f\"{active}\") }\nexport component Main(inout! enabled: Bool) { Inner(active: /* keep */ enabled) }",
+            "component Inner(inout active: Bool = state(false)) { text(f\"{active}\") }\nexport component Main(inout! enabled: Bool) { Inner(active: /* keep */ enabled) }",
             "active: /* keep */ enabled",
             "active <=>? /* keep */ enabled",
         ),
@@ -148,7 +148,7 @@ fn ambiguous_beginner_mistakes_have_help_without_automatic_edits() {
         ),
         (
             "authoring.missing-inout-forwarding",
-            "component Inner(inout active: Bool = false) { row() }\nexport component Main(inout enabled: Bool = false) { Inner(active: enabled) }",
+            "component Inner(inout active: Bool = state(false)) { row() }\nexport component Main(inout enabled: Bool = state(false)) { Inner(active: enabled) }",
             "<=>?",
         ),
         (
@@ -240,7 +240,7 @@ export component Main() { row(skin: Quiet()) }"#,
 component ReadOnly(active: Bool) {
     text(f"{active}")
 }
-export component Main(inout enabled: Bool = false) {
+export component Main(inout enabled: Bool = state(false)) {
     ReadOnly(active: enabled)
 }"#,
     ] {

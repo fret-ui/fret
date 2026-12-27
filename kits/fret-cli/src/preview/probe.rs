@@ -253,10 +253,10 @@ component Item(...root: Props<Layout, A11y>) wraps headless::MenuItem {
 component Popup() wraps headless::Menu {
     state open: Bool = false
     col(open <=> open) {
-        row(key: "menu_button", w: 80px, h: 24px, a11y_label: "Menu") as part trigger {
+        row(key: "menu_button", w: 80px, h: 24px, a11y_label: "Menu") @wire(headless::Menu::Trigger) {
             text("Menu", selectable: false)
         }
-        col(key: "panel", w: 100px) as part content {
+        col(key: "panel", w: 100px) @wire(headless::Menu::Content) {
             Item() as part entry = entry
         }
     }

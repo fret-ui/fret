@@ -782,7 +782,7 @@ export component Main() {
     state title: String = "Published"
     state budget: Number = 20.0
     state note: String = "Independent"
-    tabs(key: "tabs", value <=> active, keep_lifecycle: "keep", indicator_duration: 0, w: 320px) {
+    tabs(key: "tabs", value <=> active, keep_lifecycle: .keep, indicator_duration: 0, w: 320px) {
         col(w: 100%) {
             row() as part strip {
                 frame(key: "a-tab", item_key: "a", a11y_label: "Project", w: 100px, h: 32px, hit: .opaque) as part tab

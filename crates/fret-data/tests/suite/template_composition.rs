@@ -105,7 +105,7 @@ fn a_forwarded_value_port_preserves_typed_row_keys() {
 extern selection: RowKey?
 const initial: RowKey = 1u64
 const edited: RowKey = 18446744073709551615u64
-component Picker(inout selected: RowKey? = null) {
+component Picker(inout selected: RowKey? = state(null)) {
     row(value <=>? selected) {
         text(selected == initial ? "initial" : selected == edited ? "edited" : "unexpected")
     }
@@ -609,10 +609,10 @@ fn projected_editors_keep_their_supplied_or_default_write_routes() {
 extern backing: String
 extern caller: String
 component Field() { col { slot trigger { text("Fallback") } } }
-component Input(inout value: String = "", height: Length) {
+component Input(inout value: String = state(""), height: Length) {
     text_input(value <=>? value, h: height, a11y_label: "Field label")
 }
-component Editor(inout value: String, height: Length = 20px) {
+component Editor(inout? value: String, height: Length = 20px) {
     Input(value <=>? value ?? backing, height: height)
 }
 export component Main() {

@@ -10,12 +10,25 @@ mod vertical;
 
 #[test]
 fn blueprint_corpus() {
-    for seed in [
-        include_bytes!("../corpus/parse_blueprint/panel.fret").as_slice(),
-        include_bytes!("../corpus/parse_blueprint/trailing_operators.fret").as_slice(),
+    for (seed, expected_components) in [
+        (
+            include_bytes!("../corpus/parse_blueprint/panel.fret").as_slice(),
+            1,
+        ),
+        (
+            include_bytes!("../corpus/parse_blueprint/trailing_operators.fret").as_slice(),
+            1,
+        ),
+        (
+            include_bytes!("../corpus/parse_blueprint/adr0029.fret").as_slice(),
+            2,
+        ),
     ] {
         let parsed = blueprint(seed).unwrap().unwrap();
-        assert_eq!(parsed.declarations("component").count(), 1);
+        assert_eq!(
+            parsed.declarations("component").count(),
+            expected_components
+        );
     }
 
     let truncated = include_bytes!("../corpus/parse_blueprint/truncated.fret");

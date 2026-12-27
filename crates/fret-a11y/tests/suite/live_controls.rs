@@ -179,7 +179,7 @@ fn accessibility_focus_activates_only_automatic_tabs_through_the_widget_route() 
         let source = format!(
             r#"@fret(1)
 export component Main() {{
-    tabs(default_value: "first", activation: "{activation}") {{
+    tabs(default_value: "first", activation: .{activation}) {{
         row as part strip {{
             text("First", key: "first", item_key: "first") as part tab
             text("Second", key: "second", item_key: "second") as part tab
@@ -488,7 +488,7 @@ row {
             let mut ui = Ui::new(&format!(
                 r#"@fret(1)
 export component Main() {{
-    pin_input(length: 3, pattern: "numeric", mask: {mask}) {{
+    pin_input(length: 3, pattern: .numeric, mask: {mask}) {{
         {skin}
     }}
 }}
@@ -532,7 +532,7 @@ fn native_pin_replacement_filters_before_the_editor_length_limit() {
     let mut ui = Ui::new(
         r#"@fret(1)
 export component Main() {
-    pin_input(key: "pin", length: 4, pattern: "numeric", default_value: "1234") {
+    pin_input(key: "pin", length: 4, pattern: .numeric, default_value: "1234") {
         text_input(key: "entry", max_length: 4, w: 140px, h: 30px) as export part input
     }
 }
@@ -609,7 +609,7 @@ fn native_pin_replacement_normalizes_and_overwrites_full_codes() {
     let mut ui = Ui::new(
         r#"@fret(1)
 export component Main() {
-    pin_input(key: "pin", length: 6, pattern: "numeric", default_value: "123456") {
+    pin_input(key: "pin", length: 6, pattern: .numeric, default_value: "123456") {
         text_input(key: "entry", max_length: 6, w: 140px, h: 30px) as export part input
     }
 }
@@ -1051,7 +1051,7 @@ fn native_pin_replacement_preserves_extended_graphemes() {
     let mut ui = Ui::new(
         r#"@fret(1)
 export component Main() {
-    pin_input(key: "pin", length: 3, pattern: "any", default_value: "123") {
+    pin_input(key: "pin", length: 3, pattern: .any, default_value: "123") {
         text_input(key: "entry", w: 140px, h: 30px) as export part input
     }
 }
@@ -1103,7 +1103,7 @@ fn slider_native_steps_match_keyboard_collisions() {
         let source=r#"@fret(1)
 extern channels: List<Number>
 export component Main() {
-    slider(key: "slider", value <=> channels, min: 0, max: 1, step: 0.1, collision: "@mode@", min_steps_between_values: 1, w: 280px, h: 40px) {
+    slider(key: "slider", value <=> channels, min: 0, max: 1, step: 0.1, collision: .@mode@, min_steps_between_values: 1, w: 280px, h: 40px) {
         row(w: 280px,h: 30px) as export part track {
             row as export part fill
             row(key: "first",w: 12px,h: 18px,a11y_label: "First") as export part thumb
@@ -1175,7 +1175,7 @@ fn native_pin_replacement_joins_or_overwrites_at_the_published_selection() {
         let mut ui = Ui::new(&format!(
             r#"@fret(1)
 export component Main() {{
-    pin_input(key: "pin", length: {length}, pattern: "any", default_value: "{before}") {{
+    pin_input(key: "pin", length: {length}, pattern: .any, default_value: "{before}") {{
         text_input(key: "entry", w: 140px, h: 30px) as export part input
     }}
 }}

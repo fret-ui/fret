@@ -109,7 +109,7 @@ skin PaperSkin {
 }
 component SeasonTabs() wraps headless::Tabs {
     event close(key: String)
-    tabs(key: "seasons", default_value: "spring", keep_lifecycle: "destroy", indicator_duration: 100) {
+    tabs(key: "seasons", default_value: "spring", keep_lifecycle: .destroy, indicator_duration: 100) {
         slot
     }
 }
@@ -785,8 +785,8 @@ fn tabs_keep_bindings_active_release_retained_state_and_destroy_inactive_childre
     for lifecycle in ["keep", "release", "destroy"] {
         let source = SOURCE
             .replace(
-                "keep_lifecycle: \"destroy\"",
-                &format!("keep_lifecycle: \"{lifecycle}\""),
+                "keep_lifecycle: .destroy",
+                &format!("keep_lifecycle: .{lifecycle}"),
             )
             .replace(
                 "text &buds(\"Buds\", key: \"buds\")",

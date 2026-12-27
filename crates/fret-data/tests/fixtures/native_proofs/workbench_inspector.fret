@@ -57,8 +57,8 @@ component ColorField(label: String, color: Color, mixed: Bool) {
 export component PropertyInspector(
     rows: List<InspectorRow> = [],
     edited_key: RowKey? = null,
-    inout editor: String = "",
-    inout query: String = "",
+    inout editor: String = state(""),
+    inout query: String = state(""),
     pinned: Bool = false,
     feedback: String = "",
 ) wraps headless::ReflectionInspector {

@@ -2263,6 +2263,7 @@ fn forwarding_edit<'a>(
         };
         let mode_prefix = match param.mode() {
             ParamMode::Input => "",
+            ParamMode::Inout if param.is_optional_inout() => "inout? ",
             ParamMode::Inout => "inout ",
             ParamMode::RequiredInout => "inout! ",
             ParamMode::RootProps => continue,

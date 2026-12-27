@@ -683,7 +683,7 @@ fn combobox_bidi_arrow_moves_visually_and_delete_uses_the_logical_successor() {
 fn pin_tab_is_ime_owned_until_kana_commits() {
     let mut ui = Ui::new(&PIN.replace(
         "@PROPS@",
-        r#"length: 3, pattern: "any", default_value: "🦀""#,
+        r#"length: 3, pattern: .any, default_value: "🦀""#,
     ));
     let editor = ui.focus("pin-editor");
     let pin = ui.control("pin");
@@ -728,7 +728,7 @@ fn pin_tab_is_ime_owned_until_kana_commits() {
 
 #[test]
 fn pin_any_paste_distributes_and_truncates_by_grapheme() {
-    let mut ui = Ui::new(&PIN.replace("@PROPS@", r#"length: 10, pattern: "any""#));
+    let mut ui = Ui::new(&PIN.replace("@PROPS@", r#"length: 10, pattern: .any"#));
     let editor = ui.focus("pin-editor");
     let pin = ui.control("pin");
     ui.paste(editor, GRAPHEMES);
@@ -769,7 +769,7 @@ fn pin_any_paste_distributes_and_truncates_by_grapheme() {
 
 #[test]
 fn pin_numeric_paste_applies_ascii_filter_before_slot_limit() {
-    let mut ui = Ui::new(&PIN.replace("@PROPS@", r#"length: 4, pattern: "numeric""#));
+    let mut ui = Ui::new(&PIN.replace("@PROPS@", r#"length: 4, pattern: .numeric"#));
     let editor = ui.focus("pin-editor");
     ui.paste(editor, &format!("{GRAPHEMES} A אבג سلام 1٢2٣3４45"));
     assert_eq!(ui.draft(editor), "1234");
@@ -797,7 +797,7 @@ fn external_pin_value_adopts_matching_preedit_and_invalidates_its_commit() {
         )
         .replace(
             "@PROPS@",
-            r#"length: 4, pattern: "any", value <=> code using .change"#,
+            r#"length: 4, pattern: .any, value <=> code using .change"#,
         );
     let mut ui = Ui::mount(&source, store);
     let editor = ui.focus("pin-editor");

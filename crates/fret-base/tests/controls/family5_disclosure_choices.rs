@@ -24,7 +24,7 @@ action select(String?) = "select"
 component SelectableTabs() wraps headless::Tabs {
     event close(key: String)
     event change(String?)
-    tabs &tabs(key: "tabs", activation: "manual", value: active) {
+    tabs &tabs(key: "tabs", activation: .manual, value: active) {
         col {
             row(h: 30px) as export part strip {
                 row &a(key: "a", item_key: first, closable: true, hit: .opaque, w: 80px, h: 30px) as export part tab
@@ -688,7 +688,7 @@ export component Main() {
             ) as export part item
         }
         button &before_radio(key: "before_radio", value: "Before radio", w: 120px, h: 24px)
-        radio_group &radios(key: "radios", value: radio_value, activation: "manual") {
+        radio_group &radios(key: "radios", value: radio_value, activation: .manual) {
             row &radio_first(key: "radio_first", item_key: "first", w: 120px, h: 24px) as export part item
             row &radio_second(
                 key: "radio_second",

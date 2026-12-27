@@ -1,0 +1,62 @@
+@fret(1)
+export tokens Palette {
+    surface: Color = #181a20
+    hover: Color = #232732
+    ink: Color = #f5f7fa
+}
+
+enum Tone { Neutral, Accent }
+
+skin Chip(tone: Tone = .Neutral) {
+    radius: .concentric
+    match tone {
+        .Neutral => {
+            bg: $Palette.surface
+        },
+        .Accent => {
+            bg: $Palette.hover
+        },
+    }
+    when .hover { bg: $Palette.hover }
+    else when .pressed { opacity: 0.9 }
+    when .disabled { opacity: 0.5 }
+}
+
+component TabStrip(
+    inout? selected: String,
+    inout dense: Bool = state(false),
+    ...root: Props<Control>,
+) wraps headless::Tabs {
+    event changed(value: String)
+    col(
+        ...root<Surface>,
+        value <=>? selected,
+        orientation: .horizontal,
+        activation: .manual,
+        keep_lifecycle: .keep,
+    ) state_scope tabs_host {
+        on change(next) => emit self::changed(value: next)
+        row(...root<A11y, Hit>) @item_group @wire(headless::Tabs::Strip) {
+            row(item_key: "a", skin: Chip(tone: .Accent)) @wire(headless::Tabs::Tab) {
+                slot tab_label {
+                    text(dense ? "A" : "Alpha", color: .inherit)
+                }
+            }
+        }
+        col(item_key: "a") @wire(headless::Tabs::Panel) {
+            slot
+        }
+    }
+}
+
+export component Main(inout count: Int, inout? active: String, ...root: Props<Surface>) {
+    col(...root, bg: $Palette.surface, color: $Palette.ink)
+        @theme(patch: { $Palette.ink: #ffffff }) {
+        TabStrip(selected <=>? active) {
+            export slot
+            export slot { header = tab_label }
+            export on tab_changed = changed
+        }
+        text(f"{count}")
+    }
+}

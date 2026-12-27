@@ -45,11 +45,11 @@ component InventorySearch(
     event change(asset: String)
 
     combobox(value: "", w: 240dp, h: 28dp, ...root) {
-        text_input(w: 240dp, h: 28dp, a11y_label: "Search inventory") as part input
-        col &matches(w: 240dp) as export part content: Skin<Paint> {
+        text_input(w: 240dp, h: 28dp, a11y_label: "Search inventory") @wire(headless::Combobox::Input)
+        col &matches(w: 240dp) @wire(headless::Combobox::Content) as export part content: Skin<Paint> {
             for entry in options key entry.id {
                 text(entry.name, item_key: entry.id, a11y_label: entry.label, w: 240dp, h: 24dp)
-                    as part option
+                    @wire(headless::Combobox::Option)
             }
         }
     }

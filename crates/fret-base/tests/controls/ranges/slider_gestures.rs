@@ -42,7 +42,7 @@ fn vertical_single_thumb_fill_starts_at_the_low_track_edge_and_ends_at_the_thumb
 export component Orrery() {
     slider &beam(
         key: "beam",
-        orientation: "vertical",
+        orientation: .vertical,
         default_value: 75,
         min: 0,
         max: 100,

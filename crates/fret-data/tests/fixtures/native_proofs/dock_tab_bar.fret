@@ -38,7 +38,7 @@ action dock_close(id: RowKey) = "fret-ui-studio.dock.close"
 
 export component DockTabBar(
     tabs: List<DockTab>,
-    inout active: RowKey? = null,
+    inout active: RowKey? = state(null),
     label: String = "Workspace",
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::Tabs {
@@ -46,21 +46,21 @@ export component DockTabBar(
 
     col &tabs(w: .fill, bg: $dock.chrome, ...root) {
         row &dock_line(w: .fill, h: 32dp, gap: 16dp, pad_start: 8dp, pad_end: 16dp) as part bar {
-            row &strip(w: 1fr, gap: 4dp, a11y_label: label, a11y_role: .tab_list) as part strip {
+            row &strip(w: 1fr, gap: 4dp, a11y_label: label, a11y_role: .tab_list) @wire(headless::Tabs::Strip) {
                 for tab in tabs key tab.id {
                     row &tab(
                         skin: DockTabSkin(selected: active == tab.id, disabled: tab.disabled),
                         align_y: .center,
                         a11y_role: .tab,
                         a11y_label: tab.label,
-                    ) as part tab {
+                    ) @wire(headless::Tabs::Tab) {
                         on press => emit self::select(id: tab.id)
                         text &tab_label(tab.label, color: $dock.ink, truncate: true) as part label
                         stack(w: 18dp, h: 22dp) {
                             frame &dirty(skin: DirtyIndicator(dirty: tab.dirty, closable: tab.closable), anchor: .center, hit: .none)
-                                @visual_from(&tab, .hover) as part dirty_indicator
+                                @visual_from(&tab, .hover) @wire(headless::Tabs::DirtyIndicator)
                             if tab.closable {
-                                row &close(w: .fill, h: .fill, align_x: .center, align_y: .center, a11y_label: f"Close {tab.label}") as part close {
+                                row &close(w: .fill, h: .fill, align_x: .center, align_y: .center, a11y_label: f"Close {tab.label}") @wire(headless::Tabs::Close) {
                                     on press => emit dock_close(id: tab.id)
                                     text("×", color: $dock.ink)
                                 }

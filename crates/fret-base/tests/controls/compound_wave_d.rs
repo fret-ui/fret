@@ -1423,7 +1423,7 @@ extern counter: Int
 export component Main() {{
     state active: String? = "overview"
     col(w: 600px, h: 400px) {{
-        tabs(key: "tabs_root", value <=> active, keep_lifecycle: "{lifecycle}") {{
+        tabs(key: "tabs_root", value <=> active, keep_lifecycle: .{lifecycle}) {{
             col(w: 600px, h: 400px, gap: 8px) {{
                 row(key: "strip", h: 32px, gap: 8px) as export part strip {{
                     frame(key: "tab_overview", item_key: "overview", w: 80px, h: 32px, hit: .opaque) as export part tab
@@ -2999,7 +2999,7 @@ export component Main() {
     state active: String? = "a"
     state active_rel: String? = "r1"
     col(w: 500px, h: 420px) {
-        tabs(key: "tabs", value <=> active, keep_lifecycle: "keep") {
+        tabs(key: "tabs", value <=> active, keep_lifecycle: .keep) {
             col {
                 row(key: "strip", h: 32px) as export part strip {
                     frame(key: "tab_a", item_key: "a", w: 80px, h: 32px) as export part tab
@@ -3013,7 +3013,7 @@ export component Main() {
                 }
             }
         }
-        tabs(key: "tabs_rel", value <=> active_rel, keep_lifecycle: "release") {
+        tabs(key: "tabs_rel", value <=> active_rel, keep_lifecycle: .release) {
             col {
                 row(key: "strip_rel", h: 32px) as export part strip {
                     frame(key: "tab_r1", item_key: "r1", w: 80px, h: 32px) as export part tab

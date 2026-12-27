@@ -338,14 +338,14 @@ mod tests {
             r#"
             @fret(1)
             export component Story() wraps headless::ScrollArea {{
-                stack(w: 240px, h: 160px, visibility: "always") {{
+                stack(w: 240px, h: 160px, visibility: .always) {{
                     scroll_view(w: 100%, h: 100%, axis: .y, border_width: 3px{direction_override})
-                        as export part viewport: Skin<Paint> {{
+                        @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {{
                         col {{ box(w: 100px, h: {height}px) }}
                     }}
                     frame &track(w: 8px, h: 100%, anchor: .end)
-                        as export part vertical_track: Skin<Paint> {{
-                        frame(w: 8px, h: 16px) as export part vertical_thumb: Skin<Paint>
+                        @wire(headless::ScrollArea::VerticalTrack) as export part vertical_track: Skin<Paint> {{
+                        frame(w: 8px, h: 16px) @wire(headless::ScrollArea::VerticalThumb) as export part vertical_thumb: Skin<Paint>
                     }}
                 }}
             }}
@@ -419,7 +419,7 @@ mod tests {
 
     fn slider(orientation: &str, second_thumb: bool, value: &str) -> String {
         let second_thumb = if second_thumb {
-            "frame(w: 16px, h: 16px, bg: #887766) as export part thumb: Skin<Paint>"
+            "frame(w: 16px, h: 16px, bg: #887766) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>"
         } else {
             ""
         };
@@ -427,10 +427,10 @@ mod tests {
             r#"
             @fret(1)
             export component Story() wraps headless::Slider {{
-                col(orientation: "{orientation}", value: {value}) {{
-                    stack(w: 120px, h: 40px) as export part track: Skin<Paint> {{
-                        frame(w: 4px, h: 4px, bg: #223344) as export part fill: Skin<Paint>
-                        frame(w: 16px, h: 16px, bg: #887766) as export part thumb: Skin<Paint>
+                col(orientation: .{orientation}, value: {value}) {{
+                    stack(w: 120px, h: 40px) @wire(headless::Slider::Track) as export part track: Skin<Paint> {{
+                        frame(w: 4px, h: 4px, bg: #223344) @wire(headless::Slider::Fill) as export part fill: Skin<Paint>
+                        frame(w: 16px, h: 16px, bg: #887766) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
                         {second_thumb}
                     }}
                 }}

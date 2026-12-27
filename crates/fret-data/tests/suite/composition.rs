@@ -392,14 +392,14 @@ export component Main() {{ Wrapper({argument}) }}
     };
     for (parameter, inner, argument, code, at) in [
         (
-            "inout value: Number = 0.0",
+            "inout value: Number = state(0.0)",
             "value",
             r#"value: "wrong""#,
             "E205",
             "wrong",
         ),
         (
-            "inout value: Number = 0.0",
+            "inout value: Number = state(0.0)",
             "value",
             "value <=> name",
             "E407",
@@ -410,7 +410,11 @@ export component Main() {{ Wrapper({argument}) }}
         assert_error(&source(parameter, inner, argument), code, at);
     }
     for (parameter, inner, argument) in [
-        ("inout value: Number = 0.0", "value", "value <=> number"),
+        (
+            "inout value: Number = state(0.0)",
+            "value",
+            "value <=> number",
+        ),
         ("value: Int", "value", "value: 2"),
         ("inout! value: String", "1.0", "value <=> name"),
         ("inout! value: String", "number", "value <=> name"),

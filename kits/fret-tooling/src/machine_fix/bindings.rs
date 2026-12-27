@@ -67,7 +67,7 @@ pub(super) fn proposals(analysis: &Analysis<'_>, root: &SyntaxNode, out: &mut Ve
                     else {
                         continue;
                     };
-                    let required = param.mode() == ast::ParamMode::RequiredInout;
+                    let required = param.inout_kind() == Some(ast::InoutKind::Controlled);
                     if !required
                         && handlers(&node).next().is_some()
                         && has_template_request(

@@ -362,10 +362,10 @@ fn pin_anatomy_requires_exactly_one_input_part() {
 #[test]
 fn pin_applies_length_and_pattern_inside_the_authored_editor_limits() {
     for (props, expected) in [
-        (r#"length: -5, pattern: "numeric""#, "1"),
-        (r#"length: 3, pattern: "numeric""#, "12"),
-        (r#"length: 4, pattern: "alphanumeric""#, "1A2B"),
-        (r#"length: 4, pattern: "any""#, "1A🦀é"),
+        (r#"length: -5, pattern: .numeric"#, "1"),
+        (r#"length: 3, pattern: .numeric"#, "12"),
+        (r#"length: 4, pattern: .alphanumeric"#, "1A2B"),
+        (r#"length: 4, pattern: .any"#, "1A🦀é"),
     ] {
         let mut ui = PinUi::new(props, INLINE_SLOTS);
         ui.focus();
@@ -394,7 +394,7 @@ fn pin_applies_length_and_pattern_inside_the_authored_editor_limits() {
 
 #[test]
 fn numeric_pin_filters_only_its_own_seats_text_input() {
-    let source = source("", r#"length: 3, pattern: "numeric""#, INLINE_SLOTS).replace(
+    let source = source("", r#"length: 3, pattern: .numeric"#, INLINE_SLOTS).replace(
         r#"button(key: "next", w: 100px, h: 24px)"#,
         r#"text_input(key: "note", w: 100px, h: 24px)"#,
     );
@@ -433,7 +433,7 @@ fn numeric_pin_filters_only_its_own_seats_text_input() {
 fn rejected_secondary_pin_text_only_cancels_the_secondary_key_chord() {
     use fret_core::{ActionId, CommandDescriptor, InputRoutingVerdict, KeyBinding, KeyChord};
 
-    let mut ui = PinUi::new(r#"length: 3, pattern: "numeric""#, INLINE_SLOTS);
+    let mut ui = PinUi::new(r#"length: 3, pattern: .numeric"#, INLINE_SLOTS);
     let root = ui.mount.root();
     let seat = SeatId(2);
     let keyboard = InputDeviceId(42);
@@ -497,7 +497,7 @@ fn rejected_secondary_pin_text_only_cancels_the_secondary_key_chord() {
 fn secondary_seat_typing_settles_the_pins_bound_value_and_completion() {
     let source = source(
         r#"state pin_code: String = """#,
-        r#"length: 3, pattern: "numeric", value <=> pin_code using .change"#,
+        r#"length: 3, pattern: .numeric, value <=> pin_code using .change"#,
         INLINE_SLOTS,
     );
     let mut ui = PinUi::mount(&source, DataStore::new());
@@ -551,7 +551,7 @@ fn secondary_seat_typing_settles_the_pins_bound_value_and_completion() {
 #[test]
 fn slots_follow_dom_order_selection_and_the_accepted_completion_edge() {
     for skin in [INLINE_SLOTS, WRAPPED_SLOTS] {
-        let mut ui = PinUi::new(r#"length: 3, pattern: "numeric", default_value: "1""#, skin);
+        let mut ui = PinUi::new(r#"length: 3, pattern: .numeric, default_value: "1""#, skin);
         let editor = ui.focus();
         assert_eq!(ui.slot_text(), ["1", "", ""]);
         assert!(ui.type_text("2").consumed);
@@ -644,7 +644,7 @@ fn ime_and_undo_use_the_same_core_document() {
 #[test]
 fn invalid_ime_commit_restores_the_selected_text() {
     let mut ui = PinUi::new(
-        r#"length: 3, pattern: "numeric", default_value: "12""#,
+        r#"length: 3, pattern: .numeric, default_value: "12""#,
         INLINE_SLOTS,
     );
     let editor = ui.focus();
@@ -678,7 +678,7 @@ fn invalid_ime_commit_owns_the_entire_confirm_key_press() {
     );
     let source = source(
         r#"action submit_pin() = "pin.submit""#,
-        r#"length: 3, pattern: "numeric", default_value: "12""#,
+        r#"length: 3, pattern: .numeric, default_value: "12""#,
         &skin,
     );
     let mut ui = PinUi::mount(&source, DataStore::new());
@@ -756,7 +756,7 @@ fn publishing_focus_styles_preserves_the_pin_editor_session() {
 
 #[test]
 fn host_clipboard_filters_before_limiting_the_replacement() {
-    let mut ui = PinUi::new(r#"length: 3, pattern: "numeric""#, INLINE_SLOTS);
+    let mut ui = PinUi::new(r#"length: 3, pattern: .numeric"#, INLINE_SLOTS);
     let editor = ui.focus();
     let incarnation = ui.tree.text_edit(editor).unwrap().editor_incarnation();
     assert!(ui.paste_through_host("a1b2c3"));
@@ -797,7 +797,7 @@ fn host_clipboard_filters_before_limiting_the_replacement() {
 #[test]
 fn core_clipboard_fallback_filters_only_the_replacement() {
     let mut ui = PinUi::new(
-        r#"length: 3, pattern: "numeric", default_value: "123""#,
+        r#"length: 3, pattern: .numeric, default_value: "123""#,
         WRAPPED_SLOTS,
     );
     let editor = ui.focus();
@@ -827,7 +827,7 @@ fn core_clipboard_fallback_filters_only_the_replacement() {
 fn core_clipboard_path_preserves_an_ordinary_pin_paste_as_one_undo_step() {
     let skin = INLINE_SLOTS.replace("key: \"editor\",", "key: \"editor\", max_length: 3,");
     let mut ui = PinUi::new(
-        r#"length: 3, pattern: "numeric", default_value: "123""#,
+        r#"length: 3, pattern: .numeric, default_value: "123""#,
         &skin,
     );
     let editor = ui.focus();
@@ -859,7 +859,7 @@ fn completion_waits_for_the_current_host_receipt_and_uses_its_canonical_value() 
     assert!(store.set(path, "12".into()));
     let source = source(
         "extern pin_code: String",
-        r#"length: 3, pattern: "numeric", value <=> pin_code using .change"#,
+        r#"length: 3, pattern: .numeric, value <=> pin_code using .change"#,
         INLINE_SLOTS,
     );
     let mut ui = PinUi::mount(&source, store);
@@ -1034,7 +1034,7 @@ fn observing_an_external_pin_updates_the_editor_without_emitting_complete() {
     assert!(store.set(path, "x1".into()));
     let source = source(
         "extern pin_code: String",
-        r#"length: 3, pattern: "numeric", value <=> pin_code using .change"#,
+        r#"length: 3, pattern: .numeric, value <=> pin_code using .change"#,
         WRAPPED_SLOTS,
     );
     let mut ui = PinUi::mount(&source, store);
@@ -1260,10 +1260,7 @@ fn mask_keeps_one_editable_core_input_and_omits_cleartext_from_the_skin() {
 #[test]
 fn secret_editor_never_publishes_a_pin_or_derived_slot_state() {
     let skin = WRAPPED_SLOTS.replace("key: \"editor\",", "key: \"editor\", secret: true,");
-    let mut ui = PinUi::new(
-        r#"length: 3, pattern: "numeric", default_value: "1""#,
-        &skin,
-    );
+    let mut ui = PinUi::new(r#"length: 3, pattern: .numeric, default_value: "1""#, &skin);
     let editor = ui.focus();
     ui.base.take_delta();
     assert_eq!(ui.draft(), "1");
@@ -1309,7 +1306,7 @@ fn read_only_and_disabled_pins_retain_their_accepted_value() {
 
 #[test]
 fn full_clipboard_code_replaces_partial_and_full_pins_in_one_edit() {
-    let mut ui = PinUi::new(r#"length: 6, pattern: "numeric""#, INLINE_SLOTS);
+    let mut ui = PinUi::new(r#"length: 6, pattern: .numeric"#, INLINE_SLOTS);
     ui.focus();
     ui.type_text("138");
     for text in ["654-321", "１２３４５６"] {
@@ -1332,7 +1329,7 @@ fn full_clipboard_code_replaces_partial_and_full_pins_in_one_edit() {
 #[test]
 fn secondary_seat_can_replace_a_pin_without_moving_primary_focus() {
     let mut ui = PinUi::new(
-        r#"length: 3, pattern: "numeric", default_value: "123""#,
+        r#"length: 3, pattern: .numeric, default_value: "123""#,
         INLINE_SLOTS,
     );
     let editor = ui.node("editor");
@@ -1367,7 +1364,7 @@ fn secondary_seat_can_replace_a_pin_without_moving_primary_focus() {
 
 #[test]
 fn pending_ime_and_paste_replace_a_complete_code_atomically() {
-    let mut ui = PinUi::new(r#"length: 6, pattern: "numeric""#, INLINE_SLOTS);
+    let mut ui = PinUi::new(r#"length: 6, pattern: .numeric"#, INLINE_SLOTS);
     let editor = ui.focus();
     for text in ["１２３４５６", ""] {
         ui.dispatch(InputEvent::ImePreedit {
@@ -1391,7 +1388,7 @@ fn pending_ime_and_paste_replace_a_complete_code_atomically() {
 #[test]
 fn any_pin_uses_visible_slots_across_typing_paste_ime_and_undo() {
     for g in ["é", "🇨🇳", "👩‍💻", "👍🏽", "🦀"] {
-        let mut ui = PinUi::new(r#"length: 3, pattern: "any""#, INLINE_SLOTS);
+        let mut ui = PinUi::new(r#"length: 3, pattern: .any"#, INLINE_SLOTS);
         ui.focus();
         ui.type_text(g);
         assert_eq!(ui.slot_text(), [g, "", ""]);
@@ -1417,7 +1414,7 @@ fn any_pin_uses_visible_slots_across_typing_paste_ime_and_undo() {
 #[test]
 fn scalar_budget_rejects_whole_pin_replacements_without_overwriting() {
     let skin = INLINE_SLOTS.replace(r#"key: "editor","#, r#"key: "editor", max_length: 2,"#);
-    let mut ui = PinUi::new(r#"length: 3, pattern: "any""#, &skin);
+    let mut ui = PinUi::new(r#"length: 3, pattern: .any"#, &skin);
     ui.focus();
     ui.type_text("AB");
     ui.select([0; 2]);
@@ -1438,7 +1435,7 @@ fn typing_parts_of_one_cluster_preserves_the_following_slot() {
         ("👍", "🏽"),
         ("👩", "\u{200d}💻"),
     ] {
-        let mut ui = PinUi::new(r#"length: 3, pattern: "any""#, INLINE_SLOTS);
+        let mut ui = PinUi::new(r#"length: 3, pattern: .any"#, INLINE_SLOTS);
         ui.focus();
         ui.type_text("ABC");
         ui.select([0; 2]);
@@ -1463,7 +1460,7 @@ fn contextual_pin_splices_preserve_single_undo() {
     ] {
         for paste in [false, true] {
             let mut ui = PinUi::new(
-                &format!(r#"length: {length}, pattern: "any", default_value: "{before}""#),
+                &format!(r#"length: {length}, pattern: .any, default_value: "{before}""#),
                 INLINE_SLOTS,
             );
             ui.focus();
@@ -1483,7 +1480,7 @@ fn contextual_pin_splices_preserve_single_undo() {
 #[test]
 fn pin_ime_combining_and_unchanged_family_slots() {
     let mut ui = PinUi::new(
-        r#"length: 3, pattern: "any", default_value: "eAB""#,
+        r#"length: 3, pattern: .any, default_value: "eAB""#,
         INLINE_SLOTS,
     );
     ui.focus();

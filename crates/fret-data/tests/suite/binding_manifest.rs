@@ -262,8 +262,8 @@ extern name: String = "document.name"
 extern passed: String = "document.passed"
 extern readonly preview: String = "document.preview"
 extern readonly unused: String = "document.unused"
-component Field(inout value: String = "Default") { text_input(value <=>? value) }
-component Wrapper(inout value: String) {
+component Field(inout value: String = state("Default")) { text_input(value <=>? value) }
+component Wrapper(inout? value: String) {
     state original: String = "Wrapper default"
     Field(value <=>? value ?? original)
 }

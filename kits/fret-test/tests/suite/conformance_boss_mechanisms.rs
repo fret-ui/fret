@@ -450,7 +450,7 @@ export component Main() {
     col(w: 260px, h: 140px) {
         tree_view &outline(
             key: "outline",
-            selection_mode: "multiple",
+            selection_mode: .multiple,
             value <=> selected,
             row_height: 20,
             row_template: "Row",

@@ -36,8 +36,8 @@ skin CommandOption {
 
 export component CommandPalette(
     items: List<CommandItem>,
-    inout query: String = "",
-    inout open: Bool = false,
+    inout query: String = state(""),
+    inout open: Bool = state(false),
     presentation: PalettePresentation = .Modal,
     ...root: Props<Layout, Paint, A11y>,
 ) wraps headless::CommandPalette {
@@ -46,22 +46,22 @@ export component CommandPalette(
 
     col &command_palette(w: 416dp, gap: 8dp, ...root) {
         if presentation == .Modal {
-            row &command_palette_trigger(h: 44dp, hit: .opaque, a11y_label: "Open command palette") as part trigger {
+            row &command_palette_trigger(h: 44dp, hit: .opaque, a11y_label: "Open command palette") @wire(headless::CommandPalette::Trigger) {
                 on press => emit write_intent(open, true)
                 slot trigger { text("Open command palette") }
             }
         }
         if open {
-            col &command_palette_panel(w: .fill, pad: 16dp, gap: 8dp, radius: 6dp, bg: $command.surface) as part content {
+            col &command_palette_panel(w: .fill, pad: 16dp, gap: 8dp, radius: 6dp, bg: $command.surface) @wire(headless::CommandPalette::Content) {
                 row(align_x: .space_between, align_y: .center) {
                     text("Command palette", color: $command.ink)
-                    row(h: 44dp, hit: .opaque, a11y_label: "Close command palette") as part close {
+                    row(h: 44dp, hit: .opaque, a11y_label: "Close command palette") @wire(headless::CommandPalette::Close) {
                         on press => emit self::dismiss()
                         text("Close", color: $command.ink)
                     }
                 }
-                text &command_palette_search(value <=>? query using .change, w: .fill, skin: SearchField, a11y_label: "Search commands") as part input
-                scroll_view &command_palette_results(w: .fill, h: 96dp, axis: .y, gap: 2dp) as part results {
+                text &command_palette_search(value <=>? query using .change, w: .fill, skin: SearchField, a11y_label: "Search commands") @wire(headless::CommandPalette::Input)
+                scroll_view &command_palette_results(w: .fill, h: 96dp, axis: .y, gap: 2dp) @wire(headless::CommandPalette::Results) {
                     slot results(search_query: query) {
                         if len(items) == 0 { text("No matching commands", color: $command.muted) }
                         for item in items key item.id {
@@ -71,11 +71,11 @@ export component CommandPalette(
                                 align_y: .center,
                                 a11y_label: item.label,
                                 disabled: item.disabled,
-                            ) as part option {
+                            ) @wire(headless::CommandPalette::Option) {
                                 on press => emit self::select(id: item.id)
-                                text &command_palette_item_label(item.label, color: $command.ink) as part option_label
+                                text &command_palette_item_label(item.label, color: $command.ink) @wire(headless::CommandPalette::OptionLabel)
                                 if item.shortcut != "" {
-                                    text &command_palette_item_shortcut(item.shortcut, color: $command.muted) as part shortcut
+                                    text &command_palette_item_shortcut(item.shortcut, color: $command.muted) @wire(headless::CommandPalette::Shortcut)
                                 }
                             }
                         }

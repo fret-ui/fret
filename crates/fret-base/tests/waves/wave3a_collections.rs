@@ -332,7 +332,7 @@ fn tree_scene(rows: impl IntoIterator<Item = TreeRow>) -> Scene {
         r#"
     @fret(1)
     export component Main() {
-        tree_view(key: "control", selection_mode: "multiple", row_height: 20, row_template: "Row", row_capacity: 4, drag_kind: 7, w: 180px, h: 100px) {
+        tree_view(key: "control", selection_mode: .multiple, row_height: 20, row_template: "Row", row_capacity: 4, drag_kind: 7, w: 180px, h: 100px) {
             scroll_view(w: 180px, h: 100px, axis: .y) {
                 host_slot(key: "content") as export part content
             }

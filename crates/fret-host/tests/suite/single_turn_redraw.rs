@@ -575,40 +575,40 @@ fn inline_single_and_multi_combobox_update_immediately_on_single_turn_and_park()
 @fret(1)
 import { AppTokens, dark } from "@fret_ui/app"
 
-component InlineSingleCombo(inout value: String?) wraps headless::Combobox {
+component InlineSingleCombo(inout? value: String?) wraps headless::Combobox {
     col(key: "single_combo", w: 260px, value <=>? value) {
-        row(key: "single_anchor", w: 260px, h: 32px) as part anchor {
-            text_input(key: "single_input", w: 1fr, h: 32px) as part input
-            frame(key: "single_trigger", w: 24px, h: 24px, hit: .opaque, bg: #333333) as part trigger
+        row(key: "single_anchor", w: 260px, h: 32px) @wire(headless::Combobox::Anchor) {
+            text_input(key: "single_input", w: 1fr, h: 32px) @wire(headless::Combobox::Input)
+            frame(key: "single_trigger", w: 24px, h: 24px, hit: .opaque, bg: #333333) @wire(headless::Combobox::Trigger)
         }
-        col(key: "single_content", w: 260px, bg: #222222) as part content {
-            row(key: "s_alpha", item_key: "alpha", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Alpha") as part option_label
+        col(key: "single_content", w: 260px, bg: #222222) @wire(headless::Combobox::Content) {
+            row(key: "s_alpha", item_key: "alpha", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Alpha") @wire(headless::Combobox::OptionLabel)
             }
-            row(key: "s_beta", item_key: "beta", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Beta") as part option_label
+            row(key: "s_beta", item_key: "beta", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Beta") @wire(headless::Combobox::OptionLabel)
             }
         }
     }
 }
 
-component InlineMultiCombo(inout value: List<String> = []) wraps headless::Combobox {
+component InlineMultiCombo(inout value: List<String> = state([])) wraps headless::Combobox {
     col(key: "multi_combo", w: 260px, multiple: true, value <=>? value) {
-        row(key: "multi_anchor", w: 260px, h: 32px) as part anchor {
+        row(key: "multi_anchor", w: 260px, h: 32px) @wire(headless::Combobox::Anchor) {
             for item in value key item {
-                row(key: item, item_key: item, w: 60px, h: 24px, bg: #444444) as part chip {
+                row(key: item, item_key: item, w: 60px, h: 24px, bg: #444444) @wire(headless::Combobox::Chip) {
                     text(item)
                 }
             }
-            text_input(key: "multi_input", w: 1fr, h: 28px) as part input
-            frame(key: "multi_trigger", w: 24px, h: 24px, hit: .opaque, bg: #333333) as part trigger
+            text_input(key: "multi_input", w: 1fr, h: 28px) @wire(headless::Combobox::Input)
+            frame(key: "multi_trigger", w: 24px, h: 24px, hit: .opaque, bg: #333333) @wire(headless::Combobox::Trigger)
         }
-        col(key: "multi_content", w: 260px, bg: #222222) as part content {
-            row(key: "m_one", item_key: "one", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("One") as part option_label
+        col(key: "multi_content", w: 260px, bg: #222222) @wire(headless::Combobox::Content) {
+            row(key: "m_one", item_key: "one", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("One") @wire(headless::Combobox::OptionLabel)
             }
-            row(key: "m_two", item_key: "two", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Two") as part option_label
+            row(key: "m_two", item_key: "two", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Two") @wire(headless::Combobox::OptionLabel)
             }
         }
     }

@@ -66,7 +66,7 @@ wraps headless::HoldButton {
     out cancel_distance: Length = cancel_threshold
 
     row &hold_button_control {
-        row &hold_button(skin: ButtonFace(size: .Standard, tone: .Solid), align_y: .center, a11y_label: label) as part trigger {
+        row &hold_button(skin: ButtonFace(size: .Standard, tone: .Solid), align_y: .center, a11y_label: label) @wire(headless::HoldButton::Trigger) {
             on press => emit self::press()
             text(label, color: $button.ink)
         }

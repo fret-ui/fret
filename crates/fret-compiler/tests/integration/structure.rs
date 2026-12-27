@@ -87,7 +87,7 @@ fn required_inout_accepts_only_a_writable_link_and_forbids_a_default() {
         "Editor(value <=> text_value)",
     ] {
         let output = app(&format!(
-            "{target}export component App(inout text_value: Int = 0) {{ {caller} }}\n"
+            "{target}export component App(inout? text_value: Int) {{ {caller} }}\n"
         ));
         contains(&output, "E407");
     }
@@ -105,8 +105,8 @@ fn forwarding_and_write_intent_stop_at_an_unconditional_place() {
     let prefix = r#"
 struct Edit { value: Int }
 context editor_value: Int
-component Editor(inout value: Int = 0) { row }
-export component App(inout upstream: Int) {
+component Editor(inout value: Int = state(0)) { row }
+export component App(inout? upstream: Int) {
     state record: Edit = { value: 0 }
 "#;
     for subtree in [

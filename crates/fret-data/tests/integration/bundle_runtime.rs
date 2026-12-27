@@ -1876,10 +1876,10 @@ export component App() {
 fn self_backed_inout_forwards_to_child_component_and_exposes_state_path() {
     let blueprint = parse_blueprint(
         r#"@fret(1)
-component Inner(inout query: String = "inner") {
+component Inner(inout query: String = state("inner")) {
     text(query, key: "out")
 }
-export component App(inout query: String = "seed") {
+export component App(inout query: String = state("seed")) {
     Inner(query <=>? query)
 }
 "#,

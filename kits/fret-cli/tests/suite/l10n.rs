@@ -51,7 +51,7 @@ fn extracts_calls_from_both_branches_of_a_component_port_read() {
     let catalog = dir.path().join("en.ftl");
     std::fs::write(
         &source,
-        "@fret(1)\nexport component Entry(inout active: Bool = false) {\n    text(active ? t(\"active\") : t(\"idle\"))\n}\n",
+        "@fret(1)\nexport component Entry(inout active: Bool = state(false)) {\n    text(active ? t(\"active\") : t(\"idle\"))\n}\n",
     )
     .unwrap();
     std::fs::write(&catalog, "active = Active\nidle = Idle\n").unwrap();

@@ -708,11 +708,11 @@ export component App(value: Secret<String>) {
     let chan_prefix = r#"
 context public_text: String
 context private_text: Secret<String>
-component Reader(inout value: Secret<String> = "idle") {
+component Reader(inout value: Secret<String> = state("idle")) {
     text(value, w: 100dp, truncate: true)
 }
 struct Private { value: Secret<String> }
-export component App(inout upstream: Private, inout hidden: Secret<String>) {
+export component App(inout? upstream: Private, inout? hidden: Secret<String>) {
     state public_value: String = "public"
     state private_value: Secret<String> = "private"
 "#;

@@ -780,7 +780,7 @@ fn readonly_inout_keeps_its_projection_and_writable_inout_routes_to_the_host() {
     let program = compiled(
         r#"@fret(1)
 extern title: String = "host.title"
-component Edit(inout value: String = "local") {
+component Edit(inout value: String = state("local")) {
     row {
         text &label(value)
         text &field(value <=>? value using .enter)

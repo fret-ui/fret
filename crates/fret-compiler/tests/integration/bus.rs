@@ -31,7 +31,7 @@ fn package_bus_links_qualified_values_places_actions_and_shortcuts() {
 import "./bus.fret" as b
 import { Table as LocalTable, StudioInspector } from "./bus.fret"
 state layer_index: Int = 0
-component TextInput(inout value: String = "") { text_input(value <=>? value) }
+component TextInput(inout value: String = state("")) { text_input(value <=>? value) }
 export component Main() {
     TextInput(value <=> b::Table::filter_text)
     TextInput(value <=>? LocalTable::filter_text)

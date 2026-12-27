@@ -755,7 +755,7 @@ fn a_subpath_alias_keeps_its_own_contract_when_a_root_mount_has_the_same_name() 
             "@fret(1)\nexport { Panel as Sidebar } from \"./panel.fret\"\n",
         );
         fs.insert_text("dashboard/src/panel.fret", format!(
-            "@fret(1)\nexport component Panel(label: String{default}, inout value: Bool = false, inout! writer: Bool) {{\n    out active: Bool = value\n    event activated(value: Bool)\n    text(label)\n}}\n"
+            "@fret(1)\nexport component Panel(label: String{default}, inout value: Bool = state(false), inout! writer: Bool) {{\n    out active: Bool = value\n    event activated(value: Bool)\n    text(label)\n}}\n"
         ));
         let output = compile_package_with_contracts(&fs, ROOT, None, &Default::default());
         assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);

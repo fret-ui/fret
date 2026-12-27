@@ -62,7 +62,7 @@ export component Scene() {
                 queue_capacity: 3,
                 visible_count: 2,
                 gap: 16px,
-                swipe_direction: "right",
+                swipe_direction: .right,
                 swipe_threshold: 48,
                 swipe_motion: true,
             ) {

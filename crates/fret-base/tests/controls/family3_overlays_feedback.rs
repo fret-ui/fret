@@ -489,7 +489,7 @@ action changes(Bool) = "changes"
 keyframes fade_panel {{ from {{ opacity: 1 }} to {{ opacity: 0 }} }}
 component ControlledEdge() wraps headless::{control} {{
     event open_change(Bool)
-    {tag} &edge(key: "edge", open: shown, swipe: true, side: "bottom") {{
+    {tag} &edge(key: "edge", open: shown, swipe: true, side: .bottom) {{
         row &panel(key: "panel", w: 200px, h: 130px)
             @animation(frames: fade_panel, track: "fade", duration: 120ms, curve: .linear, phase: .exit)
             as export part content {{
@@ -568,7 +568,7 @@ fn drawer_hands_off_touch_scroll_only_at_its_dismiss_edge() {
 @fret(1)
 export component Main() {
     row(w: 480px, h: 360px) {
-        drawer &drawer(key: "drawer", default_open: true, side: "bottom") {
+        drawer &drawer(key: "drawer", default_open: true, side: .bottom) {
             row &panel(key: "panel", w: 220px, h: 170px) as export part content {
                 row(w: 180px, h: 20px) as export part handle
                 scroll_view &scroll(key: "scroll", axis: .y, w: 200px, h: 120px) {
@@ -620,7 +620,7 @@ fn pointer_up_can_be_the_only_fling_sample() {
         let overlay = tag != "toast_viewport";
         let source = if overlay {
             format!(
-                r#"{tag} &owner(key: "owner", default_open: true, side: "bottom", swipe: true) {{
+                r#"{tag} &owner(key: "owner", default_open: true, side: .bottom, swipe: true) {{
     row(w: 180px, h: 120px) as export part content {{ row &grab(key: "grab", w: 150px, h: 40px) as export part handle }}
 }}"#
             )
@@ -1402,13 +1402,13 @@ extern shown: Bool = "shown"
 action request_hover(Bool) = "request_hover"
 component ControlledHoverCard() wraps headless::HoverCard {
     event open_change(Bool)
-    hover_card &hover(key: "hover", open: shown, delay_ms: 0, side: "right") {
+    hover_card &hover(key: "hover", open: shown, delay_ms: 0, side: .right) {
         row &trigger(key: "trigger", w: 80px, h: 35px) as export part trigger
         row &panel(key: "panel", w: 120px, h: 60px) as export part content {
-            hover_card &middle(key: "middle", delay_ms: 0, side: "right") {
+            hover_card &middle(key: "middle", delay_ms: 0, side: .right) {
                 row(key: "middle-trigger", w: 50px, h: 35px) as export part trigger
                 row(w: 110px, h: 65px) as export part content {
-                    hover_card &leaf(key: "leaf", delay_ms: 0, side: "right") {
+                    hover_card &leaf(key: "leaf", delay_ms: 0, side: .right) {
                         row(key: "leaf-trigger", w: 50px, h: 35px) as export part trigger
                         row(key: "leaf-panel", w: 100px, h: 70px) as export part content
                     }

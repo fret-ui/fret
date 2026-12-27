@@ -156,7 +156,7 @@ fn an_omitted_forwarded_parameter_reads_and_writes_the_same_alternate() {
     let source = r#"@fret(1)
 action changed(Bool?) = "changed"
 state alternate: Bool? = false
-export component Editor(inout value: Bool? = true) {
+export component Editor(inout? value: Bool?) {
     toggle(key: "editor", value <=>? (value ?? alternate)) {
         on change(next) => emit changed(next)
         row(key: "trigger") as export part trigger

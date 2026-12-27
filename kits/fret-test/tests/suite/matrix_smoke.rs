@@ -1622,7 +1622,7 @@ official::ScrollArea(visibility: "always", w: 220px, h: 120px) {
 "#,
         ),
         r#"
-scroll_area(w: 210px, h: 116px, visibility: "always") {
+scroll_area(w: 210px, h: 116px, visibility: .always) {
     scroll_view(w: 100%, h: 100%, axis: .y, focusable: false) as part viewport {
         frame(h: 420px) {
             text("Scrollable log")
@@ -1808,7 +1808,7 @@ official::PinInput(value <=> code, length: 4) { on complete(next) => emit comple
             "text_input &pin_editor(\n                w: 100%,",
         ),
         r#"
-pin_input(length: 4, pattern: "numeric") {
+pin_input(length: 4, pattern: .numeric) {
     on complete(next) => emit complete(next)
     text_input(a11y_label: "PIN", w: 144px, h: 32px, caret_blink_ms: 0) as part input
     row(gap: 4px, hit: .none) {

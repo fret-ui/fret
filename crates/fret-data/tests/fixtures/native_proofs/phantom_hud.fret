@@ -63,7 +63,7 @@ component RiftCharge() wraps headless::HoldButton {
     out cancel_distance: Length = 9dp
 
     stack &ultimate(w: 232dp, h: 40dp) {
-        row &ult_trigger(skin: CommandKey, w: .fill, h: .fill, a11y_label: "Sever the rift") as part trigger {
+        row &ult_trigger(skin: CommandKey, w: .fill, h: .fill, a11y_label: "Sever the rift") @wire(headless::HoldButton::Trigger) {
             on press => emit ultimate()
             text("SEVER THE RIFT", color: $hud.paper)
         }
@@ -83,7 +83,7 @@ component SkillWheel() wraps headless::RadialMenu {
                 offset_x: [128dp, 90dp, 0dp, -90dp, -128dp, -90dp, 0dp, 90dp][index],
                 offset_y: [0dp, 80dp, 110dp, 80dp, 0dp, -80dp, -110dp, -80dp][index],
                 a11y_label: skill,
-            ) as part item {
+            ) @wire(headless::RadialMenu::Item) {
                 text &skill_label_text(skill, color: $hud.paper, font_weight: 700)
             }
         }

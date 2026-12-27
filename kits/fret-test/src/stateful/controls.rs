@@ -40,7 +40,7 @@ pub(super) fn pin_input(mode: u8, frames: &mut FrameAudit<'_>, observed: &mut Ob
 action submit() = "pin.submit"
 
 export component Main() {
-    pin_input(length: 3, pattern: "numeric", default_value: "12") {
+    pin_input(length: 3, pattern: .numeric, default_value: "12") {
         text_input(key: "input", w: 120px, h: 24px) as part input {
             on submit => emit submit()
         }

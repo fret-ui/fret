@@ -37,7 +37,7 @@ fn claiming_a_record_routes_existing_fields_to_the_host_across_reload() {
 
     const SOURCE: &str = r#"@fret(1)
 struct Settings { checked: Bool, count: Int }
-export component Main(inout prefs: Settings = { checked: false, count: 7 }) {
+export component Main(inout prefs: Settings = state({ checked: false, count: 7 })) {
     col {
         row &toggle(value <=>? prefs.checked)
         text("stable")

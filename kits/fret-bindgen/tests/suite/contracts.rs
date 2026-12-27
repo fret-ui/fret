@@ -313,3 +313,117 @@ fn virtual_adapter_extern_emits_adapter_signature_without_field_collision() {
         "expected VirtualAdapter<AssetRow> in {signatures:?}"
     );
 }
+
+#[test]
+fn adr0029_ports_wire_exports_and_prelude_enums_generate_clean_bindings() {
+    let source = r#"@fret(1)
+export tokens Theme {
+    surface: Color = #181a20
+    ink: Color = #f5f7fa
+}
+
+component InnerTabs(
+    inout? selected: String,
+    ...root: Props<Control>,
+) wraps headless::Tabs {
+    event changed(value: String)
+    col(
+        ...root<Surface>,
+        value <=>? selected,
+        orientation: .vertical,
+        activation: .manual,
+        keep_lifecycle: .keep,
+    ) {
+        on change(next) => emit self::changed(value: next)
+        row(...root<A11y, Hit>) @wire(headless::Tabs::Strip) {
+            row(item_key: "overview") @wire(headless::Tabs::Tab) {
+                slot tab_label { text("Overview") }
+            }
+        }
+        col(item_key: "overview") @wire(headless::Tabs::Panel) {
+            slot
+        }
+    }
+}
+
+export component Workspace(
+    inout required_count: Int,
+    inout? relayed_tab: String,
+    inout expanded: Bool = state(false),
+    ...root: Props<Surface>,
+) {
+    out is_expanded: Bool = expanded
+    col(...root, bg: $Theme.surface, color: $Theme.ink) @theme(patch: { $Theme.ink: #ffffff }) {
+        InnerTabs(selected <=>? relayed_tab) {
+            export slot
+            export slot { header = tab_label }
+            export on tab_changed = changed
+        }
+        text(f"{required_count}")
+    }
+}
+"#;
+    let app = blueprint(source);
+    let output = generate(&app, &Options::default()).unwrap();
+    let module = app.compile(&[]).unwrap();
+    let bundle = support::bundle(&module);
+    let bus = bundle.host_bus().unwrap();
+    assert_eq!(bus.header.control_wrap_count, 1);
+
+    let params: Vec<_> = output
+        .manifest
+        .entry_ports
+        .iter()
+        .filter(|port| port.kind == EntryPortKind::Parameter)
+        .map(|port| (port.id, port.required, port.inout))
+        .collect();
+    assert_eq!(
+        params,
+        [(0, false, true), (2, false, true), (3, true, true)],
+        "expected optional `= state(...)` (expanded=0), optional pure relay `inout?` (relayed_tab=2), and required controlled `inout` (required_count=3): {params:?}"
+    );
+    assert_eq!(
+        output
+            .manifest
+            .entry_ports
+            .iter()
+            .filter(|port| port.kind == EntryPortKind::Event)
+            .count(),
+        1,
+        "forwarded `export on tab_changed = changed` must be projected into ENTRY_PORTS"
+    );
+    assert_eq!(
+        output
+            .manifest
+            .entry_ports
+            .iter()
+            .filter(|port| port.kind == EntryPortKind::Output)
+            .count(),
+        1
+    );
+    for expected in [
+        "pub struct WorkspacePorts",
+        "pub expanded: RootPort<::core::primitive::bool>",
+        "pub relayed_tab: RootPort<::std::sync::Arc<::core::primitive::str>>",
+        "pub required_count: RootPort<::core::primitive::i64>",
+        "pub tab_changed: RootPort<WorkspaceTabChanged>",
+        "pub is_expanded: RootPort<::core::primitive::bool>",
+        "expanded: RootPort { mount: mount.clone(), id: 0,",
+        "relayed_tab: RootPort { mount: mount.clone(), id: 2,",
+        "required_count: RootPort { mount: mount.clone(), id: 3,",
+    ] {
+        assert!(
+            output.code.contains(expected),
+            "missing `{expected}` in generated ADR-0029 bindings:\n{}",
+            output.code
+        );
+    }
+    let signatures = abi_signatures(&module, &Options::default()).unwrap();
+    assert_eq!(
+        signatures
+            .keys()
+            .filter(|key| key.starts_with("entry-port:"))
+            .count(),
+        5
+    );
+}

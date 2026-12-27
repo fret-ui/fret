@@ -838,12 +838,12 @@ component Receiver(inout! value: Number?) { slider(value <=> value) }
         ),
         (
             prelude.to_owned()
-                + "component Wrapper(inout input: Number? = null) { Receiver(value <=>? input) }\nexport component Main() { Wrapper() }",
+                + "component Wrapper(inout input: Number? = state(null)) { Receiver(value <=>? input) }\nexport component Main() { Wrapper() }",
             "E407",
         ),
         (
             prelude.to_owned()
-                + "component Wrapper(inout input: Number? = null) { Receiver(value <=>? input ?? null) }\nexport component Main() { Wrapper() }",
+                + "component Wrapper(inout input: Number? = state(null)) { Receiver(value <=>? input ?? null) }\nexport component Main() { Wrapper() }",
             "E407",
         ),
     ] {
@@ -888,7 +888,7 @@ component Field() {
     }
 }
 
-component Inner(inout open: Bool? = null, items: List<Item>) {
+component Inner(inout open: Bool? = state(null), items: List<Item>) {
     col(key: "ctrl", open <=>? open) {
         for item in items key item.id {
             row(disabled: item.disabled)
@@ -896,7 +896,7 @@ component Inner(inout open: Bool? = null, items: List<Item>) {
     }
 }
 
-component Outer(inout open: Bool? = null, items: List<Item>) {
+component Outer(inout open: Bool? = state(null), items: List<Item>) {
     Field() {
         fill(invalid) {
             Inner(open <=>? open, items: items)
@@ -954,11 +954,11 @@ fn unbacked_optional_inout_omits_primitive_binding_when_unprovided_and_forwards_
     let source = r#"@fret(1)
 extern shown: Bool
 
-component Inner(inout open: Bool) {
+component Inner(inout? open: Bool) {
     col(key: "ctrl", open <=>? open)
 }
 
-component Outer(inout open: Bool) {
+component Outer(inout? open: Bool) {
     Inner(open <=>? open)
 }
 

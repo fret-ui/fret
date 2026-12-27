@@ -189,8 +189,8 @@ fn toast_swipe_defaults_to_logical_end_and_keeps_explicit_directions_physical() 
     for (direction, swipe_override, end) in [
         ("ltr", "", 1.0),
         ("rtl", "", -1.0),
-        ("rtl", r#"swipe_direction: "right""#, 1.0),
-        ("ltr", r#"swipe_direction: "left""#, -1.0),
+        ("rtl", r#"swipe_direction: .right"#, 1.0),
+        ("ltr", r#"swipe_direction: .left"#, -1.0),
     ] {
         let mut scene = toast_scene(direction, 1, swipe_override);
         let toast = push_toast(&mut scene, "Still here", None);
@@ -244,7 +244,7 @@ export component Main() {
         col {
             field(key: "field", required: @REQUIRED@) {
                 col as export part input {
-                    pin_input(key: "pin", length: 6, pattern: "alphanumeric", @PIN_PROPERTIES@) {
+                    pin_input(key: "pin", length: 6, pattern: .alphanumeric, @PIN_PROPERTIES@) {
                         on complete(code) => emit complete(code)
                         text_input(key: "editor", w: 180px, h: 32px) as export part input
                         text("", key: "slot", h: 24px) as export part slot

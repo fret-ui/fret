@@ -1178,12 +1178,12 @@ fn host_and_default_scrollbar_handler_use_live_signed_offsets_between_frames() {
     @fret(1)
 
     component SignedScrollBar() wraps headless::ScrollBar {
-        col(orientation: "horizontal", w: 100dp, h: 140dp, step: 40, visibility: "always") {
-            scroll_view &viewport(key: "viewport", w: 100dp, h: 120dp, axis: .x, direction: .rtl) as part viewport {
+        col(orientation: .horizontal, w: 100dp, h: 140dp, step: 40, visibility: .always) {
+            scroll_view &viewport(key: "viewport", w: 100dp, h: 120dp, axis: .x, direction: .rtl) @wire(headless::ScrollBar::Viewport) {
                 frame(w: 200dp, h: 100%)
             }
-            frame(w: 100dp, h: 14dp) as part track {
-                frame &thumb(key: "thumb", w: 12dp, h: 14dp, a11y_label: "Scroll") as part thumb
+            frame(w: 100dp, h: 14dp) @wire(headless::ScrollBar::Track) {
+                frame &thumb(key: "thumb", w: 12dp, h: 14dp, a11y_label: "Scroll") @wire(headless::ScrollBar::Thumb)
             }
         }
     }

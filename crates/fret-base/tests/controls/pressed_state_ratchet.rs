@@ -32,11 +32,11 @@ extern disabled_flag: Bool = "disabled_flag"
 export component App() wraps headless::DragNumber {
     state value: Number = 8.0
     row(w: 240px, h: 40px, value <=>? value, min: 0, max: 20, step: 1, disabled: disabled_flag) {
-        row(key: "dec", w: 32px, h: 32px, hit: .opaque) as part decrease {
+        row(key: "dec", w: 32px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Decrease) {
             frame(key: "dec_icon", w: 16px, h: 16px, hit: .none)
         }
-        text("", key: "input", w: 1fr, h: 32px, hit: .opaque) as part input
-        row(key: "inc", w: 32px, h: 32px, hit: .opaque) as part increase {
+        text("", key: "input", w: 1fr, h: 32px, hit: .opaque) @wire(headless::DragNumber::Input)
+        row(key: "inc", w: 32px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Increase) {
             frame(key: "inc_icon", w: 16px, h: 16px, hit: .none)
         }
     }
@@ -222,8 +222,8 @@ fn slider_thumb_select_trigger_and_menu_bar_preserve_pressed_pseudo_while_held()
 export component App() wraps headless::Slider {
     state level: Number = 50.0
     row(w: 200px, h: 32px, value <=> level, min: 0, max: 100, step: 1) {
-        stack(w: 200px, h: 16px) as part track {
-            frame(key: "slider_thumb", w: 16px, h: 16px, hit: .opaque) as part thumb
+        stack(w: 200px, h: 16px) @wire(headless::Slider::Track) {
+            frame(key: "slider_thumb", w: 16px, h: 16px, hit: .opaque) @wire(headless::Slider::Thumb)
         }
     }
 }
@@ -262,11 +262,11 @@ export component App() wraps headless::Slider {
 export component App() wraps headless::Select {
     state choice: RowKey? = 1u64
     col(w: 200px, value <=> choice) {
-        row(key: "select_trigger", w: 200px, h: 32px, hit: .opaque) as part trigger {
-            text("Choose", key: "select_value", w: 1fr) as part value_label
+        row(key: "select_trigger", w: 200px, h: 32px, hit: .opaque) @wire(headless::Select::Trigger) {
+            text("Choose", key: "select_value", w: 1fr) @wire(headless::Select::ValueLabel)
         }
-        col(key: "select_content", w: 200px) as part content {
-            row(key: "opt_a", w: 100%, h: 28px, item_key: 1u64, hit: .opaque) as part option {
+        col(key: "select_content", w: 200px) @wire(headless::Select::Content) {
+            row(key: "opt_a", w: 100%, h: 28px, item_key: 1u64, hit: .opaque) @wire(headless::Select::Option) {
                 text("Alpha")
             }
         }
@@ -321,11 +321,11 @@ export component App() wraps headless::MenuBar {
 }
 component MenuBarItem() wraps headless::Menu {
     col(w: 80px, h: 32px) {
-        row(key: "menu_file", w: 80px, h: 32px, hit: .opaque) as part trigger {
+        row(key: "menu_file", w: 80px, h: 32px, hit: .opaque) @wire(headless::Menu::Trigger) {
             text("File")
         }
-        col(key: "menu_content", w: 120px) as part content {
-            row(w: 100%, h: 24px, item_key: 1u64, hit: .opaque) as part item {
+        col(key: "menu_content", w: 120px) @wire(headless::Menu::Content) {
+            row(w: 100%, h: 24px, item_key: 1u64, hit: .opaque) @wire(headless::Menu::Item) {
                 text("New")
             }
         }
@@ -448,30 +448,30 @@ skin ExitFade {
     @animation(frames: exit_fade, duration: 100ms, track: "popup.exit", curve: .linear, phase: .exit)
 }
 
-component CtrlSelect(inout open: Bool, inout value: String?) wraps headless::Select {
+component CtrlSelect(inout? open: Bool, inout? value: String?) wraps headless::Select {
     col(key: "ctrl_select", w: 200px, open <=>? open, value <=>? value) {
-        row(key: "ctrl_trigger", w: 200px, h: 32px, hit: .opaque) as part trigger {
-            text("Pick", key: "ctrl_val") as part value_label
+        row(key: "ctrl_trigger", w: 200px, h: 32px, hit: .opaque) @wire(headless::Select::Trigger) {
+            text("Pick", key: "ctrl_val") @wire(headless::Select::ValueLabel)
         }
-        col(key: "ctrl_content", w: 200px, skin: ExitFade) as part content {
-            row(key: "opt_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Alpha") as part option_label
+        col(key: "ctrl_content", w: 200px, skin: ExitFade) @wire(headless::Select::Content) {
+            row(key: "opt_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) @wire(headless::Select::Option) {
+                text("Alpha") @wire(headless::Select::OptionLabel)
             }
-            row(key: "opt_b", item_key: "b", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Beta") as part option_label
+            row(key: "opt_b", item_key: "b", w: 100%, h: 28px, hit: .opaque) @wire(headless::Select::Option) {
+                text("Beta") @wire(headless::Select::OptionLabel)
             }
         }
     }
 }
 
-component UnctrlSelect(inout value: String?) wraps headless::Select {
+component UnctrlSelect(inout? value: String?) wraps headless::Select {
     col(key: "unctrl_select", w: 200px, value <=>? value) {
-        row(key: "unctrl_trigger", w: 200px, h: 32px, hit: .opaque) as part trigger {
-            text("Pick", key: "unctrl_val") as part value_label
+        row(key: "unctrl_trigger", w: 200px, h: 32px, hit: .opaque) @wire(headless::Select::Trigger) {
+            text("Pick", key: "unctrl_val") @wire(headless::Select::ValueLabel)
         }
-        col(key: "unctrl_content", w: 200px, skin: ExitFade) as part content {
-            row(key: "uopt_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Alpha") as part option_label
+        col(key: "unctrl_content", w: 200px, skin: ExitFade) @wire(headless::Select::Content) {
+            row(key: "uopt_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) @wire(headless::Select::Option) {
+                text("Alpha") @wire(headless::Select::OptionLabel)
             }
         }
     }
@@ -623,16 +623,16 @@ skin ExitFade {
     @animation(frames: exit_fade, duration: 100ms, track: "popup.exit", curve: .linear, phase: .exit)
 }
 
-component AnchorCombo(keep_anchor: Bool, inout value: String?) wraps headless::Combobox {
+component AnchorCombo(keep_anchor: Bool, inout? value: String?) wraps headless::Combobox {
     col(key: "anchor_combo", w: 200px, value <=>? value) {
         if keep_anchor {
-            row(key: "explicit_anchor", w: 200px, h: 32px) as part anchor
+            row(key: "explicit_anchor", w: 200px, h: 32px) @wire(headless::Combobox::Anchor)
         }
-        frame(key: "ext_clear", w: 16px, h: 16px, hit: .opaque) as part clear
-        col(key: "anchor_content", w: 200px, skin: ExitFade) as part content {
-            text_input(key: "inner_input", w: 100%, h: 28px) as part input
-            row(key: "aopt_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Alpha") as part option_label
+        frame(key: "ext_clear", w: 16px, h: 16px, hit: .opaque) @wire(headless::Combobox::Clear)
+        col(key: "anchor_content", w: 200px, skin: ExitFade) @wire(headless::Combobox::Content) {
+            text_input(key: "inner_input", w: 100%, h: 28px) @wire(headless::Combobox::Input)
+            row(key: "aopt_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Alpha") @wire(headless::Combobox::OptionLabel)
             }
         }
     }
@@ -695,7 +695,7 @@ extern open_flag: Bool
 extern chosen: String?
 extern show_trigger: Bool
 
-component ControlledSelect(inout open: Bool, inout value: String?, show_trigger: Bool) wraps headless::Select {
+component ControlledSelect(inout? open: Bool, inout? value: String?, show_trigger: Bool) wraps headless::Select {
     col(key: "sel", w: 220px, open <=>? open, value <=>? value) {
         if show_trigger {
             row(key: "trig", w: 220px, h: 32px, hit: .opaque) as part trigger {
@@ -928,44 +928,44 @@ skin ExitFade {
     @animation(frames: exit_fade, duration: 100ms, track: "popup.exit", curve: .linear, phase: .exit)
 }
 
-component SingleCombo(inout open: Bool, inout value: String?) wraps headless::Combobox {
+component SingleCombo(inout? open: Bool, inout? value: String?) wraps headless::Combobox {
     col(key: "single_combo", w: 260px, open <=>? open, value <=>? value) {
-        row(key: "single_anchor", w: 260px, h: 32px) as part anchor {
-            text_input(key: "single_input", w: 1fr, h: 32px) as part input
-            frame(key: "single_clear", w: 24px, h: 24px, hit: .opaque) as part clear
-            row(key: "single_trigger", w: 24px, h: 24px, hit: .opaque) as part trigger {
-                text("Pick", key: "single_val_label") as part value_label
+        row(key: "single_anchor", w: 260px, h: 32px) @wire(headless::Combobox::Anchor) {
+            text_input(key: "single_input", w: 1fr, h: 32px) @wire(headless::Combobox::Input)
+            frame(key: "single_clear", w: 24px, h: 24px, hit: .opaque) @wire(headless::Combobox::Clear)
+            row(key: "single_trigger", w: 24px, h: 24px, hit: .opaque) @wire(headless::Combobox::Trigger) {
+                text("Pick", key: "single_val_label") @wire(headless::Combobox::ValueLabel)
             }
         }
-        col(key: "single_content", w: 260px, skin: ExitFade) as part content {
-            row(key: "s_next", item_key: "next", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Next.js") as part option_label
+        col(key: "single_content", w: 260px, skin: ExitFade) @wire(headless::Combobox::Content) {
+            row(key: "s_next", item_key: "next", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Next.js") @wire(headless::Combobox::OptionLabel)
             }
-            row(key: "s_svelte", item_key: "svelte", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("SvelteKit") as part option_label
+            row(key: "s_svelte", item_key: "svelte", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("SvelteKit") @wire(headless::Combobox::OptionLabel)
             }
         }
     }
 }
 
-component MultiCombo(inout open: Bool, inout value: List<String>) wraps headless::Combobox {
+component MultiCombo(inout? open: Bool, inout? value: List<String>) wraps headless::Combobox {
     col(key: "multi_combo", w: 260px, multiple: true, open <=>? open, value <=>? value) {
-        row(key: "multi_anchor", w: 260px, h: 32px) as part anchor {
-            row(key: "chip_a", item_key: "a", w: 60px, h: 24px) as part chip {
-                frame(key: "chip_a_rm", item_key: "a", w: 16px, h: 16px, hit: .opaque) as part chip_remove
+        row(key: "multi_anchor", w: 260px, h: 32px) @wire(headless::Combobox::Anchor) {
+            row(key: "chip_a", item_key: "a", w: 60px, h: 24px) @wire(headless::Combobox::Chip) {
+                frame(key: "chip_a_rm", item_key: "a", w: 16px, h: 16px, hit: .opaque) @wire(headless::Combobox::ChipRemove)
             }
-            row(key: "chip_b", item_key: "b", w: 60px, h: 24px) as part chip {
-                frame(key: "chip_b_rm", item_key: "b", w: 16px, h: 16px, hit: .opaque) as part chip_remove
+            row(key: "chip_b", item_key: "b", w: 60px, h: 24px) @wire(headless::Combobox::Chip) {
+                frame(key: "chip_b_rm", item_key: "b", w: 16px, h: 16px, hit: .opaque) @wire(headless::Combobox::ChipRemove)
             }
-            text_input(key: "multi_input", w: 1fr, h: 28px) as part input
-            frame(key: "multi_clear", w: 24px, h: 24px, hit: .opaque) as part clear
+            text_input(key: "multi_input", w: 1fr, h: 28px) @wire(headless::Combobox::Input)
+            frame(key: "multi_clear", w: 24px, h: 24px, hit: .opaque) @wire(headless::Combobox::Clear)
         }
-        col(key: "multi_content", w: 260px, skin: ExitFade) as part content {
-            row(key: "m_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Alpha") as part option_label
+        col(key: "multi_content", w: 260px, skin: ExitFade) @wire(headless::Combobox::Content) {
+            row(key: "m_a", item_key: "a", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Alpha") @wire(headless::Combobox::OptionLabel)
             }
-            row(key: "m_b", item_key: "b", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Beta") as part option_label
+            row(key: "m_b", item_key: "b", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Beta") @wire(headless::Combobox::OptionLabel)
             }
         }
     }
@@ -1086,18 +1086,18 @@ fn keep_open_and_rejected_close_single_select_combobox_clears_stale_query_and_re
 extern chosen: String?
 extern open_flag: Bool
 
-component KeepOpenLocalCombo(inout value: String?, inout open: Bool) wraps headless::Combobox {
+component KeepOpenLocalCombo(inout? value: String?, inout? open: Bool) wraps headless::Combobox {
     col(key: "combo", w: 260px, value <=>? value, open <=>? open, close_on_select: false) {
-        row(key: "anchor", w: 260px, h: 32px) as part anchor {
-            text_input(key: "input", w: 1fr, h: 32px) as part input
-            frame(key: "trigger", w: 24px, h: 24px, hit: .opaque) as part trigger
+        row(key: "anchor", w: 260px, h: 32px) @wire(headless::Combobox::Anchor) {
+            text_input(key: "input", w: 1fr, h: 32px) @wire(headless::Combobox::Input)
+            frame(key: "trigger", w: 24px, h: 24px, hit: .opaque) @wire(headless::Combobox::Trigger)
         }
-        col(key: "content", w: 260px) as part content {
-            row(key: "opt_next", item_key: "next", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Next.js") as part option_label
+        col(key: "content", w: 260px) @wire(headless::Combobox::Content) {
+            row(key: "opt_next", item_key: "next", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Next.js") @wire(headless::Combobox::OptionLabel)
             }
-            row(key: "opt_svelte", item_key: "svelte", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("SvelteKit") as part option_label
+            row(key: "opt_svelte", item_key: "svelte", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("SvelteKit") @wire(headless::Combobox::OptionLabel)
             }
         }
     }
@@ -1115,8 +1115,8 @@ extern open_flag: Bool
 extern results_rev: Int
 
 component KeepOpenRemoteCombo(
-    inout value: String?,
-    inout open: Bool,
+    inout? value: String?,
+    inout? open: Bool,
     results_revision: Int,
 ) wraps headless::Combobox {
     col(
@@ -1128,16 +1128,16 @@ component KeepOpenRemoteCombo(
         local_filter: false,
         results_revision: results_revision,
     ) {
-        row(key: "anchor", w: 260px, h: 32px) as part anchor {
-            text_input(key: "input", w: 1fr, h: 32px) as part input
-            frame(key: "trigger", w: 24px, h: 24px, hit: .opaque) as part trigger
+        row(key: "anchor", w: 260px, h: 32px) @wire(headless::Combobox::Anchor) {
+            text_input(key: "input", w: 1fr, h: 32px) @wire(headless::Combobox::Input)
+            frame(key: "trigger", w: 24px, h: 24px, hit: .opaque) @wire(headless::Combobox::Trigger)
         }
-        col(key: "content", w: 260px) as part content {
-            row(key: "opt_next", item_key: "next", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("Next.js") as part option_label
+        col(key: "content", w: 260px) @wire(headless::Combobox::Content) {
+            row(key: "opt_next", item_key: "next", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("Next.js") @wire(headless::Combobox::OptionLabel)
             }
-            row(key: "opt_svelte", item_key: "svelte", w: 100%, h: 28px, hit: .opaque) as part option {
-                text("SvelteKit") as part option_label
+            row(key: "opt_svelte", item_key: "svelte", w: 100%, h: 28px, hit: .opaque) @wire(headless::Combobox::Option) {
+                text("SvelteKit") @wire(headless::Combobox::OptionLabel)
             }
         }
     }
@@ -1326,12 +1326,12 @@ skin ExitFade {
 
 component MiniSelect(open: Bool) wraps headless::Select {
     col(w: 100px, open: open) {
-        row(w: 100px, h: 24px, hit: .opaque) as part trigger {
-            text("Pick") as part value_label
+        row(w: 100px, h: 24px, hit: .opaque) @wire(headless::Select::Trigger) {
+            text("Pick") @wire(headless::Select::ValueLabel)
         }
-        col(w: 100px, skin: ExitFade) as part content {
-            row(item_key: "a", w: 100%, h: 24px, hit: .opaque) as part option {
-                text("A") as part option_label
+        col(w: 100px, skin: ExitFade) @wire(headless::Select::Content) {
+            row(item_key: "a", w: 100%, h: 24px, hit: .opaque) @wire(headless::Select::Option) {
+                text("A") @wire(headless::Select::OptionLabel)
             }
         }
     }

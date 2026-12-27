@@ -55,6 +55,9 @@ fn independent_brand_passes_tokens_and_skin_checks() {
     assert!(theme_source.starts_with("@fret(1)\n"));
     let trigger = "as export part trigger: Skin<Paint, Typography>";
     assert!(skin_source.contains(trigger));
+    assert!(skin_source.contains("@wire(headless::Button::Trigger)"));
+    assert!(skin_source.contains("@wire(headless::Toggle::Trigger)"));
+    assert!(skin_source.contains("inout checked: Bool = state(false)"));
     assert!(!skin_source.contains("@fret_ui/"));
 
     for optional in [&[][..], &["--apca"][..]] {
@@ -139,8 +142,10 @@ fn independent_brand_passes_tokens_and_skin_checks() {
 
     let mut broken_source = skin_source;
     let toggle = broken_source.find("export component BrandToggle").unwrap();
-    let part = toggle + broken_source[toggle..].find(trigger).unwrap();
-    broken_source.replace_range(part..part + trigger.len(), "");
+    for marker in ["@wire(headless::Toggle::Trigger)", trigger] {
+        let offset = toggle + broken_source[toggle..].find(marker).unwrap();
+        broken_source.replace_range(offset..offset + marker.len(), "");
+    }
     fs::write(dir.join(&skin), broken_source).unwrap();
     let broken = fret(
         dir,
@@ -442,7 +447,7 @@ fn skin_suite_distinguishes_static_runtime_and_fixture_limits() {
         r#"@fret(1)
 extern readonly checked: Bool = "fixture.checked"
 export component Sample() wraps headless::Toggle {
-    row(value <=> checked, w: 80px, h: 24px, a11y_label: "Toggle") as part trigger {
+    row(value <=> checked, w: 80px, h: 24px, a11y_label: "Toggle") @wire(headless::Toggle::Trigger) {
         text("Toggle")
     }
 }

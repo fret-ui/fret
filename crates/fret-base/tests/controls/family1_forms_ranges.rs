@@ -1529,7 +1529,7 @@ component ControlledSlider() wraps headless::Slider {
         min: 0,
         max: 100,
         step: 1,
-        collision: "swap",
+        collision: .swap,
         w: 240px,
         h: 28px,
     ) {

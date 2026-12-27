@@ -350,7 +350,7 @@ fn rtl_drawer_reverse_over_drag_carries_velocity_and_can_be_regrabbed() {
     for (side, sign, cancelled) in [("left", -1.0, false), ("right", 1.0, true)] {
         let source = scene_source(
             "",
-            &drawer(&format!(r#"side: "{side}", direction: .rtl"#), ""),
+            &drawer(&format!(r#"side: .{side}, direction: .rtl"#), ""),
         );
         let mut scene = Scene::new(&source, &[]);
         let panel = scene.node("panel");
@@ -437,7 +437,7 @@ fn rtl_drawer_reverse_over_drag_carries_velocity_and_can_be_regrabbed() {
 fn non_swipe_edge_panels_ignore_partial_snap_points() {
     for control in ["sheet(", "drawer(swipe: false, "] {
         let body = drawer(
-            r#"side: "bottom", snap_points: [0.4, 1.0], default_snap_point: 0.4"#,
+            r#"side: .bottom, snap_points: [0.4, 1.0], default_snap_point: 0.4"#,
             "",
         )
         .replace("drawer(", control);
@@ -451,7 +451,7 @@ fn non_swipe_edge_panels_ignore_partial_snap_points() {
 
 fn resizing_drawer(initial: f64) -> Scene {
     let body = drawer(
-        r#"side: "bottom", snap_points: [minimum, 1.0], default_snap_point: initial"#,
+        r#"side: .bottom, snap_points: [minimum, 1.0], default_snap_point: initial"#,
         "",
     )
     .replace("h: 200px", "h: small ? 100px : 200px");
@@ -533,7 +533,7 @@ fn drawer_snap_points_choose_nearest_on_slow_drag_and_next_on_fling() {
     let source = scene_source(
         "",
         &drawer(
-            r#"side: "bottom", snap_points: [1.25, 1.0, 0.4, 0.7, 0.0, 0.7], default_snap_point: 0.7"#,
+            r#"side: .bottom, snap_points: [1.25, 1.0, 0.4, 0.7, 0.0, 0.7], default_snap_point: 0.7"#,
             "",
         ),
     );
@@ -577,7 +577,7 @@ fn controlled_drawer_dismiss_veto_recovers_to_the_active_snap_point() {
     let source = scene_source(
         "extern shown: Bool",
         &drawer(
-            r#"open <=> shown, side: "bottom", snap_points: [0.45, 1.0], default_snap_point: 0.45"#,
+            r#"open <=> shown, side: .bottom, snap_points: [0.45, 1.0], default_snap_point: 0.45"#,
             "",
         ),
     );
@@ -1006,7 +1006,7 @@ fn keep_prior_trigger_opens_for_the_secondary_pointer_seat() {
 fn hover_card(controls: &str, events: &str, content: &str) -> String {
     format!(
         r#"
-        hover_card(key: "card", side: "right", {controls}) {{
+        hover_card(key: "card", side: .right, {controls}) {{
             {events}
             row(key: "anchor", w: 100px, h: 50px) as part trigger
             col(key: "card-panel", w: 120px, h: 70px, hit: .opaque) as part content {{ {content} }}

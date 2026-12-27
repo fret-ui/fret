@@ -225,8 +225,8 @@ fn publication_keeps_source_errors_with_their_full_diagnostics() {
         "panel.fret",
         concat!(
             "@fret(1)\n",
-            "component Child(inout checked: Bool = false) { box }\n",
-            "export component Panel(inout enabled: Bool = false) wraps headless::MissingControl {\n",
+            "component Child(inout checked: Bool = state(false)) { box }\n",
+            "export component Panel(inout enabled: Bool = state(false)) wraps headless::MissingControl {\n",
             "    Child(checked: enabled)\n",
             "}\n",
         ),

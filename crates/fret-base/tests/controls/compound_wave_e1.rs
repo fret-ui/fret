@@ -124,7 +124,7 @@ export component Main() {
     col(w: 480px, h: 360px) {
         command_palette(
             key: "palette",
-            presentation: "embedded",
+            presentation: .embedded,
             open: true,
             authored_results: true,
             query: query,
@@ -294,7 +294,7 @@ export component Main() {
     col(w: 480px, h: 360px) {
         command_palette(
             key: "palette",
-            presentation: "embedded",
+            presentation: .embedded,
             open: true,
             authored_results: true,
             query: query,
@@ -492,7 +492,7 @@ export component Main() {
         command_palette(
             key: "palette_a",
             open <=> open_a,
-            presentation: "modal",
+            presentation: .modal,
             authored_results: true,
         ) {
             row(key: "trigger_wrap_a", display: .contents) as export part trigger {
@@ -513,7 +513,7 @@ export component Main() {
         command_palette(
             key: "palette_b",
             open <=> open_b,
-            presentation: "modal",
+            presentation: .modal,
             authored_results: true,
         ) {
             row(key: "trigger_wrap_b", display: .contents) as export part trigger {
@@ -642,7 +642,7 @@ export component Main() {
     col(w: 480px, h: 360px) {
         command_palette(
             key: "palette",
-            presentation: "embedded",
+            presentation: .embedded,
             open: true,
             authored_results: true,
             w: 400px,
@@ -695,7 +695,7 @@ export component Main() {
         command_palette(
             key: "palette",
             open <=> open,
-            presentation: "modal",
+            presentation: .modal,
             authored_results: true,
             has_parent_page: has_parent,
         ) {
@@ -797,7 +797,7 @@ component Exit() wraps headless::Button {
 }
 export component Main() {
     col(w: 480px, h: 360px) {
-        command_palette(open: true, presentation: "modal", authored_results: true) {
+        command_palette(open: true, presentation: .modal, authored_results: true) {
             col(key: "panel", w: 320px, h: 160px) as export part content {
                 text_input(w: 100%, h: 32px) as export part input
                 row(display: .contents) as export part close {
@@ -831,7 +831,7 @@ fn command_palette_intra_group_and_nested_visibility_follow_authored_display() {
     let source = r#"@fret(1)
 extern hide: Bool
 export component Main() {
-    command_palette(presentation: "embedded", open: true, authored_results: true) {
+    command_palette(presentation: .embedded, open: true, authored_results: true) {
         col(w: 300px) as export part content {
             text_input(w: 100%, h: 32px) as export part input
             col as export part results {
@@ -873,7 +873,7 @@ fn command_palette_warmed_separator_projection_across_many_parents_and_wide_list
         let mut source = String::from(
             r#"@fret(1)
 export component Main() {
-    command_palette(key: "palette", presentation: "embedded", open: true, authored_results: true) {
+    command_palette(key: "palette", presentation: .embedded, open: true, authored_results: true) {
         col(w: 300px) as export part content {
             text_input(w: 100%, h: 32px) as export part input
             col as export part results {
@@ -952,7 +952,7 @@ export component Main() {{
                 r#"@fret(1)
 action picked(String?) = "root.picked"
 export component Main() {
-    command_palette(open: true, presentation: "embedded", authored_results: true) {
+    command_palette(open: true, presentation: .embedded, authored_results: true) {
         on select(key) => emit picked(key)
         col(w: 420px) as export part content {
             text_input(key: "input", w: 100%, h: 32px) as export part input

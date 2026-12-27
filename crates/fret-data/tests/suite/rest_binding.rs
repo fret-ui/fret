@@ -12,15 +12,15 @@ fn optional_forwarding_selects_the_first_supplied_writer_through_wrappers() {
     let source = r#"@fret(1)
         extern primary: String = "document.primary"
         extern secondary: String = "document.secondary"
-        component Field(inout value: String = "Local") {
+        component Field(inout value: String = state("Local")) {
             text &input(value <=>? value)
         }
-        component Inner(inout outer_param: String,
-                        inout inner_param: String) {
+        component Inner(inout? outer_param: String,
+                        inout? inner_param: String) {
             Field(value <=>? FORWARD)
         }
-        component Wrapper(inout first: String,
-                          inout second: String) {
+        component Wrapper(inout? first: String,
+                          inout? second: String) {
             Inner(outer_param <=>? first, inner_param <=>? second)
         }
         export component Main() { Wrapper(ACTUALS) }
@@ -93,13 +93,13 @@ fn text_value_forwarded_through_wrappers_owns_its_subscription_write_target_and_
             @fret(1)
             extern a: String
             extern b: String
-            component Field(inout value: String = "") {{
+            component Field(inout? value: String) {{
                 text_input &input(value <=>? value)
             }}
-            component Inner(inout value: String = "") {{
+            component Inner(inout? value: String) {{
                 Field &field(value <=>? value)
             }}
-            component Outer(inout value: String = "") {{
+            component Outer(inout? value: String) {{
                 Inner &inner(value <=>? (value ?? a) using .enter)
             }}
             export component Main() {{
@@ -234,10 +234,10 @@ fn bound_value_parameter_writes_back_to_the_document_on_enter() {
             @fret(1)
             extern name: String = "document.name"
             extern preview: String = "document.preview"
-            component Field(inout value: String = "Default") {{
+            component Field(inout value: String = state("Default")) {{
                 text_input &input(default_value: "Default", value <=>? value using .enter)
             }}
-            component Wrapper(inout value: String = "Default") {{
+            component Wrapper(inout value: String = state("Default")) {{
                 {inner}
             }}
             export component Main() {{ Wrapper &wrapper({arguments}) }}

@@ -645,8 +645,8 @@ const INDICATOR: &str = r#"
 export component Main() {
     tabs(
         key: "tabs",
-        orientation: "horizontal",
-        indicator_space: "transformed",
+        orientation: .horizontal,
+        indicator_space: .transformed,
         indicator_duration: 160,
         default_value: "a",
     ) {
@@ -839,7 +839,7 @@ fn tab_indicator_keeps_both_edge_velocities_and_animates_without_layout() {
     ] {
         let source = if vertical {
             INDICATOR
-                .replace("\"horizontal\"", "\"vertical\"")
+                .replace(".horizontal", ".vertical")
                 .replace("row(key: \"strip\"", "col(key: \"strip\"")
         } else {
             INDICATOR.to_owned()

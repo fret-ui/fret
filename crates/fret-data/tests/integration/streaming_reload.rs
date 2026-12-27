@@ -76,7 +76,7 @@ export component Main() {
 #[test]
 fn progressive_body_growth_keeps_anonymous_component_state_and_backing_paths() {
     let initial = r#"@fret(1)
-component Editor(inout text_value: String = "Initial") {
+component Editor(inout text_value: String = state("Initial")) {
     state draft: String = "Draft"
     col {
         text_input(value <=> draft)

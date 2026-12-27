@@ -1120,8 +1120,8 @@ export component Main() {
     let relative_scrub = r#"@fret(1)
 component Scrub(inout! value: Number, label: String) wraps headless::DragNumber {
     row(value <=> value, scrub_group: "pos") {
-        frame(w: 96px, h: 28px, bg: #262626) as part handle {}
-        text_input(w: 48px, h: 28px, a11y_label: label) as part input
+        frame(w: 96px, h: 28px, bg: #262626) @wire(headless::DragNumber::Handle) {}
+        text_input(w: 48px, h: 28px, a11y_label: label) @wire(headless::DragNumber::Input)
     }
 }
 
@@ -1151,8 +1151,8 @@ export component Main() {
 component Scrub(value: Number, inout! x: Number, inout! y: Number, label: String) wraps headless::DragNumber {
     row(value: value, scrub_group: "pos") {
         on change(next) => { set x = next; set y = next }
-        frame(w: 96px, h: 28px, bg: #262626) as part handle {}
-        text_input(w: 48px, h: 28px, a11y_label: label) as part input
+        frame(w: 96px, h: 28px, bg: #262626) @wire(headless::DragNumber::Handle) {}
+        text_input(w: 48px, h: 28px, a11y_label: label) @wire(headless::DragNumber::Input)
     }
 }
 
@@ -1187,16 +1187,16 @@ export component Main() {
 export component Main() wraps headless::Select {
     col &picker(open: true, a11y_label: "Choose")
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        row &trigger(w: 120px, h: 24px, a11y_label: "Choose") as part trigger {
+        row &trigger(w: 120px, h: 24px, a11y_label: "Choose") @wire(headless::Select::Trigger) {
             text("Choose")
         }
-        col(w: 140px, h: 240px) as part content @portal(to: &picker)
+        col(w: 140px, h: 240px) @wire(headless::Select::Content) @portal(to: &picker)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
-            text("One", item_key: "1", w: 140px, h: 48px) as part option
-            text("Two", item_key: "2", w: 140px, h: 48px) as part option
-            text("Three", item_key: "3", w: 140px, h: 48px) as part option
-            text("Four", item_key: "4", w: 140px, h: 48px) as part option
-            text("Five", item_key: "5", w: 140px, h: 48px) as part option
+            text("One", item_key: "1", w: 140px, h: 48px) @wire(headless::Select::Option)
+            text("Two", item_key: "2", w: 140px, h: 48px) @wire(headless::Select::Option)
+            text("Three", item_key: "3", w: 140px, h: 48px) @wire(headless::Select::Option)
+            text("Four", item_key: "4", w: 140px, h: 48px) @wire(headless::Select::Option)
+            text("Five", item_key: "5", w: 140px, h: 48px) @wire(headless::Select::Option)
         }
     }
 }
@@ -1221,26 +1221,26 @@ export component Main() wraps headless::Select {
     state choice: String = "1"
     col &picker(open <=> open, value <=> choice, a11y_label: "Choose")
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        row &trigger(w: 120px, h: 28px, a11y_label: "Choose") as part trigger {
+        row &trigger(w: 120px, h: 28px, a11y_label: "Choose") @wire(headless::Select::Trigger) {
             text("Choose")
         }
-        col(w: 140px, h: 84px) as part content @portal(to: &picker)
+        col(w: 140px, h: 84px) @wire(headless::Select::Content) @portal(to: &picker)
             @anchor_to(&trigger, placement: .bottom_start, collision: .flip_shift) {
             scroll_view(w: 140px, h: 100%, axis: .y, a11y_label: "Choices") {
                 col(w: 140px) {
-                    row(item_key: "1", w: 140px, h: 28px) as part option {
+                    row(item_key: "1", w: 140px, h: 28px) @wire(headless::Select::Option) {
                         text("One", selectable: false)
                     }
-                    row(item_key: "2", w: 140px, h: 28px) as part option {
+                    row(item_key: "2", w: 140px, h: 28px) @wire(headless::Select::Option) {
                         text("Two", selectable: false)
                     }
-                    row(item_key: "3", w: 140px, h: 28px) as part option {
+                    row(item_key: "3", w: 140px, h: 28px) @wire(headless::Select::Option) {
                         text("Three", selectable: false)
                     }
-                    row(item_key: "4", w: 140px, h: 28px) as part option {
+                    row(item_key: "4", w: 140px, h: 28px) @wire(headless::Select::Option) {
                         text("Four", selectable: false)
                     }
-                    text("Five", item_key: "5", w: 140px, h: 28px) as part option
+                    text("Five", item_key: "5", w: 140px, h: 28px) @wire(headless::Select::Option)
                 }
             }
         }

@@ -405,16 +405,16 @@ export skin BrandControl {
     radius: 6dp
     bg: $BrandTokens.accent.primary
     color: $BrandTokens.text.on_accent
-    when .hover && !.disabled { bg: $BrandTokens.accent.hover }
-    when (.pressed || .checked) && !.disabled { bg: $BrandTokens.accent.active }
-    when .focus_visible && !.disabled {
+    when .hover { bg: $BrandTokens.accent.hover }
+    when .pressed || .checked { bg: $BrandTokens.accent.active }
+    when .focus_visible {
         outline: { width: 2dp, offset: 2dp, color: $BrandTokens.border.focus }
     }
     when .disabled { bg: $BrandTokens.surface.raised; color: $BrandTokens.text.disabled }
 }
 
 component BrandTrigger(label: String, disabled: Bool = false) wraps headless::Button {
-    row(skin: BrandControl, disabled: disabled, a11y_label: label, align_y: .center) as export part trigger: Skin<Paint, Typography> {
+    row(skin: BrandControl, disabled: disabled, a11y_label: label, align_y: .center) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         text(label, hit: .none)
     }
 }
@@ -426,9 +426,9 @@ export component BrandButton() {
     }
 }
 
-export component BrandToggle(inout checked: Bool = false) wraps headless::Toggle {
+export component BrandToggle(inout checked: Bool = state(false)) wraps headless::Toggle {
     col(w: .fit, value <=>? checked) {
-        row(skin: BrandControl, a11y_label: "Keep enabled", align_y: .center) as export part trigger: Skin<Paint, Typography> {
+        row(skin: BrandControl, a11y_label: "Keep enabled", align_y: .center) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography> {
             text("Keep enabled", hit: .none)
         }
     }

@@ -226,7 +226,7 @@ export component Orrery() {
             min: 0,
             max: 100,
             step: 5,
-            collision: "@COLLISION@",
+            collision: .@COLLISION@,
             min_steps_between_values: 2,
             w: 300px,
             h: 40px,

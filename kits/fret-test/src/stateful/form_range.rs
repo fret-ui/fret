@@ -51,7 +51,7 @@ export component Scene() {
         max: 100,
         step: 5,
         min_steps_between_values: 2,
-        collision: "none",
+        collision: .none,
         w: 250px,
         h: 32px,
     ) {

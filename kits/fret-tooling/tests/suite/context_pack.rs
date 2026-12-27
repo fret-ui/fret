@@ -23,7 +23,7 @@ fn pack_contains_descriptor_and_authored_component_contracts() {
     let authored = parse_blueprint(
         r#"@fret(1)
 tokens Brand as brand { surface: Color = #224488 }
-export component Panel(inout ratio: Number = 0.5, ...root: Props<Layout>) {
+export component Panel(inout ratio: Number = state(0.5), inout? active: Bool, ...root: Props<Layout>) {
     event change(Number)
     col(...root) {
         text("Panel") as export part caption: Skin<Paint, Typography>
@@ -49,6 +49,7 @@ export component Panel(inout ratio: Number = 0.5, ...root: Props<Layout>) {
         "brand.surface",
         "Panel [component]",
         "inout ratio: Number (default)",
+        "inout? active: Bool",
         "event change(Number)",
         "slot detail",
         "as export part caption",

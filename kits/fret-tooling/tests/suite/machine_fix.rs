@@ -230,7 +230,7 @@ fn native_control_edit_adds_only_the_local_writer() {
 }
 
 const COMPONENT: &str = r#"@fret(1)
-export component Widget(inout active: Bool = false) {
+export component Widget(inout active: Bool = state(false)) {
     event change(Bool)
     event activate()
     toggle(value <=>? active) {
@@ -243,7 +243,7 @@ export component Widget(inout active: Bool = false) {
 #[test]
 fn wrapper_change_handler_suppresses_automatic_forwarding() {
     let source = r#"@fret(1)
-export component Wrapper(inout active: Bool = false) {
+export component Wrapper(inout active: Bool = state(false)) {
     toggle(value: active) {
         on change(next) => set active = next
         frame as part trigger
@@ -368,21 +368,24 @@ export component Main() {
 
 #[test]
 fn required_inout_repairs_a_missing_writer_before_compilation() {
-    let source = format!(
-        "{}\nexport component Main() {{ state enabled: Bool = false; Widget(active:enabled) }}\n",
-        COMPONENT
-            .replace("inout active: Bool = false", "inout! active: Bool")
-            .replace("<=>? active", "<=> active"),
-    );
-    assert!(
-        compiler_errors(&source)
-            .iter()
-            .any(|error| error.contains("E407"))
-    );
-    let issue = find(&source, INOUT);
-    assert_eq!(issue.severity, Severity::Error);
-    let fixed = checked(&source, &issue);
-    assert!(fixed.text().contains("active <=> enabled"));
+    for param in ["inout! active: Bool", "inout active: Bool"] {
+        let source = format!(
+            "{}\nexport component Main() {{ state enabled: Bool = false; Widget(active:enabled) }}\n",
+            COMPONENT
+                .replace("inout active: Bool = state(false)", param)
+                .replace("<=>? active", "<=> active"),
+        );
+        assert!(
+            compiler_errors(&source)
+                .iter()
+                .any(|error| error.contains("E407")),
+            "{param}"
+        );
+        let issue = find(&source, INOUT);
+        assert_eq!(issue.severity, Severity::Error, "{param}");
+        let fixed = checked(&source, &issue);
+        assert!(fixed.text().contains("active <=> enabled"), "{param}");
+    }
 }
 
 #[test]

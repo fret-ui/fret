@@ -63,7 +63,7 @@ export component SignalRack() {
                 ) as export part item
             }
         }
-        radio_group &routes(key: "routes", orientation: "horizontal", direction: .rtl, value: route) {
+        radio_group &routes(key: "routes", orientation: .horizontal, direction: .rtl, value: route) {
             on change => emit route_change()
             row(h: 34px) {
                 text("Canal", key: "canal-pad", item_key: "canal", w: 80px) as export part item
@@ -81,7 +81,7 @@ export component SignalRack() {
         toggle_group &marker(key: "marker") {
             text("Dot", key: "dot-pad", item_key: "dot", h: 27px) as export part item
         }
-        toolbar &bench(key: "bench", orientation: "vertical") {
+        toolbar &bench(key: "bench", orientation: .vertical) {
             col {
                 button(key: "wrench-pad", value: "Wrench", h: 30px) as export part item {
                     on click => emit wrench()

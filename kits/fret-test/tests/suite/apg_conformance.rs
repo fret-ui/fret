@@ -261,7 +261,7 @@ fn alert_dialog_modal_relations_and_safe_focus() {
 fn tabs_arrow_navigation_updates_selection_and_panel_relations() {
     let mut apg = ApgSurface::mount(
         r#"
-tabs(default_value: "general", activation: "automatic") {
+tabs(default_value: "general", activation: .automatic) {
     row(key: "strip", a11y_label: "Settings") as part strip {
         frame(key: "first", item_key: "general", a11y_label: "General", w: 96px, h: 32px) as part tab
         frame(key: "second", item_key: "advanced", a11y_label: "Advanced", w: 96px, h: 32px) as part tab
@@ -455,7 +455,7 @@ fn range_controls_expose_bounds_value_text_and_adjustment_actions() {
     let mut apg = ApgSurface::mount_with_declarations(
         "state brightness: Number = 6.0\nstate quantity: Number = 6.0",
         r#"
-slider(value <=> brightness, min: 2, max: 12, step: 2, orientation: "vertical") {
+slider(value <=> brightness, min: 2, max: 12, step: 2, orientation: .vertical) {
     frame(w: 12px, h: 96px) as part track {
         frame(key: "slider", a11y_label: "Brightness", aria_valuetext: "Medium", w: 12px, h: 12px) as part thumb
     }

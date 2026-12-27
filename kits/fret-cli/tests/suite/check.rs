@@ -520,8 +520,8 @@ fn base_control_descriptors_drive_validation_generation_and_schema() {
     assert!(generated.contains("pub const REQUEST_RELAY"));
 
     let dir = tempfile::tempdir().unwrap();
-    let source =
-        include_str!("../fixtures/base_controls.fret").replace("as part trigger", "as part trigge");
+    let source = include_str!("../fixtures/base_controls.fret")
+        .replace("@wire(headless::Toggle::Trigger)", "as part trigge");
     std::fs::write(dir.path().join("main.fret"), source).unwrap();
     let output = Command::new(FRET)
         .current_dir(dir.path())
@@ -530,6 +530,19 @@ fn base_control_descriptors_drive_validation_generation_and_schema() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("descriptor.unknown-part"));
+
+    let bad_wire = include_str!("../fixtures/base_controls.fret").replace(
+        "@wire(headless::Toggle::Trigger)",
+        "@wire(headless::Toggle::Trigge)",
+    );
+    std::fs::write(dir.path().join("main.fret"), bad_wire).unwrap();
+    let output = Command::new(FRET)
+        .current_dir(dir.path())
+        .args(["check", "main.fret"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E205"));
 }
 
 #[test]
