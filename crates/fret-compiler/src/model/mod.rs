@@ -1,4 +1,4 @@
-//! Shared ABI models and schema helpers for both compiler paths.
+//! Shared ABI models and schema helpers for HIR projection and ROM encoding.
 
 pub(crate) mod expr;
 pub(crate) mod i18n;

@@ -18,6 +18,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
 
 
+class CompilerCstTests(unittest.TestCase):
+    base = check_boundaries.ROOT / "crates/fret-compiler/src"
+
+    def test_g02_rejects_parser_references_across_semantic_layers(self):
+        for layer in ("hir", "sema", "query", "hir_emit", "hir_lint", "model", "public_interface", "emit"):
+            with self.subTest(layer=layer):
+                errors = []
+                source = "use fret_syntax :: ast;\nfn f(_: SyntaxNode, _: SyntaxKind, _: GreenNode, _: GreenToken) {}"
+                check_boundaries.check_compiler_cst({self.base / layer / "nested/mod.rs": source}, errors)
+                self.assertEqual(len(errors), 5)
+                self.assertIn("G02", errors[0])
+                self.assertIn(":2:", errors[1])
+
+    def test_g02_allows_frontends_and_non_code(self):
+        errors = []
+        check_boundaries.check_compiler_cst({
+            self.base / "hir/lower.rs": "use fret_syntax::ast;",
+            self.base / "query/frontend.rs": "type T = SyntaxNode;",
+            self.base / "emit.rs": '/* GreenNode */ const S: &str = "SyntaxKind"; // GreenToken',
+            self.base / "sema/mod.rs": "struct SyntaxNodeCount;",
+        }, errors)
+        self.assertEqual(errors, [])
+
+
 class FloatingBoundaryTests(unittest.TestCase):
     def test_only_production_controls_must_use_floating(self):
         base = check_boundaries.ROOT / "crates" / "fret-base" / "src"

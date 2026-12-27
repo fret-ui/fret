@@ -365,10 +365,10 @@ pub struct SourceModuleLink {
     pub imports: std::collections::BTreeMap<String, String>,
 }
 
-/// Directory identities resolved by the package linker, available before source linking.
+/// Directory identities resolved from the package graph before module analysis.
 #[derive(Debug, Default)]
 pub struct PackageResolution {
-    /// Package manifests loaded by the linker, keyed by normalized directory.
+    /// Package manifests keyed by normalized directory.
     pub manifests: std::collections::BTreeMap<String, PackageManifest>,
     /// Dependency names and their selected directories, keyed by the importing directory.
     /// Includes explicit targets whose manifests could not be loaded.

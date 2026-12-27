@@ -1,3 +1,9 @@
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 //! Post-specialization checks. Unresolved visual facts are separate from configurable warnings.
 use crate::{
     CompilerDiagnostic as Diagnostic, PackageRole, ResolvedLintConfig,
@@ -214,6 +220,10 @@ impl Walk<'_> {
                 "accessibility relations require a scoped &handle reference",
             );
         }
+        self.physical_edge(id, name, expr);
+    }
+    fn physical_edge(&mut self, id: Handle<HirAttr>, name: &str, expr: ExprId) {
+        let b = self.b;
         if self.rtl
             && (self.owner.local.kind != ItemKind::Skin || self.public())
             && rtl::physical_edge(b, name, expr)
@@ -716,8 +726,11 @@ impl Walk<'_> {
                 );
             }
         }
-        if self.owner.local.kind == ItemKind::Skin {
-            if self.public() {
+        if matches!(
+            self.owner.local.kind,
+            ItemKind::Skin | ItemKind::ModOverride
+        ) {
+            if self.owner.local.kind == ItemKind::Skin && self.public() {
                 self.host = sema::owner_span(self.snapshot, self.owner);
                 self.state_rules(
                     &Styles::collect(resolver.universe, self.owner, b, b.root().fields, None),
@@ -727,6 +740,11 @@ impl Walk<'_> {
             for (id, attr) in b.attrs().iter() {
                 if let HirAttr::Property(Some(name), expr) = *attr {
                     let key = b.text(name).unwrap_or_default();
+                    if self.owner.local.kind == ItemKind::ModOverride {
+                        self.physical_edge(id, key, expr);
+                        self.craft_property(key, expr);
+                        continue;
+                    }
                     if matches!(key, "min_w" | "max_w" | "min_h" | "max_h") {
                         self.unknown_prop(id, key);
                     }
@@ -762,6 +780,11 @@ impl Walk<'_> {
                         }
                         stack.push((body, child));
                     }
+                    HirStmt::Forward(h) => {
+                        if let Some(f) = b.forwards().get(h) {
+                            stack.push((f.payload, parent));
+                        }
+                    }
                     HirStmt::Control(Control::Fill(_), a) => {
                         stack.push((a, self.fill_context(parent, a, resolver)))
                     }
@@ -775,6 +798,11 @@ impl Walk<'_> {
                     }
                     _ => {}
                 }
+            }
+        }
+        for stmt in b.stmts() {
+            if let HirStmt::Motion(Motion::Play | Motion::Tween, block) = *stmt {
+                self.exit_track(block, resolver);
             }
         }
         let is_mod = self

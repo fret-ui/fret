@@ -307,7 +307,6 @@ impl TaintFirewall {
                 let b = Self::classify_axis_expr(body, else_expr, ty, None, types, parent);
                 a.worst(b)
             }
-            HirExpr::TokenRef(_, _) => Axis::Extrinsic,
             HirExpr::Binary { lhs, rhs, .. } => {
                 let a = Self::classify_axis_expr(body, lhs, ty, None, types, parent);
                 let b = Self::classify_axis_expr(body, rhs, ty, None, types, parent);
@@ -321,8 +320,9 @@ impl TaintFirewall {
         let stripped = types.strip_option(ty);
         let inner = types.secret_inner(stripped).unwrap_or(stripped);
         match types.as_primitive(inner) {
-            Some(PrimitiveType::Length | PrimitiveType::NonPercentLength) => Axis::Extrinsic,
-            Some(PrimitiveType::Size) => parent,
+            Some(PrimitiveType::NonPercentLength) => Axis::Extrinsic,
+            Some(PrimitiveType::Length) => parent,
+            Some(PrimitiveType::Size) => Axis::Intrinsic,
             _ => Axis::Intrinsic,
         }
     }

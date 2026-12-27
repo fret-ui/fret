@@ -189,18 +189,53 @@ pub enum QueryKind {
 }
 use QueryKind as Q;
 
+/// Interned root-catalog context identifier for root-sensitive semantic queries
+/// (Salsa `interned` / `rustc` `ParamEnv` pattern).
+///
+/// `CatalogCtxId::EMPTY` (`0`) is shared across all roots that declare no custom
+/// manifest `[controls]` catalog so shared libraries achieve 100% cache reuse.
+/// Distinct root manifest catalogs intern to distinct IDs so heterogeneous roots
+/// sharing a library coexist in [`QueryDb`] without read-side revision mutations or
+/// cache thrashing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(super) struct CatalogCtxId(u32);
+
+impl CatalogCtxId {
+    pub(super) const EMPTY: Self = Self(0);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum MemoKey {
     Global(QueryKind),
     File(QueryKind, FileId),
+    FileInCtx(QueryKind, FileId, CatalogCtxId),
     Item(QueryKind, OwnerId),
+    ItemInCtx(QueryKind, OwnerId, CatalogCtxId),
     Package(QueryKind, PackageId),
+    PackageInCtx(QueryKind, PackageId, CatalogCtxId),
 }
 
 impl MemoKey {
     const fn kind(self) -> QueryKind {
         match self {
-            Self::Global(k) | Self::File(k, _) | Self::Item(k, _) | Self::Package(k, _) => k,
+            Self::Global(k)
+            | Self::File(k, _)
+            | Self::FileInCtx(k, _, _)
+            | Self::Item(k, _)
+            | Self::ItemInCtx(k, _, _)
+            | Self::Package(k, _)
+            | Self::PackageInCtx(k, _, _) => k,
+        }
+    }
+
+    pub(super) const fn catalog_ctx(self) -> CatalogCtxId {
+        match self {
+            Self::FileInCtx(_, _, ctx)
+            | Self::ItemInCtx(_, _, ctx)
+            | Self::PackageInCtx(_, _, ctx) => ctx,
+            Self::Global(_) | Self::File(_, _) | Self::Item(_, _) | Self::Package(_, _) => {
+                CatalogCtxId::EMPTY
+            }
         }
     }
 }
@@ -297,7 +332,7 @@ enum Value {
 
 #[derive(Debug)]
 struct Memo {
-    anchors: Box<[anchors::DiagnosticAnchor]>,
+    anchors: Box<[Option<anchors::DiagnosticAnchor>]>,
     changed_at: Revision,
     verified_at: Revision,
     used: u64,
@@ -326,6 +361,9 @@ pub struct QueryDb {
     lru: BTreeSet<(u64, MemoKey)>,
     clock: u64,
     capacity: usize,
+    request_depth: u32,
+    catalog_ctx_ids: BTreeMap<[u8; 32], CatalogCtxId>,
+    catalog_ctx_digests: Vec<Option<[u8; 32]>>,
     stats: BTreeMap<Q, QueryStats>,
 }
 
@@ -350,6 +388,9 @@ impl QueryDb {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            request_depth: 0,
+            catalog_ctx_ids: BTreeMap::new(),
+            catalog_ctx_digests: vec![None],
             revision: 0,
             sources: BTreeMap::new(),
             manifests: BTreeMap::new(),
@@ -476,12 +517,16 @@ impl QueryDb {
 
     /// Replace the optional host-provided root control catalog.
     pub fn set_control_catalog(&mut self, catalog: Option<crate::catalog::ControlCatalog>) {
-        if self.control_catalog.0.is_none() && catalog.is_none() {
+        if self.control_catalog.0.as_ref().map(|c| c.digest())
+            == catalog.as_ref().map(|c| c.digest())
+        {
             return;
         }
         self.revision += 1;
         self.control_catalog = (catalog, self.revision);
-        self.catalogs.clear();
+        for loaded in self.catalogs.values_mut() {
+            loaded.set_globals(self.control_catalog.0.as_ref(), &self.host_tags.0);
+        }
     }
 
     /// Replace runtime registered custom host tags.
@@ -491,13 +536,41 @@ impl QueryDb {
         if self.host_tags.0.as_ref() != tags {
             self.revision += 1;
             self.host_tags = (tags.into(), self.revision);
-            self.catalogs.clear();
+            for loaded in self.catalogs.values_mut() {
+                loaded.set_globals(self.control_catalog.0.as_ref(), &self.host_tags.0);
+            }
         }
     }
 
     /// Runtime-registered custom host tags in canonical order.
     pub fn host_tags(&self) -> &[String] {
         &self.host_tags.0
+    }
+
+    /// Purely interns the effective root manifest catalog digest for `root` without
+    /// mutating `self.revision`, collapsing empty or globally overridden roots to
+    /// [`CatalogCtxId::EMPTY`].
+    pub(super) fn catalog_ctx_for_root(&mut self, root: PackageId) -> CatalogCtxId {
+        if self.control_catalog.0.is_some() {
+            return CatalogCtxId::EMPTY;
+        }
+        let Some(digest) = self
+            .catalogs
+            .get(&root)
+            .and_then(|loaded| loaded.root_manifest_digest())
+        else {
+            return CatalogCtxId::EMPTY;
+        };
+        if let Some(&id) = self.catalog_ctx_ids.get(&digest) {
+            return id;
+        }
+        let Ok(raw) = u32::try_from(self.catalog_ctx_digests.len()) else {
+            return CatalogCtxId::EMPTY;
+        };
+        let id = CatalogCtxId(raw);
+        self.catalog_ctx_ids.insert(digest, id);
+        self.catalog_ctx_digests.push(Some(digest));
+        id
     }
 
     pub(crate) fn catalogs(&self, root: PackageId) -> Option<&library::LoadedCatalogs> {
@@ -545,8 +618,16 @@ impl QueryDb {
         &mut self,
         run: impl FnOnce(&mut Self) -> Result<T, QueryError>,
     ) -> Result<T, QueryError> {
+        self.with_request(run)
+    }
+
+    fn with_request<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        self.request_depth += 1;
         let result = run(self);
-        self.evict_lru(self.capacity);
+        self.request_depth -= 1;
+        if self.request_depth == 0 {
+            self.evict_lru(self.capacity);
+        }
         result
     }
 
@@ -648,7 +729,7 @@ impl QueryDb {
             && m.changed_at == changed_at
             && !m.anchors.is_empty()
         {
-            self.reproject(value, &m.anchors)
+            self.reproject(key, value, &m.anchors)
         } else {
             let anchors = self.diagnostic_anchors(&value);
             (value, anchors)
@@ -831,20 +912,22 @@ impl QueryDb {
 
     /// External interface including transitive contract dependencies.
     pub fn interface_hash(&mut self, file: FileId) -> Result<InterfaceHash, QueryError> {
-        self.request(|db| {
-            if let Some(value) = db.current(MemoKey::File(Q::InterfaceHash, file)) {
-                return Ok(extract!(value, Interface));
-            }
-            let resolved = db.resolve(file)?;
-            Ok(extract!(
-                db.stage(
-                    MemoKey::File(Q::InterfaceHash, file),
-                    &[MemoKey::File(Q::Imports, file)],
-                    |_| Ok(Value::Interface(resolved.external()))
-                )?,
-                Interface
-            ))
-        })
+        self.request(|db| db.interface_hash_inner(file))
+    }
+
+    fn interface_hash_inner(&mut self, file: FileId) -> Result<InterfaceHash, QueryError> {
+        if let Some(value) = self.current(MemoKey::File(Q::InterfaceHash, file)) {
+            return Ok(extract!(value, Interface));
+        }
+        let resolved = self.resolve(file)?;
+        Ok(extract!(
+            self.stage(
+                MemoKey::File(Q::InterfaceHash, file),
+                &[MemoKey::File(Q::Imports, file)],
+                |_| Ok(Value::Interface(resolved.external()))
+            )?,
+            Interface
+        ))
     }
 
     /// Summary including private local changes and selected imported contracts.

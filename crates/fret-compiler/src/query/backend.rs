@@ -75,6 +75,7 @@ pub(crate) fn collect_binding_owners(
 
 impl QueryDb {
     pub(super) fn build_inputs(&mut self, root: PackageId) -> Result<Inputs, QueryError> {
+        let ctx = self.catalog_ctx_for_root(root);
         let mut data = Inputs {
             catalogs: self.catalogs(root).cloned(),
             host_tags: self.host_tags.0.clone(),
@@ -128,7 +129,7 @@ impl QueryDb {
         }
 
         // 3. Load root package library and root files with full root-level edges.
-        let root_lib = self.compiled_library_inner(root)?;
+        let root_lib = self.compiled_library_inner(root, ctx)?;
         for (&id, c) in &root_lib.components {
             data.contracts.insert(id, Arc::new(c.contract.clone()));
         }
@@ -142,11 +143,11 @@ impl QueryDb {
         }
         push_unique(
             &mut data.lint_edges,
-            MemoKey::Package(Q::CompiledLibrary, root),
+            MemoKey::PackageInCtx(Q::CompiledLibrary, root, ctx),
         );
         push_unique(
             &mut data.rom_edges,
-            MemoKey::Package(Q::CompiledLibrary, root),
+            MemoKey::PackageInCtx(Q::CompiledLibrary, root, ctx),
         );
         push_unique(&mut data.rom_edges, MemoKey::Global(Q::MountProfile));
         for key in [Q::ControlCatalog, Q::HostTags] {
@@ -167,7 +168,7 @@ impl QueryDb {
             let pkg = data.scopes[&file].package;
             if pkg == root {
                 data.typed
-                    .extend(self.module_semantics_inner(file)?.bodies.clone());
+                    .extend(self.module_semantics_inner(file, ctx)?.bodies.clone());
                 for k in [
                     Q::FilePath,
                     Q::ItemTree,
@@ -179,15 +180,14 @@ impl QueryDb {
                     push_unique(&mut data.lint_edges, MemoKey::File(k, file));
                     push_unique(&mut data.rom_edges, MemoKey::File(k, file));
                 }
-                push_unique(
-                    &mut data.lint_edges,
-                    MemoKey::File(Q::ModuleSemantics, file),
-                );
-                push_unique(&mut data.rom_edges, MemoKey::File(Q::ModuleSemantics, file));
+                let sema_key = MemoKey::FileInCtx(Q::ModuleSemantics, file, ctx);
+                push_unique(&mut data.lut_edges, sema_key);
+                push_unique(&mut data.lint_edges, sema_key);
+                push_unique(&mut data.rom_edges, sema_key);
             } else {
                 // Scoped dependency file edges: exclude Q::Hir, Q::ModuleSemantics, and
                 // Q::CompiledLibrary so private/unimported body edits cut off early!
-                let _ = self.interface_hash(file)?;
+                let _ = self.interface_hash_inner(file)?;
                 data.reachable_dep_files.push(file);
                 for target in [
                     &mut data.lut_edges,
@@ -279,12 +279,11 @@ impl QueryDb {
                             if owner.local.kind == ItemKind::Component
                                 && !data.contracts.contains_key(&owner)
                             {
-                                let cc = self.component_contract_inner(owner)?;
+                                let key = MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx);
+                                push_unique(&mut data.lut_edges, key);
+                                let cc = self.component_contract_inner(owner, ctx)?;
                                 data.contracts.insert(owner, cc);
-                                push_unique(
-                                    &mut data.rom_edges,
-                                    MemoKey::Item(Q::ComponentContract, owner),
-                                );
+                                push_unique(&mut data.rom_edges, key);
                             }
                         }
                     }
@@ -296,12 +295,11 @@ impl QueryDb {
                             if let std::collections::btree_map::Entry::Vacant(e) =
                                 data.contracts.entry(owner)
                             {
-                                let cc = self.component_contract_inner(owner)?;
+                                let key = MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx);
+                                push_unique(&mut data.lut_edges, key);
+                                let cc = self.component_contract_inner(owner, ctx)?;
                                 e.insert(cc);
-                                push_unique(
-                                    &mut data.rom_edges,
-                                    MemoKey::Item(Q::ComponentContract, owner),
-                                );
+                                push_unique(&mut data.rom_edges, key);
                             }
                         }
                     }
@@ -341,7 +339,7 @@ impl QueryDb {
                 }
                 match owner.local.kind {
                     ItemKind::Component => {
-                        let cc = self.component_contract_inner(owner)?;
+                        let cc = self.component_contract_inner(owner, ctx)?;
                         let callees: Vec<OwnerId> = cc.callees.iter().copied().collect();
                         data.contracts.insert(owner, cc);
                         for target in [
@@ -349,16 +347,19 @@ impl QueryDb {
                             &mut data.lint_edges,
                             &mut data.rom_edges,
                         ] {
-                            push_unique(target, MemoKey::Item(Q::ComponentContract, owner));
+                            push_unique(
+                                target,
+                                MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx),
+                            );
                         }
                         if root_spec.role != PackageRole::Mod {
                             let _ = self.item_body_inner(owner)?;
-                            let _ = self.component_summary_inner(owner)?;
+                            let _ = self.component_summary_inner(owner, ctx)?;
                             push_unique(&mut data.lut_edges, MemoKey::Item(Q::ItemBody, owner));
                             push_unique(&mut data.rom_edges, MemoKey::Item(Q::ItemBody, owner));
                             push_unique(
                                 &mut data.rom_edges,
-                                MemoKey::Item(Q::ComponentSummary, owner),
+                                MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx),
                             );
                         }
                         item_queue.extend(callees);
@@ -471,7 +472,7 @@ impl QueryDb {
             .map(|o| o.file)
             .collect::<BTreeSet<_>>()
         {
-            let module = self.module_semantics_inner(file)?;
+            let module = self.module_semantics_inner(file, ctx)?;
             data.typed.extend(
                 module
                     .bodies
@@ -483,11 +484,16 @@ impl QueryDb {
         Ok(data)
     }
 
-    pub(super) fn populate_dep_rom_data(&mut self, inputs: &mut Inputs) -> Result<(), QueryError> {
+    pub(super) fn populate_dep_rom_data(
+        &mut self,
+        root: PackageId,
+        inputs: &mut Inputs,
+    ) -> Result<(), QueryError> {
+        let ctx = self.catalog_ctx_for_root(root);
         let deps = inputs.dep_packages.clone();
         for dep_pkg in deps {
             if !inputs.libraries.contains_key(&dep_pkg) {
-                let lib = self.compiled_library_inner(dep_pkg)?;
+                let lib = self.compiled_library_inner(dep_pkg, ctx)?;
                 for (&id, c) in &lib.components {
                     inputs
                         .contracts
@@ -501,7 +507,7 @@ impl QueryDb {
         for file in dep_files {
             inputs
                 .typed
-                .extend(self.module_semantics_inner(file)?.bodies.clone());
+                .extend(self.module_semantics_inner(file, ctx)?.bodies.clone());
         }
         Ok(())
     }
@@ -577,6 +583,7 @@ impl QueryDb {
         &mut self,
         pkg: PackageId,
     ) -> Result<Arc<crate::hir_emit::Product>, QueryError> {
+        let ctx = self.catalog_ctx_for_root(pkg);
         let key = MemoKey::Package(Q::EmitPackageRom, pkg);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, Product));
@@ -601,10 +608,10 @@ impl QueryDb {
             .collect();
         let dep_packages = inputs.dep_packages.clone();
         for dep_pkg in dep_packages {
-            let dep_errors = self.package_errors_inner(dep_pkg)?;
+            let dep_errors = self.package_errors_inner(dep_pkg, ctx)?;
             push_unique(
                 &mut inputs.rom_edges,
-                MemoKey::Package(Q::PackageErrors, dep_pkg),
+                MemoKey::PackageInCtx(Q::PackageErrors, dep_pkg, ctx),
             );
             errors.extend(dep_errors.iter().cloned());
         }
@@ -621,7 +628,7 @@ impl QueryDb {
 
         let mut precomputed = None;
         if self.needs_compute(key, &inputs.rom_edges)? {
-            self.populate_dep_rom_data(&mut inputs)?;
+            self.populate_dep_rom_data(pkg, &mut inputs)?;
             precomputed = Some(Arc::new(crate::hir_emit::encode(pkg, &inputs, &lut)?));
         }
         let v = self.stage(key, &inputs.rom_edges, |_| {

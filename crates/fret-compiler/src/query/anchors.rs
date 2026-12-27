@@ -4,9 +4,21 @@ use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub(super) struct DiagnosticAnchor {
+    primary: Option<Location>,
+    related: Option<Location>,
+}
+
+#[derive(Debug, Clone)]
+struct Location {
     file: FileId,
-    owner: Option<OwnerId>,
-    record: Option<(usize, usize)>,
+    span: Option<(OwnerId, SpanAnchor)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SpanAnchor {
+    Item,
+    Record((usize, usize)),
+    Relative(u32, u32),
 }
 
 impl Value {
@@ -32,57 +44,82 @@ impl QueryDb {
         }
     }
 
-    pub(super) fn diagnostic_anchors(&self, value: &Value) -> Box<[DiagnosticAnchor]> {
+    fn anchor(&self, path: &str, span: Option<(u32, u32)>) -> Option<Location> {
+        let file = self
+            .sources
+            .keys()
+            .copied()
+            .find(|&f| self.file_path(f) == path)?;
+        let span = span.and_then(|span| {
+            let lower = self.locations(file)?;
+            lower.items.items().iter().find_map(|(item, header)| {
+                let range = lower.source_map.item(item)?;
+                if range.start > span.0 || span.1 > range.end {
+                    return None;
+                }
+                let anchor = if (range.start, range.end) == span {
+                    SpanAnchor::Item
+                } else if let Some(index) = lower.source_map.diagnostic_index(item, span) {
+                    SpanAnchor::Record(index)
+                } else {
+                    SpanAnchor::Relative(span.0 - range.start, span.1 - range.start)
+                };
+                Some((OwnerId::new(file, header.key), anchor))
+            })
+        });
+        Some(Location { file, span })
+    }
+
+    fn project_span(&self, loc: &Location) -> Option<(u32, u32)> {
+        let (owner, anchor) = loc.span?;
+        let lower = self.locations(loc.file)?;
+        let item = lower.items.item_id(owner.local)?;
+        let range = lower.source_map.item(item)?;
+        match anchor {
+            SpanAnchor::Item => Some((range.start, range.end)),
+            SpanAnchor::Record(index) => lower.source_map.diagnostic_span(item, index),
+            SpanAnchor::Relative(a, b) => {
+                Some((range.start.checked_add(a)?, range.start.checked_add(b)?))
+                    .filter(|s| s.1 <= range.end)
+            }
+        }
+    }
+
+    pub(super) fn diagnostic_anchors(&self, value: &Value) -> Box<[Option<DiagnosticAnchor>]> {
         value
             .diagnostics()
             .iter()
             .map(|diag| {
-                let file = self
-                    .sources
-                    .keys()
-                    .copied()
-                    .find(|&f| self.file_path(f) == diag.path)?;
-                let mut anchor = DiagnosticAnchor {
-                    file,
-                    owner: None,
-                    record: None,
-                };
-                if let Some(span) = diag.span
-                    && let Some(lower) = self.locations(file)
-                {
-                    for (item, header) in lower.items.items().iter() {
-                        let range = lower.source_map.item(item)?;
-                        if range.start <= span.0 && span.1 <= range.end {
-                            anchor.owner = Some(OwnerId::new(file, header.key));
-                            if (range.start, range.end) != span {
-                                anchor.record = lower.source_map.diagnostic_index(item, span);
-                            }
-                            break;
-                        }
-                    }
-                }
-                Some(anchor)
+                let primary = self.anchor(&diag.path, diag.span);
+                let related = diag
+                    .related_spans
+                    .first()
+                    .and_then(|s| self.anchor(&s.path, Some(s.span)));
+                (primary.is_some() || related.is_some())
+                    .then_some(DiagnosticAnchor { primary, related })
             })
-            .collect::<Option<Box<[_]>>>()
-            .unwrap_or_default()
+            .collect()
     }
 
     pub(super) fn reproject(
         &self,
+        key: MemoKey,
         mut value: Value,
-        anchors: &[DiagnosticAnchor],
-    ) -> (Value, Box<[DiagnosticAnchor]>) {
+        anchors: &[Option<DiagnosticAnchor>],
+    ) -> (Value, Box<[Option<DiagnosticAnchor>]>) {
         let mut diags = value.diagnostics().to_vec();
         for (diag, anchor) in diags.iter_mut().zip(anchors) {
-            diag.path = self.file_path(anchor.file);
-            if let Some(owner) = anchor.owner
-                && let Some(lower) = self.locations(anchor.file)
-                && let Some(item) = lower.items.item_id(owner.local)
+            let Some(anchor) = anchor else { continue };
+            if let Some(loc) = &anchor.primary {
+                diag.path = self.file_path(loc.file);
+                diag.span = self.project_span(loc).or(diag.span);
+            }
+            if let Some(loc) = &anchor.related
+                && let Some(mut related) = diag.related_spans.first().cloned()
             {
-                diag.span = match anchor.record {
-                    Some(index) => lower.source_map.diagnostic_span(item, index),
-                    None => lower.source_map.item(item).map(|r| (r.start, r.end)),
-                };
+                related.path = self.file_path(loc.file);
+                related.span = self.project_span(loc).unwrap_or(related.span);
+                diag.related_spans = related.into();
             }
         }
         if diags == value.diagnostics() {
@@ -113,7 +150,11 @@ impl QueryDb {
                 for (&owner, summary) in &mut lib.components {
                     if let Some(Value::CompSummary(current)) = self
                         .memos
-                        .get(&MemoKey::Item(Q::ComponentSummary, owner))
+                        .get(&MemoKey::ItemInCtx(
+                            Q::ComponentSummary,
+                            owner,
+                            key.catalog_ctx(),
+                        ))
                         .map(|m| &m.value)
                     {
                         *summary = current.clone();

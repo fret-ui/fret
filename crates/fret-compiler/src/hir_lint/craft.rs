@@ -333,7 +333,10 @@ impl Walk<'_> {
         let mut emitted = std::collections::BTreeSet::new();
         let mut events = Vec::new();
         for (idx, span) in self.snapshot.source_map().statements(item, b) {
-            match b.stmts()[idx] {
+            let Some(&stmt) = b.stmts().get(idx) else {
+                continue;
+            };
+            match stmt {
                 HirStmt::Declare(Declaration::Event, block) => {
                     if let Some(n) = target(block) {
                         events.push((span, n));
@@ -357,6 +360,50 @@ impl Walk<'_> {
                     format!("`{event}` is never emitted by this component"),
                 ));
             }
+        }
+    }
+    pub(super) fn exit_track(&mut self, block: Block, resolver: &mut HirResolver<'_>) {
+        let b = self.b;
+        let mut duration = None;
+        let mut offset = Some(0.);
+        let mut exit = None;
+        for &stmt in b.block(block).unwrap_or_default() {
+            let (name, field) = match stmt {
+                HirStmt::Motion(Motion::TrackField, field) => {
+                    let key = b
+                        .block(field)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Modifier(k) => b.text(k),
+                            _ => None,
+                        });
+                    (key, field)
+                }
+                HirStmt::Motion(Motion::Offset, field) => (Some("offset"), field),
+                _ => continue,
+            };
+            let Some(e) = result(b, field) else { continue };
+            let mut measure = || {
+                resolver
+                    .eval_const_expr(self.owner, b, e, &BTreeMap::new(), None)
+                    .and_then(|v| v.as_f64())
+            };
+            match name {
+                Some("phase") if sema::dot_member_name(b, e) == Some("exit") => exit = Some(e),
+                Some("duration") => duration = measure(),
+                Some("offset") => offset = measure(),
+                _ => {}
+            }
+        }
+        if let Some(site) = exit
+            && duration.zip(offset).is_some_and(|(d, o)| d + o > 500.)
+        {
+            self.lint(
+                site,
+                "exit_snapshot_long_duration",
+                "this exit track retains the detached snapshot for more than 500ms",
+            );
         }
     }
     pub(super) fn animation(

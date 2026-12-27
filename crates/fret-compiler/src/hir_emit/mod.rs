@@ -172,6 +172,7 @@ struct Image {
     frames: Vec<(u16, u32, f32, bool)>,
 
     next_slot: u16,
+    global_state_end: u16,
     next_state: u16,
     survivors: Vec<u8>,
     emit_sources: Vec<EmitSourceSite>,
@@ -609,7 +610,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                     continue;
                 }
                 ItemKind::Theme => {
-                    themes.push(origin);
+                    if role == BundleRole::App || spec.files.contains_key(&file) {
+                        themes.push(origin);
+                    }
                     continue;
                 }
                 ItemKind::ModOverride if role == BundleRole::Mod => {
@@ -743,11 +746,37 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             }
             for attr in body.attrs().values() {
                 if let HirAttr::Property(Some(key), value) = *attr
+                    && body.text(key) == Some("text_style")
+                    && let Some(HirExpr::Record(fields)) =
+                        body.exprs().get(sema::unwrap_group(body, value))
+                {
+                    for arg in fields.get(body.args()).unwrap_or_default() {
+                        if let HirArg::Named(k, e) = *arg
+                            && body.text(k) == Some("lang")
+                            && let Some(V::String(locale)) =
+                                resolver.eval_const_expr(owner, body, e, &BTreeMap::new(), None)
+                        {
+                            resources.locales.insert(locale);
+                        }
+                    }
+                }
+                if let HirAttr::Property(Some(key), value) = *attr
                     && body.text(key) == Some("lang")
                     && let Some(V::String(locale)) =
                         resolver.eval_const_expr(owner, body, value, &BTreeMap::new(), None)
                 {
                     resources.locales.insert(locale);
+                }
+            }
+        }
+    }
+    for ((theme, schema), slots) in &lut.tokens {
+        if schemas.contains(schema) && theme.is_none_or(|t| themes.contains(&t)) {
+            for value in slots.values() {
+                if let V::Record(fields) = value
+                    && let Some(V::String(locale)) = fields.get("lang")
+                {
+                    resources.locales.insert(locale.clone());
                 }
             }
         }
@@ -1052,13 +1081,13 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     image.encoded = Some(encoded_types);
     image.register_pool_tokens()?;
 
-    // Phase 4: Encode sections in exact legacy `emit.rs` string-interning order!
+    // Encode sections in ABI string interning order.
     let schema_table = image.encode_type_and_schema_table(i, &schemas, role)?;
     let assets_section = emit::pools::resources(&resources, &mut image.strings)?;
     let font_count = count(resources.fonts.len())?;
     let token_table = image.encode_raw_tokens(i, lut, &schemas, &themes, role, font_count)?;
 
-    // Gather static value pools matching `emit/pools.rs::Pools::binding` priority & short-circuiting.
+    // Collect static values in binding priority order.
     let metas = std::mem::take(&mut image.binding_meta);
     for meta in metas {
         let root_expr = image

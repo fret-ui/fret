@@ -1,7 +1,8 @@
 //! Static attachment validation uses the same keyword table as the loader.
 use super::domains::number;
 use super::*;
-use crate::hir::AttachmentKind;
+use crate::hir::{AttachmentKind, BinaryOp, UnaryOp};
+use crate::sema::{self, ConstValue as V};
 
 fn curve(b: &BodyHir, e: ExprId) -> bool {
     let Some(HirExpr::DotMember { name, args, .. }) = b.exprs().get(unwrap_group(b, e)) else {
@@ -94,9 +95,12 @@ impl ExprChecker<'_> {
                 if let Some(sym) = target {
                     if matches!(b.root().kind, ItemKind::Skin | ItemKind::ModOverride)
                         && self.universe.body(sym.owner).is_some_and(|(_, _, body)| {
-                            body.stmts()
-                                .iter()
-                                .any(|s| matches!(s, HirStmt::Control(Control::Emit, _)))
+                            body.stmts().iter().any(|s| {
+                                matches!(
+                                    s,
+                                    HirStmt::Control(Control::Emit | Control::WriteIntent, _)
+                                )
+                            })
                         })
                     {
                         self.resolver.error_at(
@@ -534,7 +538,6 @@ impl ExprChecker<'_> {
     }
     fn check_mod_bounds(&mut self) {
         let b = self.body;
-        let mut tracks = BTreeSet::new();
         for (id, a) in b.attachments().iter() {
             let AttachmentKind::Directive(d) = a.kind else {
                 continue;
@@ -556,11 +559,6 @@ impl ExprChecker<'_> {
             let duration = value("duration", 0.0);
             let delay = value("delay", 0.0);
             let iterations = value("iterations", 1.0);
-            if let Some(e) = arg(b, args, "track")
-                && let Some(HirExpr::Literal(Literal::Str(key))) = b.exprs().get(e)
-            {
-                tracks.insert(*key);
-            }
             if delay < 0.0
                 || duration < 0.0
                 || !(1.0..=16.0).contains(&iterations)
@@ -578,11 +576,13 @@ impl ExprChecker<'_> {
                     .error_at(self.owner, id, "E613", "animation exceeds Mod limits");
             }
         }
-        if tracks.len() > 4 && b.rules().values().is_empty() {
+        // Each override part has its own concurrency budget.
+        if b.stmts().iter().any(|stmt| matches!(*stmt, HirStmt::Control(Control::Part, block)
+            if !hir_mod_track_peak(b, self.owner, block, &mut self.resolver).is_ok_and(|peak| peak <= 4))) {
             self.resolver.error_owner(
                 self.owner,
                 "E613",
-                "at most four concurrent Mod animation tracks",
+                "Mod motion requires static track keys and at most four concurrent tracks",
             );
         }
         for (id, a) in b.attrs().iter() {
@@ -617,4 +617,177 @@ impl ExprChecker<'_> {
             }
         }
     }
+}
+
+/// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation.
+fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u16) -> Option<bool> {
+    let e = sema::unwrap_group(b, e);
+    match *b.exprs().get(e)? {
+        HirExpr::Literal(Literal::Bool(v)) => Some(v),
+        HirExpr::DotMember {
+            name,
+            has_argument_list: false,
+            ..
+        } => {
+            let bit = sema::lut::pseudo(b.text(name)?)?;
+            Some(bucket & bit != 0)
+        }
+        HirExpr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        } => Some(!eval_mod_when(b, expr, bucket)?),
+        HirExpr::Binary { op, lhs, rhs } => {
+            let left = eval_mod_when(b, lhs, bucket);
+            let right = eval_mod_when(b, rhs, bucket);
+            match op {
+                BinaryOp::And if left == Some(false) || right == Some(false) => Some(false),
+                BinaryOp::Or if left == Some(true) || right == Some(true) => Some(true),
+                BinaryOp::And => Some(left? && right?),
+                BinaryOp::Or => Some(left? || right?),
+                BinaryOp::Equal => Some(left? == right?),
+                BinaryOp::NotEqual => Some(left? != right?),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u16) {
+    let e = sema::unwrap_group(b, e);
+    let Some(expr) = b.exprs().get(e) else {
+        return;
+    };
+    match *expr {
+        HirExpr::DotMember {
+            name,
+            has_argument_list: false,
+            ..
+        } => {
+            if let Some(bit) = b.text(name).and_then(sema::lut::pseudo) {
+                *mask |= bit;
+            }
+        }
+        HirExpr::Unary { expr, .. } | HirExpr::Group(expr) => collect_when_mask(b, expr, mask),
+        HirExpr::Binary { lhs, rhs, .. } => {
+            collect_when_mask(b, lhs, mask);
+            collect_when_mask(b, rhs, mask);
+        }
+        _ => {}
+    }
+}
+
+/// Compute peak distinct concurrent motion tracks in a Mod part body.
+pub(crate) fn hir_mod_track_peak(
+    b: &BodyHir,
+    origin: OwnerId,
+    block: Block,
+    resolver: &mut HirResolver<'_>,
+) -> Result<u8, ()> {
+    use fret_syntax::BuiltinDirective as D;
+    const LIMIT: u8 = 4;
+    fn walk(
+        b: &BodyHir,
+        origin: OwnerId,
+        block: Block,
+        conds: &mut Vec<ExprId>,
+        resolver: &mut HirResolver<'_>,
+        tracks: &mut BTreeMap<(bool, String), Vec<Vec<ExprId>>>,
+    ) -> Result<(), ()> {
+        for &stmt in b.block(block).unwrap_or_default() {
+            match stmt {
+                HirStmt::Attach(id) => {
+                    let Some(a) = b.attachments().get(id) else {
+                        continue;
+                    };
+                    let track_key = match a.kind {
+                        AttachmentKind::Directive(D::Transition) => a
+                            .args
+                            .get(b.args())
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|arg| match *arg {
+                                HirArg::Named(k, e) if b.text(k) == Some("prop") => {
+                                    sema::dot_member_name(b, e).map(|p| (false, format!(".{p}")))
+                                }
+                                _ => None,
+                            }),
+                        AttachmentKind::Directive(D::Animation) => a
+                            .args
+                            .get(b.args())
+                            .unwrap_or_default()
+                            .iter()
+                            .find_map(|arg| match *arg {
+                                HirArg::Named(k, e) if b.text(k) == Some("track") => {
+                                    if let Some(V::String(name)) = resolver.eval_const_expr(
+                                        origin,
+                                        b,
+                                        e,
+                                        &BTreeMap::new(),
+                                        None,
+                                    ) && !name.is_empty()
+                                    {
+                                        Some((true, name))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            }),
+                        _ => continue,
+                    };
+                    tracks
+                        .entry(track_key.ok_or(())?)
+                        .or_default()
+                        .push(conds.clone());
+                }
+                HirStmt::Rule(id) => {
+                    if let Some(rule) = b.rules().get(id) {
+                        conds.push(rule.condition);
+                        walk(b, origin, rule.effects, conds, resolver, tracks)?;
+                        conds.pop();
+                    }
+                }
+                HirStmt::Control(_, inner) => {
+                    walk(b, origin, inner, conds, resolver, tracks)?;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut tracks = BTreeMap::new();
+    let mut conds = Vec::new();
+    walk(b, origin, block, &mut conds, resolver, &mut tracks)?;
+    if tracks.is_empty() {
+        return Ok(0);
+    }
+    let mut mask = 0u16;
+    for sites in tracks.values() {
+        for cs in sites {
+            for &c in cs {
+                collect_when_mask(b, c, &mut mask);
+            }
+        }
+    }
+    let mut peak = 0u8;
+    let mut bucket = mask;
+    loop {
+        let active = tracks
+            .values()
+            .filter(|sites| {
+                sites.iter().any(|cs| {
+                    cs.iter()
+                        .all(|&c| eval_mod_when(b, c, bucket) != Some(false))
+                })
+            })
+            .take(usize::from(LIMIT) + 1)
+            .count();
+        peak = peak.max(u8::try_from(active).unwrap_or(LIMIT + 1));
+        if peak > LIMIT || active == tracks.len() || bucket == 0 {
+            break;
+        }
+        bucket = (bucket - 1) & mask;
+    }
+    Ok(peak)
 }

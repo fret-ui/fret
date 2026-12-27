@@ -381,7 +381,7 @@ impl Walk<'_> {
                     };
                     if extent <= 0. {
                         zero = true
-                    } else if axes[i]
+                    } else if axes.get(i).copied().unwrap_or(false)
                         && let Some(slop) = slop
                         && extent + slop < 10.
                     {

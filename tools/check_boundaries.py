@@ -5664,7 +5664,31 @@ def check_compiled_abi_sources(sources: dict[Path, str], errors: list[str]) -> N
                     errors.append(f"{report_path}:{line}: {name} redefines a DAG mode; use fret_loader::expr_dag")
 
 
+def check_compiler_cst(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """G02 confines parser trees to the two frontend adapters."""
+    base = ROOT / "crates/fret-compiler/src"
+    layers = {"hir", "sema", "query", "hir_emit", "hir_lint", "model", "public_interface", "emit"}
+    forbidden = {"SyntaxNode", "SyntaxKind", "GreenNode", "GreenToken"}
+    for path, source in sources.items():
+        relative = path.relative_to(base)
+        if relative.as_posix() in {"hir/lower.rs", "query/frontend.rs"}:
+            continue
+        if Path(relative.parts[0]).stem not in layers:
+            continue
+        if not any(word in source for word in forbidden | {"fret_syntax"}):
+            continue
+        tokens = list(rust_tokens(source))
+        for index, (token, offset) in enumerate(tokens):
+            if token == "fret_syntax" and [t for t, _ in tokens[index+1:index+3]] == ["::", "ast"]:
+                token = "fret_syntax::ast"
+            elif token not in forbidden:
+                continue
+            line = source.count("\n", 0, offset) + 1
+            errors.append(f"{path.relative_to(ROOT)}:{line}: G02 compiler CST leak: {token}")
+
+
 def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
+    check_compiler_cst(files.rust_sources(ROOT / "crates/fret-compiler/src"), errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")
     check_host_sources(host_sources, errors)

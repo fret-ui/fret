@@ -697,6 +697,10 @@ pub struct ModuleItemTable {
     pub themes: BTreeMap<OwnerId, ThemeSummary>,
     /// Skin summaries keyed by `OwnerId`.
     pub skins: BTreeMap<OwnerId, SkinSummary>,
+    /// Type, taint and initializer fingerprint for module values.
+    pub values: BTreeMap<OwnerId, (String, Taint, u64)>,
+    /// Capability mask and body fingerprint for motion attachments.
+    pub keyframe_caps: BTreeMap<OwnerId, (u8, u64)>,
     /// Keyframe declaration names keyed by `OwnerId`.
     pub keyframes: BTreeMap<OwnerId, String>,
     /// Keymap declaration names keyed by `OwnerId`.
@@ -806,6 +810,7 @@ pub struct HirResolver<'a> {
     active_nominals: BTreeSet<OwnerId>,
     active_aliases: BTreeSet<OwnerId>,
     active_consts: BTreeSet<OwnerId>,
+    reject_token_defaults: bool,
     active_tokens: BTreeSet<(OwnerId, String)>,
     const_cache: BTreeMap<OwnerId, Option<ConstValue>>,
     token_cache: BTreeMap<(OwnerId, String), Option<ConstValue>>,
@@ -825,6 +830,7 @@ impl<'a> HirResolver<'a> {
             active_nominals: BTreeSet::new(),
             active_aliases: BTreeSet::new(),
             active_consts: BTreeSet::new(),
+            reject_token_defaults: false,
             active_tokens: BTreeSet::new(),
             const_cache: BTreeMap::new(),
             token_cache: BTreeMap::new(),
@@ -1475,6 +1481,7 @@ impl<'a> HirResolver<'a> {
                 let name = body_path_string(body, expr_id)?;
                 self.eval_named_value(owner.file, &name)
             }
+            HirExpr::TokenRef(..) if self.reject_token_defaults => None,
             HirExpr::TokenRef(segs, ns) => self.eval_token_ref(owner, body, expr_id, segs, ns),
             HirExpr::DotMember { name, .. } => {
                 let member = body.text(name)?;
@@ -1799,6 +1806,14 @@ impl<'a> HirResolver<'a> {
             });
         }
         None
+    }
+
+    // Use a fresh cache so a previous evaluation of a themed constant cannot
+    // supply an apparently fixed dimension to the layout firewall.
+    pub(super) fn axis_constant(&self, owner: OwnerId) -> Option<ConstValue> {
+        let mut evaluator = Self::new(self.universe);
+        evaluator.reject_token_defaults = true;
+        evaluator.eval_const_item(owner)
     }
 
     /// Evaluates a top-level `const` or `let` pure-alias declaration with cycle detection (`E216`).
@@ -2260,7 +2275,32 @@ impl<'a> HirResolver<'a> {
                     table.skins.insert(owner, s);
                 }
                 ItemKind::Keyframes => {
+                    let mut caps = 0;
+                    collect_keyframes_caps(body, body.root().fields, &mut caps);
+                    table
+                        .keyframe_caps
+                        .insert(owner, (caps, body.fingerprint()));
                     table.keyframes.insert(owner, name);
+                }
+                ItemKind::State | ItemKind::Computed | ItemKind::PureAlias => {
+                    let stmts = body.block(body.root().fields).unwrap_or_default();
+                    let annotation = stmts.iter().find_map(|s| match *s {
+                        HirStmt::Type(t) => Some(t),
+                        _ => None,
+                    });
+                    let ty = if let Some(t) = annotation {
+                        self.resolve_hir_type_reported(owner, body, t, &TypeSubst::new())
+                    } else {
+                        super::expr::infer_initializer(self.universe, owner, &mut self.types)
+                    };
+                    table.values.insert(
+                        owner,
+                        (
+                            self.types.label(ty),
+                            self.types.taint(ty),
+                            body.fingerprint(),
+                        ),
+                    );
                 }
                 ItemKind::Keymap => {
                     table.keymaps.insert(owner, name);
@@ -3220,7 +3260,7 @@ fn collect_keyframes_caps(body: &BodyHir, block: crate::hir::Block, mask: &mut u
     }
 }
 
-fn attachment_caps(
+pub(super) fn attachment_caps(
     universe: &SemaUniverse<'_>,
     file: FileId,
     body: &BodyHir,

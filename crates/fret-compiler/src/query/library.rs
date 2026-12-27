@@ -304,8 +304,24 @@ pub(crate) struct LoadedCatalogs {
 }
 
 impl LoadedCatalogs {
+    pub(super) fn set_globals(
+        &mut self,
+        supplied: Option<&crate::catalog::ControlCatalog>,
+        tags: &[String],
+    ) {
+        Arc::make_mut(&mut self.catalogs).set_globals(supplied, tags);
+    }
+
     pub(super) fn contains(&self, package: PackageId) -> bool {
         self.indices.contains_key(&package)
+    }
+
+    pub(super) fn root_manifest_digest(&self) -> Option<[u8; 32]> {
+        self.catalogs.root_manifest_digest()
+    }
+
+    pub(super) fn own_digest(&self, package: PackageId) -> Option<[u8; 32]> {
+        Some(self.catalogs.own_digest(*self.indices.get(&package)?))
     }
 
     fn equivalent(&self, other: &Self) -> bool {
@@ -362,11 +378,18 @@ impl QueryDb {
         let mut project =
             PackageGraphLoader::new(fs, package_root, workspace, false)?.load(self, false)?;
         let (catalogs, diagnostics) = self.load_package_catalogs(fs, project.root)?;
-        if self
+        let saved_changed = self
             .catalogs
             .get(&project.root)
-            .is_none_or(|saved| !catalogs.equivalent(saved))
-        {
+            .is_some_and(|saved| !catalogs.equivalent(saved));
+        let shared_pkg_catalog_changed = catalogs.indices.keys().any(|&pkg| {
+            let next = catalogs.own_digest(pkg);
+            self.catalogs
+                .values()
+                .filter_map(|saved| saved.own_digest(pkg))
+                .any(|prev| Some(prev) != next)
+        });
+        if saved_changed || shared_pkg_catalog_changed {
             self.revision += 1;
             self.control_catalog.1 = self.revision;
         }
@@ -521,7 +544,10 @@ impl QueryDb {
         &mut self,
         package: PackageId,
     ) -> Result<Arc<CompiledLibrary>, QueryError> {
-        self.request(|db| db.compiled_library_inner(package))
+        self.request(|db| {
+            let ctx = db.catalog_ctx_for_root(package);
+            db.compiled_library_inner(package, ctx)
+        })
     }
 
     /// Compiles and returns immutable [`CompiledLibrary`] artifacts for every package in
@@ -536,7 +562,8 @@ impl QueryDb {
             sorted.sort();
             sorted.dedup();
             for pkg in sorted {
-                out.insert(pkg, db.compiled_library_inner(pkg)?);
+                let ctx = db.catalog_ctx_for_root(pkg);
+                out.insert(pkg, db.compiled_library_inner(pkg, ctx)?);
             }
             Ok(out)
         })
@@ -545,8 +572,9 @@ impl QueryDb {
     pub(super) fn compiled_library_inner(
         &mut self,
         package: PackageId,
+        ctx: super::CatalogCtxId,
     ) -> Result<Arc<CompiledLibrary>, QueryError> {
-        let key = MemoKey::Package(Q::CompiledLibrary, package);
+        let key = MemoKey::PackageInCtx(Q::CompiledLibrary, package, ctx);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, CompiledLib));
         }
@@ -566,11 +594,11 @@ impl QueryDb {
         for &file in spec.files.keys() {
             let scope = self.module_scope_inner(file)?;
             let table = self.module_item_table_inner(file)?;
-            let non_comp = self.module_non_component_diagnostics_inner(file)?;
+            let non_comp = self.module_non_component_diagnostics_inner(file, ctx)?;
             edges.push(MemoKey::File(Q::FilePath, file));
             edges.push(MemoKey::File(Q::ModuleScope, file));
             edges.push(MemoKey::File(Q::ModuleItemTable, file));
-            edges.push(MemoKey::File(Q::ModuleDiagnostics, file));
+            edges.push(MemoKey::FileInCtx(Q::ModuleDiagnostics, file, ctx));
             let tree = self.items(file)?;
             let mut comp_owners: Vec<OwnerId> = tree
                 .items()
@@ -582,8 +610,8 @@ impl QueryDb {
                 .collect();
             comp_owners.sort();
             for owner in comp_owners {
-                let summary = self.component_summary_inner(owner)?;
-                edges.push(MemoKey::Item(Q::ComponentSummary, owner));
+                let summary = self.component_summary_inner(owner, ctx)?;
+                edges.push(MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx));
                 components.insert(owner, summary);
             }
             pkg_scopes.insert(file, scope);
@@ -665,8 +693,8 @@ impl QueryDb {
             pkg_tables.insert(file, table);
         }
         for owner in extra_components {
-            let summary = self.component_summary_inner(owner)?;
-            edges.push(MemoKey::Item(Q::ComponentSummary, owner));
+            let summary = self.component_summary_inner(owner, ctx)?;
+            edges.push(MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx));
             components.insert(owner, summary);
         }
 
@@ -711,16 +739,17 @@ impl QueryDb {
     pub(super) fn package_errors_inner(
         &mut self,
         package: PackageId,
+        ctx: super::CatalogCtxId,
     ) -> Result<Arc<[CompilerDiagnostic]>, QueryError> {
-        let key = MemoKey::Package(Q::PackageErrors, package);
+        let key = MemoKey::PackageInCtx(Q::PackageErrors, package, ctx);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, ModuleDiagnostics));
         }
-        let lib = self.compiled_library_inner(package)?;
+        let lib = self.compiled_library_inner(package, ctx)?;
         Ok(extract!(
             self.stage(
                 key,
-                &[MemoKey::Package(Q::CompiledLibrary, package)],
+                &[MemoKey::PackageInCtx(Q::CompiledLibrary, package, ctx)],
                 |_| {
                     let errors: Vec<_> = lib
                         .diagnostics
@@ -1141,6 +1170,7 @@ pub(super) fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
         }
     }
     for id in lib.type_graph.nodes.keys() {
+        h.update(&(id.len() as u64).to_le_bytes());
         h.update(id.as_bytes());
     }
     for (id, def) in &lib.nominal_types {
@@ -1252,6 +1282,17 @@ pub(super) fn compute_library_digest(lib: &CompiledLibrary) -> [u8; 32] {
     h.finalize()
 }
 
+fn hash_parameters(h: &mut Blake3Hasher, params: &[FnParamSummary]) {
+    h.update(&(params.len() as u64).to_le_bytes());
+    for p in params {
+        for field in [&p.name, &p.ty_label] {
+            h.update(&(field.len() as u64).to_le_bytes());
+            h.update(field.as_bytes());
+        }
+        h.update(&[p.direction as u8, u8::from(p.has_default), p.taint as u8]);
+    }
+}
+
 fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol) {
     h.update(name.as_bytes());
     h.update(&[0]);
@@ -1312,9 +1353,11 @@ fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol
             owner,
             type_parameters,
             returns,
-            ..
+            parameters,
         } => {
             h.update(&[5]);
+            h.update(&owner.local.canonical_name.to_le_bytes());
+            hash_parameters(h, parameters);
             h.update(&owner.file.raw().to_le_bytes());
             h.update(&(*type_parameters as u64).to_le_bytes());
             h.update(returns.as_bytes());
@@ -1344,9 +1387,20 @@ fn hash_export_symbol(h: &mut Blake3Hasher, name: &str, sym: &PublicExportSymbol
             h.update(schema.as_bytes());
         }
         PublicExportSymbol::Skin {
-            owner, root_caps, ..
+            owner,
+            root_caps,
+            parameters,
+            part_caps,
         } => {
             h.update(&[9, *root_caps]);
+            h.update(&owner.local.canonical_name.to_le_bytes());
+            hash_parameters(h, parameters);
+            h.update(&(part_caps.len() as u64).to_le_bytes());
+            for (part, caps) in part_caps {
+                h.update(&(part.len() as u64).to_le_bytes());
+                h.update(part.as_bytes());
+                h.update(&[*caps]);
+            }
             h.update(&owner.file.raw().to_le_bytes());
         }
         PublicExportSymbol::Other { owner, kind } => {

@@ -11,7 +11,9 @@ impl Walk<'_> {
         self.snapshot
             .source_map()
             .statements(item, self.b)
-            .find_map(|(i, s)| std::ptr::eq(&self.b.stmts()[i], stmt).then_some((s.start, s.end)))
+            .find_map(|(i, s)| {
+                std::ptr::eq(self.b.stmts().get(i)?, stmt).then_some((s.start, s.end))
+            })
     }
     pub(super) fn slot_fills(&mut self, node: &HirNode, target: OwnerId, r: &HirResolver<'_>) {
         let b = self.b;
@@ -53,8 +55,11 @@ impl Walk<'_> {
                                 positional += 1;
                             }
                         }
-                        if positional > 0 && positional == slot.fields.len() {
-                            self.report.diagnostics.extend(Diagnostic::from_lint(self.levels,"positional_slot_fill_cross_package",self.path,span,format!("use named binders such as `{}: local` to keep this fill compatible with changes to slot `{}`",slot.fields[0].0,slot_label(name))));
+                        if positional > 0
+                            && positional == slot.fields.len()
+                            && let Some(first) = slot.fields.first()
+                        {
+                            self.report.diagnostics.extend(Diagnostic::from_lint(self.levels,"positional_slot_fill_cross_package",self.path,span,format!("use named binders such as `{}: local` to keep this fill compatible with changes to slot `{}`",first.0,slot_label(name))));
                         }
                     }
                     let relay = args

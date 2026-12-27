@@ -245,7 +245,7 @@ impl Collector<'_, '_> {
             return supplied;
         };
         let mut default_stmts = Vec::new();
-        for &stmt in stmts {
+        for stmt in call_items(body, stmts) {
             match stmt {
                 HirStmt::Control(Control::Fill(relay), fill_block) => {
                     let Some(fill_stmts) = body.block(fill_block) else {
@@ -297,8 +297,7 @@ impl Collector<'_, '_> {
                         }
                     }
                 }
-                HirStmt::Control(Control::ExportGroup(_), _)
-                | HirStmt::Attr(_)
+                HirStmt::Attr(_)
                 | HirStmt::Part(_)
                 | HirStmt::Attach(_)
                 | HirStmt::Rule(_)
@@ -447,6 +446,23 @@ impl Collector<'_, '_> {
     }
 }
 
+fn call_items<'a>(body: &'a BodyHir, stmts: &'a [HirStmt]) -> impl Iterator<Item = HirStmt> + 'a {
+    let mut pending = vec![stmts.iter()];
+    std::iter::from_fn(move || {
+        loop {
+            match pending.last_mut()?.next().copied() {
+                Some(HirStmt::Control(Control::ExportGroup(_), group)) => {
+                    pending.push(body.block(group).unwrap_or_default().iter());
+                }
+                Some(stmt) => return Some(stmt),
+                None => {
+                    pending.pop();
+                }
+            }
+        }
+    })
+}
+
 fn first_scope(body: &BodyHir, block: Block) -> Option<Block> {
     body.block(block)?.iter().find_map(|s| match *s {
         HirStmt::Control(Control::Scope, inner) => Some(inner),
@@ -537,4 +553,48 @@ fn merge_branches(arms: Vec<Attachments>) -> Attachments {
         }
     }
     combined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn export_group_flattens_slot_forwards_in_source_order() -> std::result::Result<(), QueryError>
+    {
+        let mut db = crate::query::QueryDb::default();
+        let file = crate::query::FileId::new(1);
+        db.set_source(
+            file,
+            "@fret(1)\ncomponent Relay() { Leaf { fill content => slot content } }\n".into(),
+        );
+        let module = db.module_snapshot(file)?;
+        let body = module
+            .items()
+            .items()
+            .iter()
+            .find_map(|(id, _)| module.hir().body(id))
+            .ok_or(QueryError::InconsistentValue)?;
+        let group = body
+            .stmts()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Control(Control::Scope, block)
+                    if body
+                        .block(block)
+                        .is_some_and(|s| matches!(s, [HirStmt::Forward(_)])) =>
+                {
+                    Some(block)
+                }
+                _ => None,
+            })
+            .ok_or(QueryError::InconsistentValue)?;
+        let grouped = [HirStmt::Control(
+            Control::ExportGroup(ForwardKind::Slot),
+            group,
+        )];
+        assert!(
+            call_items(body, &grouped).eq(body.block(group).unwrap_or_default().iter().copied())
+        );
+        Ok(())
+    }
 }

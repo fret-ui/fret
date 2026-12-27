@@ -151,11 +151,15 @@ impl Image {
             self.asset_entries
                 .insert((*pkg, asset.path.clone(), asset.kind), id);
         }
+        for ((pkg, raw, kind), path) in &i.asset_paths {
+            if let Some(&id) = self.asset_entries.get(&(*pkg, path.clone(), *kind)) {
+                self.assets.insert((*pkg, raw.clone()), id);
+            }
+        }
         Ok(out)
     }
 
-    /// Prune unreferenced dependency assets after DAG emission and remap all surviving asset IDs
-    /// (matching `checked.resources.project`).
+    /// Prune unreferenced dependency assets after DAG emission and remap all surviving asset IDs.
     pub(super) fn prune_resources(
         &mut self,
         i: &Inputs,

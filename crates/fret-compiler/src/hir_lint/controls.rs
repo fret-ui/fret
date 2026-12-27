@@ -35,7 +35,10 @@ impl Walk<'_> {
             })
         };
         for (index, range) in self.snapshot.source_map().statements(item, b) {
-            let (code, msg) = match b.stmts()[index] {
+            let Some(&stmt) = b.stmts().get(index) else {
+                continue;
+            };
+            let (code, msg) = match stmt {
                 HirStmt::Declare(Declaration::MaxDepth, _) if !portal => (
                     "recursive_component_without_portal",
                     "bounded recursive component has no @portal; use a flat @virtual list for scrolling trees",
@@ -158,10 +161,12 @@ impl Walk<'_> {
                         name.as_str(),
                         "linear_gradient" | "conic_gradient" | "radial_gradient"
                     )
-                    && let Some(HirArg::Value(stops) | HirArg::Named(_, stops)) = args
-                        .get(b.args())
-                        .and_then(|a| a.get(usize::from(name == "linear_gradient")))
-                    && !static_stops(b, *stops)
+                    && args.get(b.args()).is_some_and(|args| {
+                        args.iter().any(|arg| match *arg {
+                            HirArg::Value(e) | HirArg::Named(_, e) => !static_gradient_arg(b, e),
+                            _ => true,
+                        })
+                    })
                 {
                     self.lint(
                         e,
@@ -260,15 +265,28 @@ impl Walk<'_> {
         }
     }
 }
-fn static_stops(b: &BodyHir, e: ExprId) -> bool {
+fn static_gradient_arg(b: &BodyHir, e: ExprId) -> bool {
     let mut pending = vec![e];
     while let Some(id) = pending.pop() {
         match b.exprs().get(id) {
-            Some(HirExpr::Literal(_) | HirExpr::TokenRef(..) | HirExpr::DotMember { .. }) => {}
-            Some(HirExpr::Tuple(args) | HirExpr::List(args)) => {
+            Some(HirExpr::Literal(_) | HirExpr::DotMember { .. }) => {}
+            Some(HirExpr::TokenRef(path, ns)) => {
+                if *ns == 0
+                    && matches!(
+                        path.get(b.names())
+                            .and_then(|p| p.first())
+                            .and_then(|k| b.text(*k)),
+                        Some("env" | "view")
+                    )
+                {
+                    return false;
+                }
+            }
+            Some(HirExpr::Group(e) | HirExpr::Unary { expr: e, .. }) => pending.push(*e),
+            Some(HirExpr::Tuple(args) | HirExpr::List(args) | HirExpr::Record(args)) => {
                 pending.extend(args.get(b.args()).unwrap_or_default().iter().filter_map(
                     |a| match *a {
-                        HirArg::Value(v) => Some(v),
+                        HirArg::Value(v) | HirArg::Named(_, v) => Some(v),
                         _ => None,
                     },
                 ))

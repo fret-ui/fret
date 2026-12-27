@@ -490,6 +490,15 @@ impl Image {
         all: &[OwnerId],
     ) -> Result<()> {
         self.analyze_recursion(i, r, all)?;
+        // Reserve globals in declaration order before assigning any layout or scratch slots.
+        let mut global_slots = BTreeMap::new();
+        for &origin in all {
+            if matches!(origin.local.kind, ItemKind::State | ItemKind::Computed) {
+                global_slots.insert(origin, self.next_state);
+                self.next_state = self.next_state.checked_add(1).ok_or(CAP)?;
+            }
+        }
+        self.global_state_end = self.next_state;
         let mut deferred = Vec::new();
         for &origin in all {
             if matches!(
@@ -593,8 +602,7 @@ impl Image {
                     let slot = if origin.local.kind == ItemKind::Context {
                         self.context_slot()?
                     } else {
-                        let slot = self.next_state;
-                        self.next_state = slot.checked_add(1).ok_or(CAP)?;
+                        let slot = *global_slots.get(&origin).ok_or(INVALID)?;
                         self.globals.insert(
                             (origin, None),
                             Expr {
@@ -1616,7 +1624,7 @@ impl Image {
     pub(super) fn activate(&mut self, origin: OwnerId, rank: usize) {
         if let Some(p) = self.projections.get(&rank) {
             self.next_slot = p.slot;
-            self.next_state = p.state;
+            self.next_state = p.state.max(self.global_state_end);
             for (event, payload) in &p.events {
                 self.events.insert((origin, event.clone()), payload.clone());
             }

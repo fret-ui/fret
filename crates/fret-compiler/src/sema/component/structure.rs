@@ -281,7 +281,14 @@ impl StyleUse {
             self.labels.push((name, bits));
         }
     }
-    fn collect(&mut self, b: &BodyHir, s: HirStmt, params: Option<&ComponentContract>) {
+    fn collect(
+        &mut self,
+        u: &SemaUniverse<'_>,
+        owner: OwnerId,
+        b: &BodyHir,
+        s: HirStmt,
+        params: Option<&ComponentContract>,
+    ) {
         match s {
             HirStmt::Attr(id) => {
                 if let Some(HirAttr::Property(Some(k), e)) = b.attrs().get(id)
@@ -300,9 +307,8 @@ impl StyleUse {
                 {
                     let mask = match d.name() {
                         "flip" if params.is_some_and(|c| c.root_capability_mask.is_none()) => 0,
-                        "transition" | "animation" | "flip" => CAP_MOTION,
-                        "material" => CAP_COMPOSITE,
-                        _ => 0,
+                        "flip" => CAP_MOTION,
+                        _ => crate::sema::resolve::attachment_caps(u, owner.file, b, id),
                     };
                     self.push(format!("directive `@{}`", d.name()), mask);
                 }
@@ -313,16 +319,16 @@ impl StyleUse {
                     {
                         self.push("container condition".into(), CAP_LAYOUT);
                     }
-                    self.block(b, rule.effects);
+                    self.block(u, owner, b, rule.effects);
                 }
             }
-            HirStmt::Control(Control::Scope, sc) => self.block(b, sc),
+            HirStmt::Control(Control::Scope, sc) => self.block(u, owner, b, sc),
             _ => {}
         }
     }
-    fn block(&mut self, b: &BodyHir, sc: Block) {
+    fn block(&mut self, u: &SemaUniverse<'_>, owner: OwnerId, b: &BodyHir, sc: Block) {
         for s in b.block(sc).unwrap_or_default() {
-            self.collect(b, *s, None);
+            self.collect(u, owner, b, *s, None);
         }
     }
     fn diagnostic(
@@ -377,7 +383,9 @@ impl SlotWalkCtx<'_, '_> {
                 if let Some(&caps) = skin.part_caps.get(name) {
                     active = true;
                     used.mask |= caps;
-                    if let Some((_, _, b)) = skin.owner.and_then(|o| self.universe.body(o)) {
+                    if let Some(owner) = skin.owner
+                        && let Some((_, _, b)) = self.universe.body(owner)
+                    {
                         for s in b
                             .skins()
                             .values()
@@ -387,7 +395,7 @@ impl SlotWalkCtx<'_, '_> {
                             if let HirStmt::Control(Control::Part, p) = *s
                                 && label(b, p) == Some(name)
                             {
-                                used.block(b, p);
+                                used.block(self.universe, owner, b, p);
                             }
                         }
                     }
@@ -497,7 +505,7 @@ impl SlotWalkCtx<'_, '_> {
                         && let Some(name) = label(b, sc)
                     {
                         let mut used = StyleUse::default();
-                        used.block(b, sc);
+                        used.block(self.universe, self.owner, b, sc);
                         let allowed = c.parts.get(name).copied();
                         if allowed.is_none_or(|m| used.mask & !m != 0) {
                             self.resolver.diagnostics.push(used.diagnostic(
@@ -521,7 +529,7 @@ impl SlotWalkCtx<'_, '_> {
                     );
                 }
                 HirStmt::Control(_, _) => {}
-                _ if callee.is_some() => root.collect(b, s, callee),
+                _ if callee.is_some() => root.collect(self.universe, self.owner, b, s, callee),
                 _ => {}
             }
         }
@@ -557,7 +565,7 @@ pub(in crate::sema) fn mod_parts(
                 HirStmt::Control(Control::Part, p) => {
                     if let Some(name) = label(b, p) {
                         let mut used = StyleUse::default();
-                        used.block(b, p);
+                        used.block(u, owner, b, p);
                         let allowed = contract.parts.get(name).copied();
                         if allowed.is_none_or(|m| used.mask & !m != 0) {
                             diags.push(used.diagnostic(u, owner, contract.owner, name, allowed));

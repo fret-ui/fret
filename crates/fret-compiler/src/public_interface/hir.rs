@@ -60,7 +60,7 @@ struct Builder<'a> {
     role: PackageRole,
     resolver: HirResolver<'a>,
     types: Types,
-    projected: BTreeMap<TypeId, Ty>,
+    projected: BTreeMap<(TypeId, BTreeMap<String, Ty>), Ty>,
     origin_to_owner: BTreeMap<Origin, OwnerId>,
     pkg_order: Vec<PackageId>,
     pkg_index: BTreeMap<PackageId, usize>,
@@ -312,9 +312,8 @@ impl<'a> Builder<'a> {
         generic_tys: &BTreeMap<String, Ty>,
         depth: usize,
     ) -> Option<Ty> {
-        if generic_tys.is_empty()
-            && let Some(&ty) = self.projected.get(&id)
-        {
+        let projection = (id, generic_tys.clone());
+        if let Some(&ty) = self.projected.get(&projection) {
             return Some(ty);
         }
         if depth >= 128 {
@@ -392,9 +391,7 @@ impl<'a> Builder<'a> {
                     .types
                     .reserve_nominal(o_key, kind, qualified, args)
                     .ok()?;
-                if generic_tys.is_empty() {
-                    self.projected.insert(id, ty);
-                }
+                self.projected.insert(projection.clone(), ty);
                 let mut members = Vec::new();
                 let mut units = BTreeSet::new();
                 for (n, t) in &def.members {
@@ -411,9 +408,7 @@ impl<'a> Builder<'a> {
             }
             TypeKind::Unknown => return None,
         };
-        if generic_tys.is_empty() {
-            self.projected.insert(id, ty);
-        }
+        self.projected.insert(projection, ty);
         Some(ty)
     }
 
@@ -2833,37 +2828,29 @@ impl<'a> Builder<'a> {
                 _ => None,
             })?;
             let saved_locals = std::mem::replace(&mut self.eval_locals, vec![fn_locals]);
-            let empty_params = BTreeMap::new();
-            for p in &fn_params {
-                let pname = fn_body.text(p.name)?;
-                let missing = self
-                    .eval_locals
-                    .last()
-                    .is_some_and(|m| !m.contains_key(pname));
-                if missing {
-                    let def_e = p.default?;
-                    let hint = p.ty.and_then(|t| {
-                        self.resolve_hir_ty(fn_owner, fn_body, t, &empty_sema, &empty_tys)
-                            .map(|(ty, _)| ty)
-                    });
-                    let Some(val) =
-                        self.eval_default_expr(fn_owner, fn_body, def_e, hint, &empty_params)
-                    else {
-                        self.eval_locals = saved_locals;
-                        return None;
-                    };
-                    if let Some(top) = self.eval_locals.last_mut() {
-                        top.insert(pname.to_owned(), val);
+            let evaluated = (|| {
+                let empty_params = BTreeMap::new();
+                for p in &fn_params {
+                    let pname = fn_body.text(p.name)?;
+                    let missing = self
+                        .eval_locals
+                        .last()
+                        .is_some_and(|m| !m.contains_key(pname));
+                    if missing {
+                        let def_e = p.default?;
+                        let hint = p.ty.and_then(|t| {
+                            self.resolve_hir_ty(fn_owner, fn_body, t, &empty_sema, &empty_tys)
+                                .map(|(ty, _)| ty)
+                        });
+                        let val =
+                            self.eval_default_expr(fn_owner, fn_body, def_e, hint, &empty_params)?;
+                        if let Some(top) = self.eval_locals.last_mut() {
+                            top.insert(pname.to_owned(), val);
+                        }
                     }
                 }
-            }
-            let evaluated = self.eval_default_expr(
-                fn_owner,
-                fn_body,
-                body_expr,
-                ret_ty.or(want),
-                &empty_params,
-            );
+                self.eval_default_expr(fn_owner, fn_body, body_expr, ret_ty.or(want), &empty_params)
+            })();
             self.eval_locals = saved_locals;
             evaluated
         })();

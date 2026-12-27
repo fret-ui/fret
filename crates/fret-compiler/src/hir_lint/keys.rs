@@ -239,6 +239,11 @@ impl Walk<'_> {
                             }
                         }
                     }
+                    HirStmt::Forward(h) => {
+                        if let Some(f) = b.forwards().get(h) {
+                            stack.push((f.payload, parent, guard.clone()));
+                        }
+                    }
                     HirStmt::Control(_, a) => stack.push((a, parent, guard.clone())),
                     _ => {}
                 }
@@ -247,7 +252,7 @@ impl Walk<'_> {
         for sites in found.values_mut() {
             sites.sort_by_key(|(_, _, _, e)| sema::checked_span(self.snapshot, self.owner, *e));
             for (i, &(node, parent, ref guard, e)) in sites.iter().enumerate() {
-                if sites[..i].iter().any(|(prior, p, g, _)| {
+                if sites.iter().take(i).any(|(prior, p, g, _)| {
                     (*p == parent
                         || sema::checked_span(self.snapshot, self.owner, *prior)
                             .zip(sema::checked_span(self.snapshot, self.owner, node))

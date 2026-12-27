@@ -119,7 +119,7 @@ impl Image {
         self.declarations(i, projection.0, projection.1)?;
 
         // Register owned schemas and Mod host-schema metadata.
-        // Legacy numbers App schemas sequentially across all loaded schemas before pruning
+        // Number App schemas sequentially across all loaded schemas before pruning
         // unreferenced non-exported schemas, whereas Mod numbers only root-owned schemas from 3.
         let mut next_mod_schema = 0usize;
         for (pos, &owner) in all_schemas.iter().enumerate() {
@@ -437,7 +437,7 @@ impl Image {
         Ok(())
     }
 
-    /// Phase 4a: Encode `SectionKind::TypeAndSchemaTable` in exact `emit.rs::encode_types` order
+    /// Encode the type and schema table in wire order
     /// (interning discrete-enum `enum_symbols` first, then schema field paths).
     pub(super) fn encode_type_and_schema_table(
         &mut self,
@@ -718,12 +718,12 @@ impl Image {
         value: &V,
     ) -> Result<u32> {
         if Some(ty) == self.text_style_ty {
-            let fallback_pkg = theme_pkg.unwrap_or(schema_pkg);
+            let primary_pkg = theme_pkg.unwrap_or(schema_pkg);
             self.text_style(
                 bytes,
                 index,
+                primary_pkg,
                 schema_pkg,
-                fallback_pkg,
                 role,
                 font_count,
                 value,
@@ -772,6 +772,18 @@ impl Image {
     }
 
     pub(super) fn resolve_asset_id(&self, pkg: PackageId, raw: &str) -> Option<&u32> {
+        if raw.starts_with('/') || raw.split('/').any(|part| part == "..") {
+            return None;
+        }
+        if let Some(id) = self.assets.get(&(pkg, raw.to_owned())) {
+            return Some(id);
+        }
+        let normalized = raw
+            .split('/')
+            .filter(|p| !matches!(*p, "" | "."))
+            .collect::<Vec<_>>()
+            .join("/");
+        let raw = normalized.as_str();
         if let Some(id) = self.assets.get(&(pkg, raw.to_owned())) {
             return Some(id);
         }
@@ -908,6 +920,43 @@ impl Image {
         halves(data, [index, u16::from(TEXT_STYLE_TAG)]);
         for lane in slots {
             words(data, lane);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn text_style_prefers_theme_font_and_falls_back_to_schema() -> Result<()> {
+        let schema = PackageId::new(1);
+        let theme = PackageId::new(2);
+        let mut image = Image {
+            text_style_ty: Some(FIRST_NOMINAL_TYPE_ID),
+            ..Image::default()
+        };
+        image.fonts.insert((schema, "Body".into()), 0);
+        image.fonts.insert((theme, "Body".into()), 1);
+        let value = V::Record(BTreeMap::from([(
+            "font_family".into(),
+            V::String("Body".into()),
+        )]));
+        for expected in [1, 0] {
+            let mut bytes = Vec::new();
+            image.write_token_slot(
+                &mut bytes,
+                schema,
+                Some(theme),
+                BundleRole::App,
+                &MountProfile::default(),
+                2,
+                0,
+                FIRST_NOMINAL_TYPE_ID,
+                &value,
+            )?;
+            assert_eq!(SafeBytes(&bytes).u32_le(8), Some(expected));
+            image.fonts.remove(&(theme, "Body".into()));
         }
         Ok(())
     }

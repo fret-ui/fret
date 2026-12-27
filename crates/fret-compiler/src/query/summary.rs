@@ -5,7 +5,10 @@ use std::{
     sync::Arc,
 };
 
-use super::{FileId, LoadedCatalogs, MemoKey, QueryDb, QueryError, QueryKind as Q, Value, extract};
+use super::{
+    CatalogCtxId, FileId, LoadedCatalogs, MemoKey, QueryDb, QueryError, QueryKind as Q, Value,
+    extract,
+};
 use crate::{
     CompilerDiagnostic,
     hir::{ItemKind, ModuleSnapshot, OwnerId, Visibility},
@@ -27,10 +30,29 @@ type UniverseFiles = (
 );
 
 impl QueryDb {
-    fn catalogs_for_file(&self, file: FileId) -> Option<&LoadedCatalogs> {
+    fn catalogs_for_file(&self, file: FileId, ctx: CatalogCtxId) -> Option<&LoadedCatalogs> {
         let package = self.package(file);
-        self.catalogs(package)
-            .or_else(|| self.catalogs.values().find(|c| c.contains(package)))
+        if self.control_catalog.0.is_some() {
+            return self.catalogs.get(&package).or_else(|| {
+                self.catalogs
+                    .values()
+                    .find(|loaded| loaded.contains(package))
+            });
+        }
+        let target_digest = self
+            .catalog_ctx_digests
+            .get(ctx.0 as usize)
+            .copied()
+            .flatten();
+        if target_digest.is_none()
+            && let Some(own) = self.catalogs.get(&package)
+            && own.root_manifest_digest().is_none()
+        {
+            return Some(own);
+        }
+        self.catalogs.values().find(|loaded| {
+            loaded.contains(package) && loaded.root_manifest_digest() == target_digest
+        })
     }
 
     // Replay reads from the last successful evaluation before checking stamps.
@@ -40,17 +62,52 @@ impl QueryDb {
         key: MemoKey,
         edges: &mut Vec<MemoKey>,
     ) -> Result<(), QueryError> {
-        let reads = self
-            .memos
-            .get(&key)
-            .into_iter()
-            .flat_map(|m| &m.deps)
+        // Only replay dynamic reads if the fixed prefix still matches. The
+        // suffix can name a module that is no longer part of this graph.
+        let Some(memo) = self.memos.get(&key) else {
+            return Ok(());
+        };
+        if memo.verified_at == self.revision
+            || !memo.deps.starts_with(&self.resolve_dep_stamps(edges)?)
+        {
+            return Ok(());
+        }
+        let reads = memo
+            .deps
+            .iter()
+            .skip(edges.len())
             .filter_map(|&(k, _)| match k {
                 MemoKey::Item(Q::ItemBody, o) if o.local.kind == ItemKind::Fn => Some(o),
                 _ => None,
             })
             .collect();
-        self.function_edges(edges, reads)
+        let fixed = edges.len();
+        if self.function_edges(edges, reads).is_err() {
+            // Dropping the previous suffix forces evaluation against current imports.
+            edges.truncate(fixed);
+        }
+        Ok(())
+    }
+
+    fn imported_tables(
+        &mut self,
+        root: FileId,
+        edges: &mut Vec<MemoKey>,
+    ) -> Result<(), QueryError> {
+        let mut seen = BTreeSet::from([root]);
+        let mut pending = vec![root];
+        while let Some(file) = pending.pop() {
+            // A verified parent may outlive its inputs after an LRU eviction.
+            let (_, targets) = self.manifest_bindings(file)?;
+            for &dep in targets.iter() {
+                if seen.insert(dep) {
+                    self.module_item_table_inner(dep)?;
+                    edges.push(MemoKey::File(Q::ModuleItemTable, dep));
+                    pending.push(dep);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn function_edges(
@@ -78,6 +135,7 @@ impl QueryDb {
         &mut self,
         contracts: &mut BTreeMap<OwnerId, Arc<ComponentContract>>,
         edges: &mut Vec<MemoKey>,
+        ctx: CatalogCtxId,
     ) -> Result<(), QueryError> {
         let mut pending: Vec<_> = contracts.keys().copied().collect();
         while let Some(owner) = pending.pop() {
@@ -90,7 +148,7 @@ impl QueryDb {
             let children = contract.callees.clone();
             for child in children {
                 if let std::collections::btree_map::Entry::Vacant(entry) = contracts.entry(child) {
-                    let key = MemoKey::Item(Q::ComponentContract, child);
+                    let key = MemoKey::ItemInCtx(Q::ComponentContract, child, ctx);
                     let value = self.current(key).ok_or(QueryError::InconsistentValue)?;
                     entry.insert(extract!(value, CompContract));
                     edges.push(key);
@@ -213,6 +271,13 @@ impl QueryDb {
                             edges.push(MemoKey::File(Q::Manifest, dep));
                         } else {
                             edges.push(MemoKey::File(Q::ModuleScope, dep));
+                        }
+                    }
+                    if cyclic.contains(&f) {
+                        // A recovered back edge depends on every member's import list.
+                        for &member in &cyclic {
+                            edges.push(MemoKey::File(Q::ItemTree, member));
+                            edges.push(MemoKey::File(Q::Manifest, member));
                         }
                     }
                     let key = MemoKey::File(Q::ModuleScope, f);
@@ -342,7 +407,7 @@ impl QueryDb {
                         let empty_contracts = BTreeMap::new();
                         let empty_skins = BTreeMap::new();
                         let universe = SemaUniverse {
-                            catalogs: self.catalogs_for_file(f),
+                            catalogs: None,
                             function_reads: Default::default(),
                             snapshots: &snapshots,
                             scopes: &scopes,
@@ -376,8 +441,9 @@ impl QueryDb {
     pub(super) fn module_non_component_diagnostics_inner(
         &mut self,
         file: FileId,
+        ctx: CatalogCtxId,
     ) -> Result<Arc<[CompilerDiagnostic]>, QueryError> {
-        let key = MemoKey::File(Q::ModuleDiagnostics, file);
+        let key = MemoKey::FileInCtx(Q::ModuleDiagnostics, file, ctx);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, ModuleDiagnostics));
         }
@@ -386,10 +452,12 @@ impl QueryDb {
         let _ = self.module_item_table_inner(file)?;
         let mut edges = vec![
             MemoKey::Global(Q::ControlCatalog),
+            MemoKey::Global(Q::HostTags),
             MemoKey::File(Q::ItemTree, file),
             MemoKey::File(Q::ModuleScope, file),
             MemoKey::File(Q::ModuleItemTable, file),
         ];
+        self.imported_tables(file, &mut edges)?;
         let mut owners = Vec::new();
         for (_, header) in tree.items().iter() {
             if header.import.is_some()
@@ -410,7 +478,7 @@ impl QueryDb {
             let (snapshots, scopes, paths, skins) = self.collect_reachable_files(file)?;
             let empty_contracts = BTreeMap::new();
             let universe = SemaUniverse {
-                catalogs: self.catalogs_for_file(file),
+                catalogs: self.catalogs_for_file(file, ctx),
                 function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
@@ -443,7 +511,10 @@ impl QueryDb {
         &mut self,
         owner: OwnerId,
     ) -> Result<Arc<ComponentContract>, QueryError> {
-        self.request(|db| db.component_contract_inner(owner))
+        self.request(|db| {
+            let ctx = db.catalog_ctx_for_root(db.package(owner.file));
+            db.component_contract_inner(owner, ctx)
+        })
     }
 
     /// Computes the complete [`ComponentSummary`] (including live rendered-host slot
@@ -452,7 +523,10 @@ impl QueryDb {
         &mut self,
         owner: OwnerId,
     ) -> Result<Arc<ComponentSummary>, QueryError> {
-        self.request(|db| db.component_summary_inner(owner))
+        self.request(|db| {
+            let ctx = db.catalog_ctx_for_root(db.package(owner.file));
+            db.component_summary_inner(owner, ctx)
+        })
     }
 
     /// Computes all [`ComponentSummary`] records declared in `file`, in canonical `OwnerId` order.
@@ -461,6 +535,7 @@ impl QueryDb {
         file: FileId,
     ) -> Result<Arc<[Arc<ComponentSummary>]>, QueryError> {
         self.request(|db| {
+            let ctx = db.catalog_ctx_for_root(db.package(file));
             let tree = db.items(file)?;
             let mut owners: Vec<OwnerId> = tree
                 .items()
@@ -473,7 +548,7 @@ impl QueryDb {
             owners.sort();
             let mut out = Vec::with_capacity(owners.len());
             for owner in owners {
-                out.push(db.component_summary_inner(owner)?);
+                out.push(db.component_summary_inner(owner, ctx)?);
             }
             Ok(Arc::from(out))
         })
@@ -482,14 +557,18 @@ impl QueryDb {
     /// Runs full semantic checking (item signatures, typed bodies, taint firewall, and
     /// component summaries) for `file`.
     pub fn module_semantics(&mut self, file: FileId) -> Result<Arc<ModuleSemantics>, QueryError> {
-        self.request(|db| db.module_semantics_inner(file))
+        self.request(|db| {
+            let ctx = db.catalog_ctx_for_root(db.package(file));
+            db.module_semantics_inner(file, ctx)
+        })
     }
 
     pub(super) fn module_semantics_inner(
         &mut self,
         file: FileId,
+        ctx: CatalogCtxId,
     ) -> Result<Arc<ModuleSemantics>, QueryError> {
-        let key = MemoKey::File(Q::ModuleSemantics, file);
+        let key = MemoKey::FileInCtx(Q::ModuleSemantics, file, ctx);
         if let Some(v) = self.current(key) {
             return Ok(extract!(v, ModuleSema));
         }
@@ -499,11 +578,13 @@ impl QueryDb {
         let items = self.module_item_table_inner(file)?;
         let mut edges = vec![
             MemoKey::Global(Q::ControlCatalog),
+            MemoKey::Global(Q::HostTags),
             MemoKey::File(Q::ItemTree, file),
             MemoKey::File(Q::Hir, file),
             MemoKey::File(Q::ModuleScope, file),
             MemoKey::File(Q::ModuleItemTable, file),
         ];
+        self.imported_tables(file, &mut edges)?;
         let mut comp_owners = Vec::new();
         let mut non_comp_owners = Vec::new();
         let mut comp_summaries = BTreeMap::new();
@@ -513,8 +594,8 @@ impl QueryDb {
             }
             let owner = OwnerId::new(file, header.key);
             if header.key.kind == ItemKind::Component {
-                let summary = self.component_summary_inner(owner)?;
-                edges.push(MemoKey::Item(Q::ComponentSummary, owner));
+                let summary = self.component_summary_inner(owner, ctx)?;
+                edges.push(MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx));
                 comp_summaries.insert(owner, summary);
                 comp_owners.push(owner);
             } else {
@@ -530,13 +611,13 @@ impl QueryDb {
             for (&c, s) in &comp_summaries {
                 contracts.insert(c, Arc::new(s.contract.clone()));
                 for &callee in &s.contract.callees {
-                    if let Ok(cc) = self.component_contract_inner(callee) {
+                    if let Ok(cc) = self.component_contract_inner(callee, ctx) {
                         contracts.insert(callee, cc);
                     }
                 }
             }
             let universe = SemaUniverse {
-                catalogs: self.catalogs_for_file(file),
+                catalogs: self.catalogs_for_file(file, ctx),
                 function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
@@ -590,28 +671,28 @@ impl QueryDb {
     pub(super) fn component_contract_inner(
         &mut self,
         owner: OwnerId,
+        ctx: CatalogCtxId,
     ) -> Result<Arc<ComponentContract>, QueryError> {
-        if let Some(v) = self.current(MemoKey::Item(Q::ComponentContract, owner)) {
+        let key = MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx);
+        if let Some(v) = self.current(key) {
             return Ok(extract!(v, CompContract));
         }
-        self.evaluate_component_dag(owner, false)?;
-        let v = self
-            .current(MemoKey::Item(Q::ComponentContract, owner))
-            .ok_or(QueryError::InconsistentValue)?;
+        self.evaluate_component_dag(owner, false, ctx)?;
+        let v = self.current(key).ok_or(QueryError::InconsistentValue)?;
         Ok(extract!(v, CompContract))
     }
 
     pub(super) fn component_summary_inner(
         &mut self,
         owner: OwnerId,
+        ctx: CatalogCtxId,
     ) -> Result<Arc<ComponentSummary>, QueryError> {
-        if let Some(v) = self.current(MemoKey::Item(Q::ComponentSummary, owner)) {
+        let key = MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx);
+        if let Some(v) = self.current(key) {
             return Ok(extract!(v, CompSummary));
         }
-        self.evaluate_component_dag(owner, true)?;
-        let v = self
-            .current(MemoKey::Item(Q::ComponentSummary, owner))
-            .ok_or(QueryError::InconsistentValue)?;
+        self.evaluate_component_dag(owner, true, ctx)?;
+        let v = self.current(key).ok_or(QueryError::InconsistentValue)?;
         Ok(extract!(v, CompSummary))
     }
 
@@ -622,6 +703,7 @@ impl QueryDb {
         &mut self,
         root: OwnerId,
         need_root_summary: bool,
+        ctx: CatalogCtxId,
     ) -> Result<(), QueryError> {
         // 1. Discover reachable component call graph using only ComponentBody + ModuleScope.
         let mut graph: BTreeMap<OwnerId, BTreeSet<OwnerId>> = BTreeMap::new();
@@ -690,9 +772,9 @@ impl QueryDb {
                 let callees = graph.get(&c).cloned().unwrap_or_default();
                 let delegated = delegated_map.get(&c).cloned().unwrap_or_default();
                 let want_summary = need_summary.contains(&c);
-                self.eval_acyclic_component(c, &callees, &delegated, want_summary)?;
+                self.eval_acyclic_component(c, &callees, &delegated, want_summary, ctx)?;
             } else {
-                self.eval_cyclic_scc(&group, &graph, &delegated_map, &need_summary)?;
+                self.eval_cyclic_scc(&group, &graph, &delegated_map, &need_summary, ctx)?;
             }
         }
         Ok(())
@@ -704,36 +786,37 @@ impl QueryDb {
         callees: &BTreeSet<OwnerId>,
         delegated: &BTreeSet<OwnerId>,
         want_summary: bool,
+        ctx: CatalogCtxId,
     ) -> Result<(), QueryError> {
-        let contract_key = MemoKey::Item(Q::ComponentContract, owner);
-        let summary_key = MemoKey::Item(Q::ComponentSummary, owner);
+        let contract_key = MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx);
+        let summary_key = MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx);
 
         // Fetch already-computed downstream callee contracts (and summaries ONLY for delegated callees).
         let mut callee_contracts = BTreeMap::new();
         let mut callee_summaries = BTreeMap::new();
         let mut contract_edges = vec![
             MemoKey::Global(Q::ControlCatalog),
+            MemoKey::Global(Q::HostTags),
             MemoKey::Item(Q::ItemBody, owner),
             MemoKey::File(Q::ModuleScope, owner.file),
             MemoKey::File(Q::ModuleItemTable, owner.file),
         ];
+        self.imported_tables(owner.file, &mut contract_edges)?;
         for &callee in callees {
-            let cc = self
-                .current(MemoKey::Item(Q::ComponentContract, callee))
-                .ok_or(QueryError::InconsistentValue)?;
+            let key = MemoKey::ItemInCtx(Q::ComponentContract, callee, ctx);
+            let cc = self.current(key).ok_or(QueryError::InconsistentValue)?;
             let cc = extract!(cc, CompContract);
-            contract_edges.push(MemoKey::Item(Q::ComponentContract, callee));
+            contract_edges.push(key);
             callee_contracts.insert(callee, cc);
         }
-        self.instantiation_edges(&mut callee_contracts, &mut contract_edges)?;
+        self.instantiation_edges(&mut callee_contracts, &mut contract_edges, ctx)?;
         let mut summary_edges = contract_edges.clone();
         if want_summary {
             for &del in delegated {
-                let cs = self
-                    .current(MemoKey::Item(Q::ComponentSummary, del))
-                    .ok_or(QueryError::InconsistentValue)?;
+                let key = MemoKey::ItemInCtx(Q::ComponentSummary, del, ctx);
+                let cs = self.current(key).ok_or(QueryError::InconsistentValue)?;
                 let cs = extract!(cs, CompSummary);
-                summary_edges.push(MemoKey::Item(Q::ComponentSummary, del));
+                summary_edges.push(key);
                 callee_summaries.insert(del, cs);
             }
         }
@@ -754,7 +837,7 @@ impl QueryDb {
             let (snapshots, scopes, paths, skins) =
                 self.collect_component_universe_files(owner, callees)?;
             let universe = SemaUniverse {
-                catalogs: self.catalogs_for_file(owner.file),
+                catalogs: self.catalogs_for_file(owner.file, ctx),
                 function_reads: Default::default(),
                 snapshots: &snapshots,
                 scopes: &scopes,
@@ -799,9 +882,13 @@ impl QueryDb {
         graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>,
         delegated_map: &BTreeMap<OwnerId, BTreeSet<OwnerId>>,
         need_summary: &BTreeSet<OwnerId>,
+        ctx: CatalogCtxId,
     ) -> Result<(), QueryError> {
         let group_set: BTreeSet<OwnerId> = group.iter().copied().collect();
-        let mut shared_edges = vec![MemoKey::Global(Q::ControlCatalog)];
+        let mut shared_edges = vec![
+            MemoKey::Global(Q::ControlCatalog),
+            MemoKey::Global(Q::HostTags),
+        ];
         let mut files = BTreeSet::new();
         let mut ext_callees = BTreeSet::new();
         let mut ext_contracts = BTreeMap::new();
@@ -812,15 +899,15 @@ impl QueryDb {
             if files.insert(member.file) {
                 shared_edges.push(MemoKey::File(Q::ModuleScope, member.file));
                 shared_edges.push(MemoKey::File(Q::ModuleItemTable, member.file));
+                self.imported_tables(member.file, &mut shared_edges)?;
             }
             if let Some(callees) = graph.get(&member) {
                 for &callee in callees {
                     if !group_set.contains(&callee) && ext_callees.insert(callee) {
-                        let cc = self
-                            .current(MemoKey::Item(Q::ComponentContract, callee))
-                            .ok_or(QueryError::InconsistentValue)?;
+                        let key = MemoKey::ItemInCtx(Q::ComponentContract, callee, ctx);
+                        let cc = self.current(key).ok_or(QueryError::InconsistentValue)?;
                         let cc = extract!(cc, CompContract);
-                        shared_edges.push(MemoKey::Item(Q::ComponentContract, callee));
+                        shared_edges.push(key);
                         ext_contracts.insert(callee, cc);
                     }
                 }
@@ -830,30 +917,35 @@ impl QueryDb {
             {
                 for &del in dels {
                     if !group_set.contains(&del) && !ext_summaries.contains_key(&del) {
-                        let cs = self
-                            .current(MemoKey::Item(Q::ComponentSummary, del))
-                            .ok_or(QueryError::InconsistentValue)?;
+                        let key = MemoKey::ItemInCtx(Q::ComponentSummary, del, ctx);
+                        let cs = self.current(key).ok_or(QueryError::InconsistentValue)?;
                         let cs = extract!(cs, CompSummary);
-                        shared_edges.push(MemoKey::Item(Q::ComponentSummary, del));
+                        shared_edges.push(key);
                         ext_summaries.insert(del, cs);
                     }
                 }
             }
         }
 
-        self.instantiation_edges(&mut ext_contracts, &mut shared_edges)?;
+        self.instantiation_edges(&mut ext_contracts, &mut shared_edges, ctx)?;
         let fixed = shared_edges.len();
         self.previous_functions(
-            MemoKey::Item(Q::ComponentContract, group[0]),
+            MemoKey::ItemInCtx(Q::ComponentContract, group[0], ctx),
             &mut shared_edges,
         )?;
         let mut any_stale = false;
         for &member in group {
-            if self.needs_compute(MemoKey::Item(Q::ComponentContract, member), &shared_edges)? {
+            if self.needs_compute(
+                MemoKey::ItemInCtx(Q::ComponentContract, member, ctx),
+                &shared_edges,
+            )? {
                 any_stale = true;
             }
             if need_summary.contains(&member)
-                && self.needs_compute(MemoKey::Item(Q::ComponentSummary, member), &shared_edges)?
+                && self.needs_compute(
+                    MemoKey::ItemInCtx(Q::ComponentSummary, member, ctx),
+                    &shared_edges,
+                )?
             {
                 any_stale = true;
             }
@@ -892,7 +984,7 @@ impl QueryDb {
             let mut scc_diags: BTreeMap<OwnerId, Vec<CompilerDiagnostic>> = BTreeMap::new();
             {
                 let universe = SemaUniverse {
-                    catalogs: self.catalogs_for_file(group[0].file),
+                    catalogs: self.catalogs_for_file(group[0].file, ctx),
                     function_reads: Default::default(),
                     snapshots: &snapshots,
                     scopes: &scopes,
@@ -922,7 +1014,7 @@ impl QueryDb {
             while let Some(member) = pending.pop_front() {
                 queued.remove(&member);
                 let universe = SemaUniverse {
-                    catalogs: self.catalogs_for_file(member.file),
+                    catalogs: self.catalogs_for_file(member.file, ctx),
                     function_reads: Default::default(),
                     snapshots: &snapshots,
                     scopes: &scopes,
@@ -963,7 +1055,7 @@ impl QueryDb {
                 .get(&member)
                 .map(|s| Arc::new(s.contract.clone()));
             self.stage(
-                MemoKey::Item(Q::ComponentContract, member),
+                MemoKey::ItemInCtx(Q::ComponentContract, member, ctx),
                 &shared_edges,
                 |_| {
                     Ok(Value::CompContract(
@@ -974,7 +1066,7 @@ impl QueryDb {
             if need_summary.contains(&member) {
                 let mut summary_opt = final_summaries.remove(&member).map(Arc::new);
                 self.stage(
-                    MemoKey::Item(Q::ComponentSummary, member),
+                    MemoKey::ItemInCtx(Q::ComponentSummary, member, ctx),
                     &shared_edges,
                     |_| {
                         Ok(Value::CompSummary(

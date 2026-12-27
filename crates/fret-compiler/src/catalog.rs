@@ -38,6 +38,9 @@ impl From<json::Error> for CatalogError {
 }
 
 impl ControlCatalog {
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        self.1
+    }
     /// Reads a descriptor, a descriptor array, or a catalog keyed by `package::key`.
     /// An envelope can wrap the array or map, and entries can be wrapped with a digest.
     /// The compiler projects the fields used in source checking. Authoring tools can
@@ -113,7 +116,9 @@ pub(crate) fn wrapper_declares_tag(wrapper: &str, tag: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ControlId(usize, usize);
 
+#[derive(Clone)]
 pub(crate) struct PackageCatalogs {
+    manifest_root: ControlCatalog,
     catalogs: Vec<ControlCatalog>,
     root: usize,
     host_tags: BTreeSet<String>,
@@ -132,11 +137,6 @@ impl PackageCatalogs {
             .iter()
             .enumerate()
             .map(|(index, (package_root, manifest))| {
-                if index == root
-                    && let Some(catalog) = supplied
-                {
-                    return catalog.clone();
-                }
                 let Some(controls) = manifest
                     .as_ref()
                     .and_then(|manifest| manifest.controls.as_ref())
@@ -157,6 +157,9 @@ impl PackageCatalogs {
                     .ok_or_else(|| CatalogError("cannot read control catalog as UTF-8".into()))
                     .and_then(|source| ControlCatalog::from_json(&source));
                 catalog.unwrap_or_else(|error| {
+                    if index == root && supplied.is_some() {
+                        return ControlCatalog::default();
+                    }
                     diagnostics.push(CompilerDiagnostic::error(
                         "E608",
                         path,
@@ -167,14 +170,22 @@ impl PackageCatalogs {
                 })
             })
             .collect();
-        (
-            Self {
-                catalogs,
-                root,
-                host_tags: host_tags.iter().cloned().collect(),
-            },
-            diagnostics,
-        )
+        let mut loaded = Self {
+            catalogs,
+            root,
+            manifest_root: ControlCatalog::default(),
+            host_tags: BTreeSet::new(),
+        };
+        loaded.manifest_root = loaded.catalogs.get(root).cloned().unwrap_or_default();
+        loaded.set_globals(supplied, host_tags);
+        (loaded, diagnostics)
+    }
+
+    pub(crate) fn set_globals(&mut self, supplied: Option<&ControlCatalog>, tags: &[String]) {
+        if let Some(root) = self.catalogs.get_mut(self.root) {
+            *root = supplied.unwrap_or(&self.manifest_root).clone();
+        }
+        self.host_tags = tags.iter().cloned().collect();
     }
 
     pub(crate) fn resolve_wrapper(&self, package: usize, wrapper: &str) -> Option<&Control> {
@@ -210,6 +221,14 @@ impl PackageCatalogs {
 
     pub(crate) fn get(&self, id: ControlId) -> Option<&Control> {
         self.catalogs.get(id.0)?.0.get(id.1)
+    }
+
+    pub(crate) fn root_manifest_digest(&self) -> Option<[u8; 32]> {
+        (!self.manifest_root.0.is_empty()).then_some(self.manifest_root.1)
+    }
+
+    pub(crate) fn own_digest(&self, package: usize) -> [u8; 32] {
+        self.catalogs.get(package).map_or([0; 32], |c| c.1)
     }
 
     #[cfg(test)]

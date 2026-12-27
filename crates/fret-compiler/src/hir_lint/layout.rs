@@ -74,7 +74,12 @@ impl Walk<'_> {
         if tag == "spacer"
             && let Some(e) = first_arg(b, node)
         {
-            sizes[usize::from(!parent.inline)] = Some(Value {
+            let size = if parent.inline {
+                &mut sizes[0]
+            } else {
+                &mut sizes[1]
+            };
+            *size = Some(Value {
                 owner: self.owner,
                 b,
                 e,
@@ -133,7 +138,14 @@ impl Walk<'_> {
         }
         if implicit
             && tag == "scroll_view"
-            && (0..2).any(|i| scroll[i] && (fits[i] || sizes[i].is_none() && parent.fits[i]))
+            && scroll
+                .into_iter()
+                .zip(fits)
+                .zip(sizes)
+                .zip(parent.fits)
+                .any(|(((scroll, fit), size), parent_fit)| {
+                    scroll && (fit || size.is_none() && parent_fit)
+                })
         {
             self.lint(
                 id,
@@ -155,15 +167,20 @@ impl Walk<'_> {
                     | "scroll_view"
             )
             && !matches!(real("display"), Some("contents" | "none"))
-            && (0..2).any(|i| {
-                parent.scroll[i]
-                    && sizes[i].is_none_or(shrinkable)
-                    && !(styles
-                        .get("aspect_ratio")
-                        .and_then(Value::number)
-                        .is_some_and(|(n, _)| n > 0.)
-                        && sizes[1 - i].is_some_and(definite))
-            })
+            && parent
+                .scroll
+                .into_iter()
+                .zip(sizes)
+                .zip(sizes.into_iter().rev())
+                .any(|((scroll, size), other)| {
+                    scroll
+                        && size.is_none_or(shrinkable)
+                        && !(styles
+                            .get("aspect_ratio")
+                            .and_then(Value::number)
+                            .is_some_and(|(n, _)| n > 0.)
+                            && other.is_some_and(definite))
+                })
         {
             self.lint(
                 id,
@@ -385,11 +402,16 @@ impl Walk<'_> {
                         )
                     })
                 })
-            && (0..2).any(|i| {
-                (parent.fits[i] || i == 0 && tag == "spacer" && parent.auto_row)
-                    && sizes[i].is_some_and(|x| x.variants().any(stretch))
-                    && (tag == "spacer" || !sibling_support(b, parent))
-            })
+            && parent
+                .fits
+                .into_iter()
+                .zip(sizes)
+                .enumerate()
+                .any(|(i, (fit, size))| {
+                    (fit || i == 0 && tag == "spacer" && parent.auto_row)
+                        && size.is_some_and(|x| x.variants().any(stretch))
+                        && (tag == "spacer" || !sibling_support(b, parent))
+                })
         {
             self.lint(
                 id,
@@ -397,8 +419,8 @@ impl Walk<'_> {
                 "a stretch child has no minimum or intrinsic sibling size inside this .fit parent",
             );
         }
-        for (i, k) in ["w", "h"].into_iter().enumerate() {
-            if fits[i]
+        for (i, (k, fit)) in ["w", "h"].into_iter().zip(&mut fits).enumerate() {
+            if *fit
                 && (i == 0 && tag == "col" || i == 1 && tag == "row")
                 && body_nodes(b, node).into_iter().any(|h| {
                     b.nodes()
@@ -415,7 +437,7 @@ impl Walk<'_> {
                         })
                 })
             {
-                fits[i] = false
+                *fit = false
             }
         }
         let ltr = styles

@@ -13,6 +13,35 @@ fn string(b: &BodyHir, e: ExprId) -> Option<String> {
     }
 }
 
+pub(crate) fn override_target(
+    i: &Inputs,
+    owner: OwnerId,
+    target: PackageId,
+    name: &str,
+) -> Option<crate::sema::ResolvedSymbol> {
+    let spec = i.specs.get(&target)?;
+    let roots = || {
+        spec.entry
+            .into_iter()
+            .chain(spec.exports.values().copied())
+            .filter_map(|f| i.scopes.get(&f))
+    };
+    if let Some(sym) = i.scopes.get(&owner.file)?.resolve(name) {
+        let mut public = Vec::new();
+        for scope in roots() {
+            for binding in scope.public_surface.values() {
+                crate::query::collect_binding_owners(binding, &mut public);
+            }
+        }
+        return (sym.kind == ItemKind::Component && public.contains(&sym.owner)).then_some(sym);
+    }
+    roots().find_map(|scope| {
+        scope
+            .resolve_public(name)
+            .filter(|s| s.kind == ItemKind::Component)
+    })
+}
+
 pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
     let Some(spec) = i.specs.get(&root) else {
         return Ok(());
@@ -100,7 +129,29 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                 }
             }
             for (&owner, name) in &table.mod_overrides {
-                if !targets.insert(name) {
+                if spec.role != crate::PackageRole::Mod {
+                    errors.push(CompilerDiagnostic::error(
+                        "E507",
+                        path,
+                        owner_span(snap, owner),
+                        "only Mods may declare overrides",
+                    ));
+                    continue;
+                }
+                let Some(c) = spec
+                    .mod_target
+                    .and_then(|target| override_target(i, owner, target, name))
+                    .and_then(|sym| i.contracts.get(&sym.owner))
+                else {
+                    errors.push(CompilerDiagnostic::error(
+                        "E412",
+                        path,
+                        owner_span(snap, owner),
+                        format!("unknown override target {name}"),
+                    ));
+                    continue;
+                };
+                if !targets.insert(c.owner) {
                     errors.push(CompilerDiagnostic::error(
                         "E412",
                         path,
@@ -108,13 +159,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                         "duplicate component override",
                     ));
                 }
-                if let Some(c) = i
-                    .contracts
-                    .values()
-                    .find(|c| Some(c.package) == spec.mod_target && c.name == *name)
-                {
-                    crate::sema::component::structure::mod_parts(&u, owner, c, &mut errors);
-                }
+                crate::sema::component::structure::mod_parts(&u, owner, c, &mut errors);
             }
         }
         for (_, h) in snap.items().items().iter() {
@@ -126,6 +171,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                 if matches!(
                     owner.local.kind,
                     ItemKind::Component
+                        | ItemKind::Directive
                         | ItemKind::Keymap
                         | ItemKind::Action
                         | ItemKind::Bus
@@ -139,6 +185,28 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
                         path,
                         owner_span(snap, owner),
                         "Mod packages cannot declare components or host data",
+                    ));
+                }
+                if matches!(owner.local.kind, ItemKind::Const | ItemKind::PureAlias)
+                    && b.exprs().values().iter().any(|e| match *e {
+                        HirExpr::TokenRef(path, 0) => {
+                            path.get(b.names())
+                                .and_then(|p| p.first())
+                                .and_then(|k| b.text(*k))
+                                == Some("view")
+                        }
+                        HirExpr::Call { callee, .. } => {
+                            body_path_string(b, callee).as_deref() == Some("t")
+                        }
+                        HirExpr::HandleRef(_) => true,
+                        _ => false,
+                    })
+                {
+                    errors.push(CompilerDiagnostic::error(
+                        "E507",
+                        path,
+                        owner_span(snap, owner),
+                        "Mod constants cannot read dynamic data",
                     ));
                 }
                 if owner.local.kind == ItemKind::Keyframes
@@ -285,7 +353,7 @@ fn validate_symbols(i: &Inputs, errors: &mut Vec<CompilerDiagnostic>) {
                         );
                         errors.push(CompilerDiagnostic::error(
                             "E615",
-                            format!("{}/fret.toml", spec.root),
+                            crate::model::resources::join_path(&spec.root, "fret.toml"),
                             None,
                             detail,
                         ));

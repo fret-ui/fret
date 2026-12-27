@@ -2,6 +2,7 @@
 
 mod controllers;
 mod directives;
+pub(crate) use directives::hir_mod_track_peak;
 pub(super) mod domains;
 mod provenance;
 
@@ -346,6 +347,7 @@ struct ExprChecker<'a> {
     slot_axes: BTreeMap<String, Axes>,
     controller_relays: BTreeSet<String>,
     active_functions: BTreeSet<OwnerId>,
+    inferred_values: Option<BTreeMap<OwnerId, TypeId>>,
     instantiation_depth: usize,
 }
 
@@ -373,6 +375,7 @@ impl<'a> ExprChecker<'a> {
             slot_axes: BTreeMap::new(),
             controller_relays: BTreeSet::new(),
             active_functions: BTreeSet::new(),
+            inferred_values: None,
             instantiation_depth,
         }
     }
@@ -1526,11 +1529,17 @@ impl<'a> ExprChecker<'a> {
                 .get(prop_key)
                 .or_else(|| seen_props.get("size"))
                 .map_or(Axis::Intrinsic, |&(eid, ty)| {
+                    // A token default cannot prove containment across theme changes.
+                    let folded = body_path_string(this.body, eid)
+                        .filter(|name| !env.locals.contains_key(name))
+                        .and_then(|name| this.universe.resolve(this.owner.file, &name))
+                        .filter(|sym| matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias))
+                        .and_then(|sym| this.resolver.axis_constant(sym.owner));
                     TaintFirewall::classify_axis_expr(
                         this.body,
                         eid,
                         ty,
-                        None,
+                        folded.as_ref(),
                         &this.resolver.types,
                         parent,
                     )
@@ -1543,11 +1552,15 @@ impl<'a> ExprChecker<'a> {
         let mut attached = Payloads::default();
         let mut attached_axes = BTreeMap::new();
         if let Some(c_owner) = callee_owner {
-            if !callee_generics.is_empty()
-                && !callee_subst.is_empty()
-                && self.instantiation_depth < 8
-                && let Some((c_snap, _, c_body)) = self.universe.body(c_owner)
-            {
+            let instantiate = !callee_generics.is_empty() && !callee_subst.is_empty();
+            if instantiate && self.instantiation_depth >= 8 {
+                self.resolver.error_at(
+                    self.owner,
+                    nid,
+                    "E216",
+                    "generic instantiation depth exceeded",
+                );
+            } else if instantiate && let Some((c_snap, _, c_body)) = self.universe.body(c_owner) {
                 // Re-check generic component body with concrete substituted types so
                 // generics can NEVER launder `Secret<T>`!
                 let mut sub = ExprChecker::new(
@@ -3520,6 +3533,15 @@ impl<'a> ExprChecker<'a> {
                 ty
             };
         }
+        if sym.kind == ItemKind::PureAlias {
+            if let Some(values) = &self.inferred_values {
+                return values
+                    .get(&sym.owner)
+                    .copied()
+                    .unwrap_or_else(|| self.resolver.types.unknown());
+            }
+            return infer_initializer(self.universe, sym.owner, &mut self.resolver.types);
+        }
         self.resolver.types.unknown()
     }
 
@@ -4265,6 +4287,7 @@ impl<'a> ExprChecker<'a> {
                 _ => None,
             });
         let mut fields = BTreeMap::new();
+        let mut spread_sources = BTreeMap::new();
         let mut explicit = BTreeSet::new();
         for arg in args.get(self.body.args()).unwrap_or_default() {
             match *arg {
@@ -4280,6 +4303,7 @@ impl<'a> ExprChecker<'a> {
                         Some(h) => self.check_expr_assigned(e, env, h),
                         None => self.check_expr(e, env, None),
                     };
+                    spread_sources.remove(&fname);
                     fields.insert(fname, fty);
                 }
                 HirArg::Spread(e) => {
@@ -4292,22 +4316,26 @@ impl<'a> ExprChecker<'a> {
                         checked_span(self.snapshot, self.owner, e),
                         &mut self.resolver.diagnostics,
                     );
-                    if let TypeKind::Nominal(def) = self
-                        .resolver
-                        .types
-                        .get(
-                            self.resolver
-                                .types
-                                .strip_option(self.resolver.types.secret_inner(st).unwrap_or(st)),
-                        )
-                        .clone()
-                        && def.kind == NominalKind::Struct
-                    {
-                        for (n, t) in def.members {
-                            if let Some(ft) = t {
-                                fields.insert(n, ft);
+                    let types = &self.resolver.types;
+                    let base = types.strip_option(types.secret_inner(st).unwrap_or(st));
+                    let mut insert = |name: &String, ty| {
+                        spread_sources.insert(name.clone(), e);
+                        fields.insert(name.clone(), ty);
+                    };
+                    match types.get(base) {
+                        TypeKind::Nominal(def) if def.kind == NominalKind::Struct => {
+                            for (name, ty) in &def.members {
+                                if let Some(ty) = ty {
+                                    insert(name, *ty);
+                                }
                             }
                         }
+                        TypeKind::Record(members) => {
+                            for (name, ty) in members {
+                                insert(name, *ty);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -4316,6 +4344,12 @@ impl<'a> ExprChecker<'a> {
         if let Some(w) = want
             && let Some(expected) = want_fields
         {
+            for (name, expected_ty) in &expected {
+                if let (Some(&spread), Some(&actual)) = (spread_sources.get(name), fields.get(name))
+                {
+                    self.assign_value(spread, actual, *expected_ty);
+                }
+            }
             if let TypeKind::Nominal(def) = self.resolver.types.get(w)
                 && let Some(origin) = def.origin
                 && let Some((_, _, decl)) = self.universe.body(origin.owner)
@@ -4852,6 +4886,7 @@ impl<'a> ExprChecker<'a> {
                 let copied = copy_type_between(&self.resolver.types, v, &mut sub.resolver.types);
                 sub_subst.insert(k.clone(), copied);
             }
+            sub.inferred_values = self.inferred_values.as_ref().map(|_| BTreeMap::new());
             sub.active_functions.clone_from(&self.active_functions);
             sub.active_functions.insert(sym.owner);
             sub.check_fn_with_subst(&sub_subst);
@@ -5573,6 +5608,57 @@ fn combine_slot_axes(slot_axes: Axes, call_parent: Axes) -> Axes {
         resolve_axis(slot_axes.0, call_parent.0),
         resolve_axis(slot_axes.1, call_parent.1),
     )
+}
+
+// Resolve unannotated aliases in dependency order, sharing one type arena.
+// Cycles have no inferred type. The declaration pass diagnoses them separately.
+pub(super) fn infer_initializer(
+    universe: &SemaUniverse<'_>,
+    owner: OwnerId,
+    dst: &mut TypeArena,
+) -> TypeId {
+    let mut pending = vec![(owner, false)];
+    let mut seen = BTreeSet::new();
+    let mut values = BTreeMap::new();
+    while let Some((current, finish)) = pending.pop() {
+        let Some((snapshot, _, body)) = universe.body(current) else {
+            continue;
+        };
+        if !finish {
+            if !seen.insert(current) {
+                continue;
+            }
+            pending.push((current, true));
+            for (id, _) in body.exprs().iter() {
+                if let Some(name) = body_path_string(body, id)
+                    && let Some(sym) = universe.resolve(current.file, &name)
+                    && sym.kind == ItemKind::PureAlias
+                {
+                    pending.push((sym.owner, false));
+                }
+            }
+            continue;
+        }
+        let Some(e) = body
+            .block(body.root().fields)
+            .unwrap_or_default()
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Expr(e) => Some(e),
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        let mut checker = ExprChecker::new(universe, current, snapshot, body, 0);
+        checker.inferred_values = Some(values);
+        std::mem::swap(dst, &mut checker.resolver.types);
+        let ty = checker.check_expr(e, &LocalEnv::default(), None);
+        std::mem::swap(dst, &mut checker.resolver.types);
+        values = checker.inferred_values.take().unwrap_or_default();
+        values.insert(current, ty);
+    }
+    values.get(&owner).copied().unwrap_or_else(|| dst.unknown())
 }
 
 fn copy_type_between(src: &TypeArena, ty: TypeId, dst: &mut TypeArena) -> TypeId {

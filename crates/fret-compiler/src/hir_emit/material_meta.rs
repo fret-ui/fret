@@ -362,6 +362,7 @@ fn infer_library_expr_ty(
                     "ms" | "s" => TY_DURATION_ID,
                     "deg" | "rad" | "turn" => TY_ANGLE_ID,
                     "%" => TY_RATIO_ID,
+                    "x" => TY_RATIO_SCALE_ID,
                     _ => TY_LENGTH_ID,
                 });
             }

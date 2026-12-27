@@ -94,7 +94,7 @@ impl Walk<'_> {
                             .snapshot
                             .source_map()
                             .statements(item, b)
-                            .find(|(i, _)| std::ptr::eq(&b.stmts()[*i], stmt))
+                            .find(|(i, _)| b.stmts().get(*i).is_some_and(|s| std::ptr::eq(s, stmt)))
                         && let Some(span) = self
                             .snapshot
                             .source_map()
@@ -174,7 +174,7 @@ impl Walk<'_> {
             if let Some(width) = member(p, "width")
                 && s.state_change(g)
             {
-                let rest = s.props[..i].iter().rev().find_map(|&prev| {
+                let rest = s.props.iter().take(i).rev().find_map(|&prev| {
                     (!s.state_change(prev.mask)
                         && g & !prev.mask == 0
                         && edges(prev.key) & edges(k) != 0)
@@ -217,7 +217,7 @@ impl Walk<'_> {
                     );
                 }
                 if g != u64::MAX
-                    && !s.props[i + 1..].iter().any(|q| {
+                    && !s.props.iter().skip(i + 1).any(|q| {
                         member(*q, "color").is_some() && q.mask != u64::MAX && q.mask & g != 0
                     })
                     && s.get("border_gradient")
@@ -246,12 +246,12 @@ impl Walk<'_> {
                 }
             };
             let selected = |m| m & !(s.mask(".selected") | s.mask(".checked")) == 0;
-            for &q in &s.props[..i] {
+            for &q in s.props.iter().take(i) {
                 if !compatible(q) || g & q.mask == 0 || q.mask == u64::MAX {
                     continue;
                 }
                 let mut uncovered = g & q.mask;
-                for &next in &s.props[i + 1..] {
+                for &next in s.props.iter().skip(i + 1) {
                     if compatible(next)
                         && (!border
                             || edges(next.key) & edges(k) & edges(q.key) == edges(k) & edges(q.key))

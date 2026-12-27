@@ -68,6 +68,16 @@ impl QueryDb {
         collect_contracts: bool,
         fs: Option<&dyn PackageFs>,
     ) -> CompileOutput {
+        self.with_request(|db| db.compile_project_inner(project, opts, collect_contracts, fs))
+    }
+
+    fn compile_project_inner(
+        &mut self,
+        project: &LoadedProject,
+        opts: &CompileOptions,
+        collect_contracts: bool,
+        fs: Option<&dyn PackageFs>,
+    ) -> CompileOutput {
         self.set_mount_profile(opts.mount_profile);
         self.set_pack_mod(opts.pack_mod);
 
@@ -144,9 +154,10 @@ impl QueryDb {
         output.diagnostics.extend_from_slice(report.diagnostics());
 
         // Collect dependency error diagnostics (matching backend::rom).
+        let ctx = self.catalog_ctx_for_root(root);
         let dep_packages = inputs.dep_packages.clone();
         for dep_pkg in dep_packages {
-            match self.request(|db| db.package_errors_inner(dep_pkg)) {
+            match self.request(|db| db.package_errors_inner(dep_pkg, ctx)) {
                 Ok(errors) => output.diagnostics.extend(errors.iter().cloned()),
                 Err(error) => output
                     .diagnostics
@@ -163,7 +174,7 @@ impl QueryDb {
         }
 
         // Compute per-package ManifestUsageReport and run manifest hygiene lints.
-        if let Err(error) = self.request(|db| db.populate_dep_rom_data(&mut inputs)) {
+        if let Err(error) = self.request(|db| db.populate_dep_rom_data(root, &mut inputs)) {
             output
                 .diagnostics
                 .extend(self.query_error_diagnostics(error, &root_spec.root));
@@ -263,7 +274,7 @@ impl QueryDb {
         }
 
         // App or Mod: run/reuse memoized position-independent `Product`.
-        let product = match if inputs.extra_assets.is_empty() {
+        let product = match if inputs.extra_assets.is_empty() && inputs.asset_paths.is_empty() {
             self.request(|db| db.rom(root))
         } else {
             crate::hir_emit::encode(root, &inputs, &lut).map(Arc::new)
@@ -305,7 +316,7 @@ impl QueryDb {
                 ));
                 return output;
             }
-            match if inputs.extra_assets.is_empty() {
+            match if inputs.extra_assets.is_empty() && inputs.asset_paths.is_empty() {
                 self.emit_project_archive(root)
             } else {
                 crate::emit::container::archive(

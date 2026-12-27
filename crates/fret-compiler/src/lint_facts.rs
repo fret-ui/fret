@@ -1,4 +1,4 @@
-//! Pure lint predicates shared by both compiler pipelines.
+//! Pure predicates used by HIR lint checks.
 pub(crate) fn logical_length(property: &str) -> bool {
     use BuiltinProp::*;
     use fret_loader::schema::BuiltinProp;

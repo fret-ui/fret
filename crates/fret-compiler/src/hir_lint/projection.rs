@@ -324,7 +324,9 @@ impl Walk<'_> {
                 match *s {
                     HirStmt::Node(h) => {
                         if let Some(n) = b.nodes().get(h) {
-                            self.blocked[h.index()] = blocked;
+                            if let Some(dest) = self.blocked.get_mut(h.index()) {
+                                *dest = blocked;
+                            }
                             let hit = Styles::collect(
                                 r.universe,
                                 self.owner,
@@ -335,6 +337,11 @@ impl Walk<'_> {
                             .get("hit")
                             .and_then(Value::dot);
                             pending.push((n.children, blocked || hit == Some("none")));
+                        }
+                    }
+                    HirStmt::Forward(h) => {
+                        if let Some(f) = b.forwards().get(h) {
+                            pending.push((f.payload, blocked));
                         }
                     }
                     HirStmt::Control(_, a) => pending.push((a, blocked)),

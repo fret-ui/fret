@@ -1,5 +1,6 @@
 //! Static style values and the variant-major, masked pseudo-state index used by ABI v1.
 mod package;
+pub(crate) use package::override_target;
 
 use super::{
     ConstValue as V, HirResolver, SkinSummary, TypeId, TypeKind,
@@ -1180,16 +1181,7 @@ fn collect_row_template_targets(
     }
 }
 
-fn collect_binding_owners(binding: &super::ResolvedBinding, out: &mut Vec<OwnerId>) {
-    match binding {
-        super::ResolvedBinding::Symbol(sym) => out.push(sym.owner),
-        super::ResolvedBinding::Namespace(ns) => {
-            for member in ns.members.values() {
-                collect_binding_owners(member, out);
-            }
-        }
-    }
-}
+use crate::query::collect_binding_owners;
 
 pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut, QueryError> {
     package::validate(root, i)?;

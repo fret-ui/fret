@@ -158,18 +158,21 @@ impl Walk<'_> {
                     continue;
                 }
                 let pair = |x, y| refers(x, name) && refers(y, local);
-                let fallback=b.exprs().values().iter().any(|e|matches!(*e,HirExpr::Binary{op:BinaryOp::Coalesce,lhs,rhs} if pair(lhs,rhs)));
-                let selected=b.exprs().values().iter().any(|e|matches!(*e,HirExpr::Ternary{then_expr,else_expr,..} if pair(then_expr,else_expr)||pair(else_expr,then_expr)));
+                let fallback = |e: &HirExpr| matches!(*e,HirExpr::Binary{op:BinaryOp::Coalesce,lhs,rhs} if pair(lhs,rhs));
+                let selected = |e: &HirExpr| matches!(*e,HirExpr::Ternary{then_expr,else_expr,..} if pair(then_expr,else_expr)||pair(else_expr,then_expr));
                 let independent = |e| {
                     descendants(b, e)
                         .iter()
                         .any(|&e| refers(e, local) || refers(e, name))
                 };
-                let separate_property = b
-                    .attrs()
-                    .values()
-                    .iter()
-                    .any(|a| matches!(*a,HirAttr::Property(_,e) if independent(e)));
+                let selection = |e| {
+                    b.exprs()
+                        .get(sema::unwrap_group(b, e))
+                        .is_some_and(|e| fallback(e) || selected(e))
+                };
+                let separate_property = b.attrs().values().iter().any(
+                    |a| matches!(*a,HirAttr::Property(_,e) if !selection(e) && independent(e)),
+                );
                 let separate_state=b.stmts().iter().any(|s|{
                     matches!(*s,HirStmt::Declare(Declaration::State,other) if other!=a && result(b,other).is_some_and(independent))
                 });
@@ -198,6 +201,8 @@ impl Walk<'_> {
                     }),
                     _ => None,
                 });
+                let selected = b.exprs().values().iter().any(selected);
+                let fallback = b.exprs().values().iter().any(fallback);
                 let guarded = selected
                     && b.stmts()
                         .iter()

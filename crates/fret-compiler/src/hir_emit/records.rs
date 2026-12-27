@@ -328,6 +328,9 @@ impl Owner<'_, '_> {
                         .ok_or(INVALID)?
                         .iter()
                         .any(|item| item.tag == Tag::EmitOp);
+                    if emits && self.kind == DagOwnerKind::ModSkin {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
                     self.image
                         .frames
                         .push((self.id, count(record)?, pos, emits));
@@ -335,11 +338,21 @@ impl Owner<'_, '_> {
                 HirStmt::Control(Control::Scope, block) => {
                     self.block(block, Tag::ComponentBody, None)?
                 }
-                HirStmt::Skin(s) => self.block(
-                    self.body.skins().get(s).ok_or(INVALID)?.effects,
-                    Tag::SkinBody,
-                    None,
-                )?,
+                HirStmt::Skin(s) => {
+                    let effects = self.body.skins().get(s).ok_or(INVALID)?.effects;
+                    if self.kind == DagOwnerKind::ModSkin
+                        && !sema::expr::hir_mod_track_peak(
+                            self.body,
+                            self.origin,
+                            effects,
+                            self.resolver,
+                        )
+                        .is_ok_and(|peak| peak <= 4)
+                    {
+                        return Err(LoadError::ModPolicyOrBoundsViolation);
+                    }
+                    self.block(effects, Tag::SkinBody, None)?;
+                }
                 HirStmt::Declare(Declaration::MaxDepth, fields) => {
                     let remaining = self
                         .image
@@ -1936,6 +1949,9 @@ impl Owner<'_, '_> {
             }
             return Ok(());
         }
+        let is_mod = matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin);
+        let mut duration_present = false;
+        let mut track_present = false;
         let mut timing = [0.0f32, 0., 1.];
         let mut refs = [u32::MAX; 5];
         let mut hash = 0u64;
@@ -1953,8 +1969,36 @@ impl Owner<'_, '_> {
             };
             let field = b.text(k).ok_or(INVALID)?;
             let rec = self.start(Tag::Arg, Some(field));
-            let value = self.expr(e, property_type(field))?;
             let member = sema::dot_member_name(b, e);
+            let mut value = self.expr(e, property_type(field))?;
+            if is_mod {
+                let invalid = LoadError::ModPolicyOrBoundsViolation;
+                match field {
+                    "phase" | "reduced_motion" if member.is_none() => return Err(invalid),
+                    "iterations" if member == Some("infinite") => {}
+                    "duration" | "delay" | "iterations" => {
+                        duration_present |= field == "duration";
+                        value = crate::model::tokens::fold(value);
+                        if !matches!(value.kind, E::Constant(Constant::Bits(_)))
+                            || !matches!(
+                                value.ty,
+                                TY_DURATION_ID | TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID
+                            )
+                        {
+                            return Err(invalid);
+                        }
+                    }
+                    "track" if d == D::Animation => {
+                        value = crate::model::tokens::fold(value);
+                        if !matches!(&value.kind, E::Constant(Constant::String(s)) if !s.is_empty())
+                        {
+                            return Err(invalid);
+                        }
+                        track_present = true;
+                    }
+                    _ => {}
+                }
+            }
             match field {
                 "frames" => {
                     let path = sema::body_path_string(b, e).ok_or(INVALID)?;
@@ -2034,7 +2078,10 @@ impl Owner<'_, '_> {
         if let Some(index) = wrap {
             self.end(index)?;
         }
-        if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
+        if is_mod {
+            if !duration_present || (d == D::Animation && !track_present) {
+                return Err(LoadError::ModPolicyOrBoundsViolation);
+            }
             verify_mod_motion_timing(
                 timing[0],
                 timing[1],
@@ -2101,177 +2148,6 @@ fn nested(b: &BodyHir, block: Block, kind: Control) -> Result<Block> {
         .ok_or(INVALID)
 }
 
-/// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation.
-fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u16) -> Option<bool> {
-    let e = sema::unwrap_group(b, e);
-    match *b.exprs().get(e)? {
-        HirExpr::Literal(Literal::Bool(v)) => Some(v),
-        HirExpr::DotMember {
-            name,
-            has_argument_list: false,
-            ..
-        } => {
-            let bit = sema::lut::pseudo(b.text(name)?)?;
-            Some(bucket & bit != 0)
-        }
-        HirExpr::Unary {
-            op: UnaryOp::Not,
-            expr,
-        } => Some(!eval_mod_when(b, expr, bucket)?),
-        HirExpr::Binary { op, lhs, rhs } => {
-            let left = eval_mod_when(b, lhs, bucket);
-            let right = eval_mod_when(b, rhs, bucket);
-            match op {
-                BinaryOp::And if left == Some(false) || right == Some(false) => Some(false),
-                BinaryOp::Or if left == Some(true) || right == Some(true) => Some(true),
-                BinaryOp::And => Some(left? && right?),
-                BinaryOp::Or => Some(left? || right?),
-                BinaryOp::Equal => Some(left? == right?),
-                BinaryOp::NotEqual => Some(left? != right?),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u16) {
-    let e = sema::unwrap_group(b, e);
-    let Some(expr) = b.exprs().get(e) else {
-        return;
-    };
-    match *expr {
-        HirExpr::DotMember {
-            name,
-            has_argument_list: false,
-            ..
-        } => {
-            if let Some(bit) = b.text(name).and_then(sema::lut::pseudo) {
-                *mask |= bit;
-            }
-        }
-        HirExpr::Unary { expr, .. } | HirExpr::Group(expr) => collect_when_mask(b, expr, mask),
-        HirExpr::Binary { lhs, rhs, .. } => {
-            collect_when_mask(b, lhs, mask);
-            collect_when_mask(b, rhs, mask);
-        }
-        _ => {}
-    }
-}
-
-/// Compute peak distinct concurrent motion tracks in a Mod part body (matching `mod_track_peak`).
-fn hir_mod_track_peak(
-    b: &BodyHir,
-    origin: OwnerId,
-    block: Block,
-    resolver: &mut HirResolver<'_>,
-) -> u8 {
-    use fret_syntax::BuiltinDirective as D;
-    const LIMIT: u8 = 4;
-    fn walk(
-        b: &BodyHir,
-        origin: OwnerId,
-        block: Block,
-        conds: &mut Vec<ExprId>,
-        resolver: &mut HirResolver<'_>,
-        tracks: &mut BTreeMap<(bool, String), Vec<Vec<ExprId>>>,
-    ) {
-        for &stmt in b.block(block).unwrap_or_default() {
-            match stmt {
-                HirStmt::Attach(id) => {
-                    let Some(a) = b.attachments().get(id) else {
-                        continue;
-                    };
-                    let track_key = match a.kind {
-                        AttachmentKind::Directive(D::Transition) => a
-                            .args
-                            .get(b.args())
-                            .unwrap_or_default()
-                            .iter()
-                            .find_map(|arg| match *arg {
-                                HirArg::Named(k, e) if b.text(k) == Some("prop") => {
-                                    sema::dot_member_name(b, e).map(|p| (false, format!(".{p}")))
-                                }
-                                _ => None,
-                            }),
-                        AttachmentKind::Directive(D::Animation) => a
-                            .args
-                            .get(b.args())
-                            .unwrap_or_default()
-                            .iter()
-                            .find_map(|arg| match *arg {
-                                HirArg::Named(k, e) if b.text(k) == Some("track") => {
-                                    if let Some(V::String(name)) = resolver.eval_const_expr(
-                                        origin,
-                                        b,
-                                        e,
-                                        &BTreeMap::new(),
-                                        None,
-                                    ) && !name.is_empty()
-                                    {
-                                        Some((true, name))
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
-                            }),
-                        _ => None,
-                    };
-                    if let Some(key) = track_key {
-                        tracks.entry(key).or_default().push(conds.clone());
-                    }
-                }
-                HirStmt::Rule(id) => {
-                    if let Some(rule) = b.rules().get(id) {
-                        conds.push(rule.condition);
-                        walk(b, origin, rule.effects, conds, resolver, tracks);
-                        conds.pop();
-                    }
-                }
-                HirStmt::Control(_, inner) => {
-                    walk(b, origin, inner, conds, resolver, tracks);
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut tracks = BTreeMap::new();
-    let mut conds = Vec::new();
-    walk(b, origin, block, &mut conds, resolver, &mut tracks);
-    if tracks.is_empty() {
-        return 0;
-    }
-    let mut mask = 0u16;
-    for sites in tracks.values() {
-        for cs in sites {
-            for &c in cs {
-                collect_when_mask(b, c, &mut mask);
-            }
-        }
-    }
-    let mut peak = 0u8;
-    let mut bucket = mask;
-    loop {
-        let active = tracks
-            .values()
-            .filter(|sites| {
-                sites.iter().any(|cs| {
-                    cs.iter()
-                        .all(|&c| eval_mod_when(b, c, bucket) != Some(false))
-                })
-            })
-            .take(usize::from(LIMIT) + 1)
-            .count();
-        peak = peak.max(u8::try_from(active).unwrap_or(LIMIT + 1));
-        if peak > LIMIT || active == tracks.len() || bucket == 0 {
-            break;
-        }
-        bucket = (bucket - 1) & mask;
-    }
-    peak
-}
-
 impl Image {
     /// Phase 2 (Mod): Build override owners, DAGs, guards, and per-override motion tracks
     /// before type encoding & final serialization.
@@ -2318,16 +2194,6 @@ impl Image {
             }
         }
 
-        let target_roots: Vec<crate::query::FileId> = target
-            .and_then(|p| i.specs.get(&p))
-            .map(|spec| {
-                spec.entry
-                    .into_iter()
-                    .chain(spec.exports.values().copied())
-                    .collect()
-            })
-            .unwrap_or_default();
-
         for &origin in patches {
             let name = i
                 .tables
@@ -2360,35 +2226,7 @@ impl Image {
                 );
                 let mut endpoint = name.clone();
                 if let Some(pkg) = target {
-                    // Resolve target component via Mod local import, target entry, OR target exports.
-                    let sym = i
-                        .scopes
-                        .get(&origin.file)
-                        .and_then(|s| s.resolve(name))
-                        .filter(|sym| {
-                            sym.kind == ItemKind::Component
-                                && target_roots.iter().any(|root_f| {
-                                    i.scopes.get(root_f).is_some_and(|rs| {
-                                        rs.public_surface
-                                            .values()
-                                            .any(|b| binding_has_owner(b, sym.owner))
-                                    })
-                                })
-                        })
-                        .or_else(|| {
-                            i.specs
-                                .get(&pkg)?
-                                .entry
-                                .and_then(|e| i.scopes.get(&e)?.resolve_public(name))
-                        })
-                        .or_else(|| {
-                            i.specs
-                                .get(&pkg)?
-                                .exports
-                                .values()
-                                .find_map(|&f| i.scopes.get(&f)?.resolve_public(name))
-                        })
-                        .ok_or(INVALID)?;
+                    let sym = sema::lut::override_target(i, origin, pkg, name).ok_or(INVALID)?;
                     let c = i
                         .libraries
                         .get(&sym.package)
@@ -2453,7 +2291,8 @@ impl Image {
             owner.block(block, Tag::ModPartBody, None)?;
             let part_tracks = std::mem::replace(&mut owner.image.tracks, saved_tracks);
             let track_count = part_tracks.len() / ROM_MOTION_TRACK_LEN;
-            let peak = hir_mod_track_peak(body, origin, block, owner.resolver);
+            let peak = sema::expr::hir_mod_track_peak(body, origin, block, owner.resolver)
+                .map_err(|()| LoadError::ModPolicyOrBoundsViolation)?;
             if peak > 4 || usize::from(peak) > track_count {
                 return Err(LoadError::ModPolicyOrBoundsViolation);
             }
@@ -2526,15 +2365,6 @@ impl Image {
             .write(&part.name, &mut bytes)?;
         }
         Ok(section(SectionKind::ModOverrides, len, bytes))
-    }
-}
-
-fn binding_has_owner(binding: &sema::ResolvedBinding, owner: OwnerId) -> bool {
-    match binding {
-        sema::ResolvedBinding::Symbol(sym) => sym.owner == owner,
-        sema::ResolvedBinding::Namespace(ns) => {
-            ns.members.values().any(|m| binding_has_owner(m, owner))
-        }
     }
 }
 
@@ -4285,7 +4115,7 @@ impl Owner<'_, '_> {
                     && let E::Constant(Constant::Bits(bits)) = v.kind
                 {
                     *dst = if v.ty == TY_INT_ID {
-                        bits as f32
+                        (bits as i64) as f32
                     } else {
                         f64::from_bits(bits) as f32
                     };
