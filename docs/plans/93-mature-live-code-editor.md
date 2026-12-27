@@ -1,20 +1,34 @@
 # Plan 93 — Mature Live Code Editor (`EditorViewportSurface`, Multi-Language Grammars & IDE Loop)
 
-**Status:** Planned (Scheduled under Route A after [Plan 91](./91-arena-ir-compiler-and-pre-v1-dsl-upgrade.md) and Plan 92)  
+**Status:** Implemented and merged to `main`. Optional follow-ups are listed below.
+
 **Specs:** [ADR-0030](../adr/0030-live-code-editor-surface-and-viewport-projection.md), [ADR-0002](../adr/0002-capability-placement.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0021](../adr/0021-shared-drawlist.md), [Core Contracts](../contracts.md), [Studio Visual Checklist](../studio-visual-checklist.md)
 
-## Goal
+## Merged implementation
 
-Promote Fret's code editor from a headless editing library (`kits/fret-editor`, Plans 85/89/90) plus static per-row `.fret` chrome (`@fret_ui/studio` `CodeEditor*`) into a truly mature, 120 Hz, Zed / CodeMirror 6-grade **live interactive code editor** built on a single retained `EditorViewportSurface` host extension seam — complete with unified Parley-metric gutter/fold alignment, multi-cursor soft-wrap editing, Tree-sitter multi-language grammars, linear-time regex search, GPU interactive minimap, LSP-ready overlays, clickable status bar commands, windowed IME/AccessKit projection, and live dogfooding in Fret Playground and Studio Gallery.
+- **Waves 1–3** — [`EditorViewportSurface`](../../kits/fret-editor/src/surface.rs) owns the retained viewport, shaped lines, gutter, folding, selections and caret geometry. `EditorViewportOverlay` implements `PaintOverlay` so a host can paint the prepared editor into its existing `DrawList`. The kit includes [streaming grammars](../../kits/fret-editor/src/grammar.rs) for Fret, Rust, JSON and WGSL, linear NFA regex search, and an interactive minimap.
+- **Wave 4** — The editor exposes completion and snippet sessions, inlay hints, ghost text, status commands and windowed IME and accessibility projections. Hosts supply the language services and choose how to present [IDE overlays](../../kits/fret-editor/src/ide_overlays.rs).
+- **Wave 5, native Gallery** — The [Code Inspector](../../crates/fret-host/examples/gallery/code_inspector.rs) uses the live surface for an editable story sandbox with folding, minimap, multi-line edits and Reset. The [Gallery tests](../../crates/fret-host/examples/gallery/tests/code.rs) exercise windowed AccessKit text runs and semantic actions.
+- **Wave 5, Web Playground** — The [WASM editor](../../site/wasm-demos/src/editor.rs) runs `fret-editor` on a live [canvas](../../site/demos/playground/editor.js). The textarea remains available as a fallback when the WASM editor cannot start, including static builds without WASM.
+
+The [live surface tests](../../kits/fret-editor/tests/live_editor_surface.rs) cover warmed allocations for 100,000-line scrolling, caret motion, caret blink and minimap redraw, interactive editing, idle wake demand and windowed IME/AccessKit projection.
+
+## Optional follow-ups
+
+- Add a Tree-sitter companion for incremental AST highlighting, structural folding and selection expansion, including TypeScript and Markdown grammars.
+- Connect external language servers to host-specific completion, hover, signature help and quick-fix UI. Extend status bar interactions and platform IME coverage where needed.
+- Expand frame-time and GPU visual coverage across themes, text scales, RTL, overlays and minimap interactions.
 
 ## Non-Negotiable Architecture Invariants
 
-- `#![forbid(unsafe_code)]`, single `DrawList` ABI (`QuadInstance == 64 B`, `QuadPaint == 40 B`, `DrawCmd <= 64 B`), and hostless `kits/fret-editor` core with zero external runtime dependencies.
+- `#![forbid(unsafe_code)]`, single `DrawList` ABI (`QuadInstance == 64 B`, `QuadPaint == 40 B`, `DrawCmd <= 64 B`), and hostless `kits/fret-editor` core depending only on `fret-core` and `fret-render` at runtime.
 - `0 B` steady-state heap allocations during 100k-line vertical/horizontal scroll, cursor motion, and caret blink; `WakeDemand::Parked` whenever idle or unfocused (`OneShotDeadline` only for active caret blink).
 - Exact single source of truth between Parley shaped line-box metrics and gutter line numbers, fold chevrons, selections, carets, inline widgets, and hit-testing across `1×`/`1.5×`/`2×` text scale and RTL/BiDi.
 - Never flatten a full `Rope` into a contiguous `String` for shaping, rendering, OS IME, or AccessKit projection.
 
-## Execution Waves
+## Original execution targets
+
+The original targets below preserve the design and acceptance criteria. The status above distinguishes the merged work from optional extensions.
 
 ### Wave 1 — Unified Live `EditorViewportSurface` (Host Extension Seam)
 - Connect `kits/fret-editor` (`Rope`, `SelectionSet`, `ChangeDesc`, `RangeSet<Decoration>`, `UndoHistory`, `VirtualLineViewport`, `FoldState`, `SyntaxHighlighter`, `ergonomics`) to a single retained custom-paint/custom-input surface adapter emitting directly into `DrawList`.

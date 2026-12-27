@@ -35,6 +35,22 @@ SHOWCASES = {
     "water_tracker": "https://x.com/AadiChowdhury7/status/2134355586468684206",
     "streaming_ui": "https://openai.com/index/how-we-built-intelligent-ui/",
 }
+NATIVE_DEMOS = {"enterprise_dashboard", "node_graph", "table_showcase", "dopesheet_editor"}
+WEB_NATIVE_COMMANDS = {
+    "water_tracker": "cargo run -p fret-host --example water_tracker",
+    "studio": "cargo run -p fret-host --example editor",
+    "three-kingdoms": "cargo run -p fret-host --example three_kingdoms_menu",
+    "streaming_ui": "cargo run -p fret-host --example streaming_ui",
+    "phantom-hud": "cargo run -p fret-host --example phantom_hud",
+    "sandbox": "cargo run -p fret-wgpu --example embedded_3d_sandbox",
+    "gallery": "cargo run -p fret-host --example gallery",
+}
+STARTERS = {
+    "hello_counter": "cargo run -p fret --example hello_counter --features base,source,host",
+    "settings-starter": "cargo run --manifest-path examples/settings-starter/Cargo.toml",
+    "editor": "cargo run -p fret-host --example editor",
+    "live_hud": "cargo run -p fret-host --example live_hud",
+}
 REQUIRED_FILES = (
     "index.html",
     "LICENSE-MIT",
@@ -56,6 +72,7 @@ REQUIRED_FILES = (
     "assets/flagship.css",
     "assets/flagship.js",
     "assets/showcase.js",
+    "assets/demos-hub.js",
     "assets/style.css",
     "assets/fret-icon.svg",
     "assets/fret-mono.svg",
@@ -66,6 +83,8 @@ REQUIRED_FILES = (
     "assets/fonts/LICENSE-Inter.txt",
     "assets/fonts/LICENSE-JetBrainsMono.txt",
     "media/dual-dark.png",
+    "media/enterprise_dashboard_showcase.png",
+    "media/node_graph_showcase.png",
     "media/phantom_hud_showcase.gif",
     "media/studio_workbench_showcase.gif",
     "media/three_kingdoms_showcase.gif",
@@ -144,6 +163,13 @@ class Page(HTMLParser):
         self.showcase: str | None = None
         self.card_links: dict[str, set[str]] = {}
         self.card_images: dict[str, set[str]] = {}
+        self.card_backends: dict[str, str] = {}
+        self.card_categories: dict[str, str] = {}
+        self.card_commands: dict[str, str] = {}
+        self.cmd_chip_depth = 0
+        self.in_cmd_code = False
+        self.cmd_parts: list[str] = []
+        self.copy_buttons: set[str] = set()
         self.primary: dict[str, str] = {}
         self.primary_links: list[str] = []
         self.primary_depth = 0
@@ -176,9 +202,20 @@ class Page(HTMLParser):
             self.primary_depth = len(self.stack)
         if tag == "a" and self.primary_depth and (href := attributes.get("href")):
             self.primary_links.append(href)
-        if tag == "article" and attributes.get("id") in SHOWCASES and attributes.get("data-backend") == "both":
-            self.showcase = attributes["id"]
+        if tag == "article" and (key := attributes.get("id")):
+            self.showcase = key
+            if backend := attributes.get("data-backend"):
+                self.card_backends[key] = backend
+            if category := attributes.get("data-category"):
+                self.card_categories[key] = category
         if self.showcase:
+            if tag == "div" and "cmd-chip" in (attributes.get("class") or "").split():
+                self.cmd_chip_depth = len(self.stack)
+            if tag == "code" and self.cmd_chip_depth:
+                self.in_cmd_code = True
+                self.cmd_parts = []
+            if tag == "button" and "copy-command" in (attributes.get("class") or "").split():
+                self.copy_buttons.add(self.showcase)
             if tag == "a" and (href := attributes.get("href")):
                 self.card_links.setdefault(self.showcase, set()).add(href)
                 if "btn-primary" in (attributes.get("class") or "").split():
@@ -214,14 +251,26 @@ class Page(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "nav" and self.primary_depth == len(self.stack):
             self.primary_depth = 0
+        if tag == "div" and self.cmd_chip_depth == len(self.stack):
+            self.cmd_chip_depth = 0
         if not self.stack or self.stack.pop() != tag:
             self.issues.append(f"{self.getpos()[0]}: unexpected closing tag </{tag}>")
+        if tag == "code" and self.in_cmd_code:
+            if self.showcase:
+                self.card_commands[self.showcase] = "".join(self.cmd_parts).strip()
+            self.in_cmd_code = False
+            self.cmd_parts = []
         if tag == "article":
             self.showcase = None
+            self.cmd_chip_depth = 0
+            self.in_cmd_code = False
+            self.cmd_parts = []
         if tag == "code":
             self.in_fret_snippet = False
 
     def handle_data(self, data: str) -> None:
+        if self.in_cmd_code:
+            self.cmd_parts.append(data)
         if self.in_fret_snippet and self.fret_snippets:
             self.fret_snippets[-1][1].append(data)
 
@@ -250,9 +299,14 @@ def link_error(
         return f"missing target for {value!r}"
 
     if target in {"demos/gallery/index.html", "demos/playground/index.html"}:
-        stories = parse_qs(url.query, keep_blank_values=True).get("story", [])
+        query = parse_qs(url.query, keep_blank_values=True)
+        stories = query.get("story", [])
         if stories and (len(stories) != 1 or stories[0] not in STORIES):
             return f"invalid gallery story in {value!r}"
+        if target == "demos/playground/index.html":
+            presets = query.get("preset", [])
+            if presets and (len(presets) != 1 or f"demos/playground/presets/{presets[0]}.fret" not in files):
+                return f"invalid playground preset in {value!r}"
     fragment = unquote(url.fragment.split(":~:", 1)[0])
     if target in pages and fragment and fragment.lower() != "top":
         if fragment not in pages[target].anchors:
@@ -326,6 +380,48 @@ def verify_sprites(files: dict[str, Path], errors: list[str]) -> None:
             errors.append(f"unexpected sprite asset {path}")
 
 
+def verify_demo_hub(page: Page, errors: list[str]) -> None:
+    targets = {url for _, url in page.links}
+    for link in ("../assets/demos-hub.js", "#starters", "./playground/", "./gallery/", "../docs/engine-integration.html"):
+        if link not in targets:
+            errors.append(f"Missing Demo Hub link to {link}")
+
+    # Count web previews per card so native screenshots cannot mask a missing demo.
+    previews = set()
+    showcase_ids = {key.replace("_", "-"): key for key in SHOWCASES}
+    for _, path in DEMOS[1:]:
+        slug = path.removeprefix("demos/").rstrip("/")
+        key = showcase_ids.get(slug, slug)
+        if urlsplit(page.primary.get(key, "")).path != f"./{slug}/":
+            errors.append(f"Missing interactive demo link to {path}")
+        expected = "webgpu" if slug in {"studio", "phantom-hud", "sandbox"} else "both"
+        if page.card_backends.get(key) != expected:
+            errors.append(f"Incorrect rendering backend for {key}")
+        images = page.card_images.get(key, set())
+        if len(images) != 1 or not all(src.endswith((".png", ".gif", ".webp")) for src in images):
+            errors.append(f"Missing or invalid demo preview for {key}")
+        previews.update(images)
+    if len(previews) != len(DEMOS) - 1:
+        errors.append("The eight demo cards must have distinct preview images")
+    if (page.card_categories.keys() != page.card_backends.keys()
+            or set(page.card_categories.values()) != {"apps", "studio", "games", "rendering"}):
+        errors.append("Every Demo Hub showcase must belong to a filter category")
+
+    commands = {**STARTERS, **WEB_NATIVE_COMMANDS}
+    for key in NATIVE_DEMOS:
+        source = f"https://github.com/fret-ui/fret/tree/main/crates/fret-host/examples/{key}"
+        if page.card_backends.get(key) != "native" or page.primary.get(key) != source:
+            errors.append(f"Missing native backend or source for {key}")
+        commands[key] = f"cargo run -p fret-host --example {key}"
+    for key, command in commands.items():
+        if page.card_commands.get(key) != command:
+            errors.append(f"Incorrect or missing run command for {key}")
+    if extra := sorted(set(page.card_commands) - set(commands)):
+        errors.append(f"Unexpected Demo Hub run commands: {', '.join(extra)}")
+    if page.card_commands.keys() != page.copy_buttons:
+        errors.append("Every Demo Hub command must have a corresponding copy button")
+
+
 def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[str]) -> None:
     base = "demos/gallery/"
     if manifest := files.get(base + "manifest.json"):
@@ -368,7 +464,8 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
                                         "source-tabs", "copy-source", "explorer-toggle", "story-search", "story-groups",
                                         "editor-canvas", "editor-input", "editor-mode", "editor-cursor", "source-code",
                                         "viewport", "rtl", "backend-toggle", "patch", "game-checks"},
-        "demos/index.html": {"demo-grid", *SHOWCASES},
+        "demos/index.html": {"demo-grid", *SHOWCASES, "demo-filter", "filter-count", "filter-empty",
+                             "reset-filters", "starters", "capabilities", "copy-status"},
         "index.html": {"showcases", *SHOWCASES},
         "demos/water-tracker/index.html": {"fallback", "surface", "keys", "controls", "backend-toggle",
                                            "add", "undo", "reset", "shake", "motion", "volume"},
@@ -385,13 +482,7 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
             if target not in targets:
                 errors.append(f"Gallery is missing link {target}")
     if demos := pages.get("demos/index.html"):
-        demo_paths = {urlsplit(url).path for _, url in demos.links}
-        for _, path in DEMOS[1:]:
-            if "./" + path.removeprefix("demos/") not in demo_paths:
-                errors.append(f"Missing interactive demo link to {path}")
-        previews = [src for src in demos.images if src.endswith((".png", ".gif", ".webp"))]
-        if len(previews) != 8 or len(set(previews)) != len(previews):
-            errors.append("The eight demo cards must have distinct preview images")
+        verify_demo_hub(demos, errors)
     for key, credit in SHOWCASES.items():
         media = f"media/{key}_showcase.png"
         if path := files.get(media):
@@ -410,7 +501,8 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
                 errors.append(f"Missing preview, player, source or attribution in {demo}")
         for name, prefix, link in (("index.html", "./", f"./demos/{slug}/"), ("demos/index.html", "../", f"./{slug}/")):
             if page := pages.get(name):
-                if (page.primary.get(key) != link or prefix + media not in page.card_images.get(key, set())
+                if (page.card_backends.get(key) != "both" or page.primary.get(key) != link
+                        or prefix + media not in page.card_images.get(key, set())
                         or not {repo, credit} <= page.card_links.get(key, set())):
                     errors.append(f"Missing {key} live link, capture, source or attribution in {name}")
     for name in ("best-practices.md", "recipes.md"):

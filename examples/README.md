@@ -20,9 +20,9 @@ multi-file Cargo project template:
 
 | Starter | Entry Point | What It Shows | Command |
 | --- | --- | --- | --- |
-| **Hello Counter** | [`crates/fret/examples/hello_counter.rs`](../crates/fret/examples/hello_counter.rs) | Minimal desktop window via the `fret` umbrella crate (`HostSession` + `HostApp` + inline `@fret(1)`). | `cargo run -p fret --features full --example hello_counter` |
+| **Hello Counter** | [`crates/fret/examples/hello_counter.rs`](../crates/fret/examples/hello_counter.rs) | Minimal desktop window via the `fret` umbrella crate (`HostSession` + `HostApp` + inline `@fret(1)`). | `cargo run -p fret --example hello_counter --features base,source,host` |
 | **Hostless Session** | [`crates/fret/examples/hostless_session.rs`](../crates/fret/examples/hostless_session.rs) | Zero-windowing engine loop via `UiSession::publish_bundle` + `CpuUiRenderer` offscreen RGBA rasterization. | `cargo run -p fret --features base,source,cpu --example hostless_session` |
-| **Settings Starter** | [`examples/settings-starter/`](./settings-starter/) | Standalone multi-file Cargo project with `RouteHost`, live `.fret` hot-reload, and native OS dialogs. | `cargo run --manifest-path examples/settings-starter/Cargo.toml` |
+| **Settings Starter** | [`examples/settings-starter/`](./settings-starter/) | Standalone settings app with `RouteHost`, typed bindings and hot reload. A `LeaveGuard` opens an in-app `.fret` dialog to keep or discard unsaved proxy changes. | `cargo run --manifest-path examples/settings-starter/Cargo.toml` |
 
 ---
 
