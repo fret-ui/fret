@@ -339,6 +339,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-editor"
+version = "0.1.0"
+dependencies = [
+ "fret-core",
+ "fret-render",
+]
+
+[[package]]
 name = "fret-inspector"
 version = "0.1.0"
 dependencies = [
@@ -391,6 +399,7 @@ dependencies = [
  "fret-cpu",
  "fret-data",
  "fret-dockspace",
+ "fret-editor",
  "fret-inspector",
  "fret-render",
  "fret-syntax",

@@ -1,6 +1,8 @@
 import {hasWasm} from './site-build.js';
 
 export const params = new URLSearchParams(location.search);
+export const isMac = /(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent);
+export const primaryModifier = (event) => isMac ? event.metaKey : event.ctrlKey;
 
 export async function readAsset(url, as = 'text') {
   const response = await fetch(url);
@@ -133,7 +135,6 @@ export function bindCommandPalette(getItems, onSelect) {
   const empty = document.querySelector('#cmdk-empty');
   if (!modal || !input || !list) return {open: () => {}, close: () => {}};
 
-  const isMac = /^(mac|iphone|ipad|ipod)/i.test(navigator.userAgentData?.platform || navigator.platform || '');
   const kbd = trigger?.querySelector('kbd');
   if (kbd) kbd.textContent = isMac ? '⌘K' : 'Ctrl+K';
 
@@ -296,12 +297,13 @@ export class PlayerView {
       import(moduleUrl), readAsset(uiFont, 'arrayBuffer'), readAsset(monoFont, 'arrayBuffer'),
     ]);
     await wasm.default();
-    const macKeys = /^(mac|iphone|ipad|ipod)/i.test(navigator.userAgentData?.platform || navigator.platform || '');
-    const player = new wasm.WebPlayer(new Uint8Array(inter), new Uint8Array(mono), mode, macKeys);
-    return new PlayerView(wasm, player, onSample);
+    const monoBytes = new Uint8Array(mono);
+    const player = new wasm.WebPlayer(new Uint8Array(inter), monoBytes, mode, isMac);
+    return new PlayerView(wasm, player, onSample, monoBytes);
   }
 
-  constructor(wasm, player, onSample) {
+  constructor(wasm, player, onSample, monoBytes) {
+    this.monoBytes = monoBytes;
     this.wasm = wasm;
     this.player = player;
     this.onSample = onSample;
@@ -319,9 +321,9 @@ export class PlayerView {
     this.measure();
   }
 
-  loadSource(source, highlights = true) {
+  loadSource(source) {
     this.measure();
-    const result = this.player.reload(source, highlights);
+    const result = this.player.reload(source);
     if (!result.diagnostics.length) {
       this.frameError = null;
       this.syncEditor();

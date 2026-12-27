@@ -159,6 +159,10 @@ class Page(HTMLParser):
         attributes = dict(attrs)
         if len(attributes) != len(attrs):
             self.issues.append(f"{line}: duplicate attribute on <{tag}>")
+        if "editor-status" in (attributes.get("class") or "").split() and (
+            tag != "div" or attributes.get("role") != "region" or attributes.get("aria-label") != "Editor status"
+        ):
+            self.issues.append(f"{line}: editor status must be a labeled div region to avoid site footer styles")
         if tag == "a" and "a" in self.stack:
             self.issues.append(f"{line}: nested links")
         if tag not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
@@ -362,6 +366,7 @@ def verify_gallery(files: dict[str, Path], pages: dict[str, Page], errors: list[
         "demos/playground/index.html": {"preset", "gallery-presets", "source", "apply", "diagnostics",
                                         "gutter", "splitter", "auto-apply", "drawer-toggle", "drawer-body",
                                         "source-tabs", "copy-source", "explorer-toggle", "story-search", "story-groups",
+                                        "editor-canvas", "editor-input", "editor-mode", "editor-cursor", "source-code",
                                         "viewport", "rtl", "backend-toggle", "patch", "game-checks"},
         "demos/index.html": {"demo-grid", *SHOWCASES},
         "index.html": {"showcases", *SHOWCASES},

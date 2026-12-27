@@ -1,9 +1,14 @@
+import {primaryModifier, showError} from '../../assets/player.js';
 import {companions, storyManifest} from '../../assets/stories.js';
 
 const source = document.querySelector('#source');
-const color = document.querySelector('#syntax-color');
 const gutter = document.querySelector('#gutter');
 const wrap = document.querySelector('.source-wrap');
+const canvas = document.querySelector('#editor-canvas');
+const proxy = document.querySelector('#editor-input');
+const cursor = document.querySelector('#editor-cursor');
+const mode = document.querySelector('#editor-mode');
+const notice = document.querySelector('#source-status');
 const viewer = document.querySelector('#source-code');
 const files = [...document.querySelectorAll('#source-tabs button')];
 const copy = document.querySelector('#copy-source');
@@ -13,17 +18,472 @@ const panels = [...document.querySelectorAll('.drawer-tabs button')];
 const summary = document.querySelector('#summary');
 let current = 0;
 
-function scrollEditor() {
-  color.scrollTop = gutter.scrollTop = source.scrollTop;
-  color.scrollLeft = source.scrollLeft;
+export const maxSourceBytes = 256 * 1024;
+const sizeError = 'Source exceeds the 256 KiB editor limit.';
+const encoder = new TextEncoder();
+let acceptedSource = source.value;
+let fallbackSelection;
+let liveSelection;
+let errorLines = new Set();
+let spans = new Uint32Array();
+let live;
+let context;
+let revision;
+let frame = 0;
+let composing = false;
+let committedComposition = null;
+let pointer;
+let touch;
+let lastClick;
+
+function checkSize(text) {
+  if (text.length > maxSourceBytes || encoder.encode(text).length > maxSourceBytes) throw new Error(sizeError);
 }
-source.addEventListener('scroll', scrollEditor);
-new ResizeObserver(() => {
-  // Match the native textarea's text viewport even with non-overlay scrollbars.
-  color.style.width = source.clientWidth + 'px';
-  color.style.height = gutter.style.height = source.clientHeight + 'px';
-  scrollEditor();
-}).observe(source);
+
+function selectionOf(input) {
+  const {selectionStart, selectionEnd, selectionDirection} = input;
+  return selectionDirection === 'backward' ? [selectionEnd, selectionStart] : [selectionStart, selectionEnd];
+}
+
+function select(input, anchor, head) {
+  input.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head), anchor > head ? 'backward' : 'forward');
+}
+
+function updateFooter() {
+  const label = current ? 'Read-only' : source.readOnly ? 'Loading preset…' : live ? 'Fret editor' : 'Plain text';
+  if (mode.textContent !== label) mode.textContent = label;
+  let position = '';
+  if (!current) {
+    if (live) position = live.cursor_status();
+    else {
+      const prefix = source.value.slice(0, selectionOf(source)[1]);
+      const lines = prefix.split('\n');
+      position = 'Ln ' + lines.length + ', Col ' + (Array.from(lines.at(-1)).length + 1);
+    }
+  }
+  const status = position ? position + ' · UTF-8' : 'UTF-8';
+  if (cursor.textContent !== status) cursor.textContent = status;
+}
+
+function drawFallbackGutter() {
+  if (live || current) return;
+  const count = source.value.split('\n').length;
+  const nodes = document.createDocumentFragment();
+  let numbers = '';
+  for (let line = 1; line <= count; line++) {
+    if (!errorLines.has(line)) {
+      numbers += line + '\n';
+      continue;
+    }
+    const marker = document.createElement('span');
+    marker.className = 'error-line';
+    marker.textContent = line;
+    nodes.append(numbers, marker, '\n');
+    numbers = '';
+  }
+  gutter.replaceChildren(nodes, numbers);
+  syncGutter();
+}
+
+function syncGutter() {
+  if (live || current) return;
+  gutter.style.height = source.clientHeight + 'px';
+  gutter.scrollTop = source.scrollTop;
+}
+
+function setLiveVisibility(active) {
+  wrap.toggleAttribute('data-live', active);
+  source.hidden = gutter.hidden = active;
+  canvas.hidden = proxy.hidden = !active;
+}
+
+function fallback(error) {
+  const focused = document.activeElement === proxy;
+  const selection = source.hidden ? liveSelection : selectionOf(source);
+  const instance = live;
+  live = context = undefined;
+  composing = false;
+  committedComposition = null;
+  releasePointer();
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
+  setLiveVisibility(false);
+  select(source, ...selection);
+  if (focused && !current) source.focus({preventScroll: true});
+  drawFallbackGutter();
+  updateFooter();
+  showError(notice, error);
+  try { instance?.free(); } catch { /* A trapped WASM instance is no longer usable. */ }
+}
+
+const darkTheme = () => document.documentElement.dataset.theme === 'dark';
+
+function viewport() {
+  const {width, height} = canvas.parentElement.getBoundingClientRect();
+  const clamp = (side) => Math.min(16384, Math.max(side, 1));
+  return [clamp(width), clamp(height), window.devicePixelRatio || 1];
+}
+
+function paint() {
+  if (!live || current) return;
+  try {
+    const [width, height, dpr] = viewport();
+    live.resize(width, height, dpr);
+    live.set_theme(darkTheme());
+    live.render_to_canvas(context);
+    if (document.activeElement === proxy) {
+      const [left = 0, top = 0, lineHeight = 0] = live.caret_position();
+      proxy.style.left = Math.max(0, Math.min(left, width - 1)) + 'px';
+      proxy.style.top = Math.max(0, Math.min(top + lineHeight, height - 1)) + 'px';
+    }
+  } catch (error) { fallback(error); }
+}
+
+function schedulePaint() {
+  if (!live || current || frame) return;
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    paint();
+  });
+}
+
+function syncProxy() {
+  if (composing) return;
+  if (proxy.value !== source.value) proxy.value = source.value;
+  liveSelection = live.selection_utf16();
+  if (document.activeElement === proxy) {
+    const [anchor, head] = liveSelection;
+    const [oldAnchor, oldHead] = selectionOf(proxy);
+    if (anchor !== oldAnchor || head !== oldHead) select(proxy, anchor, head);
+  }
+}
+
+function syncLive() {
+  const next = live.revision();
+  const edited = next !== revision;
+  if (edited) {
+    revision = next;
+    source.value = acceptedSource = live.source();
+    spans = new Uint32Array();
+    errorLines.clear();
+  }
+  syncProxy();
+  updateFooter();
+  schedulePaint();
+  if (edited) source.dispatchEvent(new Event('input', {bubbles: true}));
+}
+
+function edit(action) {
+  if (!live) return false;
+  let handled;
+  try { handled = action(live); } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) {
+      fallback(error);
+      return true;
+    }
+    showError(notice, error);
+    handled = true;
+  }
+  try { syncLive(); } catch (error) { fallback(error); }
+  return handled;
+}
+
+export function mountEditor(wasm, monoBytes) {
+  if (!wasm.PlaygroundEditor) return;
+  try {
+    context = canvas.getContext('2d', {alpha: false});
+    if (!context) throw new Error('Editor Canvas2D is not available.');
+    const focused = document.activeElement === source;
+    liveSelection = selectionOf(source);
+    setLiveVisibility(true);
+    live = new wasm.PlaygroundEditor(...viewport(), darkTheme());
+    live.register_font(monoBytes);
+    live.set_source(source.value);
+    live.select_utf16(...liveSelection);
+    live.set_diagnostics(spans);
+    live.set_focused(focused);
+    revision = live.revision();
+    if (focused) proxy.focus({preventScroll: true});
+    syncProxy();
+    paint();
+    updateFooter();
+  } catch (error) { fallback(error); }
+}
+
+export function setSource(text) {
+  checkSize(text);
+  text = text.replace(/\r\n?/g, '\n');
+  if (live) {
+    try {
+      live.set_source(text);
+      revision = live.revision();
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+      fallback(error);
+    }
+  }
+  composing = false;
+  committedComposition = null;
+  source.value = acceptedSource = text;
+  select(source, 0, 0);
+  source.scrollTop = source.scrollLeft = 0;
+  setDiagnostics();
+  if (live) syncProxy();
+  updateFooter();
+}
+
+export function setSourceReadOnly(locked) {
+  source.readOnly = proxy.readOnly = locked;
+  updateFooter();
+}
+
+export function setDiagnostics(bytePairs = [], lines = new Set()) {
+  spans = Uint32Array.from(bytePairs);
+  errorLines = lines;
+  if (live) edit((editor) => editor.set_diagnostics(spans));
+  else drawFallbackGutter();
+}
+
+source.addEventListener('beforeinput', () => { fallbackSelection = selectionOf(source); });
+source.addEventListener('paste', (event) => {
+  if (source.readOnly || !event.clipboardData) return;
+  const pasted = event.clipboardData.getData('text/plain');
+  try {
+    checkSize(pasted);
+    checkSize(source.value.slice(0, source.selectionStart) + pasted + source.value.slice(source.selectionEnd));
+  } catch (error) {
+    event.preventDefault();
+    showError(notice, error);
+  }
+});
+source.addEventListener('input', (event) => {
+  if (live) return;
+  try { checkSize(source.value); } catch (error) {
+    source.value = acceptedSource;
+    if (fallbackSelection) select(source, ...fallbackSelection);
+    showError(notice, error);
+    event.stopImmediatePropagation();
+    updateFooter();
+    return;
+  }
+  acceptedSource = source.value;
+  spans = new Uint32Array();
+  errorLines.clear();
+  drawFallbackGutter();
+  updateFooter();
+});
+source.addEventListener('selectionchange', () => { if (!live && !current) updateFooter(); });
+source.addEventListener('scroll', syncGutter);
+new ResizeObserver(() => { syncGutter(); paint(); }).observe(canvas.parentElement);
+new MutationObserver(paint).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+
+function watchDpr() {
+  const query = matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
+  query.addEventListener('change', () => { schedulePaint(); watchDpr(); }, {once: true});
+}
+watchDpr();
+
+function pointerPosition(event) {
+  const rect = canvas.getBoundingClientRect();
+  return [event.clientX - rect.left, event.clientY - rect.top];
+}
+
+function releasePointer() {
+  const id = pointer;
+  const dragging = !touch;
+  pointer = touch = undefined;
+  if (id === undefined) return;
+  if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  if (dragging) live?.pointer_up();
+}
+
+function placeCaret(event) {
+  if (composing) {
+    // Let the browser flush an active IME before moving its replacement range.
+    proxy.blur();
+    if (composing) {
+      composing = false;
+      edit((editor) => editor.set_composition(''));
+    }
+  }
+  proxy.focus({preventScroll: true});
+  const [left, top] = pointerPosition(event);
+  const nearby = lastClick && event.timeStamp - lastClick.time < 400 &&
+    Math.hypot(lastClick.left - left, lastClick.top - top) < 5;
+  const clicks = nearby ? lastClick.clicks % 3 + 1 : 1;
+  lastClick = {time: event.timeStamp, left, top, clicks};
+  return edit((editor) => editor.pointer_down(left, top, clicks, event.shiftKey, primaryModifier(event), event.altKey));
+}
+
+canvas.addEventListener('pointerdown', (event) => {
+  if (!live || !event.isPrimary || event.button !== 0) return;
+  event.preventDefault();
+  if (event.pointerType === 'touch') {
+    touch = {x: event.clientX, y: event.clientY, panning: false};
+  } else if (!placeCaret(event) || !live) return;
+  pointer = event.pointerId;
+  try { canvas.setPointerCapture(pointer); } catch { /* The pointer may already be up. */ }
+});
+canvas.addEventListener('pointermove', (event) => {
+  if (pointer !== event.pointerId) return;
+  if (!touch) {
+    edit((editor) => editor.pointer_move(...pointerPosition(event)));
+    return;
+  }
+  const dx = event.clientX - touch.x;
+  const dy = event.clientY - touch.y;
+  if (!touch.panning && Math.hypot(dx, dy) < 6) return;
+  touch.panning = true;
+  touch.x = event.clientX;
+  touch.y = event.clientY;
+  // Native panning would cancel the pointer stream. Chain at the editor edge.
+  if (!edit((editor) => editor.wheel(-dx, -dy))) window.scrollBy({left: -dx, top: -dy, behavior: 'instant'});
+});
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(type, (event) => {
+    if (pointer !== event.pointerId) return;
+    const tap = type === 'pointerup' && touch && !touch.panning;
+    releasePointer();
+    if (tap && placeCaret(event)) live?.pointer_up();
+  });
+}
+canvas.addEventListener('wheel', (event) => {
+  if (!live || event.ctrlKey || event.metaKey) return;
+  const scale = event.deltaMode === 1 ? 22 : event.deltaMode === 2 ? canvas.clientHeight : 1;
+  const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+  const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
+  if (edit((editor) => editor.wheel(dx * scale, dy * scale))) event.preventDefault();
+}, {passive: false});
+
+function focusEditor() {
+  if (document.activeElement !== proxy) return;
+  edit((editor) => editor.set_focused(true));
+  // WebKit can restore the textarea's old selection after dispatching focus.
+  queueMicrotask(() => {
+    if (live && document.activeElement === proxy) syncProxy();
+  });
+}
+
+function blurEditor() {
+  releasePointer();
+  lastClick = null;
+  committedComposition = null;
+  // Some IMEs send compositionend after blur. Keep accepting that final commit.
+  edit((editor) => editor.set_focused(false));
+}
+
+proxy.addEventListener('focus', focusEditor);
+proxy.addEventListener('blur', blurEditor);
+window.addEventListener('blur', blurEditor);
+window.addEventListener('focus', focusEditor);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) blurEditor();
+  else if (document.hasFocus()) focusEditor();
+});
+proxy.addEventListener('keydown', (event) => {
+  if (!live || composing || event.isComposing || event.getModifierState('AltGraph')) return;
+  committedComposition = null;
+  const primary = primaryModifier(event);
+  if (!primary && (event.metaKey || event.ctrlKey)) return;
+  const key = primary && /^Key[AZY]$/.test(event.code) ? event.code.slice(3) : event.key;
+  const navigation = /^(Arrow|Page)/.test(key) || ['Home', 'End', 'Escape'].includes(key);
+  if (proxy.readOnly && !navigation && !(primary && key.toLowerCase() === 'a')) return;
+  if (edit((editor) => editor.key_down(key, primary, event.shiftKey, event.altKey))) event.preventDefault();
+});
+
+proxy.addEventListener('compositionstart', () => {
+  committedComposition = null;
+  composing = !!live && !proxy.readOnly;
+});
+proxy.addEventListener('compositionupdate', (event) => {
+  const data = event.data ?? '';
+  if (composing) edit((editor) => { checkSize(data); editor.set_composition(data); });
+});
+proxy.addEventListener('compositionend', (event) => {
+  if (!composing) return;
+  composing = false;
+  const data = event.data ?? '';
+  committedComposition = data;
+  setTimeout(() => { committedComposition = null; }, 0);
+  edit((editor) => {
+    if (proxy.readOnly) return editor.set_composition('');
+    return editor.commit_composition(data);
+  });
+});
+
+function endsComposition(event) {
+  const echo = event.inputType?.includes('Composition') ||
+    (committedComposition !== null && event.inputType === 'insertText' && event.data === committedComposition);
+  committedComposition = null;
+  return echo;
+}
+
+proxy.addEventListener('beforeinput', (event) => {
+  if (!live || composing || event.isComposing || !event.cancelable) return;
+  const insert = (text) => edit((editor) => { checkSize(text); return editor.insert_text(text); });
+  if (!proxy.readOnly && !endsComposition(event)) {
+    switch (event.inputType) {
+      case 'insertText': if (event.data == null) return; insert(event.data); break;
+      case 'insertLineBreak': case 'insertParagraph': insert('\n'); break;
+      case 'deleteContentBackward': edit((editor) => editor.key_down('Backspace', false, false, false)); break;
+      case 'deleteContentForward': edit((editor) => editor.key_down('Delete', false, false, false)); break;
+      case 'historyUndo': edit((editor) => editor.key_down('z', true, false, false)); break;
+      case 'historyRedo': edit((editor) => editor.key_down('z', true, true, false)); break;
+      default: return;
+    }
+  }
+  event.preventDefault();
+});
+
+function replacement(before, after) {
+  let start = 0;
+  let oldEnd = before.length;
+  let newEnd = after.length;
+  while (start < oldEnd && start < newEnd && before[start] === after[start]) start++;
+  const insidePair = (text, index) => (text.charCodeAt(index) & 0xfc00) === 0xdc00;
+  if (insidePair(before, start) || insidePair(after, start)) start--;
+  while (start < oldEnd && start < newEnd && before[oldEnd - 1] === after[newEnd - 1]) { oldEnd--; newEnd--; }
+  if (insidePair(before, oldEnd) || insidePair(after, newEnd)) { oldEnd++; newEnd++; }
+  return [start, oldEnd, after.slice(start, newEnd)];
+}
+
+proxy.addEventListener('input', (event) => {
+  if (!live || composing || event.isComposing) return;
+  if (proxy.readOnly || endsComposition(event)) {
+    syncProxy();
+    return;
+  }
+  edit((editor) => {
+    checkSize(proxy.value);
+    if (proxy.value !== source.value) editor.replace_utf16(...replacement(source.value, proxy.value));
+    editor.select_utf16(...selectionOf(proxy));
+  });
+});
+
+proxy.addEventListener('selectionchange', () => {
+  if (!live || composing || document.activeElement !== proxy || proxy.value !== source.value) return;
+  const [anchor, head] = selectionOf(proxy);
+  const [oldAnchor, oldHead] = liveSelection;
+  if (anchor !== oldAnchor || head !== oldHead) edit((editor) => editor.select_utf16(anchor, head));
+});
+
+for (const type of ['copy', 'cut']) {
+  proxy.addEventListener(type, (event) => {
+    if (!live || composing || !event.clipboardData) return;
+    const text = live.selected_text();
+    if (!text) return;
+    event.clipboardData.setData('text/plain', text);
+    event.preventDefault();
+    if (type === 'cut' && !proxy.readOnly) edit((editor) => editor.cut());
+  });
+}
+proxy.addEventListener('paste', (event) => {
+  if (!live || composing || !event.clipboardData) return;
+  event.preventDefault();
+  if (proxy.readOnly) return;
+  const text = event.clipboardData.getData('text/plain');
+  if (text) edit((editor) => { checkSize(text); return editor.paste_text(text); });
+});
 
 function selectFile(index) {
   current = index;
@@ -32,8 +492,10 @@ function selectFile(index) {
   wrap.hidden = !!index;
   copy.disabled = false;
   copy.textContent = 'Copy';
+  updateFooter();
   if (!index) {
-    scrollEditor();
+    drawFallbackGutter();
+    schedulePaint();
     return;
   }
   copy.disabled = true;
@@ -54,7 +516,10 @@ copy.addEventListener('click', async () => {
     copy.textContent = 'Copied';
   } catch {
     if (current) window.getSelection().selectAllChildren(viewer);
-    else source.select();
+    else if (live) {
+      proxy.focus({preventScroll: true});
+      edit((editor) => editor.select_utf16(0, source.value.length));
+    } else source.select();
     copy.textContent = 'Selected';
   }
   setTimeout(() => { copy.textContent = 'Copy'; }, 1600);
@@ -85,38 +550,18 @@ export function selectSample(key) {
   }
 }
 
-export function displayLines(errors = new Set()) {
-  const count = source.value.split('\n').length;
-  gutter.replaceChildren();
-  let numbers = '';
-  const style = getComputedStyle(source);
-  const lineHeight = parseFloat(style.lineHeight);
-  const padding = parseFloat(style.paddingTop);
-  const width = errors.size ? color.scrollWidth : 0;
-  for (let i = 1; i <= count; i++) {
-    if (errors.has(i)) {
-      const mark = document.createElement('span');
-      mark.className = 'error-line';
-      mark.textContent = i;
-      gutter.append(numbers, mark, '\n');
-      numbers = '';
-      const band = document.createElement('span');
-      band.className = 'error-line';
-      band.style.top = (padding + (i - 1) * lineHeight) + 'px';
-      band.style.width = width + 'px';
-      color.append(band);
-    } else numbers += i + '\n';
-  }
-  gutter.append(numbers);
-  scrollEditor();
-}
-
-export function jump(start, end, line) {
+export function jump({start, end, line, byteStart, byteEnd}) {
   selectFile(0);
-  source.focus();
+  if (live) {
+    proxy.focus({preventScroll: true});
+    edit((editor) => editor.jump(byteStart, byteEnd, line));
+    return;
+  }
+  source.focus({preventScroll: true});
   source.setSelectionRange(start, end ?? start);
   source.scrollTop = (line - 1) * parseFloat(getComputedStyle(source).lineHeight) - source.clientHeight / 3;
-  scrollEditor();
+  syncGutter();
+  updateFooter();
 }
 
 export function report(count, pending = '') {

@@ -44,6 +44,7 @@ fret-wgpu = { path = "../../crates/fret-wgpu" }
 fret-cpu = { path = "../../crates/fret-cpu" }
 fret-inspector = { path = "../../crates/fret-inspector" }
 fret-dockspace = { path = "../../kits/fret-dockspace" }
+fret-editor = { path = "../../kits/fret-editor" }
 fret-ui-assets = { path = "../../kits/fret-ui-assets", default-features = false }
 js-sys = "0.3"
 png = "0.18"
@@ -60,7 +61,9 @@ fret-compiler = { path = "../../crates/fret-compiler" }
 fret-render = { path = "../../crates/fret-render" }
 fret-syntax = { path = "../../crates/fret-syntax" }
 fret-core = { path = "../../crates/fret-core" }
+fret-cpu = { path = "../../crates/fret-cpu" }
 fret-data = { path = "../../crates/fret-data", default-features = false, features = ["source"] }
+fret-editor = { path = "../../kits/fret-editor" }
 serde = "1"
 
 # Keep dependency optimization aligned with the root workspace.

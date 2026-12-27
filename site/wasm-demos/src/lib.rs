@@ -1,6 +1,8 @@
 #![deny(unsafe_code)]
 
 #[cfg(any(target_arch = "wasm32", test))]
+mod editor;
+#[cfg(any(target_arch = "wasm32", test))]
 mod input_roles;
 
 #[cfg(target_arch = "wasm32")]
@@ -33,7 +35,7 @@ use web_sys::Performance;
 #[cfg(target_arch = "wasm32")]
 use session::{Session, Size, Survivors};
 #[cfg(target_arch = "wasm32")]
-use source::{Diagnostic, Highlight};
+use source::Diagnostic;
 
 #[cfg(target_arch = "wasm32")]
 fn error(message: impl Display) -> JsError {
@@ -45,7 +47,6 @@ fn error(message: impl Display) -> JsError {
 pub struct WebPlayer {
     session: Session,
     performance: Performance,
-    highlight: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -64,7 +65,6 @@ pub struct TickSample {
 #[derive(Serialize)]
 struct ReloadResult {
     diagnostics: Vec<Diagnostic>,
-    highlights: Vec<Highlight>,
     survivors: Option<Survivors>,
 }
 
@@ -81,9 +81,9 @@ impl WebPlayer {
         let performance = web_sys::window()
             .and_then(|window| window.performance())
             .ok_or_else(|| error("Browser performance clock unavailable"))?;
-        let (highlight, trusted) = match mode {
-            "playground" => (true, false),
-            "gallery" | "story" => (false, true),
+        let trusted = match mode {
+            "playground" => false,
+            "gallery" | "story" => true,
             _ => return Err(error("Unknown player mode")),
         };
         let mut text = TextLayoutCache::new();
@@ -96,7 +96,6 @@ impl WebPlayer {
         Ok(Self {
             session: Session::new(text, mac_keys, trusted),
             performance,
-            highlight,
         })
     }
 
@@ -133,18 +132,12 @@ impl WebPlayer {
             .map_err(error)
     }
 
-    pub fn reload(&mut self, code: &str, include_highlights: bool) -> Result<JsValue, JsError> {
+    pub fn reload(&mut self, code: &str) -> Result<JsValue, JsError> {
         let mut result = ReloadResult {
             diagnostics: Vec::new(),
-            highlights: Vec::new(),
             survivors: None,
         };
-        match source::read(
-            code,
-            &self.session.policy,
-            &mut result.highlights,
-            self.highlight && include_highlights,
-        ) {
+        match source::read(code, &self.session.policy) {
             Ok(blueprint) => match self.session.reload(blueprint) {
                 Ok(survivors) => result.survivors = survivors,
                 Err(diagnostic) => result.diagnostics.push(diagnostic),
@@ -152,14 +145,6 @@ impl WebPlayer {
             Err(diagnostics) => result.diagnostics = diagnostics,
         }
         serde_wasm_bindgen::to_value(&result).map_err(error)
-    }
-
-    pub fn highlight(&self, code: &str) -> Result<JsValue, JsError> {
-        let mut highlights = Vec::new();
-        if self.highlight {
-            source::highlight_source(code, &mut highlights);
-        }
-        serde_wasm_bindgen::to_value(&highlights).map_err(error)
     }
 
     pub fn frame(&mut self, timestamp_ms: f64) -> Result<TickSample, JsError> {

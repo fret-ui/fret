@@ -235,7 +235,7 @@ async function main() {
   const mount = () => {
     const story = files.get('tab-story');
     if (!view || !story) return;
-    const result = view.loadSource(playable(story.text, messages), false);
+    const result = view.loadSource(playable(story.text, messages));
     if (result.diagnostics.length) throw new Error(result.diagnostics[0].message);
     syncTheme(false);
   };

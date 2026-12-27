@@ -1,10 +1,9 @@
-import {PlayerView, bindCommandPalette, bindPreferences, params, readAsset, routeMode, showError} from '../../assets/player.js';
+import {PlayerView, bindCommandPalette, bindPreferences, params, primaryModifier, readAsset, routeMode, showError} from '../../assets/player.js';
 
-import {displayLines, jump, report, selectSample} from './editor.js';
+import {jump, maxSourceBytes as maxBytes, mountEditor, report, selectSample, setDiagnostics, setSource, setSourceReadOnly} from './editor.js';
 import {bindViewport, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
 
 const source = document.querySelector('#source');
-const color = document.querySelector('#syntax-color');
 const diagnostics = document.querySelector('#diagnostics');
 const status = document.querySelector('#source-status');
 let noticeTimer;
@@ -19,7 +18,6 @@ const guardStatus = document.querySelector('#guard-status');
 const guardButtons = [...document.querySelectorAll('[data-guard]')];
 const storageKey = 'fret.playground.v1';
 let officialSource = null;
-const maxBytes = 256 * 1024;
 const encoder = new TextEncoder();
 const number = new Intl.NumberFormat('en', {maximumFractionDigits: 1});
 
@@ -36,56 +34,34 @@ function utf16Offsets(text) {
   return points;
 }
 
-function highlight(ranges, offsets) {
-  if (!ranges.length) {
-    color.textContent = source.value;
-    displayLines();
-    return;
-  }
-  const nodes = document.createDocumentFragment();
-  let previous = 0;
-  const text = source.value;
-  for (const token of ranges) {
-    const start = offsets[token.start];
-    const end = offsets[token.end];
-    if (start == null || end == null || start < previous || end <= start) continue;
-    if (start > previous) nodes.append(text.slice(previous, start));
-    const tokenSpan = document.createElement('span');
-    tokenSpan.className = `tok-${token.class}`;
-    tokenSpan.textContent = text.slice(start, end);
-    nodes.append(tokenSpan);
-    previous = end;
-  }
-  nodes.append(text.slice(previous));
-  color.replaceChildren(nodes);
-  displayLines();
-}
-
-function showDiagnostics(entries, offsets = []) {
+function showDiagnostics(entries, {text, positions = true} = {}) {
   report(entries.length);
+  const lines = new Set();
+  const spans = [];
   if (!entries.length) {
     diagnostics.textContent = 'No diagnostics';
+    setDiagnostics();
     return;
   }
-  const lines = new Set();
+  const offsets = positions && text !== undefined ? utf16Offsets(text) : [];
   diagnostics.replaceChildren(...entries.map((entry) => {
-    const canSelect = !entry.file && offsets[entry.start] != null;
+    const canSelect = !entry.file && offsets[entry.start] != null && offsets[entry.end] != null;
     const start = offsets[entry.start];
-    const line = canSelect ? source.value.slice(0, start).split('\n').length : null;
-    if (line) lines.add(line);
+    const end = offsets[entry.end];
+    const line = canSelect ? text.slice(0, start).split('\n').length : null;
     const row = document.createElement(canSelect ? 'button' : 'div');
     row.className = 'diagnostic';
-    const file = entry.file || (offsets.length ? 'demo.fret' : 'Guard candidate');
+    const file = entry.file || (text === undefined ? 'Guard candidate' : 'demo.fret');
     row.textContent = [file, line && 'Line ' + line, entry.code, entry.message].filter(Boolean).join(' · ');
     if (canSelect) {
+      lines.add(line);
+      spans.push(entry.start, entry.end);
       row.type = 'button';
-      row.addEventListener('click', () => {
-        jump(start, offsets[entry.end], line);
-      });
+      row.addEventListener('click', () => jump({start, end, line, byteStart: entry.start, byteEnd: entry.end}));
     }
     return row;
   }));
-  if (lines.size) displayLines(lines);
+  setDiagnostics(spans, lines);
 }
 
 function showPatch(report) {
@@ -223,9 +199,9 @@ async function main() {
     samples.push({...story, id: key});
     document.querySelector('#gallery-presets').append(new Option(story.title, key));
   }
-  const loadPreset = (key) => gallery.has(key)
+  const loadPreset = async (key) => (await (gallery.has(key)
     ? storyFile(gallery.get(key).source)
-    : readAsset(new URL('./presets/' + key + '.fret', import.meta.url));
+    : readAsset(new URL('./presets/' + key + '.fret', import.meta.url)))).replace(/\r\n?/g, '\n');
   const saved = restore();
   const storyKey = 'story:' + params.get('story');
   const requested = gallery.has(storyKey) ? storyKey : params.get('preset');
@@ -238,9 +214,13 @@ async function main() {
   try { incoming = await sharedCode(); } catch (error) { showError(status, error); }
   const resume = saved?.preset === preset.value && typeof saved.code === 'string' && saved.code !== official;
   const initial = incoming ?? (resume ? saved.code : official);
-  source.value = initial;
-  highlight([], []);
-  save();
+  try {
+    setSource(initial);
+    save();
+  } catch (error) {
+    showError(status, error);
+    setSource(official);
+  }
 
   let view;
   let debounce;
@@ -251,14 +231,11 @@ async function main() {
     const game = preset.value === 'game-hud';
     for (const button of guardButtons) button.disabled = !view || !game;
   };
-  // Try the complete module first. Only on a sample-budget rejection, retry
-  // without the two original Gallery effects. Preserve editor byte offsets, and
-  // compute syntax highlights from the unmodified editor source whenever the
-  // compiled module was rewritten (e.g. Fluent t("...") expansion or effect strip).
-  function loadPreview(text, highlights = true) {
+  function loadPreview(text) {
     const module = playable(text, messages);
-    let rewritten = module !== text;
-    let result = view.loadSource(module, highlights && !rewritten);
+    // Fluent substitutions are padded, but translations longer than the original can shift byte offsets.
+    const positions = module === text || encoder.encode(module).length === encoder.encode(text).length;
+    let result = view.loadSource(module);
     if (preset.value === 'story:primitives' &&
         result.diagnostics.some(({message}) => message.includes('OffscreenSamples'))) {
       const effects = [
@@ -267,15 +244,9 @@ async function main() {
       ];
       const reduced = module.split('\n').map((line) =>
         effects.includes(line.trim()) ? ' '.repeat(line.length) : line).join('\n');
-      if (reduced !== module) {
-        rewritten = true;
-        result = view.loadSource(reduced, false);
-      }
+      if (reduced !== module) result = view.loadSource(reduced);
     }
-    if (highlights && rewritten) {
-      result.highlights = view.player.highlight(text);
-    }
-    return result;
+    return {result, positions};
   }
   let staticBuild = false;
   function staticPreview() {
@@ -299,13 +270,13 @@ async function main() {
     if (staticBuild) staticPreview();
     if (!view) return null;
     try {
-      const result = loadPreview(source.value);
-      const offsets = utf16Offsets(source.value);
-      highlight(result.highlights, offsets);
-      showDiagnostics(result.diagnostics, offsets);
+      const text = source.value;
+      const {result, positions} = loadPreview(text);
+      showDiagnostics(result.diagnostics, {text, positions});
       if (!result.diagnostics.length) showPatch(result.survivors);
       return result;
     } catch (error) {
+      setDiagnostics();
       report(1);
       showError(diagnostics, error);
       return null;
@@ -329,7 +300,6 @@ async function main() {
     if (auto.checked) update();
   });
   source.addEventListener('input', () => {
-    highlight([], []);
     save();
     clearTimeout(debounce);
     if (!view) return;
@@ -338,8 +308,9 @@ async function main() {
     if (auto.checked) debounce = setTimeout(update, 200);
   });
   document.addEventListener('keydown', (event) => {
-    const shortcut = event.key.toLowerCase() === 's' || (event.target === source && event.key === 'Enter');
-    if (shortcut && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+    const editing = event.target === source || event.target.id === 'editor-input';
+    const shortcut = event.code === 'KeyS' || event.key.toLowerCase() === 's' || (editing && event.key === 'Enter');
+    if (shortcut && primaryModifier(event) && !event.altKey && !event.getModifierState('AltGraph') && !event.isComposing) {
       event.preventDefault();
       update();
     }
@@ -349,15 +320,14 @@ async function main() {
   const reloadOfficialPreset = async () => {
     clearTimeout(debounce);
     const generation = ++loadGeneration;
-    source.readOnly = true;
+    setSourceReadOnly(true);
     try {
       const text = await loadPreset(preset.value);
       if (generation !== loadGeneration) return;
+      setSource(text);
       activeKey = preset.value;
       officialSource = text;
       selectSample(activeKey);
-      source.value = text;
-      source.scrollTop = source.scrollLeft = 0;
       const url = new URL(location.href);
       setSelection(url);
       url.hash = '';
@@ -367,7 +337,6 @@ async function main() {
       view?.player.shield_max(100);
       guardStatus.textContent = 'Select a check to exercise the running HUD.';
       guardButtons.at(-1).textContent = '0 / 0 Telemetry Resilience';
-      highlight([], []);
       save();
       syncGuards();
       update();
@@ -377,7 +346,7 @@ async function main() {
         showError(status, error);
       }
     } finally {
-      if (generation === loadGeneration) source.readOnly = false;
+      if (generation === loadGeneration) setSourceReadOnly(false);
     }
   };
   preset.addEventListener('change', reloadOfficialPreset);
@@ -410,7 +379,7 @@ async function main() {
           if (!view.surface.contains(document.activeElement)) view.surface.focus({preventScroll: true});
           if (!view.player.focus_callsign()) throw new Error('The callsign editor is missing from the running HUD.');
           view.syncEditor();
-          source.value = revised;
+          setSource(revised);
           save();
           const result = update();
           if (result?.diagnostics.length === 0) {
@@ -427,7 +396,7 @@ async function main() {
           button.textContent = faulted ? 'Restore shield maximum' : '0 / 0 Telemetry Resilience';
           guardStatus.textContent = faulted ? 'Shield maximum set to zero. Sampling the next tick…' : 'Shield maximum restored to 100.';
         } else {
-          const result = view.loadSource(guardCandidate(source.value, kind), false);
+          const result = view.loadSource(guardCandidate(source.value, kind));
           showDiagnostics(result.diagnostics);
           if (!result.diagnostics.length) {
             showPatch(result.survivors);
@@ -470,18 +439,22 @@ async function main() {
         : 'Shield maximum is zero. No ZeroDivisor faults were reported this tick.';
       faultCheck = null;
     }
+  }).catch((error) => {
+    showError(status, error);
+    return null;
   });
   syncGuards();
   if (view) {
     apply.disabled = false;
     preferences();
     const result = update();
+    mountEditor(view.wasm, view.monoBytes);
     if (result?.diagnostics.length) {
       // An unfinished draft still opens alongside a running preset.
       const generation = loadGeneration;
       const fallback = await loadPreset(preset.value);
       if (generation !== loadGeneration || !document.querySelector('#drawer-toggle').hasAttribute('data-error')) return;
-      const running = loadPreview(fallback, false);
+      const {result: running} = loadPreview(fallback);
       if (!running.diagnostics.length) showPatch(null);
       else showError(document.querySelector('#player-status'), new Error(running.diagnostics[0].message));
     }

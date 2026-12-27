@@ -99,11 +99,16 @@
           <div class="source-wrap">
             <pre id="gutter" aria-hidden="true"></pre>
             <div class="editing">
-              <pre id="syntax-color" class="source-text source-color" aria-hidden="true"></pre>
               <textarea id="source" class="source-text source-editor" aria-label="demo.fret" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+              <canvas id="editor-canvas" aria-hidden="true" hidden></canvas>
+              <textarea id="editor-input" class="ime-input" aria-label="demo.fret" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" hidden></textarea>
             </div>
           </div>
           <pre id="source-code" aria-label="Read-only source" tabindex="0" hidden></pre>
+          <div class="editor-status" role="region" aria-label="Editor status">
+            <span id="editor-mode" role="status">Plain text</span>
+            <span id="editor-cursor">Ln 1, Col 1 · UTF-8</span>
+          </div>
           <div class="drawer">
             <button id="drawer-toggle" aria-expanded="false" aria-controls="drawer-body"><span id="summary">Loading source…</span></button>
             <div id="drawer-body" hidden>
