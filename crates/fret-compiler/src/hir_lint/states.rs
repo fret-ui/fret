@@ -247,7 +247,9 @@ impl Walk<'_> {
             };
             let selected = |m| m & !(s.mask(".selected") | s.mask(".checked")) == 0;
             for &q in s.props.iter().take(i) {
-                if !compatible(q) || g & q.mask == 0 || q.mask == u64::MAX {
+                // An earlier authored preference override winning by tier is
+                // intentional. Shadowing diagnostics concern later assignments.
+                if q.order > p.order || !compatible(q) || g & q.mask == 0 || q.mask == u64::MAX {
                     continue;
                 }
                 let mut uncovered = g & q.mask;

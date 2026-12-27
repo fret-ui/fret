@@ -460,11 +460,14 @@ impl TypeArena {
 
     /// Interns a built-in prelude enum by name (e.g. `AnchorSide`, `ColorScheme`).
     pub fn prelude_enum(&mut self, name: &str) -> Option<TypeId> {
-        let &(canonical, cases) = PRELUDE_ENUMS.iter().find(|(n, _)| *n == name)?;
+        let cases = PRELUDE_ENUMS
+            .iter()
+            .find_map(|&(n, cases)| (n == name).then_some(cases))
+            .or_else(|| crate::model::nodes::controller_cases(name))?;
         let members = cases.iter().map(|&c| (c.to_owned(), None)).collect();
         Some(self.intern(TypeKind::Nominal(NominalDef {
             kind: NominalKind::PreludeEnum,
-            name: canonical.to_owned(),
+            name: name.to_owned(),
             origin: None,
             type_args: Vec::new(),
             members,

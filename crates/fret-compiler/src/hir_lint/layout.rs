@@ -19,6 +19,8 @@ pub(super) struct Context {
     pub(super) inline: bool,
     stretch: bool,
     pub(super) caller: Option<NodeId>,
+    pub(super) ink: Option<usize>,
+    pub(super) fill: Option<Block>,
     pub(super) popup: bool,
     pub(super) trigger: bool,
     narrow: bool,
@@ -45,7 +47,9 @@ impl Walk<'_> {
         let get = |k: &str| props.get(k).map(|v| v.1);
         let dot = |k: &str| sema::dot_member_name(b, get(k)?);
         let explicit = dot("role").or_else(|| dot("a11y_role"));
-        let role = if dot("a11y") == Some("decorative") {
+        let role = if dot("a11y") == Some("decorative")
+            || tag == "icon" && get("a11y").is_none() && get("a11y_label").is_none()
+        {
             None
         } else {
             explicit.or(Some(tag)).and_then(builtin_role)
@@ -464,6 +468,8 @@ impl Walk<'_> {
             ltr,
             stretch: real("align_x") == Some("stretch"),
             caller: Some(id),
+            ink: parent.ink,
+            fill: None,
             popup: false,
             trigger: false,
             repeated: parent.repeated,
@@ -979,6 +985,7 @@ impl Walk<'_> {
         };
         let tag = sema::nominal_name(b, node.tag).unwrap_or_default();
         let name = block_name(b, a).unwrap_or_default();
+        parent.fill = Some(a);
         parent.popup = matches!(name, "popup" | "content")
             && matches!(
                 tag.as_str(),

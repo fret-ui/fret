@@ -458,3 +458,159 @@ fn skin_argument<'a>(
         ..v
     })
 }
+
+// These are paint facts only. Fills still resolve data and token names in
+// their lexical owner, including the payload's Secret qualifier.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Ink {
+    fg: Option<V>,
+    bg: Option<V>,
+}
+pub(super) fn proof(inks: &[Ink]) -> ProofStatus {
+    let mut status = ProofStatus::Proved;
+    for ink in inks {
+        match contrast(ink.fg.as_ref(), ink.bg.as_ref()) {
+            ProofStatus::Failed => return ProofStatus::Failed,
+            ProofStatus::Unknown => status = ProofStatus::Unknown,
+            _ => {}
+        }
+    }
+    if inks.is_empty() {
+        ProofStatus::Unknown
+    } else {
+        status
+    }
+}
+fn apply(
+    r: &mut HirResolver<'_>,
+    o: OwnerId,
+    b: &BodyHir,
+    node: &HirNode,
+    base: &[Ink],
+    themed: bool,
+) -> Vec<Ink> {
+    let reset = sema::component::node_has_directive(b, node, fret_syntax::BuiltinDirective::Portal);
+    let skin = prop(b, node, "skin");
+    let styles = Styles::collect(r.universe, o, b, node.children, skin);
+    if styles.uncertain
+        || skin.is_some() && styles.props.is_empty()
+        || styles.props.iter().any(|p| {
+            matches!(
+                p.key,
+                "gradient" | "bg_gradient" | "material" | "opacity" | "bg_image"
+            )
+        })
+    {
+        return vec![Ink::default()];
+    }
+    let mut out = Vec::new();
+    for i in 0..(1usize << styles.axes.len().min(6)) {
+        let value = |key: &str| {
+            styles
+                .props
+                .iter()
+                .rev()
+                .find(|p| p.key == key && p.mask & (1u64 << i) != 0)
+                .map(|p| p.val)
+        };
+        let mut fold = |v: Value<'_>| {
+            if themed && matches!(v.b.exprs().get(v.e), Some(HirExpr::TokenRef(..))) {
+                return None;
+            }
+            r.eval_const_expr(v.owner, v.b, v.e, &Default::default(), None)
+        };
+        let fg = value("color")
+            .filter(|v| v.dot() != Some("inherit"))
+            .map(&mut fold);
+        let bg = value("bg")
+            .filter(|v| !matches!(v.dot(), Some("inherit" | "transparent")))
+            .map(fold);
+        for inherited in base {
+            let mut ink = if reset {
+                Ink::default()
+            } else {
+                inherited.clone()
+            };
+            if let Some(v) = &fg {
+                ink.fg = v.clone();
+            }
+            if let Some(v) = &bg {
+                ink.bg = v.clone();
+            }
+            if !out.contains(&ink) {
+                out.push(ink);
+            }
+            if out.len() > 16 {
+                return vec![Ink::default()];
+            }
+        }
+    }
+    out
+}
+impl Walk<'_> {
+    pub(super) fn rendered_ink(
+        &mut self,
+        parent: layout::Context,
+        node: &HirNode,
+        r: &mut HirResolver<'_>,
+    ) -> Option<usize> {
+        let b = self.b;
+        let target = parent
+            .caller
+            .and_then(|n| b.nodes().get(n))
+            .and_then(|n| sema::nominal_name(b, n.tag))
+            .and_then(|tag| r.universe.resolve(self.owner.file, &tag))
+            .and_then(|s| self.inputs.summaries.get(&s.owner));
+        let mut inks = if let Some(summary) = target {
+            let key = parent
+                .fill
+                .and_then(|a| block_name(b, a))
+                .unwrap_or_default();
+            let hosts = match summary.slot_surface_contracts.get(key).map(|s| &s.rendered) {
+                Some(SlotHostProjection::Uniform(h)) => vec![*h],
+                Some(SlotHostProjection::MultiBranch(bs)) => bs.iter().map(|b| b.host).collect(),
+                _ => Vec::new(),
+            };
+            let mut inks = Vec::new();
+            for host in hosts {
+                let o = host.node.owner;
+                let Some((snap, _, hb)) = r.universe.body(o) else {
+                    inks.push(Ink::default());
+                    continue;
+                };
+                if host.node.resolve(snap).is_none() {
+                    inks.push(Ink::default());
+                    continue;
+                }
+                let Some(span) = sema::checked_span(snap, o, host.node.id) else {
+                    inks.push(Ink::default());
+                    continue;
+                };
+                let mut chain = hb
+                    .nodes()
+                    .iter()
+                    .filter_map(|(id, n)| {
+                        let (a, z) = sema::checked_span(snap, o, id)?;
+                        (a <= span.0 && z >= span.1).then_some((a, n))
+                    })
+                    .collect::<Vec<_>>();
+                chain.sort_by_key(|v| v.0);
+                let mut branch = vec![Ink::default()];
+                for (_, host) in chain {
+                    branch = apply(r, o, hb, host, &branch, self.themed_tokens);
+                }
+                inks.extend(branch);
+            }
+            if inks.is_empty() {
+                inks.push(Ink::default());
+            }
+            inks
+        } else {
+            self.inks.get(parent.ink?)?.clone()
+        };
+        inks = apply(r, self.owner, b, node, &inks, self.themed_tokens);
+        let id = self.inks.len();
+        self.inks.push(inks);
+        Some(id)
+    }
+}

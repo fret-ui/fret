@@ -324,7 +324,7 @@ enum Value {
     CompSummary(Arc<ComponentSummary>),
     ModuleSema(Arc<ModuleSemantics>),
     CompiledLib(Arc<CompiledLibrary>),
-    Lut(Arc<crate::sema::lut::ThemeSkinLut>),
+    Lut(Arc<crate::sema::lut::ThemeSkinLut<u32>>),
     Report(Arc<crate::hir_lint::LintReport>),
     Product(Arc<crate::hir_emit::Product>),
     Binary(Arc<[u8]>),

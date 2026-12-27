@@ -3190,17 +3190,9 @@ fn collect_skin_caps(
                     *root_caps |= property_caps_hir(body, prop, Some(*expr));
                 }
             }
-            HirStmt::Rule(rid) => {
-                if let Some(rule) = body.rules().get(rid) {
-                    collect_skin_caps(
-                        universe,
-                        file,
-                        body,
-                        rule.effects,
-                        root_caps,
-                        part_caps,
-                        spreads,
-                    );
+            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                for block in super::rule_blocks(body, *stmt) {
+                    collect_skin_caps(universe, file, body, block, root_caps, part_caps, spreads);
                 }
             }
             HirStmt::Attach(aid) => {
@@ -3323,9 +3315,9 @@ pub(crate) fn collect_style_block_caps(
                     *mask |= property_caps_hir(body, prop, Some(*expr));
                 }
             }
-            HirStmt::Rule(rid) => {
-                if let Some(rule) = body.rules().get(rid) {
-                    collect_style_block_caps(universe, file, body, rule.effects, mask);
+            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                for block in super::rule_blocks(body, *stmt) {
+                    collect_style_block_caps(universe, file, body, block, mask);
                 }
             }
             HirStmt::Attach(aid) => {

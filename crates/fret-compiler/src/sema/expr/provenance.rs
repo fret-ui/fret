@@ -51,11 +51,11 @@ fn children(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Vec<ExprId> {
     }
     out
 }
-fn any(
+pub(super) fn any(
     b: &BodyHir,
     e: ExprId,
     env: &LocalEnv,
-    predicate: impl Fn(ExprId, HirExpr) -> bool,
+    mut predicate: impl FnMut(ExprId, HirExpr) -> bool,
 ) -> bool {
     let mut pending = vec![e];
     let mut visited = BTreeSet::new();

@@ -120,8 +120,16 @@ impl Cascade {
                 }
                 HirStmt::Rule(id) => {
                     let rule = b.rules().get(id)?;
-                    let mask = self.guard(b, rule.condition, owner)?;
-                    self.read(r, owner, b, rule.effects, guard & mask, budget)?;
+                    let mut remaining = guard;
+                    for (condition, block) in sema::rule_branches(b, rule) {
+                        let mask = if let Some(e) = condition {
+                            self.guard(b, e, owner)?
+                        } else {
+                            u64::MAX
+                        };
+                        self.read(r, owner, b, block, remaining & mask, budget)?;
+                        remaining &= !mask;
+                    }
                 }
                 HirStmt::Control(Control::Actuals | Control::Scope, body) => {
                     self.read(r, owner, b, body, guard, budget)?

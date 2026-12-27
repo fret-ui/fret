@@ -262,9 +262,15 @@ impl Walk<'_> {
             };
             sema::split_numeric(b.text(k)?)
         };
+        let decorative = dot("a11y") == Some("decorative")
+            || tag == "icon" && !props.contains_key("a11y") && !props.contains_key("a11y_label");
+        let passive = matches!(tag, "icon" | "image")
+            && !pointer
+            && matches!(dot("hit"), None | Some("auto"));
         let role = dot("role").or(controller).and_then(builtin_role);
-        if !matches!(dot("hit"), Some("none" | "passthrough"))
-            && (pointer || role.is_some() && dot("a11y") != Some("decorative"))
+        if !passive
+            && !matches!(dot("hit"), Some("none" | "passthrough"))
+            && (pointer || role.is_some() && !decorative)
             && ["w", "h", "size"].into_iter().any(|key| {
                 size(key).is_some_and(|(n, u)| u == "dp" && n.parse::<f64>().is_ok_and(|v| v < 44.))
             })

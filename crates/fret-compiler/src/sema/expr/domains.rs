@@ -258,6 +258,30 @@ impl ExprChecker<'_> {
         if key == "display" && self.invalid_display(e, env) {
             self.push_error(span, "E205", "display expects .auto, .none or .contents");
         }
+        for leaf in branches(b, e) {
+            if let Some(HirExpr::DotMember {
+                name,
+                has_argument_list,
+                ..
+            }) = b.exprs().get(leaf)
+            {
+                let dot = b.text(*name).unwrap_or_default();
+                if (nodes::radius(key) && !matches!(dot, "parent_radius" | "concentric"))
+                    || (matches!(dot, "parent_radius" | "concentric")
+                        && (!nodes::radius(key) || *has_argument_list))
+                    || (matches!(dot, "inherit" | "transparent")
+                        && (*has_argument_list
+                            || !(matches!(key, "bg" | "color" | "tint" | "fill" | "outline")
+                                || key.ends_with("_color"))))
+                {
+                    self.push_error(
+                        self.expr_span(leaf),
+                        "E205",
+                        format!(".{dot} is not valid for {key}"),
+                    );
+                }
+            }
+        }
         self.record_domain(key, e);
         let numeric = number(b, e);
         let boolean = matches!(
@@ -265,6 +289,13 @@ impl ExprChecker<'_> {
             Some(HirExpr::Literal(Literal::Bool(_)))
         );
         let invalid = match key {
+            k if nodes::radius(k) => {
+                boolean
+                    || matches!(
+                        b.exprs().get(unwrap_group(b, e)),
+                        Some(HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)))
+                    )
+            }
             "dense" | "selectable" => numeric.is_some(),
             "opacity" | "role" | "cursor" | "ime_purpose" | "font_size" | "line_height"
             | "letter_spacing" => boolean,
@@ -371,8 +402,13 @@ impl ExprChecker<'_> {
         {
             for leaf in branches(b, e) {
                 let invalid = match b.exprs().get(leaf) {
-                    Some(HirExpr::DotMember { name, .. }) => {
-                        b.text(*name).is_none_or(|n| !choices.contains(&n))
+                    Some(HirExpr::DotMember {
+                        name,
+                        has_argument_list,
+                        ..
+                    }) => {
+                        (*has_argument_list && matches!(native, Some(Native::Keyword(_))))
+                            || b.text(*name).is_none_or(|n| !choices.contains(&n))
                     }
                     Some(HirExpr::Literal(Literal::Str(n) | Literal::RawStr(n))) => {
                         if matches!(native, Some(Native::Keyword(_)))
@@ -406,7 +442,11 @@ impl ExprChecker<'_> {
                 }
             }
         }
-        let ty = if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
+        let ty = if matches!(native, Some(Native::Keyword(_)))
+            && let Some(ty) = self.controller_dot_type(key, e, env)
+        {
+            ty
+        } else if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
             self.check_expr(e, env, None)
         } else {
             self.check_property(key, e, env)
@@ -448,13 +488,7 @@ impl ExprChecker<'_> {
                                 | PrimitiveType::Length
                         )
                     ) && (!t.is_enum(base)
-                        || matches!(
-                            (key, t.label(base).as_str()),
-                            ("side", "AnchorSide")
-                                | ("align" | "snap_align", "AnchorAlign")
-                                | ("orientation", "Orientation")
-                                | ("placement", "Placement")
-                        ))
+                        || nodes::controller_enum(key) == Some(t.label(base).as_str()))
                 }
                 _ if matches!(
                     key,

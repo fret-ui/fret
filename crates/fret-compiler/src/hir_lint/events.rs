@@ -143,7 +143,8 @@ impl Walk<'_> {
     pub(super) fn shadow_state(&mut self) {
         let b = self.b;
         for p in b.params().values().iter().filter(|p| p.inout.is_some()) {
-            let (Some(default), Some(name)) = (p.default, b.text(p.name)) else {
+            let (Some(default), Some(name)) = (p.state_initializer.or(p.default), b.text(p.name))
+            else {
                 continue;
             };
             for stmt in b.stmts() {

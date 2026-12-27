@@ -83,6 +83,13 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
     }
 }
 
+fn wire_role(b: &BodyHir, n: &HirNode) -> Option<&'static str> {
+    b.block(n.children)?.iter().copied().find_map(|s| {
+        let HirStmt::Attach(id) = s else { return None };
+        Some(b.attachments().get(id)?.wire?.spec()?.name)
+    })
+}
+
 fn supports(
     b: &BodyHir,
     node: &HirNode,
@@ -103,18 +110,23 @@ fn supports(
         })
     };
     let native = Controller::for_node_tag(tag);
-    let mut parts = b
-        .block(node.children)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|s| {
-            let HirStmt::Part(h) = *s else { return None };
-            let p = b.parts().get(h)?;
-            if p.inner.is_some() {
-                return None;
-            }
-            b.text(p.name)
-        })
+    let wire = wire_role(b, node);
+    let mut parts = wire
+        .into_iter()
+        .chain(
+            b.block(node.children)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|s| {
+                    let HirStmt::Part(h) = *s else { return None };
+                    let p = b.parts().get(h)?;
+                    if p.inner.is_some() {
+                        return None;
+                    }
+                    b.text(p.name)
+                })
+                .filter(|_| wire.is_none()),
+        )
         .peekable();
     let bound = parts.peek().is_some();
     let attached = controller.or(native);
@@ -127,7 +139,19 @@ fn supports(
     {
         return true;
     }
-    let selectable = tag == "text" && yes("selectable");
+    let selectable = matches!(tag, "text" | "rich_text") && yes("selectable");
+    let media = matches!(tag, "icon" | "image");
+    let pointer = media
+        && sema::component::node_body_block(b, node)
+            .and_then(|a| b.block(a))
+            .unwrap_or_default()
+            .iter()
+            .any(|s| {
+                let HirStmt::Control(Control::On(_), a) = *s else {
+                    return false;
+                };
+                block_name(b, a).is_some_and(pointer_handler)
+            });
     let focus = native.is_some()
         || controller.is_some()
         || yes("focusable")
@@ -140,6 +164,7 @@ fn supports(
         "invalid" => prop("aria_invalid").is_some() || prop("a11y_invalid").is_some(),
         "drop_target" => prop("drop_kinds").is_some(),
         "indeterminate" | "dragging" | "active" => false,
+        "hover" | "pressed" if media && matches!(dot("hit"), None | Some("auto")) => pointer,
         "hover" | "pressed" => match dot("hit") {
             Some("none" | "passthrough") => false,
             _ => {
@@ -373,7 +398,7 @@ fn keyboard_press(
         control,
         Some(Button | Toggle | Checkbox | Switch | Typewriter)
     ) || matches!(
-        (controller, part(b, n)),
+        (controller, wire_role(b, n).or_else(|| part(b, n))),
         (
             Some(Button | Toggle | Checkbox | Switch | CheckboxGroup),
             Some("trigger")

@@ -110,6 +110,9 @@ fn contrast(fg: Option<&V>, bg: Option<&V>) -> ProofStatus {
         _ => ProofStatus::Unknown,
     }
 }
+fn pointer_handler(event: &str) -> bool {
+    event.starts_with("pointer_") || matches!(event, "press" | "activate" | "click" | "tap")
+}
 fn literal_arithmetic(b: &BodyHir, root: ExprId) -> bool {
     let mut pending = vec![root];
     while let Some(id) = pending.pop() {
@@ -137,7 +140,8 @@ struct Walk<'a> {
     wrapped_controller: Option<RootController>,
     report: &'a mut LintReport,
     blocked: Vec<bool>,
-    lut: &'a ThemeSkinLut,
+    lut: &'a ThemeSkinLut<u32>,
+    inks: Vec<Vec<surfaces::Ink>>,
     themed_tokens: bool,
 }
 impl Walk<'_> {
@@ -329,28 +333,25 @@ impl Walk<'_> {
                             });
                         }
                     }
-                    HirStmt::Rule(r) => {
-                        if let Some(rule) = b.rules().get(r) {
-                            let mut rules = vec![rule.effects];
-                            while let Some(effects) = rules.pop() {
-                                for stmt in b.block(effects).unwrap_or_default() {
-                                    match *stmt {
-                                        HirStmt::Rule(nested) => {
-                                            if let Some(nested) = b.rules().get(nested) {
-                                                rules.push(nested.effects);
-                                            }
-                                        }
-                                        HirStmt::Attr(a) => {
-                                            if let Some(&HirAttr::Property(Some(k), e)) =
-                                                b.attrs().get(a)
-                                            {
-                                                let name = b.text(k).unwrap_or_default();
-                                                self.property(a, name, e);
-                                                rule_property_occurrences.push((a, name));
-                                            }
-                                        }
-                                        _ => {}
+                    HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                        let mut rules = sema::rule_blocks(b, st);
+                        while let Some(effects) = rules.pop() {
+                            for &stmt in b.block(effects).unwrap_or_default() {
+                                match stmt {
+                                    HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                                        rules.extend(sema::rule_blocks(b, stmt))
                                     }
+                                    HirStmt::Control(Control::Scope, a) => rules.push(a),
+                                    HirStmt::Attr(a) => {
+                                        if let Some(&HirAttr::Property(Some(k), e)) =
+                                            b.attrs().get(a)
+                                        {
+                                            let name = b.text(k).unwrap_or_default();
+                                            self.property(a, name, e);
+                                            rule_property_occurrences.push((a, name));
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -359,17 +360,7 @@ impl Walk<'_> {
                         for s in b.block(block).unwrap_or_default() {
                             if let HirStmt::Label(n) = *s {
                                 click |= b.text(n) == Some("click");
-                                pointer |= matches!(
-                                    b.text(n),
-                                    Some(
-                                        "press"
-                                            | "activate"
-                                            | "click"
-                                            | "tap"
-                                            | "pointer_down"
-                                            | "pointer_up"
-                                    )
-                                );
+                                pointer |= b.text(n).is_some_and(pointer_handler);
                             }
                         }
                     }
@@ -621,12 +612,22 @@ impl Walk<'_> {
         };
         let bg = fold("bg");
         let fg = fold("color");
-        if let Some(&(_, expression)) = props
+        let rendered = self.rendered_ink(parent, node, resolver);
+        context.ink = rendered;
+        if let Some(expression) = props
             .get("color")
             .or_else(|| props.get("bg"))
             .or_else(|| props.get("gradient"))
+            .map(|(_, e)| *e)
+            .or_else(|| {
+                rendered
+                    .and_then(|_| first_arg(b, node))
+                    .filter(|_| matches!(tag.as_str(), "text" | "rich_text"))
+            })
         {
-            let status = if uncertain_contrast {
+            let status = if let Some(inks) = rendered.and_then(|i| self.inks.get(i)) {
+                surfaces::proof(inks)
+            } else if uncertain_contrast {
                 ProofStatus::Unknown
             } else {
                 contrast(fg.as_ref(), bg.as_ref())
@@ -856,7 +857,7 @@ impl Walk<'_> {
     }
 }
 
-pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintReport {
+pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut<u32>) -> LintReport {
     let mut report = LintReport::default();
     let mut order = VisualOrder::new();
     let u = i.universe();
@@ -920,6 +921,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                 _ => None,
             });
             Walk {
+                inks: Vec::new(),
                 order: &mut order,
                 host: sema::owner_span(snapshot, owner),
                 inputs: i,
@@ -971,11 +973,9 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
             let mut parts = BTreeMap::new();
             let mut uncertain_parts = std::collections::BTreeSet::new();
             for style in styles {
-                let live = style.guard().map(|g| {
-                    row.binary_search_by_key(&g, |&(n, _)| n)
-                        .ok()
-                        .and_then(|idx| row.get(idx).map(|entry| entry.1))
-                });
+                let live = style
+                    .guard()
+                    .map(|g| row.iter().find(|entry| entry.0 == g).map(|entry| entry.1));
                 if live == Some(None) {
                     continue;
                 }
@@ -990,9 +990,9 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut) -> LintRepo
                     || style.guard().is_some_and(|mut g| {
                         while let Some(p) = table.guards.get(g).and_then(|guard| guard.1) {
                             if row
-                                .binary_search_by_key(&p, |&(n, _)| n)
-                                .ok()
-                                .and_then(|idx| row.get(idx).map(|entry| entry.1))
+                                .iter()
+                                .find(|entry| entry.0 == p)
+                                .map(|entry| entry.1)
                                 .unwrap_or(false)
                             {
                                 return true;

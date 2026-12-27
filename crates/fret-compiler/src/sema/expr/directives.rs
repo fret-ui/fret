@@ -49,9 +49,215 @@ fn anchor_size(b: &BodyHir, e: ExprId) -> Option<u64> {
 }
 
 impl ExprChecker<'_> {
+    pub(super) fn static_value(&self, e: ExprId, env: &LocalEnv, tokens: bool) -> bool {
+        let b = self.body;
+        !provenance::any(b, e, env, |id, x| match x {
+            HirExpr::Literal(Literal::Length(k)) => b
+                .text(k)
+                .and_then(split_numeric)
+                .is_some_and(|(_, u)| matches!(u, "vw" | "vh" | "vmin" | "vmax" | "fr")),
+            HirExpr::TokenRef(path, _) => {
+                !tokens
+                    || path
+                        .get(b.names())
+                        .and_then(|n| n.first())
+                        .and_then(|s| b.text(*s))
+                        .is_none_or(|s| matches!(s, "view" | "env"))
+            }
+            HirExpr::Ident(_) | HirExpr::Path(_) => body_path_string(b, id).is_none_or(|n| {
+                env.locals.contains_key(&n)
+                    || self.universe.resolve(self.owner.file, &n).is_none_or(|s| {
+                        !matches!(
+                            s.kind,
+                            ItemKind::Const | ItemKind::PureAlias | ItemKind::Enum
+                        )
+                    })
+            }),
+            HirExpr::Call { callee, .. } => body_path_string(b, callee).is_none_or(|name| {
+                matches!(name.as_str(), "t" | "input_prompt" | "is_provided")
+                    || self
+                        .universe
+                        .resolve(self.owner.file, &name)
+                        .is_some_and(|s| {
+                            !matches!(s.kind, ItemKind::Struct | ItemKind::Enum | ItemKind::Fn)
+                        })
+            }),
+            HirExpr::DotMember {
+                name,
+                has_argument_list: true,
+                ..
+            } if matches!(b.text(name), Some("transparent" | "inherit")) => true,
+            HirExpr::HandleRef(_) | HirExpr::Error | HirExpr::Lambda { .. } | HirExpr::Block(_) => {
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub(super) fn patch(&mut self, patch: Handle<crate::hir::ThemePatch>, env: &LocalEnv) {
+        use crate::hir::ThemePatchValue;
+        let b = self.body;
+        let mut schemas = BTreeMap::new();
+        if let Some(scope) = self.universe.scope(self.owner.file) {
+            for name in scope.local.keys() {
+                if let Some(s) = scope.resolve(name).filter(|s| s.kind == ItemKind::Tokens) {
+                    schemas.insert(s.owner, BTreeMap::new());
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![(patch, None, String::new())];
+        while let Some((id, owner, prefix)) = pending.pop() {
+            let Some(group) = b.patches().get(id) else {
+                continue;
+            };
+            if group.entries.is_empty() {
+                self.resolver
+                    .error_at(self.owner, id, "E413", "empty theme patch");
+            }
+            for entry in group
+                .entries
+                .get(b.patch_entries().values())
+                .unwrap_or_default()
+            {
+                let Some(&HirExpr::TokenRef(path, ns)) = b.exprs().get(entry.path) else {
+                    self.resolver
+                        .error_at(self.owner, entry.path, "E413", "invalid token path");
+                    continue;
+                };
+                let names = path
+                    .get(b.names())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|s| b.text(*s))
+                    .collect::<Vec<_>>();
+                let n = usize::from(ns) + 1;
+                let Some((head, tail)) = names.split_at_checked(n) else {
+                    self.resolver
+                        .error_at(self.owner, entry.path, "E413", "invalid patch path");
+                    continue;
+                };
+                let head = head.join("::");
+                let explicit = self
+                    .universe
+                    .resolve(self.owner.file, &head)
+                    .filter(|s| s.kind == ItemKind::Tokens);
+                let qualified =
+                    entry.has_dollar || ns > 0 || (prefix.is_empty() && explicit.is_some());
+                let (schema, mut key, tail) = if qualified {
+                    let Some(s) = explicit else {
+                        self.resolver.error_at(
+                            self.owner,
+                            entry.path,
+                            "E413",
+                            "patch requires a user token schema",
+                        );
+                        continue;
+                    };
+                    (Some(s.owner), String::new(), tail)
+                } else {
+                    (owner, prefix.clone(), names.as_slice())
+                };
+                for name in tail {
+                    key.push_str(&token_key_segment(name));
+                }
+                let e = match entry.value {
+                    ThemePatchValue::Group(g) => {
+                        pending.push((g, schema, key));
+                        continue;
+                    }
+                    ThemePatchValue::Expr(e) => e,
+                };
+                if let Some(o) = schema {
+                    schemas.entry(o).or_default();
+                }
+                let mut candidates = Vec::new();
+                for (&o, fields) in &mut schemas {
+                    if schema.is_some_and(|s| s != o) {
+                        continue;
+                    }
+                    if let Some((_, _, sb)) = self.universe.body(o) {
+                        if fields.is_empty() {
+                            sema::resolve::collect_token_fields(sb, sb.root().fields, "", fields);
+                        }
+                        if let Some(&(ty, _)) = fields.get(&key) {
+                            candidates.push((o, sb, ty));
+                        }
+                    }
+                }
+                let [(o, sb, t)] = candidates.as_slice() else {
+                    self.resolver.error_at(
+                        self.owner,
+                        entry.path,
+                        "E413",
+                        format!("unknown or ambiguous theme token {key}"),
+                    );
+                    continue;
+                };
+                if !seen.insert((*o, key.clone())) {
+                    self.resolver.error_at(
+                        self.owner,
+                        entry.path,
+                        "E207",
+                        format!("duplicate theme patch token {key}"),
+                    );
+                }
+                let token = matches!(
+                    b.exprs().get(unwrap_group(b, e)),
+                    Some(HirExpr::TokenRef(..))
+                );
+                if !self.static_value(e, env, token) {
+                    self.resolver.error_at(
+                        self.owner,
+                        e,
+                        "E413",
+                        "theme patch requires a constant or static user token",
+                    );
+                    continue;
+                }
+                if let Ok(ty) = self
+                    .resolver
+                    .resolve_hir_type(*o, sb, *t, &TypeSubst::new())
+                {
+                    self.check_expr_assigned(e, env, ty);
+                    if !token
+                        && !matches!(dot_member_name(b, e), Some("inherit" | "transparent"))
+                        && self
+                            .resolver
+                            .eval_const_expr(self.owner, b, e, &Default::default(), Some(ty))
+                            .is_none()
+                    {
+                        self.resolver.error_at(
+                            self.owner,
+                            e,
+                            "E413",
+                            "theme patch value must fold statically",
+                        );
+                    }
+                }
+            }
+        }
+    }
     pub(super) fn check_directives(&mut self) {
         let b = self.body;
         for (id, a) in b.attachments().iter() {
+            if b.root().kind == ItemKind::ModOverride
+                && (a.patch.is_some()
+                    || matches!(
+                        a.kind,
+                        AttachmentKind::Directive(
+                            fret_syntax::BuiltinDirective::Wire
+                                | fret_syntax::BuiltinDirective::ItemGroup
+                        )
+                    ))
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E507",
+                    "Mod overrides cannot attach wires, item groups or theme patches",
+                );
+            }
             let AttachmentKind::Directive(d) = a.kind else {
                 continue;
             };
@@ -67,6 +273,27 @@ impl ExprChecker<'_> {
                 );
             }
             let args = a.args.get(b.args()).unwrap_or_default();
+            if d == "item_group"
+                && (!args.is_empty()
+                    || !b.nodes().values().iter().any(|n| {
+                        nominal_name(b, n.tag)
+                            .as_deref()
+                            .is_some_and(fret_loader::schema::AuthoringSchema::is_layout_container)
+                            && sema::component::structure::node_items(b, n)
+                                .any(|s| s == HirStmt::Attach(id))
+                    }))
+            {
+                self.resolver.error_at(
+                    self.owner,
+                    id,
+                    "E505",
+                    "@item_group requires a layout container and no arguments",
+                );
+            }
+            if d == "wire" && a.wire.is_none() {
+                self.resolver
+                    .error_at(self.owner, id, "E205", "unknown @wire controller or role");
+            }
             if d == "animation"
                 && arg(b, args, "restart").is_some()
                 && (arg(b, args, "iterations").and_then(|e| dot_member_name(b, e))
@@ -282,9 +509,9 @@ impl Effects {
                     }
                 }
             }
-            HirStmt::Rule(r) => {
-                if let Some(rule) = b.rules().get(r) {
-                    self.block(b, rule.effects);
+            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                for block in sema::rule_blocks(b, s) {
+                    self.block(b, block);
                 }
             }
             HirStmt::Control(Control::Scope, sc) => self.block(b, sc),
@@ -620,7 +847,7 @@ impl ExprChecker<'_> {
 }
 
 /// Evaluate a HIR `when` guard under a pseudo-state bitset for Mod track peak computation.
-fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u16) -> Option<bool> {
+fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u32) -> Option<bool> {
     let e = sema::unwrap_group(b, e);
     match *b.exprs().get(e)? {
         HirExpr::Literal(Literal::Bool(v)) => Some(v),
@@ -629,7 +856,7 @@ fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u16) -> Option<bool> {
             has_argument_list: false,
             ..
         } => {
-            let bit = sema::lut::pseudo(b.text(name)?)?;
+            let bit = sema::lut::pseudo::<u32>(b.text(name)?)?;
             Some(bucket & bit != 0)
         }
         HirExpr::Unary {
@@ -653,7 +880,7 @@ fn eval_mod_when(b: &BodyHir, e: ExprId, bucket: u16) -> Option<bool> {
     }
 }
 
-fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u16) {
+fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u32) {
     let e = sema::unwrap_group(b, e);
     let Some(expr) = b.exprs().get(e) else {
         return;
@@ -664,7 +891,7 @@ fn collect_when_mask(b: &BodyHir, e: ExprId, mask: &mut u16) {
             has_argument_list: false,
             ..
         } => {
-            if let Some(bit) = b.text(name).and_then(sema::lut::pseudo) {
+            if let Some(bit) = b.text(name).and_then(sema::lut::pseudo::<u32>) {
                 *mask |= bit;
             }
         }
@@ -686,13 +913,15 @@ pub(crate) fn hir_mod_track_peak(
 ) -> Result<u8, ()> {
     use fret_syntax::BuiltinDirective as D;
     const LIMIT: u8 = 4;
+    type Guard = (ExprId, bool);
+    type TrackSites = BTreeMap<(bool, String), Vec<Vec<Guard>>>;
     fn walk(
         b: &BodyHir,
         origin: OwnerId,
         block: Block,
-        conds: &mut Vec<ExprId>,
+        conds: &mut Vec<Guard>,
         resolver: &mut HirResolver<'_>,
-        tracks: &mut BTreeMap<(bool, String), Vec<Vec<ExprId>>>,
+        tracks: &mut TrackSites,
     ) -> Result<(), ()> {
         for &stmt in b.block(block).unwrap_or_default() {
             match stmt {
@@ -743,9 +972,23 @@ pub(crate) fn hir_mod_track_peak(
                 }
                 HirStmt::Rule(id) => {
                     if let Some(rule) = b.rules().get(id) {
-                        conds.push(rule.condition);
-                        walk(b, origin, rule.effects, conds, resolver, tracks)?;
-                        conds.pop();
+                        let outer = conds.len();
+                        for (condition, effects) in sema::rule_branches(b, rule) {
+                            if let Some(c) = condition {
+                                conds.push((c, true));
+                            }
+                            walk(b, origin, effects, conds, resolver, tracks)?;
+                            if let Some(c) = condition {
+                                conds.pop();
+                                conds.push((c, false));
+                            }
+                        }
+                        conds.truncate(outer);
+                    }
+                }
+                HirStmt::SkinMatch(_) => {
+                    for arm in sema::rule_blocks(b, stmt) {
+                        walk(b, origin, arm, conds, resolver, tracks)?;
                     }
                 }
                 HirStmt::Control(_, inner) => {
@@ -762,10 +1005,10 @@ pub(crate) fn hir_mod_track_peak(
     if tracks.is_empty() {
         return Ok(0);
     }
-    let mut mask = 0u16;
+    let mut mask = 0u32;
     for sites in tracks.values() {
         for cs in sites {
-            for &c in cs {
+            for &(c, _) in cs {
                 collect_when_mask(b, c, &mut mask);
             }
         }
@@ -778,7 +1021,7 @@ pub(crate) fn hir_mod_track_peak(
             .filter(|sites| {
                 sites.iter().any(|cs| {
                     cs.iter()
-                        .all(|&c| eval_mod_when(b, c, bucket) != Some(false))
+                        .all(|&(c, positive)| eval_mod_when(b, c, bucket) != Some(!positive))
                 })
             })
             .take(usize::from(LIMIT) + 1)

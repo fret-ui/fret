@@ -23,6 +23,15 @@ pub(super) fn exclusive(a: &[BranchCondition], b: &[BranchCondition]) -> bool {
     })
 }
 
+pub(super) fn flattened(b: &BodyHir, block: Block) -> impl Iterator<Item = &HirStmt> {
+    b.block(block)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|s| match *s {
+            HirStmt::Control(Control::ExportGroup(_), g) => b.block(g).unwrap_or_default(),
+            _ => std::slice::from_ref(s),
+        })
+}
 fn label(body: &BodyHir, block: Block) -> Option<&str> {
     body.block(block)?.iter().find_map(|s| match *s {
         HirStmt::Label(n) | HirStmt::Binder(n) => body.text(n),
@@ -101,7 +110,7 @@ impl HirFlow<'_> {
                 }
             }
             let mut seen = BTreeSet::new();
-            for s in block.and_then(|x| b.block(x)).unwrap_or_default() {
+            for s in flattened(b, block.unwrap_or_default()) {
                 let name = match *s {
                     HirStmt::Control(Control::Fill(_), f) => label(b, f).unwrap_or_default(),
                     HirStmt::Forward(fid)
@@ -271,6 +280,7 @@ fn grant(u: &SemaUniverse<'_>, owner: OwnerId, name: &str) -> Option<crate::Rela
 
 #[derive(Default)]
 struct StyleUse {
+    excluded: BTreeSet<String>,
     mask: u8,
     labels: Vec<(String, u8)>,
 }
@@ -295,6 +305,9 @@ impl StyleUse {
                     && let Some(k) = b.text(*k)
                     && params.is_none_or(|c| !c.parameters.contains_key(k))
                 {
+                    if params.is_some_and(|c| c.root_exclusions.contains(k)) {
+                        self.excluded.insert(k.into());
+                    }
                     self.push(
                         format!("property `{k}`"),
                         crate::sema::property_caps_hir(b, k, Some(*e)),
@@ -319,7 +332,14 @@ impl StyleUse {
                     {
                         self.push("container condition".into(), CAP_LAYOUT);
                     }
-                    self.block(u, owner, b, rule.effects);
+                    for (_, block) in crate::sema::rule_branches(b, rule) {
+                        self.block(u, owner, b, block);
+                    }
+                }
+            }
+            HirStmt::SkinMatch(_) => {
+                for block in crate::sema::rule_blocks(b, s) {
+                    self.block(u, owner, b, block);
                 }
             }
             HirStmt::Control(Control::Scope, sc) => self.block(u, owner, b, sc),
@@ -344,6 +364,7 @@ impl StyleUse {
             .labels
             .iter()
             .filter_map(|(n, b)| (*b & !mask != 0).then_some(n.as_str()))
+            .chain(self.excluded.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(", ");
         let mut d = CompilerDiagnostic::error(
@@ -534,7 +555,8 @@ impl SlotWalkCtx<'_, '_> {
             }
         }
         if let Some(c) = callee
-            && root.mask & !c.root_capability_mask.unwrap_or_default() != 0
+            && (root.mask & !c.root_capability_mask.unwrap_or_default() != 0
+                || !root.excluded.is_empty())
         {
             let mut d = root.diagnostic(
                 self.universe,

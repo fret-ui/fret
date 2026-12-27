@@ -1,0 +1,650 @@
+//! Freeze B semantic contracts independent of FB-1C ROM emission.
+use fret_compiler::{
+    MemoryPackageFs, Severity,
+    hir::wire_table::CONTROLLERS,
+    hir_lint::ProofStatus,
+    query::{FileId, PackageId, QueryDb, QueryError},
+};
+fn project(src: &str) -> (QueryDb, PackageId, FileId) {
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "demo/fret.toml",
+        "[package]
+name='demo'
+version='1.0.0'
+role='app'
+entry='src/main.fret'
+",
+    );
+    fs.insert_text(
+        "demo/src/main.fret",
+        format!(
+            "@fret(1)
+{src}
+"
+        ),
+    );
+    let mut db = QueryDb::default();
+    let p = db
+        .load_package_graph(&fs, "demo", None)
+        .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    assert!(
+        p.load_diagnostics.is_empty(),
+        "{src} {:?}",
+        p.load_diagnostics
+    );
+    (db, p.root, p.files_by_path["demo/src/main.fret"])
+}
+#[track_caller]
+fn check(src: &str, code: Option<&str>) {
+    let (mut db, p, f) = project(src);
+    let mut errors = db
+        .module_semantics(f)
+        .unwrap_or_else(|e| panic!("{src} {e:?}"))
+        .diagnostics
+        .clone();
+    match db.theme_skin_lut(p) {
+        Ok(_) => {}
+        Err(QueryError::PackageLoad(d)) => errors.extend(d),
+        Err(e) => panic!("{src}: {e:?}"),
+    }
+    errors.retain(|e| e.severity == Severity::Error);
+    assert!(
+        code.map_or(errors.is_empty(), |c| errors.iter().any(|e| e.code == c)),
+        "{src} expected {code:?}, got {errors:?}"
+    );
+}
+#[test]
+fn ownership() {
+    check(
+        "component Child(inout value: Bool) { if value { row } } export component App() { state a: Bool = false; Child(value <=> a) }",
+        None,
+    );
+    check(
+        "component Child(inout value: Bool) { row } export component App() { Child() }",
+        Some("E407"),
+    );
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "relay/fret.toml",
+        "[package]
+name='relay'
+version='1.0.0'
+role='app'
+entry='src/main.fret'
+",
+    );
+    fs.insert_text(
+        "relay/src/main.fret",
+        "@fret(1)
+export component App(inout? x: Bool = true) { row }",
+    );
+    let output = fret_compiler::compile_package(&fs, "relay", None, &Default::default());
+    assert!(
+        output.diagnostics.iter().any(|d| d.code == "E414"),
+        "{:?}",
+        output.diagnostics
+    );
+    check(
+        "export component App(inout? x: Bool?) { if is_provided(x) { let a: Bool = x } }",
+        Some("E205"),
+    );
+    check(
+        "export component App(inout? x: Bool, inout y: Bool = state(true)) { if is_provided(x) && x { row } }",
+        None,
+    );
+    check(
+        "export component App(inout x: Bool = state(2)) { row }",
+        Some("E205"),
+    );
+    check(
+        "state live: Bool = true; export component App(inout x: Bool = state(live)) { row }",
+        Some("E413"),
+    );
+}
+#[test]
+fn partitions() {
+    let src = "export component App(flag: Bool, ...root: Props<Layout, Paint>) { row(...root<Layout>) { if flag { row(...root<Paint>) } else { col(...root<Paint>) } } }";
+    check(src, None);
+    check(&src.replace("col(...root<Paint>)", "col"), Some("E411"));
+    check(
+        &src.replace("row(...root<Layout>)", "row(...root<Layout, Paint>)"),
+        Some("E411"),
+    );
+    check(
+        "export component App(...root: Props<Control>) { row(...root<Surface>) { col(...root<A11y, Hit>) } }",
+        None,
+    );
+    check(
+        "export component App(pad: Length, ...root: Props<Layout>) { row(...root<Layout - pad>) {col(pad: pad)} }",
+        None,
+    );
+    check(
+        "export component App(...root: Props<Layout>) { row(...root<Layout - pad>) }",
+        Some("E411"),
+    );
+}
+#[test]
+fn exports() {
+    let src = "component Child() { event edit(x: Bool); row {slot;slot label} } component Wrap() {Child(){ export slot; export slot {caption = label}; export on changed = edit }} export component App(){Wrap(){fill caption {row}}}";
+    check(src, None);
+    check(
+        &src.replace("caption = label", "caption = missing"),
+        Some("E410"),
+    );
+    check(
+        &src.replace("changed = edit", "{changed = edit, changed = edit}"),
+        Some("E408"),
+    );
+}
+#[test]
+fn cva() {
+    let src = "enum Tone { A, B } skin Chip(tone: Tone = .A, on_flag: Bool = false) {match (tone,on_flag) { (.A,true) => {bg: #fff}, (.B,_) => {bg: #000}, _ => {bg: .transparent} } } export component App(){row}";
+    check(src, None);
+    check(&src.replace(", _ => {bg: .transparent}", ""), Some("E213"));
+    check(&src.replace(".B,_", ".C,_"), Some("E205"));
+    let (mut db, p, _) = project(src);
+    let lut = db.theme_skin_lut(p).unwrap();
+    let t = lut.states.values().next().unwrap();
+    for (v, n) in [2, 1, 0, 1].into_iter().enumerate() {
+        assert_eq!(t.row_for(v, 0).unwrap(), [(n, false)]);
+    }
+}
+#[test]
+fn tiers_and_ladder() {
+    let src = "skin Chip {when .high_contrast {bg: #fff} when .disabled && .focus_visible {bg: #ddd} when .hover {bg: #444} else when .pressed {bg: #333} else {bg: #222} when .first_item && .last_item {opacity: 1} } export component App(){row}";
+    check(src, None);
+    let (mut db, p, _) = project(src);
+    let l = db.theme_skin_lut(p).unwrap();
+    let t = l.states.values().next().unwrap();
+    assert_eq!(t.pseudo_mask, (3 << 22) | 27);
+    assert_eq!(t.row_for(0, 3).unwrap(), [(2, false), (0, true)]);
+    assert_eq!(t.row_for(0, 2).unwrap(), [(3, false), (0, true)]);
+    assert_eq!(
+        t.row_for(0, 27).unwrap(),
+        [(4, false), (1, false), (0, true)]
+    );
+}
+#[test]
+fn budget() {
+    let guards = [
+        "hover",
+        "pressed",
+        "checked",
+        "invalid",
+        "dragging",
+        "first_item",
+        "last_item",
+        "open",
+        "selected",
+        "focused",
+    ];
+    let build = |n| {
+        format!(
+            "skin X {{ when .disabled {{opacity: 0.4}} {} }} export component App(){{row}}",
+            guards[..n]
+                .iter()
+                .map(|k| format!("when .{k} {{ opacity: 1 }}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    check(&build(8), None);
+    check(&build(10), Some("E416"));
+}
+#[test]
+fn scopes() {
+    let src = "component Child() {row {when scope::panel.hover {bg: #fff}}} export component App(){stack &host state_scope panel @portal_host(space: .local, clip: .panel, modal: .local) {row {when &host.focused {opacity: 1} Child()}}}";
+    check(src, None);
+    check(&src.replace("state_scope panel", ""), Some("E310"));
+    check(
+        &src.replace("row {when &host", "row @portal(to: &host) {when &host"),
+        Some("E310"),
+    );
+    check(
+        &src.replace("&host.focused", "&missing.focused"),
+        Some("E202"),
+    );
+    check(&src.replace("panel.hover", "panel.fake"), Some("E205"));
+}
+#[test]
+fn radius_and_group() {
+    check(
+        "export component App(){row(radius_start: .concentric, radius_bottom: .parent_radius) @item_group}",
+        None,
+    );
+    check(
+        "export component App(){row(pad: .concentric)}",
+        Some("E205"),
+    );
+    check(
+        r#"export component App(){text("x") @item_group}"#,
+        Some("E505"),
+    );
+}
+#[test]
+fn wires() {
+    let src = "export component App() wraps headless::Toggle {row {row @wire(headless::Toggle::Trigger)}}";
+    check(src, None);
+    for role in [
+        "Toggle::Wrong",
+        "Button::Trigger",
+        "MenuItem::Trigger",
+        "Wrong::Trigger",
+        "Toggle::Icon",
+    ] {
+        check(&src.replace("Toggle::Trigger", role), Some("E205"));
+    }
+    check(
+        &src.replace(
+            "row @wire",
+            "row @wire(headless::Toggle::Trigger);row @wire",
+        ),
+        Some("E205"),
+    );
+    for c in CONTROLLERS {
+        let name = c.name;
+        check(
+            &format!("export component App() wraps headless::{name}::Unknown {{row}}"),
+            Some("E205"),
+        );
+        for r in c.roles {
+            check(
+                &format!(
+                    "export component Part() wraps headless::{name}::{} {{row}}",
+                    r.nominal
+                ),
+                None,
+            );
+        }
+    }
+}
+
+#[test]
+fn inline_patch() {
+    let src = "tokens Ui as ui { text { fg: Color = #fff; dim: Color = #000 } } export component App(){row @theme(patch: {text {fg: .transparent, dim: $ui.text.fg}})}";
+    check(src, None);
+    check(&src.replace("dim: $ui.text.fg", "fg: #000"), Some("E207"));
+    check(
+        &src.replace("dim: $ui.text.fg", "other: #000"),
+        Some("E413"),
+    );
+    check(&src.replace(".transparent", "false"), Some("E205"));
+    for rhs in [
+        "live",
+        "$view.width",
+        "$env.color_scheme",
+        "&h.hover",
+        "title",
+    ] {
+        check(
+            &format!(
+                "state live: Color = #aaa; {}",
+                src.replace("App()", "App(title: Color)")
+                    .replace(".transparent", rhs)
+            ),
+            Some("E413"),
+        );
+    }
+}
+#[test]
+fn prelude() {
+    for (name, key, case) in [
+        ("Tabs", "activation", "automatic"),
+        ("Tabs", "orientation", "vertical"),
+        ("TreeView", "selection_mode", "multiple"),
+        ("CommandPalette", "presentation", "embedded"),
+    ] {
+        let src = format!("export component App() wraps headless::{name} {{row({key}: .{case})}}");
+        check(&src, None);
+        check(&src.replace(case, "wrong"), Some("E205"));
+    }
+}
+#[test]
+fn host_ink() {
+    for (color, status) in [
+        (".inherit", ProofStatus::Proved),
+        ("#fff", ProofStatus::Failed),
+    ] {
+        let src = format!(
+            r#"component Tip() {{row(bg: #fff, color: #000) {{slot label}}}} export component App() {{Tip() {{fill label {{text("Hint", color: {color})}}}}}}"#
+        );
+        check(&src, None);
+        let (mut db, p, f) = project(&src);
+        let app = db.module_scope(f).unwrap().resolve("App").unwrap().owner;
+        let lint = db.lint_package(p).unwrap();
+        assert!(
+            lint.proofs()
+                .iter()
+                .any(|proof| proof.owner() == app && proof.status() == status),
+            "{lint:?}"
+        );
+    }
+}
+
+#[test]
+fn mod_isolation() {
+    for declaration in [
+        "row @wire(headless::Button::Trigger)",
+        "row state_scope panel",
+        "row @theme(patch: { $Ui.fg: #fff })",
+        "row @item_group",
+    ] {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "host/fret.toml",
+            "[package]
+name='host'
+version='1.0.0'
+role='app'
+entry='src/main.fret'",
+        );
+        fs.insert_text(
+            "host/src/main.fret",
+            "@fret(1)
+export component App(){row as export part surface: Skin<Paint>}",
+        );
+        fs.insert_text(
+            "patch/fret.toml",
+            "[package]
+name='patch'
+version='1.0.0'
+role='mod'
+entry='src/main.fret'
+[mod]
+target='host'
+target_version='>=1.0, <2.0'
+[dependencies]
+host={path='../host'}",
+        );
+        fs.insert_text(
+            "patch/src/main.fret",
+            format!(
+                "@fret(1)
+tokens Ui {{fg: Color = #000}}
+component Bad() wraps headless::Button {{ {declaration} }}"
+            ),
+        );
+        let out = fret_compiler::compile_package(&fs, "patch", None, &Default::default());
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == "E507" && d.message.contains("wires")),
+            "{declaration}: {:?}",
+            out.diagnostics
+        );
+    }
+}
+#[test]
+fn through_fill() {
+    let src = "component Leaf() {row {when scope.panel.hover {opacity: 1}}} component Host(){stack &host @portal_host(space: .local, clip: .panel, modal: .local) {row {slot label}}} export component App(){row state_scope panel {Host(){fill label {Leaf()}}}}";
+    check(src, None);
+    check(
+        &src.replace("row {slot", "row @portal(to: &host) {slot"),
+        Some("E310"),
+    );
+    check(
+        &src.replace("row {slot", "row state_scope panel {slot")
+            .replace("panel {Host", "other {Host"),
+        None,
+    );
+}
+#[test]
+fn wire_structure() {
+    let split = "export component App() wraps headless::SplitPane {row {row @wire(headless::SplitPane::First);row @wire(headless::SplitPane::Handle);row @wire(headless::SplitPane::Second)}}";
+    check(split, None);
+    check(
+        &split.replace(
+            "row @wire(headless::SplitPane::Handle)",
+            "row {row @wire(headless::SplitPane::Handle)}",
+        ),
+        Some("E205"),
+    );
+    let menu = "export component App() wraps headless::Menu {row {col @wire(headless::Menu::Content) {row @wire(headless::Menu::Arrow)}}}";
+    check(menu, None);
+    check(
+        &menu
+            .replace("Content) {row", "Content);row")
+            .replace("}}}", "}}"),
+        Some("E205"),
+    );
+    let compound = "export component Trigger() wraps headless::Toggle::Trigger {row} component Display(){row as export part trigger: Skin<Paint>} export component App() wraps headless::Toggle {row {Trigger(); Display()}}";
+    check(compound, None);
+    check(
+        &compound.replace("Trigger(); Display()", "Trigger(); Trigger()"),
+        Some("E205"),
+    );
+    let build = |n| {
+        format!(
+            "export component App() wraps headless::ResizablePanelGroup {{row {{ {} }} }}",
+            "row @wire(headless::ResizablePanelGroup::Panel);".repeat(n)
+        )
+    };
+    check(&build(32), None);
+    check(&build(33), Some("E205"));
+}
+#[test]
+fn slot_secrets_are_lexical() {
+    let src = r#"component Tip(value: Secret<String>){row(color: #000,bg: #fff) {slot label(data: value)}} export component App(value: Secret<String>){Tip(value: value){fill label(data: s){text(s,w: 80dp, truncate: true,color: .inherit)}}}"#;
+    check(src, None);
+    check(
+        &src.replace(
+            "text(s,w: 80dp, truncate: true,color: .inherit)",
+            "if s == s {row}",
+        ),
+        Some("E501"),
+    );
+}
+#[test]
+fn host_branches_and_resets() {
+    let src = "component Host(flag: Bool){stack &base @portal_host(space: .local, clip: .panel, modal: .local){if flag {row @portal(to: &base){row {slot label}}} else {row {slot label}}}} export component App(){Host(flag:true){fill label{row}}}";
+    check(src, None);
+    let (mut db, _, f) = project(src);
+    let owner = db.module_scope(f).unwrap().resolve("Host").unwrap().owner;
+    let summary = db.component_summary(owner).unwrap();
+    let surface = &summary.slot_surface_contracts["label"];
+    assert_eq!(surface.taint_origin, owner);
+    assert_eq!(surface.lexical_theme, owner);
+    let branches = surface.rendered.branches().unwrap();
+    assert_eq!(branches.len(), 2);
+    assert!(branches[0].host.typography_reset && branches[0].host.backdrop_reset);
+    assert!(!branches[1].host.typography_reset);
+}
+
+#[test]
+fn exclusive_exports_agree_on_public_payload() {
+    let src = r#"
+component A(){event edit(value: Bool); row {slot label}}
+component B(){event change(value: Bool); row {slot title}}
+export component App(flag: Bool){
+    if flag { A(){export slot {caption = label}; export on changed = edit} }
+    else { B(){export slot {caption = title}; export on changed = change} }
+}"#;
+    check(src, None);
+    for ty in ["Secret<Bool>", "String"] {
+        check(
+            &src.replace("change(value: Bool)", &format!("change(value: {ty})")),
+            Some("E408"),
+        );
+    }
+    check(
+        &src.replace("caption = title", "caption = title, caption = title"),
+        Some("E410"),
+    );
+}
+
+#[test]
+fn match_partitions_are_path_complete() {
+    let src = "export component App(flag: Bool, ...root: Props<Surface>) {row {match flag {true => {row(...root<Surface>)} false => {col(...root<Surface>)}}}}";
+    check(src, None);
+    check(&src.replace("col(...root<Surface>)", "col"), Some("E411"));
+    check(
+        &src.replace("col(...root<Surface>)", "col(...root<Surface, Paint>)"),
+        Some("E411"),
+    );
+}
+
+#[test]
+fn prunes_constant_false_guards_before_charging_axes() {
+    let rules = [
+        "selected",
+        "checked",
+        "hover",
+        "first_item",
+        "last_item",
+        "dragging",
+        "disabled",
+        "pressed",
+        "focused",
+        "invalid",
+        "open",
+    ]
+    .map(|state| format!("when false && .{state} {{opacity: 0.5}}"))
+    .join(" ");
+    let src = format!("skin Quiet {{ {rules} }} export component App(){{row}}");
+    check(&src, None);
+    let (mut db, p, _) = project(&src);
+    let lut = db.theme_skin_lut(p).unwrap();
+    let table = lut.states.values().next().unwrap();
+    assert_eq!(table.entries.len(), 1);
+    assert_eq!(table.row_for(0, u32::MAX), Some([].as_slice()));
+}
+
+#[test]
+fn typed_controller_params_and_legacy_literals() {
+    let src =
+        "export component App(mode: Activation) wraps headless::Tabs { row(activation: mode) }";
+    check(src, None);
+    check(&src.replace("Activation", "Orientation"), Some("E205"));
+    check(
+        r#"export component App() wraps headless::Tabs {row(activation: "manual")}"#,
+        None,
+    );
+    check(
+        "component Private() wraps headless::Tabs::Trigger {row} export component App(){row}",
+        Some("E205"),
+    );
+}
+
+#[test]
+fn rendered_ink_inverted_and_unknown() {
+    for (paint, status) in [
+        ("bg: #000, color: #fff", ProofStatus::Proved),
+        ("bg: #000, color: #000", ProofStatus::Failed),
+        ("color: #fff", ProofStatus::Unknown),
+    ] {
+        let src = format!(
+            r#"component Host() {{row({paint}) {{slot}}}} export component App() {{Host() {{text("Label", color: .inherit)}}}}"#
+        );
+        check(&src, None);
+        let (mut db, p, f) = project(&src);
+        let app = db.module_scope(f).unwrap().resolve("App").unwrap().owner;
+        let report = db.lint_package(p).unwrap();
+        assert!(
+            report
+                .proofs()
+                .iter()
+                .any(|p| p.owner() == app && p.status() == status),
+            "{src}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn all_pseudo_receivers_use_rom_bit_order() {
+    let names = [
+        "hover",
+        "pressed",
+        "focused",
+        "focus_visible",
+        "disabled",
+        "drop_target",
+        "checked",
+        "selected",
+        "focus_within",
+        "invalid",
+        "readonly",
+        "indeterminate",
+        "open",
+        "exiting",
+        "active",
+        "focus_visible_within",
+        "starting",
+        "ending",
+        "empty",
+        "placeholder_shown",
+        "dragging",
+        "resizing",
+        "first_item",
+        "last_item",
+    ];
+    for (index, name) in names.iter().enumerate() {
+        let src = format!(
+            "skin S {{when .{name} {{opacity: 1}}}} export component App(){{row &source state_scope panel {{col {{when &source.{name} && scope.panel.{name} {{opacity: 0.5}}}}}}}}"
+        );
+        check(&src, None);
+        let (mut db, p, _) = project(&src);
+        let lut = db.theme_skin_lut(p).unwrap();
+        let table = lut.states.values().next().unwrap();
+        let bit = 1u32 << index;
+        assert_eq!(
+            table.pseudo_mask,
+            bit | fret_loader::PseudoStateMask::DISABLED
+        );
+        assert_eq!(table.row_for(0, bit).unwrap(), [(0, false)], "{name}");
+        assert!(table.row_for(0, 0).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn same_tier_preserves_source_order_and_gates_disabled() {
+    let src = "skin S {when .reduced_motion {opacity: 0.2} when .disabled && .focus_visible {opacity: 0.5} when .hover && .pressed {opacity: 0.8} when .hover {opacity: 1}} export component App(){row}";
+    check(src, None);
+    let (mut db, p, _) = project(src);
+    let lut = db.theme_skin_lut(p).unwrap();
+    let table = lut.states.values().next().unwrap();
+    assert_eq!(
+        table.row_for(0, 3).unwrap(),
+        [(2, false), (3, false), (0, true)]
+    );
+    assert_eq!(table.row_for(0, 27).unwrap(), [(1, false), (0, true)]);
+}
+
+#[test]
+fn static_functions_and_shadowed_inputs() {
+    check(
+        "fn inc(x: Int) -> Int {x + 1} export component App(inout count: Int = state(inc(2))) {row}",
+        None,
+    );
+    let src = "tokens Ui {fg: Color = #fff} const ink: Color = #aaa; export component App(){row @theme(patch: {$Ui.fg: ink})}";
+    check(src, None);
+    check(&src.replace("App()", "App(ink: Color)"), Some("E413"));
+    check(
+        &src.replace("$Ui.fg: ink", "$Ui.fg: .inherit()"),
+        Some("E413"),
+    );
+    check(
+        "export component App(inout? x: Bool?) {if is_provided(x) && x {row}}",
+        Some("E205"),
+    );
+}
+
+#[test]
+fn preference_contrast_checks_both_host_palettes() {
+    for (accent, status) in [("#fff", ProofStatus::Proved), ("#000", ProofStatus::Failed)] {
+        let src = format!(
+            r#"component Pill() {{row(bg: #fff, color: #000) {{when .high_contrast {{bg: #000; color: {accent}}} slot label}}}} export component App() {{Pill() {{fill label {{text("Label", color: .inherit, bg: .transparent)}}}}}}"#
+        );
+        check(&src, None);
+        let (mut db, p, f) = project(&src);
+        let app = db.module_scope(f).unwrap().resolve("App").unwrap().owner;
+        let report = db.lint_package(p).unwrap();
+        assert!(
+            report
+                .proofs()
+                .iter()
+                .any(|p| p.owner() == app && p.status() == status),
+            "{src}: {report:?}"
+        );
+    }
+}

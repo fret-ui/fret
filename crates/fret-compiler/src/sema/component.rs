@@ -31,7 +31,9 @@ use crate::{
 use fret_loader::schema::{CAP_MOTION, CAP_PAINT, CAP_TYPOGRAPHY};
 use fret_syntax::BuiltinDirective;
 
+mod paths;
 pub(super) mod structure;
+pub(super) use paths::state_receiver;
 
 const NATIVE_PART_CAPS: u8 = CAP_PAINT | CAP_TYPOGRAPHY | CAP_MOTION;
 const MAX_RECURSION_CLONES: usize = 32;
@@ -95,12 +97,77 @@ pub struct ParamSummary {
     pub direction: ParameterDirection,
     /// Whether a default expression is declared.
     pub has_default: bool,
+    /// Authored channel ownership, independent of value nullability.
+    pub inout_kind: Option<crate::hir::InoutKind>,
     /// Taint classification of the parameter type.
     pub taint: Taint,
     /// Whether the parameter preserves `NonPercentLength`.
     pub non_percent: bool,
     /// Public default expression + folded value fingerprint.
     pub default_fingerprint: Option<String>,
+}
+
+// Freeze A wrappers that explicitly test presence or forward an optional channel
+// still use the old spelling until migration. A bang always wins.
+pub(super) fn controlled(b: &BodyHir, p: &crate::hir::HirParam) -> bool {
+    if p.inout == Some(InoutMode::Required) {
+        return true;
+    }
+    if p.inout_kind != Some(crate::hir::InoutKind::Controlled) {
+        return false;
+    }
+    let refers = |mut e| {
+        while let Some(
+            HirExpr::Field { base, .. } | HirExpr::Index { base, .. } | HirExpr::Group(base),
+        ) = b.exprs().get(e)
+        {
+            e = *base;
+        }
+        matches!(b.exprs().get(e), Some(HirExpr::Ident(n)) if b.text(*n)==b.text(p.name))
+    };
+    let contains_place = |block| {
+        b.block(block)
+            .unwrap_or_default()
+            .iter()
+            .any(|s| matches!(*s, HirStmt::Expr(e) if refers(e)))
+    };
+    let optional_read = b.exprs().values().iter().any(|x| match *x {
+        HirExpr::Binary {
+            op: crate::hir::BinaryOp::Coalesce,
+            lhs,
+            ..
+        } => {
+            refers(lhs)
+                && !matches!(
+                    p.ty.and_then(|ty| b.types().get(ty)),
+                    Some(crate::hir::HirType::Named { nullable: true, .. })
+                )
+        }
+        HirExpr::Call { callee, args } => {
+            body_path_string(b, callee).as_deref() == Some("is_provided")
+                && matches!(args.get(b.args()), Some([HirArg::Value(e)]) if refers(*e))
+        }
+        _ => false,
+    });
+    let forwarded = b.attrs().values().iter().any(|x| {
+        matches!(*x, HirAttr::Binding(_, crate::hir::BindOp::Forward, block) if contains_place(block))
+    });
+    let fallback = b.stmts().iter().any(|s| {
+        let HirStmt::Control(Control::Targets, chain) = *s else {
+            return false;
+        };
+        let mut targets = b
+            .block(chain)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| match *s {
+                HirStmt::Control(Control::Place, place) => Some(place),
+                _ => None,
+            });
+        targets.next_back();
+        targets.any(contains_place)
+    });
+    !(optional_read || forwarded || fallback)
 }
 
 impl ParamSummary {
@@ -309,6 +376,10 @@ pub struct ComponentContract {
     pub parts: BTreeMap<String, u8>,
     /// Declared `...root: Props<...>` capability mask, if present.
     pub root_capability_mask: Option<u8>,
+    /// Individual properties withheld from the root grant.
+    pub root_exclusions: BTreeSet<String>,
+    /// Nominal providers and requirements passed through the rendered tree.
+    pub state_scopes: ScopeContract,
     /// Terminal native tag and intersected grant for `...root` forwarding.
     pub forwarded_root: Option<ForwardedRootSummary>,
     /// Effective slot contracts keyed by slot name (`""` for default slot).
@@ -331,6 +402,20 @@ pub struct ComponentContract {
     pub slot_parent_axes: BTreeMap<String, crate::sema::taint::Axes>,
     /// Taint summary across all component ports and secret text layout requirements.
     pub taint_surface: ComponentTaintSummary,
+}
+
+/// Name-only state scope effects. Body-local handles stay in the full summary.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct ScopeContract {
+    /// Providers declared in this template.
+    pub provided: BTreeSet<String>,
+    /// Names that must be bound by a caller.
+    pub required: BTreeSet<String>,
+    /// Providers available on every rendered path to each fill.
+    pub at_slots: BTreeMap<String, BTreeSet<String>>,
+    /// Slots that can be rendered under a portal.
+    pub portal_slots: BTreeSet<String>,
 }
 
 /// Complete demand-driven summary of one component declaration, including live
@@ -414,7 +499,7 @@ fn node_has_slot_delegation(body: &BodyHir, node: &HirNode) -> bool {
         return false;
     };
     body.block(node_body).unwrap_or_default().iter().any(|s| {
-        matches!(*s, HirStmt::Forward(fid) if body.forwards().get(fid).is_some_and(|f| f.kind == ForwardKind::Slot))
+        matches!(*s,HirStmt::Control(Control::ExportGroup(ForwardKind::Slot),_)) || matches!(*s, HirStmt::Forward(fid) if body.forwards().get(fid).is_some_and(|f| f.kind == ForwardKind::Slot))
     })
 }
 
@@ -594,7 +679,16 @@ pub fn compute_component_summary(
             continue;
         }
         let pname = body.text(param.name).unwrap_or_default().to_owned();
+        if param.inout_kind == Some(crate::hir::InoutKind::Relay) && param.default.is_some() {
+            resolver.error_at(
+                owner,
+                pid,
+                "E414",
+                "inout? is a zero-slot relay and cannot have an initializer",
+            );
+        }
         let direction = match param.inout {
+            _ if controlled(body, &param) => ParameterDirection::RequiredInout,
             Some(InoutMode::Required) => ParameterDirection::RequiredInout,
             Some(InoutMode::PureRelay | InoutMode::LocalState(_)) => ParameterDirection::Inout,
             None => ParameterDirection::In,
@@ -640,6 +734,7 @@ pub fn compute_component_summary(
                 public_type,
                 direction,
                 has_default: param.default.is_some(),
+                inout_kind: param.inout_kind,
                 taint,
                 non_percent,
                 default_fingerprint,
@@ -649,6 +744,9 @@ pub fn compute_component_summary(
 
     // 2. `wraps` controller binding & `@max_depth`
     let wraps = extract_wraps(body);
+    if visibility == Visibility::Private && wraps.as_ref().is_some_and(|w| w.wire_role.is_some()) {
+        resolver.error_owner(owner, "E205", "a compound controller role must be exported");
+    }
     let max_depth = extract_max_depth(body).map(|(limit, _)| limit);
 
     // 3. Direct callees
@@ -661,6 +759,7 @@ pub fn compute_component_summary(
     let mut slots_acc = BTreeMap::<String, SlotAcc>::new();
     let mut host_branches =
         BTreeMap::<String, Vec<(Vec<BranchCondition>, Option<RenderedHost>)>>::new();
+    let mut forwarded_surfaces = BTreeMap::new();
     let mut slot_decl_handles = BTreeMap::<String, SlotId>::new();
     let mut flow_roots = FlowCardinality::ZERO;
     let mut root_slot = None;
@@ -757,10 +856,12 @@ pub fn compute_component_summary(
             param_types: &param_types,
             resolver: &mut resolver,
             callee_summaries,
+            event_sites: Default::default(),
             events: &mut events,
             parts: &mut parts,
             slots: &mut slots_acc,
             host_branches: &mut host_branches,
+            forwarded_surfaces: &mut forwarded_surfaces,
             slot_decl_handles: &mut slot_decl_handles,
             ancestor_skins: Vec::new(),
             branch_stack: Vec::new(),
@@ -865,15 +966,13 @@ pub fn compute_component_summary(
             "declared root props are unused",
         );
     }
-    if spreads > 0
-        && (root_capability_mask.is_none()
-            || spreads != 1
-            || verified_root_node
-                .and_then(|n| body.nodes().get(n))
-                .is_none_or(|n| !node_has_root_spread(body, n)))
-    {
-        resolver.error_owner(owner, "E411", "spread root props exactly once at the root");
-    }
+    let (root_exclusions, state_scopes) = paths::validate(
+        &mut resolver,
+        owner,
+        body,
+        verified_root_node,
+        wraps.as_ref(),
+    );
     // 5. Finalize slots & SlotHostProjection / SlotSurfaceContract
     let mut slots = BTreeMap::new();
     let mut slot_host_projections = BTreeMap::new();
@@ -895,6 +994,14 @@ pub fn compute_component_summary(
             let surface = SlotSurfaceContract::new(qualified_slot, owner, owner)
                 .with_host(projection.clone());
             slot_surface_contracts.insert(slot_name.clone(), surface);
+        }
+        if !slot_surface_contracts.contains_key(&slot_name)
+            && let Some(source) = forwarded_surfaces.remove(&slot_name)
+        {
+            slot_surface_contracts.insert(
+                slot_name.clone(),
+                SlotSurfaceContract::new(source, owner, owner).with_host(projection.clone()),
+            );
         }
         slot_host_projections.insert(slot_name.clone(), projection);
 
@@ -1029,6 +1136,8 @@ pub fn compute_component_summary(
         events,
         parts,
         root_capability_mask,
+        root_exclusions,
+        state_scopes,
         forwarded_root,
         slots,
         flow_roots,
@@ -1087,6 +1196,7 @@ fn digest_component_summary(
     } else {
         bytes.push(0);
     }
+    bytes.extend(format!("{:?}{:?}", contract.root_exclusions, contract.state_scopes).as_bytes());
     bytes.push(contract.root_capability_mask.unwrap_or(0));
     bytes.push(u8::from(contract.root_capability_mask.is_some()));
     if let Some(fr) = &contract.forwarded_root {
@@ -1124,6 +1234,7 @@ fn digest_component_summary(
         bytes.extend_from_slice(p.public_type.as_bytes());
         bytes.push(u8::from(p.non_percent));
         bytes.push(p.direction as u8);
+        bytes.push(p.inout_kind.map_or(0, |k| k as u8 + 1));
         bytes.push(u8::from(p.has_default));
         bytes.push(p.taint as u8);
         if let Some(fp) = &p.default_fingerprint {
@@ -1397,10 +1508,12 @@ struct SlotWalkCtx<'a, 'b> {
     param_types: &'a BTreeMap<String, TypeId>,
     resolver: &'b mut HirResolver<'a>,
     callee_summaries: &'a BTreeMap<OwnerId, Arc<ComponentSummary>>,
+    event_sites: BTreeMap<String, Vec<Vec<BranchCondition>>>,
     events: &'b mut BTreeMap<String, Vec<EventFieldSummary>>,
     parts: &'b mut BTreeMap<String, u8>,
     slots: &'b mut BTreeMap<String, SlotAcc>,
     host_branches: &'b mut HostBranchesMap,
+    forwarded_surfaces: &'b mut BTreeMap<String, crate::hir::OwnerQualified<crate::hir::Slot>>,
     slot_decl_handles: &'b mut BTreeMap<String, SlotId>,
     ancestor_skins: Vec<Vec<SkinSummary>>,
     branch_stack: Vec<BranchCondition>,
@@ -1608,8 +1721,8 @@ impl SlotWalkCtx<'_, '_> {
             let (typo_reset, backdrop_reset) = node_visual_resets(self.body, node);
             self.enclosing_host = Some(RenderedHost::new(
                 qualified_node,
-                typo_reset,
-                backdrop_reset,
+                typo_reset || prev_host.is_some_and(|h| h.typography_reset),
+                backdrop_reset || prev_host.is_some_and(|h| h.backdrop_reset),
             ));
         }
 
@@ -1680,6 +1793,19 @@ impl SlotWalkCtx<'_, '_> {
                     return;
                 };
                 let inner = fwd.inner.and_then(|s| self.body.text(s)).unwrap_or(outer);
+                let paths = self.event_sites.entry(outer.to_owned()).or_default();
+                if paths
+                    .iter()
+                    .any(|p| !structure::exclusive(p, &self.branch_stack))
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        fid,
+                        "E408",
+                        format!("duplicate exported event {outer}"),
+                    );
+                }
+                paths.push(self.branch_stack.clone());
                 if let Some(inner_fields) = callee.and_then(|c| c.events.get(inner)) {
                     self.events
                         .entry(outer.to_owned())
@@ -1696,6 +1822,20 @@ impl SlotWalkCtx<'_, '_> {
                     .and_then(|s| self.body.text(s))
                     .unwrap_or(inner_name)
                     .to_owned();
+                if callee.is_none_or(|c| !c.slots.contains_key(inner_name))
+                    || self.host_branches.get(&outer_name).is_some_and(|sites| {
+                        sites
+                            .iter()
+                            .any(|(path, _)| !structure::exclusive(path, &self.branch_stack))
+                    })
+                {
+                    self.resolver.error_at(
+                        self.owner,
+                        fid,
+                        "E410",
+                        format!("unknown or duplicate exported slot {outer_name}"),
+                    );
+                }
                 let mut acc = if let Some(target) = callee.and_then(|c| c.slots.get(inner_name)) {
                     SlotAcc {
                         fields: target.fields.clone(),
@@ -1750,6 +1890,10 @@ impl SlotWalkCtx<'_, '_> {
                     && let Some(c_sum) = self.callee_summaries.get(&c_owner)
                     && let Some(c_proj) = c_sum.slot_host_projections.get(inner_name)
                 {
+                    if let Some(surface) = c_sum.slot_surface_contracts.get(inner_name) {
+                        self.forwarded_surfaces
+                            .insert(outer_name.clone(), surface.slot);
+                    }
                     match c_proj {
                         SlotHostProjection::Uniform(host) => {
                             self.host_branches
@@ -1780,6 +1924,17 @@ impl SlotWalkCtx<'_, '_> {
                 }
 
                 if let Some(existing) = self.slots.get_mut(&outer_name) {
+                    if existing.fields != acc.fields
+                        || existing.exact != acc.exact
+                        || existing.anchored != acc.anchored
+                    {
+                        self.resolver.error_at(
+                            self.owner,
+                            fid,
+                            "E410",
+                            "inconsistent exported slot contracts across branches",
+                        );
+                    }
                     existing.merge(acc);
                 } else {
                     self.slots.insert(outer_name, acc);
@@ -2003,8 +2158,8 @@ impl SlotWalkCtx<'_, '_> {
 }
 
 fn node_visual_resets(body: &BodyHir, node: &HirNode) -> (bool, bool) {
-    let mut typo_reset = false;
-    let mut backdrop_reset = node_has_theme_apply(body, node);
+    let mut typo_reset = node_has_directive(body, node, BuiltinDirective::Portal);
+    let mut backdrop_reset = typo_reset || node_has_theme_apply(body, node);
     if let Some(actuals) = node_actuals_block(body, node) {
         for stmt in body.block(actuals).unwrap_or_default() {
             if let HirStmt::Attr(aid) = *stmt
@@ -2016,7 +2171,9 @@ fn node_visual_resets(body: &BodyHir, node: &HirNode) -> (bool, bool) {
                         typo_reset = true;
                     }
                     "color" | "font_size" | "font_family" | "font_weight" | "line_height"
-                    | "letter_spacing" => {
+                    | "letter_spacing"
+                        if dot_member_name(body, *e) != Some("inherit") =>
+                    {
                         typo_reset = true;
                     }
                     "bg" | "bg_gradient" | "backdrop_blur"
@@ -2322,7 +2479,7 @@ impl HirFlow<'_> {
 
     fn find_fill_cardinality(&self, node: &HirNode, target_slot: &str) -> Option<FlowCardinality> {
         let body_b = node_body_block(self.body, node)?;
-        let stmts = self.body.block(body_b)?;
+        let stmts = structure::flattened(self.body, body_b);
         let mut free_items = Vec::new();
         let mut has_any = false;
         for &stmt in stmts {

@@ -22,6 +22,32 @@ fn property(b: &BodyHir, stmt: HirStmt) -> Option<&str> {
 }
 
 impl ExprChecker<'_> {
+    pub(super) fn controller_dot_type(
+        &mut self,
+        key: &str,
+        e: ExprId,
+        env: &LocalEnv,
+    ) -> Option<TypeId> {
+        let member = dot_member_name(self.body, e)?;
+        let name = crate::model::nodes::controller_enum(key)?;
+        let ty = self.resolver.types.prelude_enum(name)?;
+        if self.resolver.types.variant(ty, member).is_none()
+            || matches!(
+                self.body.exprs().get(unwrap_group(self.body, e)),
+                Some(HirExpr::DotMember {
+                    has_argument_list: true,
+                    ..
+                })
+            )
+        {
+            self.push_error(
+                self.expr_span(e),
+                "E205",
+                format!("invalid {name} variant .{member}"),
+            );
+        }
+        Some(self.check_expr(e, env, Some(ty)))
+    }
     pub(super) fn catalog_property(
         &mut self,
         control: &crate::catalog::Control,
@@ -41,6 +67,13 @@ impl ExprChecker<'_> {
             }
             return self.check_property(key, e, env);
         };
+        if matches!(
+            Controller::for_tag(&control.key).and_then(|c| c.property(key)),
+            Some(crate::model::nodes::NativeProperty::Keyword(_))
+        ) && let Some(ty) = self.controller_dot_type(key, e, env)
+        {
+            return ty;
+        }
         let kind = &p.ty.kind;
         if !p.modes.contains(&crate::catalog::Mode::Read)
             && self

@@ -1,6 +1,10 @@
 //! Typed HIR expression and statement resolution with ADR-0006 `Secret<T>` taint firewall.
 
 mod controllers;
+
+pub(crate) fn visit_expr(b: &BodyHir, e: ExprId, visit: impl FnMut(ExprId, HirExpr) -> bool) {
+    provenance::any(b, e, &LocalEnv::default(), visit);
+}
 mod directives;
 pub(crate) use directives::hir_mod_track_peak;
 pub(super) mod domains;
@@ -8,7 +12,7 @@ mod provenance;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::{Taint, expr::PSEUDO_STATES};
+use crate::model::Taint;
 use crate::{
     CompilerDiagnostic,
     hir::{
@@ -637,19 +641,42 @@ impl<'a> ExprChecker<'a> {
             if self.resolver.types.taint(ty) != Taint::Public {
                 accepts_secret = true;
             }
-            if let Some(def) = param.default {
+            if let Some(def) = param.state_initializer.or(param.default) {
                 self.check_expr_assigned(def, &env, ty);
+                if param.state_initializer.is_some()
+                    && (!self.static_value(def, &env, false)
+                        || self
+                            .resolver
+                            .eval_const_expr(
+                                self.owner,
+                                self.body,
+                                def,
+                                &Default::default(),
+                                Some(ty),
+                            )
+                            .is_none())
+                {
+                    self.push_error(
+                        self.expr_span(def),
+                        "E413",
+                        "state initializer must be pure and static",
+                    );
+                }
             }
+            let controlled = super::component::controlled(self.body, &param);
             let writable = param.inout.is_some();
             let is_channel = param.inout.is_some();
             env.bind(pname.clone(), ty, writable, is_channel, true);
-            if matches!(
-                param.inout,
-                Some(crate::hir::InoutMode::PureRelay | crate::hir::InoutMode::LocalState(_))
-            ) {
+            if !controlled
+                && matches!(
+                    param.inout,
+                    Some(crate::hir::InoutMode::PureRelay | crate::hir::InoutMode::LocalState(_))
+                )
+            {
                 env.optional_channel.insert(pname.clone());
             }
-            if matches!(param.inout, Some(crate::hir::InoutMode::PureRelay))
+            if !controlled
+                && matches!(param.inout, Some(crate::hir::InoutMode::PureRelay))
                 && let Some(local) = env.locals.get_mut(&pname)
             {
                 local.relay = true;
@@ -887,23 +914,45 @@ impl<'a> ExprChecker<'a> {
                     }
                 }
             }
+            HirStmt::SkinMatch(id) => {
+                if let Some(m) = self.body.skin_matches().get(id) {
+                    self.check_match_arms(m.arms, Some(m.input), env, true, true);
+                }
+            }
             HirStmt::Rule(rid) => {
                 if let Some(rule) = self.body.rules().get(rid) {
-                    let mut cond_env = env.clone();
-                    cond_env.in_pseudo = true;
-                    let bool_ty = self.prim(PrimitiveType::Bool);
-                    let cond_ty = self.check_expr(rule.condition, &cond_env, Some(bool_ty));
-                    TaintFirewall::check_sink(
-                        &self.resolver.types,
-                        cond_ty,
-                        TaintSink::ControlFlowCondition,
-                        self.universe.path(self.owner.file),
-                        checked_span(self.snapshot, self.owner, rule.condition),
-                        &mut self.resolver.diagnostics,
-                    );
-                    let mut body_env = env.clone();
-                    body_env.scroll_guard |= self.reads_scroll(rule.condition, env);
-                    self.check_block_stmts(rule.effects, &mut body_env, true);
+                    let mut branch_env = env.clone();
+                    for (condition, block) in super::rule_branches(self.body, rule) {
+                        let mut local = branch_env.clone();
+                        if let Some(e) = condition {
+                            let mut guard = branch_env.clone();
+                            guard.in_pseudo = true;
+                            let boolean = self.prim(PrimitiveType::Bool);
+                            let ty = self.check_expr(e, &guard, Some(boolean));
+                            TaintFirewall::check_sink(
+                                &self.resolver.types,
+                                ty,
+                                TaintSink::ControlFlowCondition,
+                                self.universe.path(self.owner.file),
+                                self.expr_span(e),
+                                &mut self.resolver.diagnostics,
+                            );
+                            if self.resolver.types.taint(ty) == Taint::Public
+                                && !self.resolver.types.is_unknown(ty)
+                                && ty != boolean
+                            {
+                                self.push_error(
+                                    self.expr_span(e),
+                                    "E205",
+                                    "when guard must be Bool",
+                                );
+                            }
+                            self.assume(e, true, &mut local);
+                            self.assume(e, false, &mut branch_env);
+                            local.scroll_guard |= self.reads_scroll(e, env);
+                        }
+                        self.check_block_stmts(block, &mut local, true);
+                    }
                 }
             }
             HirStmt::Attr(aid) => {
@@ -1001,6 +1050,9 @@ impl<'a> ExprChecker<'a> {
                 && let Some(a) = self.body.attachments().get(id)
                 && let crate::hir::AttachmentKind::Directive(d) = a.kind
             {
+                if let Some(p) = a.patch {
+                    self.patch(p, env);
+                }
                 for &arg in a.args.get(self.body.args()).unwrap_or_default() {
                     let HirArg::Named(n, e) = arg else { continue };
                     let Some(field) = self.body.text(n) else {
@@ -1215,9 +1267,7 @@ impl<'a> ExprChecker<'a> {
                 }
                 let key = c_body.text(p.name).unwrap_or_default();
                 let actual = supplied.get(key);
-                if matches!(p.inout, Some(crate::hir::InoutMode::Required))
-                    && actual != Some(&BindOp::Writable)
-                {
+                if super::component::controlled(c_body, &p) && actual != Some(&BindOp::Writable) {
                     self.resolver.error_at(
                         self.owner,
                         nid,
@@ -1760,6 +1810,7 @@ impl<'a> ExprChecker<'a> {
             } => {
                 let bool_ty = self.prim(PrimitiveType::Bool);
                 let cty = self.check_expr(cond, env, Some(bool_ty));
+                self.reject_nullable_bool(cond, cty);
                 TaintFirewall::check_sink(
                     &self.resolver.types,
                     cty,
@@ -2014,11 +2065,12 @@ impl<'a> ExprChecker<'a> {
                         let bool_ty = self.prim(PrimitiveType::Bool);
                         let ty = self.check_expr(eid, env, Some(bool_ty));
                         if self.resolver.types.taint(ty) == Taint::Public
-                            && self
-                                .resolver
-                                .types
-                                .as_primitive(ty)
-                                .is_some_and(|p| p != PrimitiveType::Bool)
+                            && (self.resolver.types.is_option(ty)
+                                || self
+                                    .resolver
+                                    .types
+                                    .as_primitive(ty)
+                                    .is_some_and(|p| p != PrimitiveType::Bool))
                         {
                             self.push_error(
                                 self.expr_span(eid),
@@ -2110,6 +2162,17 @@ impl<'a> ExprChecker<'a> {
             HirStmt::Expr(e) => Some(e),
             _ => None,
         });
+        self.check_match_arms(mb, scrutinee_id, env, in_style, false);
+    }
+    fn check_match_arms(
+        &mut self,
+        mb: Block,
+        scrutinee_id: Option<ExprId>,
+        env: &LocalEnv,
+        in_style: bool,
+        skin: bool,
+    ) {
+        let stmts = self.body.block(mb).unwrap_or_default();
         let scr_ty = match scrutinee_id {
             Some(eid) => {
                 self.reject_scroll(eid, env);
@@ -2127,6 +2190,43 @@ impl<'a> ExprChecker<'a> {
             None => self.resolver.types.unknown(),
         };
 
+        if skin && let Some(input) = scrutinee_id {
+            let b = self.body;
+            let mut domain = vec![scr_ty];
+            let mut discrete = true;
+            while let Some(ty) = domain.pop() {
+                match self.resolver.types.get(ty) {
+                    TypeKind::Tuple(items) => domain.extend(items),
+                    TypeKind::Option(t) => domain.push(*t),
+                    TypeKind::Primitive(PrimitiveType::Bool) => {}
+                    TypeKind::Nominal(def)
+                        if self.resolver.types.is_enum(ty)
+                            && def.members.iter().all(|(_, p)| p.is_none()) => {}
+                    _ => discrete = false,
+                }
+            }
+            if !discrete
+                || provenance::any(b, input, env, |id, x| match x {
+                    HirExpr::Ident(n) => b.text(n).is_none_or(|k| {
+                        !env.locals.get(k).is_some_and(|v| v.is_param)
+                            && !self.universe.resolve(self.owner.file, k).is_some_and(|s| {
+                                matches!(s.kind, ItemKind::Const | ItemKind::PureAlias)
+                            })
+                    }),
+                    HirExpr::Path(_) => body_path_string(b, id)
+                        .and_then(|n| self.universe.resolve(self.owner.file, &n))
+                        .is_none_or(|s| !matches!(s.kind, ItemKind::Const | ItemKind::PureAlias)),
+                    HirExpr::TokenRef(..) | HirExpr::HandleRef(_) | HirExpr::Field { .. } => true,
+                    _ => false,
+                })
+            {
+                self.push_error(
+                    self.expr_span(input),
+                    "E416",
+                    "skin match requires discrete parameters or constants",
+                );
+            }
+        }
         let mut arm_pats = Vec::new();
         for s in stmts {
             if let HirStmt::Control(Control::Arm, ab) = *s {
@@ -2136,6 +2236,14 @@ impl<'a> ExprChecker<'a> {
                     HirStmt::Pattern(p) => Some(p),
                     _ => None,
                 }) {
+                    if skin && !self.valid_skin_pattern(pat, scr_ty) {
+                        self.resolver.error_at(
+                            self.owner,
+                            pat,
+                            "E205",
+                            "invalid discrete skin pattern",
+                        );
+                    }
                     arm_pats.push(pat);
                     self.bind_match_pattern(pat, scr_ty, &mut arm_env);
                 }
@@ -2151,6 +2259,35 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
+    fn valid_skin_pattern(&self, p: Handle<HirPattern>, ty: TypeId) -> bool {
+        let t = &self.resolver.types;
+        let b = self.body;
+        let base = t.strip_option(ty);
+        let children = |block| {
+            b.block(block)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|s| match *s {
+                    HirStmt::Pattern(h) => Some(h),
+                    _ => None,
+                })
+        };
+        match b.patterns().get(p).copied() {
+            Some(HirPattern::Bind(n)) => b.text(n) == Some("_"),
+            Some(HirPattern::Literal(Literal::Bool(_), _)) => {
+                t.as_primitive(base) == Some(PrimitiveType::Bool)
+            }
+            Some(HirPattern::Literal(Literal::Null, _)) => t.is_option(ty),
+            Some(HirPattern::Variant(e, _, false)) => {
+                dot_member_name(b, e).is_some_and(|n| t.variant(base, n).is_some())
+            }
+            Some(HirPattern::Tuple(a)) => {
+                matches!(t.get(base),TypeKind::Tuple(ts) if children(a).count()==ts.len() && children(a).zip(ts).all(|(p,t)|self.valid_skin_pattern(p,*t)))
+            }
+            Some(HirPattern::Alternative(a)) => children(a).all(|p| self.valid_skin_pattern(p, ty)),
+            _ => false,
+        }
+    }
     fn check_for_stmt(&mut self, fb: Block, env: &LocalEnv) {
         let stmts = self.body.block(fb).unwrap_or_default();
         let patterns: Vec<Handle<HirPattern>> = stmts
@@ -3702,12 +3839,17 @@ impl<'a> ExprChecker<'a> {
             }
             return ty;
         }
+        if matches!(member, "transparent" | "inherit")
+            && want == Some(self.prim(PrimitiveType::Color))
+        {
+            return self.prim(PrimitiveType::Color);
+        }
         if matches!(member, "high_contrast" | "reduced_motion")
             && (env.in_pseudo || want == Some(self.prim(PrimitiveType::Bool)))
         {
             return self.prim(PrimitiveType::Bool);
         }
-        if PSEUDO_STATES.contains(&member)
+        if (member == "rtl" || super::lut::pseudo::<u32>(member).is_some())
             && (env.in_pseudo || want == Some(self.prim(PrimitiveType::Bool)))
         {
             return self.prim(PrimitiveType::Bool);
@@ -3731,6 +3873,19 @@ impl<'a> ExprChecker<'a> {
         self.prim(PrimitiveType::U64)
     }
 
+    fn reject_nullable_bool(&mut self, id: ExprId, ty: TypeId) {
+        let types = &self.resolver.types;
+        if types.is_option(ty)
+            && types.as_primitive(types.strip_option(ty)) == Some(PrimitiveType::Bool)
+        {
+            self.push_error(
+                self.expr_span(id),
+                "E205",
+                "expected Bool, found Bool?; coalesce the nullable value explicitly",
+            );
+        }
+    }
+
     fn check_unary(
         &mut self,
         expr_id: ExprId,
@@ -3751,7 +3906,10 @@ impl<'a> ExprChecker<'a> {
             {
                 self.resolver.types.unknown()
             }
-            crate::hir::UnaryOp::Not => self.prim(PrimitiveType::Bool),
+            crate::hir::UnaryOp::Not => {
+                self.reject_nullable_bool(sub, inner);
+                self.prim(PrimitiveType::Bool)
+            }
             crate::hir::UnaryOp::Negate => {
                 if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::U64) {
                     self.push_error(self.expr_span(expr_id), "E205", "u64 cannot be negated");
@@ -3800,6 +3958,8 @@ impl<'a> ExprChecker<'a> {
             let mut right_env = env.clone();
             self.assume(lhs, op == Op::And, &mut right_env);
             let r = self.check_expr(rhs, &right_env, Some(bool_ty));
+            self.reject_nullable_bool(lhs, l);
+            self.reject_nullable_bool(rhs, r);
             TaintFirewall::check_sink(
                 &self.resolver.types,
                 r,
@@ -3959,6 +4119,7 @@ impl<'a> ExprChecker<'a> {
     ) -> TypeId {
         let bool_ty = self.prim(PrimitiveType::Bool);
         let cty = self.check_expr(cond, env, Some(bool_ty));
+        self.reject_nullable_bool(cond, cty);
         TaintFirewall::check_sink(
             &self.resolver.types,
             cty,
@@ -4033,6 +4194,36 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
     ) -> TypeId {
         let member = self.body.text(field_sym).unwrap_or_default();
+        if let Some(receiver) = super::component::state_receiver(self.body, expr_id) {
+            if let crate::hir::StateReceiver::Handle(h) = receiver
+                && self.body.nodes().values().iter().any(|n| {
+                    n.handle.and_then(|e| self.body.exprs().get(e)) == Some(&HirExpr::HandleRef(h))
+                        && nominal_name(self.body, n.tag).is_some_and(|tag| {
+                            self.universe.control(self.owner.file, &tag).is_some()
+                        })
+                })
+            {
+                return self.controller_output(h, member, env);
+            }
+            if super::lut::pseudo::<u32>(member).is_some() {
+                if self.body.root().kind != ItemKind::Component {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E310",
+                        "state receivers require a component tree",
+                    );
+                }
+                return self.prim(PrimitiveType::Bool);
+            }
+            if matches!(receiver, crate::hir::StateReceiver::Scope(_)) {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E205",
+                    format!("unknown scope state {member}"),
+                );
+                return self.resolver.types.unknown();
+            }
+        }
         self.check_bus_dot(base, member, env);
         if let Some(HirExpr::Ident(sym)) = self.body.exprs().get(unwrap_group(self.body, base)) {
             match self.body.text(*sym) {
@@ -5493,6 +5684,10 @@ impl<'a> ExprChecker<'a> {
             | "border_right_width"
             | "border_top_width"
             | "border_bottom_width"
+            | "radius_start"
+            | "radius_end"
+            | "radius_top"
+            | "radius_bottom"
             | "radius_top_start"
             | "radius_top_end"
             | "radius_bottom_start"
@@ -5501,8 +5696,9 @@ impl<'a> ExprChecker<'a> {
             | "x"
             | "y"
             | "stroke_width" => (PrimitiveType::Length, false),
-            "color" | "border_color" | "tint" | "fill" | "bg" => (PrimitiveType::Color, false),
+            "color" | "outline" | "tint" | "fill" | "bg" => (PrimitiveType::Color, false),
             "text_gradient" | "border_gradient" | "bg_gradient" => (PrimitiveType::Gradient, true),
+            k if k.ends_with("_color") && k != "fallback_color" => (PrimitiveType::Color, false),
             "fallback_color" => (PrimitiveType::Color, true),
             "min_lines" | "font_weight" | "max_lines" | "iterations_count" | "grid_col"
             | "grid_row" | "col_span" | "row_span" | "max_length" => (PrimitiveType::Int, false),

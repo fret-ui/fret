@@ -23,6 +23,7 @@ pub(crate) struct Inputs {
     pub typed: BTreeMap<OwnerId, Arc<crate::sema::expr::TypedBody>>,
     pub paths: BTreeMap<FileId, String>,
     pub mount_profile: fret_loader::MountProfile,
+    pub(crate) summaries: BTreeMap<OwnerId, Arc<sema::ComponentSummary>>,
     pub(crate) contracts: BTreeMap<OwnerId, Arc<ComponentContract>>,
     pub(crate) skins: BTreeMap<OwnerId, crate::sema::SkinSummary>,
     lut_edges: Vec<MemoKey>,
@@ -399,6 +400,20 @@ impl QueryDb {
                 item_queue.extend(cc.callees.iter().copied());
             }
 
+            if owner.local.kind == ItemKind::Component
+                && data
+                    .contracts
+                    .get(&owner)
+                    .is_some_and(|c| !c.slots.is_empty())
+                && root_spec.role != PackageRole::Mod
+            {
+                data.summaries
+                    .insert(owner, self.component_summary_inner(owner, ctx)?);
+                push_unique(
+                    &mut data.lint_edges,
+                    MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx),
+                );
+            }
             if is_dep
                 && owner.local.kind == ItemKind::Component
                 && root_spec.role == PackageRole::Mod
@@ -516,7 +531,7 @@ impl QueryDb {
         &mut self,
         pkg: PackageId,
         inputs: &Inputs,
-    ) -> Result<Arc<ThemeSkinLut>, QueryError> {
+    ) -> Result<Arc<ThemeSkinLut<u32>>, QueryError> {
         let key = MemoKey::Package(Q::ThemeSkinLut, pkg);
         let v = self.stage(key, &inputs.lut_edges, |_| {
             Ok(Value::Lut(Arc::new(crate::sema::lut::specialize(
@@ -527,7 +542,7 @@ impl QueryDb {
     }
 
     /// Evaluate the finite skin state space for every reachable theme.
-    pub fn theme_skin_lut(&mut self, pkg: PackageId) -> Result<Arc<ThemeSkinLut>, QueryError> {
+    pub fn theme_skin_lut(&mut self, pkg: PackageId) -> Result<Arc<ThemeSkinLut<u32>>, QueryError> {
         self.request(|db| {
             if let Some(v) = db.current(MemoKey::Package(Q::ThemeSkinLut, pkg)) {
                 return Ok(extract!(v, Lut));
@@ -541,7 +556,7 @@ impl QueryDb {
         &mut self,
         pkg: PackageId,
         inputs: &Inputs,
-        lut: &ThemeSkinLut,
+        lut: &ThemeSkinLut<u32>,
     ) -> Result<Arc<LintReport>, QueryError> {
         let key = MemoKey::Package(Q::LintPackage, pkg);
         if let Some(v) = self.current(key) {
@@ -629,7 +644,11 @@ impl QueryDb {
         let mut precomputed = None;
         if self.needs_compute(key, &inputs.rom_edges)? {
             self.populate_dep_rom_data(pkg, &mut inputs)?;
-            precomputed = Some(Arc::new(crate::hir_emit::encode(pkg, &inputs, &lut)?));
+            precomputed = Some(Arc::new(crate::hir_emit::encode(
+                pkg,
+                &inputs,
+                &lut.freeze_a(&inputs)?,
+            )?));
         }
         let v = self.stage(key, &inputs.rom_edges, |_| {
             Ok(Value::Product(

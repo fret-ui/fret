@@ -75,8 +75,22 @@ pub(crate) fn element_properties(tag: &str) -> Option<&'static [&'static str]> {
 /// Closed built-in property set accepted on all native `@fret(1)` nodes.
 pub const COMMON_PROPERTIES: &[&str] = AuthoringSchema::COMMON_PROPERTIES;
 
+pub(crate) fn radius(name: &str) -> bool {
+    matches!(
+        name,
+        "radius"
+            | "radius_top_start"
+            | "radius_top_end"
+            | "radius_bottom_start"
+            | "radius_bottom_end"
+            | "radius_start"
+            | "radius_end"
+            | "radius_top"
+            | "radius_bottom"
+    )
+}
 fn common_property(name: &str) -> bool {
-    COMMON_PROPERTIES.contains(&name)
+    radius(name) || COMMON_PROPERTIES.contains(&name)
 }
 
 /// Reports whether a known native tag admits a property, or `None` for other tags.
@@ -438,6 +452,44 @@ impl NativeOutput {
     }
 }
 
+// Keep the ABI keyword order when providing nominal types to the HIR checker.
+const PRESENTATION: &[&str] = &["modal", "inline", "embedded"];
+pub(crate) const CONTROLLER_ENUMS: &[(&str, &str)] = &[
+    ("orientation", "Orientation"),
+    ("side", "AnchorSide"),
+    ("align", "AnchorAlign"),
+    ("snap_align", "AnchorAlign"),
+    ("placement", "Placement"),
+    ("value_unit", "ValueUnit"),
+    ("collision", "Collision"),
+    ("activation", "Activation"),
+    ("visibility", "Visibility"),
+    ("pattern", "Pattern"),
+    ("selection_fallback", "SelectionFallback"),
+    ("keep_lifecycle", "KeepLifecycle"),
+    ("indicator_space", "IndicatorSpace"),
+    ("cue_haptic", "CueHaptic"),
+    ("swipe_direction", "SwipeDirection"),
+    ("selection_mode", "SelectionMode"),
+    ("collision_detection", "CollisionDetection"),
+    ("displacement", "Displacement"),
+    ("presentation", "Presentation"),
+];
+pub(crate) fn controller_enum(key: &str) -> Option<&'static str> {
+    CONTROLLER_ENUMS
+        .iter()
+        .find_map(|&(k, n)| (k == key).then_some(n))
+}
+pub(crate) fn controller_cases(name: &str) -> Option<&'static [&'static str]> {
+    let &(key, _) = CONTROLLER_ENUMS.iter().find(|(_, n)| *n == name)?;
+    if key == "presentation" {
+        return Some(PRESENTATION);
+    }
+    CONTROLLER_KEYWORDS
+        .iter()
+        .find_map(|&(k, cases)| (k == key).then_some(cases))
+}
+
 impl Controller {
     pub(crate) fn for_node_tag(tag: &str) -> Option<Self> {
         if tag.contains("::") || tag.bytes().any(|byte| byte.is_ascii_uppercase()) {
@@ -567,6 +619,7 @@ impl Controller {
                     .iter()
                     .find_map(|&(key, names)| (key == property).then_some(names))?,
             ),
+            (CommandPalette, "presentation") => Keyword(PRESENTATION),
             (Carousel, "snap_align") => Keyword(fret_loader::schema::controller_keywords::ALIGN),
             (Rating, "item_label") | (Carousel, "page_prefix") => Exact(TY_STRING_ID),
             (Button | HoldButton | Toggle | Form | RadialMenu, "cue_asset") => {
@@ -585,7 +638,6 @@ impl Controller {
             | (DragNumber, "scrub_group" | "unit")
             | (Meter, "invalid_reading" | "value_text" | "unit" | "width")
             | (Select | CommandPalette, "query")
-            | (CommandPalette, "presentation")
             | (Combobox, "remove_prefix" | "create_label_template")
             | (Menu, "menu_group")
             | (MenuItemRadio, "group")

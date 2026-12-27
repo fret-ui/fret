@@ -49,9 +49,20 @@ impl Style {
 /// Rows use first-occurrence numbering. A true flag marks a residual runtime test.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct StateTable {
+pub struct StateTable<M = u16> {
     /// State bits in ABI order.
-    pub pseudo_mask: u16,
+    pub pseudo_mask: M,
+    /// Entry ranges for enabled and disabled buckets per variant.
+    pub buckets: Vec<[(u32, usize); 2]>,
+    /// Semantic cascade tier per guard, in source order.
+    pub tiers: Vec<u8>,
+    authored_mask: u32,
+    /// Previous sibling in an exclusive when/match ladder.
+    pub previous: Vec<Option<usize>>,
+    /// Pattern guard on a match input.
+    pub patterns: Vec<Option<Handle<HirPattern>>>,
+    /// Terminal else guards have no expression of their own.
+    pub otherwise: BTreeSet<usize>,
     /// Discrete parameter cardinalities, including the trailing nullable case.
     pub axes: Vec<u16>,
     /// Guards in lexical preorder, with parent indices.
@@ -64,9 +75,9 @@ pub struct StateTable {
 /// Per-package frozen specialization result. None selects schema defaults.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct ThemeSkinLut {
+pub struct ThemeSkinLut<M = u16> {
     /// One dynamic-theme-safe table per skin.
-    pub states: BTreeMap<OwnerId, StateTable>,
+    pub states: BTreeMap<OwnerId, StateTable<M>>,
     /// Ordered assignments keyed by (theme, skin).
     pub styles: BTreeMap<(Option<OwnerId>, OwnerId), Vec<Style>>,
     /// Folded and alias-resolved values by (theme, schema).
@@ -106,7 +117,7 @@ fn let_binding(b: &BodyHir, binding: Block) -> Option<(String, Option<Handle<Hir
 struct Collector<'a> {
     lets: LetEnv,
     guard_lets: Vec<LetEnv>,
-    states: &'a mut StateTable,
+    states: &'a mut StateTable<u32>,
     out: &'a mut Vec<Style>,
 }
 
@@ -161,10 +172,43 @@ impl Collector<'_> {
                 }
                 HirStmt::Rule(r) => {
                     if let Some(rule) = b.rules().get(r) {
-                        let index = self.states.guards.len();
-                        self.states.guards.push((rule.condition, parent));
-                        self.guard_lets.push(self.lets.clone());
-                        self.collect(b, rule.effects, part, Some(index));
+                        let mut previous = None;
+                        for (condition, effects) in super::rule_branches(b, rule) {
+                            let index = self.states.guards.len();
+                            if condition.is_none() {
+                                self.states.otherwise.insert(index);
+                            }
+                            self.states
+                                .guards
+                                .push((condition.unwrap_or(rule.condition), parent));
+                            self.states.previous.push(previous);
+                            self.states.patterns.push(None);
+                            self.guard_lets.push(self.lets.clone());
+                            self.collect(b, effects, part, Some(index));
+                            previous = Some(index);
+                        }
+                    }
+                }
+                HirStmt::SkinMatch(id) => {
+                    if let Some(m) = b.skin_matches().get(id) {
+                        let mut previous = None;
+                        for arm in super::rule_blocks(b, stmt) {
+                            let pat =
+                                b.block(arm)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .find_map(|s| match *s {
+                                        HirStmt::Pattern(p) => Some(p),
+                                        _ => None,
+                                    });
+                            let index = self.states.guards.len();
+                            self.states.guards.push((m.input, parent));
+                            self.states.previous.push(previous);
+                            self.states.patterns.push(pat);
+                            self.guard_lets.push(self.lets.clone());
+                            self.collect(b, arm, part, Some(index));
+                            previous = Some(index);
+                        }
                     }
                 }
                 HirStmt::Control(Control::Part, p) => {
@@ -224,12 +268,58 @@ impl Collector<'_> {
     }
 }
 
-pub(crate) fn pseudo(name: &str) -> Option<u16> {
-    PSEUDO_STATES
-        .iter()
-        .position(|&n| n == name)
-        .map(|i| 1 << i)
+// Only the Freeze A emitter requests the narrow encoding.
+pub(crate) trait PseudoBits: Sized {
+    fn bit(name: &str) -> Option<Self>;
 }
+impl PseudoBits for u16 {
+    fn bit(name: &str) -> Option<Self> {
+        crate::model::expr::FREEZE_A_STATES
+            .iter()
+            .position(|&n| n == name)
+            .map(|i| 1 << i)
+    }
+}
+impl PseudoBits for u32 {
+    fn bit(name: &str) -> Option<Self> {
+        let name = match name {
+            "expanded" => "open",
+            "read_only" => "readonly",
+            "drag_over" => "drop_target",
+            "hovered" => "hover",
+            "engaged" => "active",
+            "empty_state" => "empty",
+            _ => name,
+        };
+        PSEUDO_STATES
+            .iter()
+            .position(|&n| n == name)
+            .map(|i| 1 << i)
+    }
+}
+pub(crate) fn pseudo<M: PseudoBits>(name: &str) -> Option<M> {
+    M::bit(name)
+}
+// An explicit enabled-only conjunct is the Freeze A spelling of the
+// implicit gate. It cannot contribute any disabled-state styles.
+pub(crate) fn enabled_only(b: &BodyHir, e: ExprId) -> bool {
+    match b.exprs().get(super::unwrap_group(b, e)) {
+        Some(&HirExpr::Unary {
+            op: UnaryOp::Not,
+            expr,
+        }) => super::dot_member_name(b, expr) == Some("disabled"),
+        Some(&HirExpr::Binary {
+            op: BinaryOp::And,
+            lhs,
+            rhs,
+        }) => enabled_only(b, lhs) || enabled_only(b, rhs),
+        _ => false,
+    }
+}
+const DISABLED: u32 = fret_loader::PseudoStateMask::DISABLED;
+// Compiler-only axes never enter PseudoStateMask.
+const RTL: u32 = 1 << 24;
+const PREFERENCE: u32 = 1 << 25;
 
 struct PredEval<'a, 'u> {
     resolver: &'a mut HirResolver<'u>,
@@ -237,8 +327,11 @@ struct PredEval<'a, 'u> {
     body: &'a BodyHir,
     param_types: &'a BTreeMap<String, TypeId>,
     args: &'a BTreeMap<String, V>,
-    bits: u16,
-    mask: Option<&'a mut u16>,
+    bits: u32,
+    // During specialization the disabled bucket is fixed, but other state
+    // inputs are unknown. Boolean short circuits can still eliminate axes.
+    probing: bool,
+    mask: Option<&'a mut u32>,
 }
 
 impl<'a, 'u> PredEval<'a, 'u> {
@@ -427,6 +520,20 @@ impl<'a, 'u> PredEval<'a, 'u> {
         }
         let b = self.body;
         match *b.patterns().get(pat)? {
+            HirPattern::Tuple(block) => {
+                let V::Tuple(values) = value else {
+                    return Some(false);
+                };
+                let mut values = values.iter();
+                for stmt in b.block(block)? {
+                    if let HirStmt::Pattern(p) = *stmt
+                        && !self.match_pattern(p, values.next()?, None, bindings, depth - 1)?
+                    {
+                        return Some(false);
+                    }
+                }
+                Some(values.next().is_none())
+            }
             HirPattern::Alternative(block) => {
                 for &st in b.block(block).unwrap_or_default() {
                     if let HirStmt::Pattern(case) = st {
@@ -491,6 +598,18 @@ impl<'a, 'u> PredEval<'a, 'u> {
         let b = self.body;
         let collecting = self.mask.is_some();
         match *b.exprs().get(e)? {
+            HirExpr::Tuple(args) => args
+                .get(b.args())?
+                .iter()
+                .map(|arg| {
+                    if let HirArg::Value(x) = *arg {
+                        self.eval(x, None, lets, depth - 1)
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(V::Tuple),
             HirExpr::Group(x) => self.eval(x, expected, lets, depth - 1),
             HirExpr::DotMember {
                 name,
@@ -508,12 +627,18 @@ impl<'a, 'u> PredEval<'a, 'u> {
                         payload: None,
                     });
                 }
-                if let Some(bit) = pseudo(name) {
+                if let Some(bit) = pseudo::<u32>(name).or((name == "rtl").then_some(RTL)) {
                     if let Some(mask) = self.mask.as_deref_mut() {
                         *mask |= bit;
                     }
+                    if self.probing && bit != DISABLED {
+                        return None;
+                    }
                     Some(V::Bool(self.bits & bit != 0))
                 } else if matches!(name, "high_contrast" | "reduced_motion") {
+                    if let Some(mask) = self.mask.as_deref_mut() {
+                        *mask |= PREFERENCE;
+                    }
                     None
                 } else {
                     Some(V::Enum {
@@ -722,6 +847,7 @@ impl<'a, 'u> PredEval<'a, 'u> {
                             param_types: self.param_types,
                             args: &merged,
                             bits: self.bits,
+                            probing: self.probing,
                             mask: self.mask.as_deref_mut(),
                         };
                         return nested.eval(expr, expected, lets, depth - 1);
@@ -817,6 +943,7 @@ impl<'a, 'u> PredEval<'a, 'u> {
                                 param_types: &fn_param_types,
                                 args: &fn_args,
                                 bits: self.bits,
+                                probing: self.probing,
                                 mask: self.mask.as_deref_mut(),
                             };
                             if let Some(v) = nested.eval(def, pty, &empty, depth - 1) {
@@ -842,6 +969,7 @@ impl<'a, 'u> PredEval<'a, 'u> {
                         param_types: &fn_param_types,
                         args: &fn_args,
                         bits: self.bits,
+                        probing: self.probing,
                         mask: self.mask.as_deref_mut(),
                     };
                     let out = nested.eval(tail, expected, &empty, depth - 1);
@@ -884,7 +1012,7 @@ fn states(
     skin: &SkinSummary,
     b: &BodyHir,
     guard_lets: &[LetEnv],
-    s: &mut StateTable,
+    s: &mut StateTable<u32>,
     remaining: &mut usize,
 ) -> Result<(), String> {
     let mut axes = Vec::new();
@@ -946,80 +1074,178 @@ fn states(
         ));
     }
     let mut args = BTreeMap::new();
-    for (idx, &(e, _)) in s.guards.iter().enumerate() {
-        let lets = guard_lets.get(idx).map(Vec::as_slice).unwrap_or_default();
-        let lets_vec = lets.to_vec();
-        let mut eval = PredEval {
-            resolver,
-            owner,
-            body: b,
-            param_types: &param_types,
-            args: &args,
-            bits: 0,
-            mask: Some(&mut s.pseudo_mask),
+    let mut masks = Vec::new();
+    for (idx, &(e, parent)) in s.guards.iter().enumerate() {
+        let mut mask = 0;
+        if !s.otherwise.contains(&idx) {
+            PredEval {
+                resolver,
+                owner,
+                body: b,
+                param_types: &param_types,
+                args: &args,
+                bits: 0,
+                probing: false,
+                mask: Some(&mut mask),
+            }
+            .eval(e, None, &guard_lets[idx], 64);
+        }
+        let inherited = parent.map_or(0, |p| s.tiers[p]);
+        let tier = if mask & PREFERENCE != 0 {
+            3
+        } else if mask & DISABLED != 0 && !enabled_only(b, e) {
+            2
+        } else if mask != 0 {
+            1
+        } else {
+            0
         };
-        let _ = eval.eval(e, None, &lets_vec, 64);
+        s.tiers.push(inherited.max(tier));
+        masks.push(mask);
     }
-    let count = variants << s.pseudo_mask.count_ones();
-    if count > 512 {
+    let full = masks.iter().fold(0, |sum, m| sum | m) & !PREFERENCE;
+    s.authored_mask = full;
+    s.pseudo_mask = full & !RTL;
+    if s.tiers.contains(&1) {
+        s.pseudo_mask |= DISABLED;
+    }
+    let overflow = || {
         let names = axes
             .iter()
             .map(|(n, v)| format!("{n} ({})", v.len()))
             .chain(
                 PSEUDO_STATES
                     .iter()
-                    .filter(|n| pseudo(n).unwrap_or(0) & s.pseudo_mask != 0)
+                    .chain([&"rtl"])
+                    .filter(|n| pseudo::<u32>(n).unwrap_or(RTL) & full != 0)
                     .map(|n| format!(".{n} (2)")),
             )
             .collect::<Vec<_>>()
             .join(", ");
-        return Err(format!(
-            "skin `{}` pseudo-state LUT requires {count} entries (limit 512 entries) across {names}",
-            skin.name
-        ));
-    }
-    *remaining = remaining
-        .checked_sub((count as usize).saturating_mul(s.guards.len() + 1))
-        .ok_or_else(|| "package predicate budget exceeded".to_string())?;
+        format!(
+            "skin {} exceeds 512 entries after pruning ({} entries before pruning) across {names}",
+            skin.name,
+            variants << full.count_ones()
+        )
+    };
     s.axes = axes.iter().map(|(_, v)| v.len() as u16).collect();
     let mut unique = BTreeMap::new();
-    let mut active = vec![false; s.guards.len()];
+    let mut active = vec![Some(false); s.guards.len()];
+    let mut matched = active.clone();
     for mut variant in 0..variants as usize {
         for (name, vals) in &axes {
             args.insert(name.clone(), vals[variant % vals.len()].clone());
             variant /= vals.len();
         }
-        let mut bits = 0u16;
-        loop {
-            let mut row = Vec::new();
-            for (n, &(e, parent)) in s.guards.iter().enumerate() {
-                let value = if parent.is_some_and(|p| !active[p]) {
-                    Some(V::Bool(false))
-                } else {
-                    let lets = guard_lets.get(n).cloned().unwrap_or_default();
+        let mut buckets = [(0, 0); 2];
+        for disabled in [false, true] {
+            if disabled && s.pseudo_mask & DISABLED == 0 {
+                buckets[1] = buckets[0];
+                break;
+            }
+            let base = if disabled { DISABLED } else { 0 };
+            // A first pass specializes static matches and removes masked branches
+            // before enumerating any state combinations or charging the LUT.
+            let mut mask = 0u32;
+            let mut bits = 0u32;
+            let mut probing = true;
+            let start = s.entries.len();
+            loop {
+                *remaining = remaining
+                    .checked_sub(s.guards.len() + 1)
+                    .ok_or("package predicate budget exceeded")?;
+                let mut row = Vec::new();
+                for (n, &(e, parent)) in s.guards.iter().enumerate() {
+                    let previous = s.previous[n].map_or(Some(false), |p| matched[p]);
+                    let outer = parent.map_or(Some(true), |p| active[p]);
                     let mut eval = PredEval {
                         resolver,
                         owner,
                         body: b,
                         param_types: &param_types,
                         args: &args,
-                        bits,
+                        bits: base | bits,
+                        probing,
                         mask: None,
                     };
-                    eval.eval(e, None, &lets, 64)
-                };
-                active[n] = value != Some(V::Bool(false));
-                if active[n] {
-                    row.push((n, value != Some(V::Bool(true))));
+                    let dynamic = masks[n] & !(DISABLED | PREFERENCE);
+                    let condition = if outer == Some(false)
+                        || previous == Some(true)
+                        || disabled && s.tiers[n] == 1
+                    {
+                        Some(false)
+                    } else if s.otherwise.contains(&n) {
+                        Some(true)
+                    } else {
+                        let v = eval.eval(e, None, &guard_lets[n], 64);
+                        if let Some(pat) = s.patterns[n] {
+                            let value =
+                                v.ok_or("skin match must specialize to a discrete value")?;
+                            eval.match_pattern(pat, &value, None, &mut BTreeMap::new(), 64)
+                        } else {
+                            match v {
+                                Some(V::Bool(x)) => Some(x),
+                                _ => None,
+                            }
+                        }
+                    };
+                    if probing && condition.is_none() {
+                        mask |= dynamic;
+                    }
+                    matched[n] = match (previous, condition) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (Some(false), v) => v,
+                        _ => None,
+                    };
+                    active[n] = match (outer, previous, condition) {
+                        (Some(false), _, _) | (_, Some(true), _) | (_, _, Some(false)) => {
+                            Some(false)
+                        }
+                        (Some(true), Some(false), v) => v,
+                        _ => None,
+                    };
+                    if active[n] != Some(false) {
+                        row.push((n, active[n].is_none()));
+                    }
+                }
+                if probing {
+                    if mask.count_ones() > 9 {
+                        return Err(overflow());
+                    }
+                    probing = false;
+                    if mask != 0 {
+                        continue;
+                    }
+                }
+                row.sort_by_key(|&(n, _)| s.tiers[n]);
+                let next = unique.len() as u16;
+                s.entries.push(*unique.entry(row).or_insert(next));
+                bits = bits.wrapping_sub(mask) & mask;
+                if bits == 0 {
+                    break;
                 }
             }
-            let next = unique.len() as u16;
-            s.entries.push(*unique.entry(row).or_insert(next));
-            bits = bits.wrapping_sub(s.pseudo_mask) & s.pseudo_mask;
-            if bits == 0 {
-                break;
+            let mut offset = start;
+            if disabled {
+                let (enabled, at) = buckets[0];
+                if mask == 0
+                    && let Some(i) = s.entries[at..start]
+                        .iter()
+                        .position(|v| *v == s.entries[start])
+                {
+                    offset = at + i;
+                    s.entries.truncate(start);
+                } else if enabled == mask && s.entries[at..start] == s.entries[start..] {
+                    offset = at;
+                    s.entries.truncate(start);
+                }
             }
+            if s.entries.len() > 512 {
+                return Err(overflow());
+            }
+            buckets[usize::from(disabled)] = (mask, offset);
         }
+        s.buckets.push(buckets);
     }
     s.rows.resize_with(unique.len(), Vec::new);
     for (row, index) in unique {
@@ -1183,7 +1409,7 @@ fn collect_row_template_targets(
 
 use crate::query::collect_binding_owners;
 
-pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut, QueryError> {
+pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut<u32>, QueryError> {
     package::validate(root, i)?;
     let u = i.universe();
     let mut lut = ThemeSkinLut::default();
@@ -1251,6 +1477,7 @@ pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut, Qu
                     .saturating_mul(s.rows.len()),
             )
             .ok_or_else(|| err("package specialization budget exceeded".into()))?;
+        styles.sort_by_key(|style| style.guard.map_or(0, |g| s.tiers[g]));
         for &theme in &themes {
             let mut resolver = HirResolver::new(&u);
             resolver.specialized = theme;
@@ -1265,4 +1492,76 @@ pub(crate) fn specialize(root: PackageId, i: &Inputs) -> Result<ThemeSkinLut, Qu
         lut.states.insert(owner, s);
     }
     Ok(lut)
+}
+
+impl StateTable<u32> {
+    /// Resolve a specialized row after pruning axes that cannot affect this variant.
+    pub fn row_for(&self, variant: usize, bits: u32) -> Option<&[(usize, bool)]> {
+        let (mut mask, mut offset) = self.buckets.get(variant)?[usize::from(bits & DISABLED != 0)];
+        let mut step = 1;
+        while mask != 0 {
+            let bit = mask.isolate_lowest_one();
+            if bit & bits != 0 {
+                offset += step;
+            }
+            step *= 2;
+            mask ^= bit;
+        }
+        self.rows
+            .get(usize::from(*self.entries.get(offset)?))
+            .map(Vec::as_slice)
+    }
+}
+impl ThemeSkinLut<u32> {
+    // FB-1C removes this projection together with the old 16-bit encoder.
+    pub(crate) fn freeze_a(&self, inputs: &Inputs) -> Result<ThemeSkinLut<u16>, QueryError> {
+        let mut output = ThemeSkinLut {
+            tokens: self.tokens.clone(),
+            ..Default::default()
+        };
+        for (&o, t) in &self.states {
+            let mut old = StateTable {
+                axes: t.axes.clone(),
+                ..StateTable::<u16>::default()
+            };
+            let mut pairs = Vec::new();
+            for name in crate::model::expr::FREEZE_A_STATES {
+                let bit = pseudo::<u32>(name).unwrap_or(RTL);
+                if t.authored_mask & bit != 0 {
+                    old.pseudo_mask |= pseudo::<u16>(name).unwrap_or_default();
+                    pairs.push(bit);
+                }
+            }
+            if t.authored_mask != pairs.iter().fold(0, |mask, bit| mask | bit)
+                || (t.buckets.len() << pairs.len()) > 512
+            {
+                let u = inputs.universe();
+                return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
+                    "E416",
+                    u.path(o.file),
+                    u.snapshot(o.file)
+                        .and_then(|snap| super::owner_span(snap, o)),
+                    "specialized skin requires the wide pseudo-state ROM encoder",
+                )]));
+            }
+            for v in 0..t.buckets.len() {
+                for bucket in 0..1usize << pairs.len() {
+                    let bits = pairs
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| bucket & (1 << i) != 0)
+                        .fold(0, |a, (_, bit)| a | bit);
+                    let mut row = t.row_for(v, bits).unwrap_or_default().to_vec();
+                    row.sort_unstable();
+                    let index = old.rows.iter().position(|r| *r == row).unwrap_or_else(|| {
+                        old.rows.push(row);
+                        old.rows.len() - 1
+                    });
+                    old.entries.push(index as u16);
+                }
+            }
+            output.states.insert(o, old);
+        }
+        Ok(output)
+    }
 }

@@ -52,6 +52,26 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
     let mut errors = Vec::new();
     let u = i.universe();
     validate_symbols(i, &mut errors);
+    if spec.role == crate::PackageRole::App {
+        let called = i
+            .contracts
+            .values()
+            .flat_map(|c| c.callees.iter().copied())
+            .collect::<BTreeSet<_>>();
+        for (&o, c) in &i.contracts {
+            if c.package == root && !called.contains(&o) && !c.state_scopes.required.is_empty() {
+                errors.push(CompilerDiagnostic::error(
+                    "E310",
+                    u.path(o.file),
+                    u.snapshot(o.file).and_then(|s| owner_span(s, o)),
+                    format!(
+                        "unresolved state_scope in {}: {:?}",
+                        c.name, c.state_scopes.required
+                    ),
+                ));
+            }
+        }
+    }
     let mut targets = BTreeSet::new();
     let mut wires = BTreeSet::new();
     let catalog = manifest.i18n.as_ref().and_then(|m| {
@@ -167,6 +187,31 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
             let Some((_, _, b)) = u.body(owner) else {
                 continue;
             };
+            if (spec.role == crate::PackageRole::Mod || owner.local.kind == ItemKind::ModOverride)
+                && (b.attachments().values().iter().any(|a| {
+                    a.patch.is_some()
+                        || matches!(
+                            a.kind,
+                            AttachmentKind::Directive(
+                                fret_syntax::BuiltinDirective::Wire
+                                    | fret_syntax::BuiltinDirective::ItemGroup
+                            )
+                        )
+                }) || b
+                    .stmts()
+                    .iter()
+                    .any(|s| matches!(s, HirStmt::StateScope(_) | HirStmt::Wraps(_, Some(_))))
+                    || b.exprs()
+                        .iter()
+                        .any(|(id, _)| crate::sema::component::state_receiver(b, id).is_some()))
+            {
+                errors.push(CompilerDiagnostic::error(
+                    "E507",
+                    path,
+                    owner_span(snap, owner),
+                    "Mods cannot declare wires, state scopes, item groups or inline theme patches",
+                ));
+            }
             if spec.role == crate::PackageRole::Mod {
                 if matches!(
                     owner.local.kind,

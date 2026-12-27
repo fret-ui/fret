@@ -13,8 +13,8 @@ pub mod types;
 
 pub use component::{
     ComponentContract, ComponentSummary, ComponentTaintSummary, EventFieldSummary, FlowCardinality,
-    ForwardedRootSummary, OutputSummary, ParamSummary, SlotContractSummary, SlotHostSemantics,
-    WrappedControllerSummary,
+    ForwardedRootSummary, OutputSummary, ParamSummary, ScopeContract, SlotContractSummary,
+    SlotHostSemantics, WrappedControllerSummary,
 };
 pub use expr::{BindingTarget, BodyCheckOutput, TypedBody};
 pub use resolve::{
@@ -271,6 +271,9 @@ pub(crate) fn resolve_caps(
 
 /// Computes the capability mask required by a property assignment over HIR.
 pub(crate) fn property_caps_hir(body: &BodyHir, prop_name: &str, expr: Option<ExprId>) -> u8 {
+    if crate::model::nodes::radius(prop_name) {
+        return CAP_PAINT;
+    }
     let prop = BuiltinProp::from_name(prop_name);
     let caps = prop.map_or(0, BuiltinProp::mod_caps);
     if matches!(
@@ -349,4 +352,42 @@ pub(crate) fn owner_span(snapshot: &ModuleSnapshot, owner: OwnerId) -> Option<(u
 /// Computes a deterministic 64-bit BLAKE3 digest for semantic summary fingerprints.
 pub(crate) fn hash_bytes_64(bytes: &[u8]) -> u64 {
     crate::blake3_64(bytes)
+}
+
+pub(crate) fn rule_branches<'a>(
+    b: &'a BodyHir,
+    r: &'a crate::hir::RuleArm,
+) -> impl Iterator<Item = (Option<ExprId>, crate::hir::Block)> + 'a {
+    std::iter::once((Some(r.condition), r.effects)).chain(
+        r.branches
+            .get(b.branches().values())
+            .unwrap_or_default()
+            .iter()
+            .map(|br| (br.condition, br.effects)),
+    )
+}
+pub(crate) fn rule_blocks(b: &BodyHir, s: HirStmt) -> Vec<crate::hir::Block> {
+    match s {
+        HirStmt::Rule(id) => b
+            .rules()
+            .get(id)
+            .into_iter()
+            .flat_map(|r| rule_branches(b, r).map(|(_, a)| a))
+            .collect(),
+        HirStmt::SkinMatch(id) => b
+            .skin_matches()
+            .get(id)
+            .and_then(|m| b.block(m.arms))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| {
+                if let HirStmt::Control(crate::hir::Control::Arm, a) = *s {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }

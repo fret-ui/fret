@@ -277,7 +277,9 @@ impl QueryDb {
         let product = match if inputs.extra_assets.is_empty() && inputs.asset_paths.is_empty() {
             self.request(|db| db.rom(root))
         } else {
-            crate::hir_emit::encode(root, &inputs, &lut).map(Arc::new)
+            lut.freeze_a(&inputs)
+                .and_then(|legacy| crate::hir_emit::encode(root, &inputs, &legacy))
+                .map(Arc::new)
         } {
             Ok(product) => product,
             Err(error) => {

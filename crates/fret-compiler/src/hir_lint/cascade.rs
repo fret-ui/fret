@@ -86,6 +86,8 @@ pub(super) struct Prop<'a> {
     pub val: Value<'a>,
     pub id: Handle<HirAttr>,
     pub mask: u64,
+    pub order: usize,
+    tier: u8,
 }
 #[derive(Default)]
 pub(super) struct Styles<'a> {
@@ -94,6 +96,8 @@ pub(super) struct Styles<'a> {
     pub axes: BTreeMap<String, u64>,
     pub skinned: bool,
     pub transition: Option<(OwnerId, Handle<Attachment>, u64)>,
+    tier: u8,
+    pub uncertain: bool,
     budget: usize,
 }
 fn discrete(b: &BodyHir, e: ExprId, env: &Bindings) -> Option<String> {
@@ -195,8 +199,12 @@ impl<'a> Styles<'a> {
             "false" => return 0,
             _ => {}
         }
+        self.axis_mask(key, negate)
+    }
+    fn axis_mask(&mut self, key: String, negate: bool) -> u64 {
         let n = self.axes.len();
         if n >= 6 && !self.axes.contains_key(&key) {
+            self.uncertain = true;
             return ALL;
         }
         let result = *self.axes.entry(key).or_insert_with(|| {
@@ -222,6 +230,7 @@ impl<'a> Styles<'a> {
             s.selector(u, Value { owner, b, e }, ALL, 0)
         }
         s.read(u, owner, b, block, ALL, &Bindings::new(), 0);
+        s.props.sort_by_key(|p| p.tier);
         s
     }
     fn selector(&mut self, u: &sema::SemaUniverse<'a>, v: Value<'a>, mask: u64, depth: u8) {
@@ -341,10 +350,74 @@ impl<'a> Styles<'a> {
                 }
                 HirStmt::Rule(h) => {
                     if let Some(rule) = b.rules().get(h) {
-                        let g = mask & self.guard(b, rule.condition, env);
-                        if g != 0 {
-                            self.guards.push(g);
-                            self.read(u, owner, b, rule.effects, g, env, depth + 1)
+                        let mut remaining = mask;
+                        let parent = self.tier;
+                        for (condition, block) in sema::rule_branches(b, rule) {
+                            let mut g = ALL;
+                            if let Some(e) = condition {
+                                g = self.guard(b, e, env);
+                                let mut tier = 0;
+                                sema::expr::visit_expr(b, e, |_, x| {
+                                    if let HirExpr::DotMember { name, .. } = x {
+                                        let n = b.text(name).unwrap_or_default();
+                                        tier = tier.max(match n {
+                                            "high_contrast" | "reduced_motion" => 3,
+                                            "disabled" if !sema::lut::enabled_only(b, e) => 2,
+                                            "rtl" => 1,
+                                            _ if sema::lut::pseudo::<u32>(n).is_some() => 1,
+                                            _ => 0,
+                                        });
+                                    }
+                                    false
+                                });
+                                // Inline model guards share the authored ordering of interactive
+                                // rules. Static skin parameters belong to the variant layer.
+                                if tier == 0 && !self.skinned && b.root().kind != ItemKind::Skin {
+                                    tier = 1;
+                                }
+                                self.tier = parent.max(tier);
+                                if self.tier == 1
+                                    && g != ALL
+                                    && (self.axes.len() < 6 || self.axes.contains_key(".disabled"))
+                                {
+                                    g &= !self.axis_mask(".disabled".into(), false);
+                                }
+                            }
+                            g &= remaining;
+                            remaining &= !g;
+                            if g != 0 {
+                                self.guards.push(g);
+                                self.read(u, owner, b, block, g, env, depth + 1);
+                            }
+                            self.tier = parent;
+                        }
+                    }
+                }
+                HirStmt::SkinMatch(id) => {
+                    if let Some(m) = b.skin_matches().get(id) {
+                        let mut remaining = mask;
+                        for arm in sema::rule_blocks(b, s) {
+                            let test = b.block(arm).unwrap_or_default().iter().find_map(|s| {
+                                if let HirStmt::Pattern(p) = *s {
+                                    Some(p)
+                                } else {
+                                    None
+                                }
+                            });
+                            let hit = test.and_then(|p| pattern(b, p, m.input, env));
+                            let g = match hit {
+                                Some(true) => remaining,
+                                Some(false) => 0,
+                                None => {
+                                    remaining
+                                        & self.axis_mask(
+                                            format!("match:{}:{test:?}", m.input.index()),
+                                            false,
+                                        )
+                                }
+                            };
+                            remaining &= !g;
+                            self.read(u, owner, b, arm, g, env, depth + 1);
                         }
                     }
                 }
@@ -369,6 +442,8 @@ impl<'a> Styles<'a> {
                         && let Some(key) = b.text(k)
                     {
                         self.props.push(Prop {
+                            order: self.props.len(),
+                            tier: self.tier,
                             key,
                             val: Value { b, owner, e },
                             id,
@@ -440,4 +515,42 @@ fn zero_duration(
         return zero_duration(u, sym.owner, b, e, depth + 1);
     }
     false
+}
+
+fn pattern(b: &BodyHir, p: Handle<HirPattern>, input: ExprId, env: &Bindings) -> Option<bool> {
+    let pats = |a| {
+        b.block(a)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| match *s {
+                HirStmt::Pattern(p) => Some(p),
+                _ => None,
+            })
+    };
+    match *b.patterns().get(p)? {
+        HirPattern::Bind(_) => Some(true),
+        HirPattern::Variant(e, _, _) => Some(discrete(b, input, env)? == discrete(b, e, env)?),
+        HirPattern::Literal(Literal::Bool(v), _) => Some(discrete(b, input, env)? == v.to_string()),
+        HirPattern::Alternative(a) => {
+            for p in pats(a) {
+                if pattern(b, p, input, env)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        HirPattern::Tuple(a) => {
+            let HirExpr::Tuple(args) = *b.exprs().get(input)? else {
+                return None;
+            };
+            for (p, arg) in pats(a).zip(args.get(b.args())?) {
+                let HirArg::Value(e) = *arg else { return None };
+                if !pattern(b, p, e, env)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        _ => None,
+    }
 }

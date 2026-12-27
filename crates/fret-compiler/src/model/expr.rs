@@ -73,7 +73,7 @@ pub(crate) fn text(expr: &Expr) -> Option<&str> {
     }
 }
 
-pub(crate) const PSEUDO_STATES: [&str; 15] = [
+pub(crate) const FREEZE_A_STATES: [&str; 15] = [
     "hover",
     "pressed",
     "focused",
@@ -89,6 +89,33 @@ pub(crate) const PSEUDO_STATES: [&str; 15] = [
     "dragging",
     "drop_target",
     "invalid",
+];
+// Indexed by fret_loader::PseudoStateMask. RTL is inherited, not a mask bit.
+pub(crate) const PSEUDO_STATES: [&str; 24] = [
+    "hover",
+    "pressed",
+    "focused",
+    "focus_visible",
+    "disabled",
+    "drop_target",
+    "checked",
+    "selected",
+    "focus_within",
+    "invalid",
+    "readonly",
+    "indeterminate",
+    "open",
+    "exiting",
+    "active",
+    "focus_visible_within",
+    "starting",
+    "ending",
+    "empty",
+    "placeholder_shown",
+    "dragging",
+    "resizing",
+    "first_item",
+    "last_item",
 ];
 
 pub(crate) fn property_type(n: &str) -> Option<Ty> {
