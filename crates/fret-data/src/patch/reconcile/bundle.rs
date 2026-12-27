@@ -1584,4 +1584,73 @@ export component Main() {
         );
         assert!(!tree2.has_active_animations());
     }
+
+    #[test]
+    fn reload_theme_roundtrip_advances_theme_context_and_snaps_transitions() {
+        let src = r##"@fret(1)
+tokens Palette {
+    border: Color = #27272a
+}
+theme dark for Palette {
+    border = #27272a
+}
+theme light for Palette {
+    border = #e4e4e7
+}
+extern readonly mode: String = "ui.mode"
+
+export component Main() {
+    col @theme(apply: [mode == "light" ? light : dark]) {
+        frame &chip(
+            border_width: 1dp,
+            border_color: $Palette.border,
+        ) @transition(prop: .border_color, duration: 150ms, curve: .linear) {}
+    }
+}
+"##;
+        let src_v2 = src.replace("border_width: 1dp,", "border_width: 2dp,");
+        let compiled_v1 = crate::parse_blueprint(src).unwrap().compile(&[]).unwrap();
+        let compiled_v2 = crate::parse_blueprint(&src_v2)
+            .unwrap()
+            .compile(&[])
+            .unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mode = store.path("ui.mode");
+        let _ = store.set(mode, "dark".into());
+        let mut view = compiled_v1
+            .mount(&mut tree, &mut store, "Main", MountOptions::default())
+            .unwrap();
+        let chip = view.named_node("chip").unwrap();
+        let _ = tree.tick_animations(0.2);
+        assert_eq!(
+            tree.style(chip).unwrap().border_color,
+            Color::from_hex("#27272a").unwrap()
+        );
+
+        // Dark -> Light via flush advances live ThemeContextId from 1 -> 2.
+        let _ = store.set(mode, "light".into());
+        view.flush(&mut tree, &mut store).unwrap();
+        let _ = tree.tick_animations(0.2);
+        assert_eq!(
+            tree.style(chip).unwrap().border_color,
+            Color::from_hex("#e4e4e7").unwrap()
+        );
+        assert!(!tree.has_active_animations());
+
+        // Light -> Dark via full reload (commit.rs reusing old.theme_scope whose live ctx == 2)
+        // must NOT collide on ThemeContextId(2) and MUST snap border_color immediately!
+        let _ = store.set(mode, "dark".into());
+        view.reload_module(&mut tree, &mut store, compiled_v2)
+            .unwrap();
+        let chip = view.named_node("chip").unwrap();
+        assert_eq!(
+            tree.style(chip).unwrap().border_color,
+            Color::from_hex("#27272a").unwrap(),
+            "reload Light -> Dark must advance ThemeContextId and snap border_color immediately"
+        );
+        assert!(
+            !tree.has_active_animations(),
+            "reload Light -> Dark must trigger note_theme_scope_changed and leave zero active transitions"
+        );
+    }
 }

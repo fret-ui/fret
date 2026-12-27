@@ -369,9 +369,7 @@ impl MountedBundle {
                 .filter(|old| plan.same_schemas && old.theme_scope.is_some())
             {
                 node.theme_scope = old.theme_scope;
-                if old.themes == node.themes {
-                    node.theme_context = old.theme_context;
-                }
+                node.theme_context = old.theme_context;
                 let themes = std::mem::replace(&mut node.themes, old.themes.clone());
                 if !tree.is_exiting_snapshot(node.node)
                     && !crate::store::in_closing_layer(tree, node.node, &candidate.closing_layers)

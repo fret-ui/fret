@@ -308,6 +308,26 @@ impl MotionState {
 }
 
 impl UiTree {
+    /// Resolves the surface owning `id` for motion snap barriers, following open layers to their
+    /// presenting surface and stepping through closed/parked layer boundaries to their logical host.
+    pub(crate) fn motion_surface_root(&self, mut id: NodeId) -> NodeId {
+        loop {
+            let root = self.routed_root(id);
+            if let Some(surface) = self.layers.surface(root) {
+                return surface;
+            }
+            if let Some(parent) = self.parent(root) {
+                id = parent;
+                continue;
+            }
+            return self
+                .input
+                .root
+                .filter(|&surface| self.is_within(root, surface))
+                .unwrap_or(root);
+        }
+    }
+
     pub(crate) fn transition_snap_for(&self, id: NodeId) -> TransitionSnap {
         if !self.motion.has_snap_barriers() {
             return TransitionSnap::None;
@@ -318,7 +338,7 @@ impl UiTree {
                 && self
                     .motion
                     .reveal_snap_surfaces
-                    .contains(&self.interaction_root(id))
+                    .contains(&self.motion_surface_root(id))
             {
                 return TransitionSnap::All;
             }
@@ -334,7 +354,7 @@ impl UiTree {
             && self
                 .motion
                 .appearance_snap_surfaces
-                .contains(&self.interaction_root(id))
+                .contains(&self.motion_surface_root(id))
         {
             return TransitionSnap::Appearance;
         }
@@ -418,11 +438,11 @@ impl UiTree {
         if self.kind(surface).is_none() {
             return;
         }
-        let root = self.interaction_root(surface);
+        let root = self.motion_surface_root(surface);
         let current_tick = self.motion.tick_count;
         self.motion.reveal_snap_surfaces.insert(root);
         self.settle_active_transitions(|tree, id, track| {
-            tree.interaction_root(id) == root
+            tree.motion_surface_root(id) == root
                 && !tree.pseudo_state(id).contains(PseudoState::STARTING)
                 && track.from_starting_tick != Some(current_tick)
         });
@@ -435,7 +455,7 @@ impl UiTree {
         if self.kind(surface).is_none() {
             return;
         }
-        let root = self.interaction_root(surface);
+        let root = self.motion_surface_root(surface);
         self.motion.reveal_snap_surfaces.remove(&root);
     }
 
@@ -446,10 +466,10 @@ impl UiTree {
         if self.kind(surface).is_none() {
             return;
         }
-        let root = self.interaction_root(surface);
+        let root = self.motion_surface_root(surface);
         self.motion.appearance_snap_surfaces.insert(root);
         self.settle_active_transitions(|tree, id, track| {
-            track.property.is_appearance_property() && tree.interaction_root(id) == root
+            track.property.is_appearance_property() && tree.motion_surface_root(id) == root
         });
     }
 
@@ -480,7 +500,7 @@ impl UiTree {
         if self.motion.reconciliation_depth == 0 {
             self.motion.clear_reconciliation_snap_barriers();
             if self.kind(surface).is_some() {
-                let root = self.interaction_root(surface);
+                let root = self.motion_surface_root(surface);
                 self.motion.reveal_snap_surfaces.remove(&root);
             } else {
                 self.motion.reveal_snap_surfaces.remove(&surface);

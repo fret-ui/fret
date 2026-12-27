@@ -20,18 +20,25 @@ impl Retained {
         {
             return Ok(());
         }
+        let current = tree
+            .node_theme_context(self.node)
+            .map_or(self.theme_context, |ctx| ctx.0);
         let patch = themes
             .last()
             .and_then(|key| pools.themes.get(key)?.patch_id);
-        let context = if themes == self.themes && self.theme_context == patch.unwrap_or(0) {
-            ThemeContextId(self.theme_context.wrapping_add(1).max(1))
-        } else if self.themes.is_empty() {
-            ThemeContextId(patch.unwrap_or_else(|| self.theme_context.wrapping_add(1).max(1)))
+        let context = if themes == self.themes && current == patch.unwrap_or(0) {
+            ThemeContextId(current.wrapping_add(1).max(1))
+        } else if themes.len() == 1
+            && let Some(id) = patch
+            && id != current
+        {
+            ThemeContextId(id)
         } else {
-            let mut next = self.theme_context.wrapping_add(1).max(1);
-            while themes
-                .iter()
-                .any(|key| pools.themes.get(key).and_then(|theme| theme.patch_id) == Some(next))
+            let mut next = current.wrapping_add(1).max(1);
+            while next == current
+                || themes
+                    .iter()
+                    .any(|key| pools.themes.get(key).and_then(|theme| theme.patch_id) == Some(next))
             {
                 next = next.wrapping_add(1).max(1);
             }

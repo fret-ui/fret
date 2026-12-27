@@ -727,3 +727,87 @@ fn settle_active_transitions_reuses_motion_scratch_with_zero_warmed_allocations(
         "warmed settle_active_transitions with 16 active nodes must allocate 0 bytes: {info:?}"
     );
 }
+
+#[test]
+fn parked_closed_layer_descendants_snap_on_surface_appearance_and_reveal() {
+    use crate::OpenPresentation;
+    use crate::behaviors::{Layer, LayerKind};
+    use fret_render::Color;
+
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let layer = tree
+        .spawn_child(root, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    let btn = tree
+        .spawn_child(layer, NodeKind::Box, NodeStyle::default())
+        .unwrap();
+    // Register `layer` as a closed/parked overlay (e.g. closed PopoverContent).
+    let opening = tree
+        .open_presentation(OpenPresentation::surface(
+            root,
+            Layer::new(layer, LayerKind::Popover),
+        ))
+        .unwrap();
+    assert!(tree.close_presentation(opening));
+    assert!(tree.layers().is_layer_root(layer));
+    assert_eq!(tree.interaction_root(btn), layer);
+
+    let spec = TransitionSpec {
+        duration: 0.15,
+        curve: Curve::Linear,
+    };
+    tree.set_transitions(
+        btn,
+        &[
+            (MotionProperty::BorderColor, spec),
+            (MotionProperty::Opacity, spec),
+        ],
+    );
+    let light_border = Color::from_srgb8(228, 228, 231, 255);
+    let dark_border = Color::from_srgb8(39, 39, 42, 255);
+    tree.node_mut(btn)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.border_color = light_border;
+            s.opacity = 1.0;
+        }))
+        .unwrap();
+    let _ = tree.tick_animations(0.2);
+    assert!(!tree.has_active_animations());
+
+    // 1. Surface appearance change snaps border color on parked-layer descendants immediately.
+    tree.with_style_reconciliation(|tree| {
+        tree.note_surface_appearance_changed(root);
+        tree.node_mut(btn)
+            .unwrap()
+            .set_style(NodeStyle::default().with(|s| {
+                s.border_color = dark_border;
+                s.opacity = 1.0;
+            }))
+            .unwrap();
+    });
+    assert_eq!(tree.style(btn).unwrap().border_color, dark_border);
+    assert!(
+        !tree.has_active_animations(),
+        "appearance snap on owning surface must snap descendants inside closed layers"
+    );
+
+    // 2. Surface reveal snap snaps even non-appearance transitions (opacity) inside closed layers.
+    tree.begin_style_reconciliation();
+    tree.mark_surface_reveal_snap(root);
+    tree.node_mut(btn)
+        .unwrap()
+        .set_style(NodeStyle::default().with(|s| {
+            s.border_color = light_border;
+            s.opacity = 0.25;
+        }))
+        .unwrap();
+    tree.end_frame_style_reconciliation(root);
+    assert_eq!(tree.style(btn).unwrap().border_color, light_border);
+    assert!((tree.style(btn).unwrap().opacity - 0.25).abs() < 1e-5);
+    assert!(
+        !tree.has_active_animations(),
+        "reveal snap on owning surface must snap descendants inside closed layers"
+    );
+}
