@@ -1,5 +1,7 @@
 //! Native Windows services for the Fret host. The text store model is platform independent.
 
+#[cfg(target_os = "windows")]
+pub mod fs;
 mod ime;
 
 #[cfg(target_os = "windows")]

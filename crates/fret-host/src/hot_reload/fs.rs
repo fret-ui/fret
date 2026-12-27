@@ -360,58 +360,34 @@ fn bounded_bytes(mut reader: impl Read, len: u64, limit: u64) -> io::Result<Vec<
 }
 
 struct OpenedAsset {
-    file: File,
     #[cfg(windows)]
-    _parents: Vec<File>,
+    pinned: fret_platform_windows::fs::PinnedAssetFile,
+    #[cfg(not(windows))]
+    file: File,
 }
 
 impl OpenedAsset {
     #[cfg(windows)]
     fn open_pinned_path(root: &Path, path: &Path) -> io::Result<Self> {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-
-        const FILE_SHARE_READ: u32 = 0x1;
-        const FILE_SHARE_WRITE: u32 = 0x2;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        const FILE_ATTRIBUTE_DEVICE: u32 = 0x40;
-
-        let parent = path
-            .parent()
-            .filter(|parent| parent.starts_with(root))
-            .ok_or_else(changed_during_read)?;
-        let ancestors: Vec<_> = parent
-            .ancestors()
-            .take_while(|parent| parent.starts_with(root))
-            .collect();
-        let mut parents = Vec::with_capacity(ancestors.len());
-        for parent in ancestors.into_iter().rev() {
-            let directory = File::options()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(parent)?;
-            let metadata = directory.metadata()?;
-            if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            {
-                return Err(changed_during_read());
-            }
-            parents.push(directory);
-        }
-        let file = File::options()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let attributes = file.metadata()?.file_attributes();
-        if attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE) != 0 {
-            return Err(not_regular());
-        }
         Ok(Self {
-            file,
-            _parents: parents,
+            pinned: fret_platform_windows::fs::open_pinned_asset(root, path)?,
         })
+    }
+
+    fn file(&self) -> &File {
+        #[cfg(windows)]
+        {
+            self.pinned.file()
+        }
+        #[cfg(not(windows))]
+        {
+            &self.file
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    fn pinned_ancestor_count(&self) -> usize {
+        self.pinned.pinned_ancestor_count()
     }
 
     #[cfg(not(windows))]
@@ -461,7 +437,7 @@ fn read_checked_with_limit(
     }
     #[cfg(not(windows))]
     let opened = OpenedAsset::open(path)?;
-    read_opened_with_limit(logical, path, &expected, &opened.file, limit)
+    read_opened_with_limit(logical, path, &expected, opened.file(), limit)
 }
 
 #[cfg(all(test, unix))]

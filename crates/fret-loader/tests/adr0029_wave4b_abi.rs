@@ -2557,3 +2557,53 @@ fn audit_p1_6_p2_1_p2_2_p2_3_exported_scope_early_app_reject_lut_product_and_cap
         );
     }
 }
+
+#[test]
+fn mod_skin_and_keyframe_rejects_emit_op_and_nonzero_emits_at_load_time() {
+    let profile = MountProfile::default();
+
+    // 1. Mod SkinAndKeyframe owner containing a `RomRecordTag::EmitOp` record is rejected.
+    let mut emit_tree = Vec::new();
+    emit_tree.extend_from_slice(&1u32.to_le_bytes()); // owner_count
+    emit_tree.extend_from_slice(&0u32.to_le_bytes()); // track_count
+    emit_tree.extend_from_slice(&0u32.to_le_bytes()); // keyframe_point_count
+    emit_tree.extend_from_slice(&0u32.to_le_bytes()); // lut_count
+    // RomOwnerHeader: id=0, kind=ModSkin(3), reserved=0, name=0, binding_count=0, record_count=3
+    emit_tree.extend_from_slice(&0u16.to_le_bytes());
+    emit_tree.extend_from_slice(&[DagOwnerKind::ModSkin as u8, 0]);
+    emit_tree.extend_from_slice(&0u32.to_le_bytes());
+    emit_tree.extend_from_slice(&0u32.to_le_bytes());
+    emit_tree.extend_from_slice(&3u32.to_le_bytes());
+    // Records: Keyframes(span=3) -> Frame(span=2) -> EmitOp(span=1)
+    for (tag, span) in [
+        (RomRecordTag::Keyframes, 3u32),
+        (RomRecordTag::Frame, 2u32),
+        (RomRecordTag::EmitOp, 1u32),
+    ] {
+        append_record(&mut emit_tree, &rec(tag, span, 0, 0, 0));
+    }
+    let (emit_b, emit_pak) = verify_mod_sections_via_fretb_and_fretpak(
+        &[(SectionKind::SkinAndKeyframe, 1, &emit_tree)],
+        &profile,
+    );
+    assert_eq!(emit_b, Err(LoadError::ModPolicyOrBoundsViolation));
+    assert_eq!(emit_pak, Err(LoadError::ModPolicyOrBoundsViolation));
+
+    // 2. Mod SkinAndKeyframe 12-byte KeyframePoint with nonzero `emits` is rejected at load time.
+    let mut nonzero_emits = Vec::new();
+    nonzero_emits.extend_from_slice(&0u32.to_le_bytes()); // owner_count
+    nonzero_emits.extend_from_slice(&0u32.to_le_bytes()); // track_count
+    nonzero_emits.extend_from_slice(&1u32.to_le_bytes()); // keyframe_point_count
+    nonzero_emits.extend_from_slice(&0u32.to_le_bytes()); // lut_count
+    // KeyframePoint (12B): owner=0, emits=1, record=0, position=0.0f32
+    nonzero_emits.extend_from_slice(&0u16.to_le_bytes());
+    nonzero_emits.extend_from_slice(&1u16.to_le_bytes());
+    nonzero_emits.extend_from_slice(&0u32.to_le_bytes());
+    nonzero_emits.extend_from_slice(&0.0f32.to_le_bytes());
+    let (pt_b, pt_pak) = verify_mod_sections_via_fretb_and_fretpak(
+        &[(SectionKind::SkinAndKeyframe, 0, &nonzero_emits)],
+        &profile,
+    );
+    assert_eq!(pt_b, Err(LoadError::ModPolicyOrBoundsViolation));
+    assert_eq!(pt_pak, Err(LoadError::ModPolicyOrBoundsViolation));
+}

@@ -799,6 +799,67 @@ fn sharing_violation_uses_bounded_backoff_without_publishing_an_intermediate_err
 }
 
 #[test]
+fn windows_delete_pending_interrupted_retries_while_acl_access_denied_fails_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("asset.fret");
+    let uri = AssetUri::new("asset.fret").unwrap();
+    fs::write(&path, b"old").unwrap();
+    let (mut assets, send) = injected(&root);
+    let rev = ready(&mut assets, uri.as_str(), b"old");
+    let attempted = Instant::now();
+    let notify = || {
+        send.send(Ok(Event::new(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )))
+        .add_path(path.clone())))
+            .unwrap()
+    };
+
+    // `fret-platform-windows` maps kernel `STATUS_DELETE_PENDING` to `Interrupted`, so
+    // `retry_read` backs off without publishing an intermediate Error state and removal
+    // transitions cleanly to `NotFound` at `rev + 1`.
+    notify();
+    assert!(
+        assets
+            .poll_with(
+                || attempted,
+                |_| Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "asset is pending deletion",
+                )),
+                true,
+            )
+            .changed
+            .is_empty()
+    );
+    assert_eq!(ready(&mut assets, uri.as_str(), b"old"), rev);
+    let first = assets.retries[&uri].deadline;
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        assets.poll_with(|| first, Snapshot::read, true).changed,
+        std::slice::from_ref(&uri)
+    );
+    assert!(matches!(assets.fetch(uri.as_str()), AssetStatus::NotFound));
+    assert_eq!(assets.revision(uri.as_str()), Some(rev + 1));
+
+    // Genuine Windows ACL `ERROR_ACCESS_DENIED` (5) is NOT retried and fails immediately.
+    fs::write(&path, b"restored").unwrap();
+    notify();
+    assert_eq!(
+        assets.poll_with(|| first, Snapshot::read, true).changed,
+        std::slice::from_ref(&uri)
+    );
+    let restored_rev = ready(&mut assets, uri.as_str(), b"restored");
+    notify();
+    let changes = assets.poll_with(|| first, |_| Err(io::Error::from_raw_os_error(5)), true);
+    assert_eq!(changes.changed, std::slice::from_ref(&uri));
+    assert!(assets.retries.is_empty());
+    assert!(matches!(assets.fetch(uri.as_str()), AssetStatus::Error(_)));
+    assert_eq!(assets.revision(uri.as_str()), Some(restored_rev + 1));
+}
+
+#[test]
 fn retry_deadline_wakes_the_provider_without_another_fs_event() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -954,7 +1015,7 @@ fn the_opened_windows_asset_pins_its_directory_and_file() {
         .unwrap();
 
     let opened = OpenedAsset::open_pinned_path(&root, &path).unwrap();
-    assert_eq!(opened._parents.len(), 2);
+    assert_eq!(opened.pinned_ancestor_count(), 2);
     drop(folder_writer);
     assert!(fs::rename(&path, folder.join("other.fret")).is_err());
     assert!(fs::rename(&folder, root.join("moved")).is_err());

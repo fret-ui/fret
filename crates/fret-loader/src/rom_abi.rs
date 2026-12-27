@@ -717,6 +717,10 @@ fn verify_tree(
             RomRecordTag::Directive | RomRecordTag::DirectiveAttachment
         ) && (record.flags & ROM_DIRECTIVE_PORTAL) != 0;
 
+        if is_mod && record.tag == RomRecordTag::EmitOp {
+            return Err(LoadError::ModPolicyOrBoundsViolation);
+        }
+
         if is_template_only_tag || is_portal_directive {
             if is_mod {
                 return Err(LoadError::ModForbiddenBinarySection);
@@ -1236,7 +1240,14 @@ pub(crate) fn verify_skin_and_keyframes(
         )?;
     }
     verify_tracks(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize, role)?;
-    take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 12)?;
+    let keyframe_points = take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 12)?;
+    if role == BundleRole::Mod {
+        for raw in keyframe_points.0.as_chunks::<12>().0 {
+            if SafeBytes(raw).u16_le(2) != Some(0) {
+                return Err(LoadError::ModPolicyOrBoundsViolation);
+            }
+        }
+    }
     let raw_lut_word = header.u32_le(12).ok_or(INVALID)?;
     let wide_luts = (raw_lut_word & SKIN_AND_KEYFRAME_WIDE_LUT_BIT) != 0;
     let lut_count = raw_lut_word & !SKIN_AND_KEYFRAME_WIDE_LUT_BIT;
