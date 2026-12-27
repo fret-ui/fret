@@ -401,7 +401,7 @@ impl Image {
                     .map_err(|_| CAP)?
             }
             TypeKind::Nominal(def) if def.kind == NominalKind::PreludeEnum => {
-                self.types.prelude_enum(&def.name).map_err(|_| INVALID)?
+                self.prelude(&def.name)?
             }
             TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle" => {
                 self.types.text_style().map_err(|_| CAP)?
@@ -749,7 +749,7 @@ impl Image {
             {
                 self.next_slot = self.next_slot.checked_add(1).ok_or(CAP)?;
                 let ty = self.annotation(i, r, origin, b, t)?;
-                if let Some(default) = p.default {
+                if let Some(default) = p.state_initializer.or(p.default) {
                     self.default_arguments(b, origin, default)?;
                 }
                 if wrap.is_some() {
@@ -1712,4 +1712,33 @@ fn call_order(b: &BodyHir, pruned_ifs: &HashMap<Block, bool>) -> Result<Vec<(Ste
         pending.extend(b.block(block).ok_or(INVALID)?.iter().rev().copied());
     }
     Ok(calls)
+}
+
+impl Image {
+    pub(super) fn prelude(&mut self, name: &str) -> Result<u16> {
+        if let Ok(ty) = self.types.prelude_enum(name) {
+            return Ok(ty);
+        }
+        // The controller catalog extends the five core schema enums. Use a
+        // reserved declaration namespace, keeping distinct unit enums nominal.
+        let index = crate::model::nodes::CONTROLLER_ENUMS
+            .iter()
+            .position(|&(_, n)| n == name)
+            .ok_or(INVALID)?;
+        let cases = crate::model::nodes::controller_cases(name).ok_or(INVALID)?;
+        let ty = self
+            .types
+            .reserve_nominal(
+                (usize::MAX, count(index)?),
+                NominalTypeKind::Enum,
+                name.into(),
+                Vec::new(),
+            )
+            .map_err(|_| CAP)?;
+        let fields = cases.iter().map(|&n| (n.to_owned(), TY_BOOL_ID)).collect();
+        self.types
+            .define_nominal(ty, fields, (0..short(cases.len())?).collect())
+            .map_err(|_| CAP)?;
+        Ok(ty)
+    }
 }

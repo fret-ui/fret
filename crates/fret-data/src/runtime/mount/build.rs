@@ -1328,6 +1328,7 @@ impl<'a> Build<'a> {
                         return Ok(());
                     }
                     site.gates.push(Guard {
+                        tier: owner.records[index].flags,
                         instance: site.instance,
                         dag,
                         sense: true,
@@ -2574,17 +2575,32 @@ impl<'a> Build<'a> {
                         actual_bindings(owner, index, record).map(|actual| (instance, actual)),
                     );
                 }
-                rom::ROOT_SPREAD => self.for_each_root_actual(instance, &mut |caller, actual| {
-                    actuals.push((caller, actual));
-                }),
+                rom::ROOT_SPREAD => {
+                    self.for_each_root_actual(instance, owner, record, &mut |caller, actual| {
+                        actuals.push((caller, actual));
+                    })
+                }
                 _ => (),
             }
         }
         actuals
     }
 
-    fn for_each_root_actual(&self, mut instance: usize, append: &mut impl FnMut(usize, Actual)) {
+    fn for_each_root_actual<'b>(
+        &'b self,
+        mut instance: usize,
+        mut target: &'b Owner,
+        mut spread: &'b rom::Record,
+        append: &mut impl FnMut(usize, Actual),
+    ) {
+        // A forwarded call carries the intersection of every partition on its path.
+        let mut allowed = u8::MAX;
+        let mut excluded = SmallVec::<[u32; 4]>::new();
         while let Some(frame) = self.mount.instances.get(instance) {
+            if spread.flags != 0 {
+                allowed &= spread.flags as u8;
+                excluded.extend_from_slice(target.payload(spread));
+            }
             let Some((caller, call)) = frame.caller else {
                 break;
             };
@@ -2602,6 +2618,16 @@ impl<'a> Build<'a> {
             for (index, record) in actual_records(caller_owner, call) {
                 if record.tag == rom::ACTUAL {
                     for actual in actual_bindings(caller_owner, index, record) {
+                        if allowed != u8::MAX
+                            && !actual
+                                .value
+                                .key
+                                .builtin()
+                                .is_some_and(|k| k.mod_caps() & allowed != 0)
+                            || excluded.contains(&actual.value.name)
+                        {
+                            continue;
+                        }
                         if !parameter_records(owner)
                             .any(|(_, param)| param.symbol == actual.value.name)
                         {
@@ -2610,10 +2636,13 @@ impl<'a> Build<'a> {
                     }
                 }
             }
-            if !actual_records(caller_owner, call).any(|(_, record)| record.tag == rom::ROOT_SPREAD)
-            {
+            let Some((_, next)) =
+                actual_records(caller_owner, call).find(|(_, r)| r.tag == rom::ROOT_SPREAD)
+            else {
                 break;
-            }
+            };
+            target = caller_owner;
+            spread = next;
             instance = caller;
         }
     }
@@ -3635,6 +3664,7 @@ fn collect_body(
                     };
                     let mut nested = guards.clone();
                     nested.push(Guard {
+                        tier: record.flags,
                         instance,
                         dag,
                         sense: true,

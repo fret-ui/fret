@@ -423,6 +423,9 @@ impl Owner<'_, '_> {
                 field,
                 optional,
             } => {
+                if let Some((_, mask)) = self.guard_read(id) {
+                    return Ok(guards::pseudo(mask));
+                }
                 if let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
                     && let Some((slot, ty)) = self
                         .image
@@ -872,16 +875,9 @@ impl Owner<'_, '_> {
                     return Ok(value);
                 }
                 if want != Some(TY_U64_ID)
-                    && let Some(a) = sema::lut::pseudo(name)
+                    && let Some(mask) = guards::mask(name)
                 {
-                    return Ok(Expr {
-                        ty: TY_BOOL_ID,
-                        kind: E::Load {
-                            opcode: OP_LOAD_PSEUDO_STATE,
-                            a,
-                            b: 0,
-                        },
-                    });
+                    return Ok(guards::pseudo(mask));
                 }
                 if name == "fit" && want == Some(TY_TRACK_SIZE_ID) {
                     return Ok(bits(TY_TRACK_SIZE_ID, length_bits(1, 0.)));

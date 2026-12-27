@@ -1,0 +1,512 @@
+//! Link attachment leaves after delayed handlers and specialized owners have
+//! acquired final record positions. Keep indices relative to each ROM owner.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Tables {
+    patches: BTreeMap<u64, Patch>,
+    reads: BTreeMap<(OwnerId, ExprId), (String, u32)>,
+    anchors: BTreeSet<(OwnerId, String)>,
+}
+#[derive(PartialEq)]
+struct Patch {
+    schema: u16,
+    diff: u8,
+    entries: Vec<u8>,
+}
+pub(super) enum Leaf {
+    Wire(Option<(WireEdgeKind, u16)>),
+    Provider(String),
+    Consumer(String, u32, bool),
+    Patch(u64),
+    Linked(u16),
+}
+impl Leaf {
+    pub(super) fn raw(self) -> Result<u32> {
+        match self {
+            Self::Wire(_) => Ok(0),
+            Self::Linked(id) => Ok(id.into()),
+            _ => Err(INVALID),
+        }
+    }
+}
+
+pub(super) fn read(b: &BodyHir, id: ExprId) -> Option<(String, u32)> {
+    let HirExpr::Field {
+        base,
+        field,
+        optional: false,
+    } = *b.exprs().get(id)?
+    else {
+        return None;
+    };
+    let mask = sema::lut::pseudo::<u32>(b.text(field)?)?;
+    let name = match b.state_receiver(id) {
+        Some(StateReceiver::Handle(h)) => format!("&{}", b.text(h)?),
+        Some(StateReceiver::Scope(h)) => b.text(h)?.to_owned(),
+        None => {
+            let HirExpr::Field {
+                base,
+                field,
+                optional: false,
+            } = *b.exprs().get(base)?
+            else {
+                return None;
+            };
+            if sema::body_path_string(b, base)?.as_str() != "scope" {
+                return None;
+            }
+            b.text(field)?.to_owned()
+        }
+    };
+    Some((name, mask))
+}
+impl Owner<'_, '_> {
+    pub(super) fn leaf(&mut self, tag: Tag, flags: u16, leaf: Leaf) -> Result<()> {
+        let idx = self.start(tag, None);
+        let r = self.rec_mut(idx)?;
+        r.attachment = Some(leaf);
+        r.flags = flags;
+        Ok(())
+    }
+    pub(super) fn wire(&mut self, w: WireRole) -> Result<()> {
+        let wire = WireAttachment::from_present(w.controller.0, w.role.0)?;
+        let spec = w.spec().ok_or(INVALID)?;
+        let edge = if let Some(pair) = spec.paired_role {
+            let target = WireAttachment::from_present(w.controller.0, pair.0)?;
+            Some((WireEdgeKind::PairedRole, target.to_u16()))
+        } else if spec.name == "trigger"
+            && self
+                .records
+                .iter()
+                .rev()
+                .find(|r| r.tag == Tag::Node && r.size == 1)
+                .and_then(|r| self.body.nodes().get(r.source_node?))
+                .and_then(|n| sema::component::node_prop_expr(self.body, n, "display"))
+                .and_then(|e| sema::dot_member_name(self.body, e))
+                == Some("contents")
+        {
+            // Delegation changes the physical action target, retaining the same endpoint.
+            Some((WireEdgeKind::DelegatedTrigger, wire.to_u16()))
+        } else {
+            None
+        };
+        self.leaf(Tag::WireAttach, wire.to_u16(), Leaf::Wire(edge))
+    }
+    // Resolve handle reads only in guard position. A component can publish an
+    // ordinary output named checked or selected. Such reads keep their slot.
+    pub(super) fn index_guards(&mut self) {
+        let b = self.body;
+        for rule in b.rules().values() {
+            for e in sema::rule_branches(b, rule).filter_map(|(e, _)| e) {
+                sema::expr::visit_expr(b, e, |id, _| {
+                    if let Some((name, mask)) = read(b, id) {
+                        if let Some(handle) = name.strip_prefix('&') {
+                            if let Some(HirExpr::Field { field, .. }) = b.exprs().get(id)
+                                && self
+                                    .image
+                                    .outputs
+                                    .get(&(self.origin, handle.into()))
+                                    .is_some_and(|o| {
+                                        o.contains_key(b.text(*field).unwrap_or_default())
+                                    })
+                            {
+                                return false;
+                            }
+                            self.image
+                                .attachments
+                                .anchors
+                                .insert((self.origin, name.clone()));
+                        }
+                        self.image
+                            .attachments
+                            .reads
+                            .insert((self.origin, id), (name, mask));
+                    }
+                    false
+                });
+            }
+        }
+    }
+    pub(super) fn guard_read(&self, id: ExprId) -> Option<(&str, u32)> {
+        self.image
+            .attachments
+            .reads
+            .get(&(self.origin, id))
+            .map(|(name, mask)| (name.as_str(), *mask))
+    }
+    pub(super) fn providers(&mut self, idx: usize, n: &HirNode) -> Result<()> {
+        let b = self.body;
+        if let Some(h) = self.records.get(idx).and_then(|r| r.handle.as_deref()) {
+            let name = format!("&{h}");
+            if self
+                .image
+                .attachments
+                .anchors
+                .contains(&(self.origin, name.clone()))
+            {
+                self.leaf(
+                    Tag::StateScope,
+                    ROM_STATE_SCOPE_PROVIDER,
+                    Leaf::Provider(name),
+                )?;
+            }
+        }
+        let children = b.block(n.children).ok_or(INVALID)?;
+        for s in children.iter().chain(
+            children
+                .iter()
+                .filter_map(|s| match *s {
+                    HirStmt::Control(Control::Scope | Control::Actuals, body) => b.block(body),
+                    _ => None,
+                })
+                .flatten(),
+        ) {
+            if let HirStmt::StateScope(k) = *s {
+                self.leaf(
+                    Tag::StateScope,
+                    ROM_STATE_SCOPE_PROVIDER,
+                    Leaf::Provider(b.text(k).ok_or(INVALID)?.to_owned()),
+                )?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn patch(&mut self, patch: Handle<ThemePatch>) -> Result<()> {
+        let b = self.body;
+        let mut groups = vec![(patch, None, String::new())];
+        let mut patches = BTreeMap::<u16, BTreeMap<u16, (u8, Vec<u8>)>>::new();
+        while let Some((group, parent, prefix)) = groups.pop() {
+            for entry in b
+                .patches()
+                .get(group)
+                .ok_or(INVALID)?
+                .entries
+                .get(b.patch_entries().values())
+                .ok_or(INVALID)?
+            {
+                let HirExpr::TokenRef(path, ns) = *b.exprs().get(entry.path).ok_or(INVALID)? else {
+                    return Err(INVALID);
+                };
+                let names = path.get(b.names()).ok_or(INVALID)?;
+                let (head, tail) = names.split_at_checked(1 + usize::from(ns)).ok_or(INVALID)?;
+                let name = head
+                    .iter()
+                    .filter_map(|&k| b.text(k))
+                    .collect::<Vec<_>>()
+                    .join("::");
+                let explicit = self
+                    .resolver
+                    .universe
+                    .resolve(self.origin.file, &name)
+                    .filter(|s| s.kind == ItemKind::Tokens);
+                let (schema, mut key, tail) =
+                    if entry.has_dollar || ns > 0 || prefix.is_empty() && explicit.is_some() {
+                        (Some(explicit.ok_or(INVALID)?.owner), String::new(), tail)
+                    } else {
+                        (parent, prefix.clone(), names)
+                    };
+                for &k in tail {
+                    key.push_str(&sema::token_key_segment(b.text(k).ok_or(INVALID)?));
+                }
+                let e = match entry.value {
+                    ThemePatchValue::Group(g) => {
+                        groups.push((g, schema, key));
+                        continue;
+                    }
+                    ThemePatchValue::Expr(e) => sema::unwrap_group(b, e),
+                };
+                let target = if let Some(o) = schema {
+                    self.image.token_ids.get(&(o, key))
+                } else {
+                    let scope = self
+                        .resolver
+                        .universe
+                        .scope(self.origin.file)
+                        .ok_or(INVALID)?;
+                    scope
+                        .local
+                        .keys()
+                        .filter_map(|n| scope.resolve(n))
+                        .find_map(|s| self.image.token_ids.get(&(s.owner, key.clone())))
+                };
+                let &(schema, slot, ty) = target.ok_or(INVALID)?;
+                let text = Some(ty) == self.image.text_style_ty;
+                let tag = if text {
+                    12
+                } else if ty >= FIRST_NOMINAL_TYPE_ID {
+                    SLOT_TYPE_TAG_DISCRETE_ENUM
+                } else {
+                    tokens::slot_kind(ty)?
+                };
+                let mut payload = Vec::new();
+                let kind = if let Some(ink) = sentinel(b, e) {
+                    words(&mut payload, [ink, 0, 0, 0]);
+                    ThemePatchValueKind::StaticInkSlot
+                } else if matches!(b.exprs().get(e), Some(HirExpr::TokenRef(..))) {
+                    let E::Load {
+                        opcode: OP_LOAD_TOKEN,
+                        a,
+                        b,
+                    } = self.expr(e, Some(ty))?.kind
+                    else {
+                        return Err(INVALID);
+                    };
+                    halves(&mut payload, [a, b]);
+                    words(&mut payload, [0; 3]);
+                    ThemePatchValueKind::StaticUserTokenRef
+                } else {
+                    let value = self
+                        .resolver
+                        .eval_const_expr(self.origin, b, e, &BTreeMap::new(), None)
+                        .ok_or(INVALID)?;
+                    let pkg = self
+                        .resolver
+                        .universe
+                        .scope(self.origin.file)
+                        .ok_or(INVALID)?
+                        .package;
+                    let profile = self.image.profile;
+                    self.image.write_token_slot(
+                        &mut payload,
+                        pkg,
+                        None,
+                        BundleRole::App,
+                        &profile,
+                        0,
+                        slot,
+                        ty,
+                        &value,
+                    )?;
+                    if payload.len() != 20 {
+                        return Err(INVALID);
+                    }
+                    payload.drain(..4);
+                    ThemePatchValueKind::ConstScalar
+                };
+                let mut row = Vec::new();
+                halves(&mut row, [slot]);
+                row.extend([tag, kind as u8]);
+                words(&mut row, [0]);
+                row.extend(payload);
+                patches
+                    .entry(schema)
+                    .or_default()
+                    .insert(slot, (tokens::slot_diff_mask(ty, text), row));
+            }
+        }
+        for (schema, rows) in patches {
+            let mut diff = 0;
+            let mut entries = Vec::new();
+            for (mask, row) in rows.into_values() {
+                diff |= mask;
+                entries.extend(row);
+            }
+            let mut key = schema.to_le_bytes().to_vec();
+            key.extend([diff, 0]);
+            key.extend(&entries);
+            let hash = blake3_64(&key);
+            let patch = Patch {
+                schema,
+                diff,
+                entries,
+            };
+            if hash == 0
+                || self
+                    .image
+                    .attachments
+                    .patches
+                    .get(&hash)
+                    .is_some_and(|old| old != &patch)
+            {
+                return Err(INVALID);
+            }
+            self.image.attachments.patches.insert(hash, patch);
+            self.leaf(Tag::ThemePatch, 0, Leaf::Patch(hash))?;
+        }
+        Ok(())
+    }
+}
+pub(super) fn sentinel(b: &BodyHir, e: ExprId) -> Option<u32> {
+    match sema::dot_member_name(b, e)? {
+        "inherit" => Some(INK_SENTINEL_INHERIT),
+        "transparent" => Some(INK_SENTINEL_TRANSPARENT),
+        _ => None,
+    }
+}
+impl Tables {
+    fn contexts(&self, sections: &mut Vec<Section>) -> Result<BTreeMap<u64, u16>> {
+        let mut ids = BTreeMap::new();
+        if !self.patches.is_empty() {
+            let mut bytes = vec![0; THEME_PATCH_HEADER_LEN];
+            let mut offset = 0u32;
+            for (&hash, p) in &self.patches {
+                let id = short(ids.len() + 1)?;
+                ids.insert(hash, id);
+                let n = short(p.entries.len() / THEME_PATCH_ENTRY_LEN)?;
+                bytes.extend(hash.to_le_bytes());
+                words(&mut bytes, [offset]);
+                halves(&mut bytes, [n, p.schema]);
+                bytes.extend([p.diff, 0]);
+                halves(&mut bytes, [id]);
+                words(&mut bytes, [0]);
+                offset = offset.checked_add(n.into()).ok_or(CAP)?;
+            }
+            for p in self.patches.values() {
+                bytes.extend(&p.entries);
+            }
+            let n = count(ids.len())?;
+            bytes
+                .get_mut(..4)
+                .ok_or(INVALID)?
+                .copy_from_slice(&n.to_le_bytes());
+            bytes
+                .get_mut(4..8)
+                .ok_or(INVALID)?
+                .copy_from_slice(&offset.to_le_bytes());
+            sections.push(section(SectionKind::ThemePatchTable, n, bytes));
+        }
+        Ok(ids)
+    }
+    pub(super) fn link(
+        &self,
+        owners: &mut [BuiltOwner],
+        strings: &mut Strings,
+        sections: &mut Vec<Section>,
+    ) -> Result<()> {
+        let ids = self.contexts(sections)?;
+        let mut wires = BTreeMap::new();
+        let mut scopes = Vec::new();
+        let mut uses = Vec::new();
+        for (ordinal, o) in owners.iter_mut().enumerate() {
+            let mut nodes = Vec::new();
+            for (i, r) in o.records.iter_mut().enumerate() {
+                while nodes.last().is_some_and(|&(_, end)| i >= end) {
+                    nodes.pop();
+                }
+                if r.tag == Tag::Node {
+                    nodes.push((count(i)?, i + r.size as usize));
+                }
+                // Only scope-bearing images need the verifier's barrier marker.
+                if !self.reads.is_empty()
+                    && r.tag == Tag::DirectiveAttachment
+                    && r.name.as_deref() == Some("portal")
+                {
+                    r.flags |= ROM_DIRECTIVE_PORTAL;
+                }
+                let Some(leaf) = r.attachment.take() else {
+                    continue;
+                };
+                let &(node, end) = nodes.last().ok_or(INVALID)?;
+                r.attachment = Some(match leaf {
+                    Leaf::Wire(edge) => {
+                        if wires
+                            .insert((o.id, node), (ordinal, i, r.flags, edge))
+                            .is_some()
+                        {
+                            return Err(INVALID);
+                        }
+                        Leaf::Wire(None)
+                    }
+                    Leaf::Patch(hash) => Leaf::Linked(*ids.get(&hash).ok_or(INVALID)?),
+                    Leaf::Provider(name) => {
+                        let id = short(scopes.len())?;
+                        scopes.push((o.id, node, end, name));
+                        Leaf::Linked(id)
+                    }
+                    Leaf::Consumer(name, mask, negated) => {
+                        uses.push((o.id, i, name, mask, negated));
+                        continue;
+                    }
+                    Leaf::Linked(_) => return Err(INVALID),
+                });
+            }
+        }
+        if !wires.is_empty() {
+            let n = count(wires.len())?;
+            let mut bytes = Vec::new();
+            let mut edges = Vec::new();
+            words(
+                &mut bytes,
+                [
+                    n,
+                    count(wires.values().filter(|row| row.3.is_some()).count())?,
+                    0,
+                    0,
+                ],
+            );
+            for ((owner, node), (ordinal, index, wire, edge)) in wires {
+                halves(&mut bytes, [owner, wire]);
+                words(&mut bytes, [node]);
+                if let Some((kind, target)) = edge {
+                    let row = count(edges.len() / WIRE_SPARSE_EDGE_LEN)?;
+                    owners
+                        .get_mut(ordinal)
+                        .and_then(|o| o.records.get_mut(index))
+                        .ok_or(INVALID)?
+                        .payload
+                        .push(row);
+                    halves(&mut edges, [owner, wire, target]);
+                    edges.extend([kind as u8, 0]);
+                    words(&mut edges, [node]);
+                }
+            }
+            bytes.extend(edges);
+            sections.push(section(SectionKind::ControllerWireTable, n, bytes));
+        }
+        if scopes.is_empty() && uses.is_empty() {
+            return Ok(());
+        }
+        let mut bindings = BTreeMap::new();
+        for (owner, i, name, mask, negated) in uses {
+            let o = owners.iter_mut().find(|o| o.id == owner).ok_or(INVALID)?;
+            let (id, (source, ..)) = scopes
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, _, _, n))| n == &name)
+                .filter(|(_, (src, node, end, _))| {
+                    *src != owner || (*node as usize <= i && i < *end)
+                })
+                .max_by_key(|(_, (src, _, _, _))| *src == owner)
+                .ok_or(INVALID)?;
+            let id = short(id)?;
+            let r = o.records.get_mut(i).ok_or(INVALID)?;
+            r.flags = if owner == *source {
+                ROM_STATE_SCOPE_CONSUMER
+            } else {
+                ROM_STATE_SCOPE_IMPORTED_CONSUMER
+            };
+            r.attachment = Some(Leaf::Linked(id));
+            let guard = o
+                .records
+                .iter()
+                .enumerate()
+                .skip(i + 1)
+                .find(|(_, r)| r.tag != Tag::StateScope)
+                .filter(|(_, r)| r.tag == Tag::WhenBlock)
+                .ok_or(INVALID)?
+                .0;
+            bindings.insert((owner, count(guard)?, id), (mask, negated));
+        }
+        let n = count(scopes.len())?;
+        let mut bytes = Vec::new();
+        words(&mut bytes, [n, count(bindings.len())?, 0, 0]);
+        for (id, (owner, node, _, name)) in scopes.into_iter().enumerate() {
+            halves(&mut bytes, [short(id)?, owner]);
+            words(&mut bytes, [strings.id(&name)?, node]);
+            let flags = if name.starts_with('&') {
+                0
+            } else {
+                STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE
+            };
+            bytes.extend([flags, 0, 0, 0]);
+        }
+        for ((owner, guard, id), (mask, negated)) in bindings {
+            halves(&mut bytes, [id, owner]);
+            words(&mut bytes, [guard, mask]);
+            bytes.extend([u8::from(negated) * STATE_SCOPE_BINDING_NEGATED, 0, 0, 0]);
+        }
+        sections.push(section(SectionKind::StateScopeTable, n, bytes));
+        Ok(())
+    }
+}

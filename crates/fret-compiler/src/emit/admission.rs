@@ -62,7 +62,12 @@ pub(super) fn derive_min<'a>(
         if peak > tracks || peak > 4 {
             return Err(BOUNDS);
         }
-        records.take(u32_at(part, 20)?, 8)?;
+        let stride = if u32_at(header, 4)? & MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK != 0 {
+            MOD_OVERRIDE_GUARD_WIDE_LEN
+        } else {
+            8
+        };
+        records.take(u32_at(part, 20)?, stride)?;
         records.take(tracks, ROM_MOTION_TRACK_LEN)?;
         add_tracks(&mut minimum, peak)?;
         read_bindings(

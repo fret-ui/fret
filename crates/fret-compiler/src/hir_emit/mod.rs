@@ -25,7 +25,9 @@ use crate::{
 use fret_loader::{RomRecordTag as Tag, *};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+mod attachments;
 mod expression;
+mod guards;
 mod host_slots;
 mod layouts;
 pub(crate) mod library;
@@ -108,6 +110,8 @@ struct BuiltOwner {
 
 #[derive(Default)]
 struct Image {
+    attachments: attachments::Tables,
+    wide: bool,
     diagnostic: Option<CompilerDiagnostic>,
     profile: MountProfile,
     externs: BTreeMap<String, ExternBinding>,
@@ -267,7 +271,7 @@ fn expr_uses_hdr(expr: &Expr) -> bool {
 pub(crate) fn encode(
     pkg: PackageId,
     i: &Inputs,
-    lut: &ThemeSkinLut,
+    lut: &impl std::borrow::Borrow<ThemeSkinLut>,
 ) -> std::result::Result<Product, QueryError> {
     let diagnostics: Vec<_> = i
         .libraries
@@ -294,7 +298,7 @@ pub(crate) fn encode(
         profile: i.mount_profile,
         ..Image::default()
     };
-    let result = bundle(pkg, i, lut, &mut image);
+    let result = bundle(pkg, i, lut.borrow(), &mut image);
     if let Some(d) = image.diagnostic {
         return Err(QueryError::PackageLoad(vec![d]));
     }
@@ -508,6 +512,18 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             calls.extend(c.contract.callees.iter().copied());
         }
         if let Some((_, _, body)) = u.body(id) {
+            if !body.patches().is_empty()
+                && let Some(scope) = u.scope(id.file)
+            {
+                for name in scope.local.keys() {
+                    if let Some(sym) = u
+                        .resolve(id.file, name)
+                        .filter(|s| s.kind == ItemKind::Tokens)
+                    {
+                        calls.push(sym.owner);
+                    }
+                }
+            }
             for (expr, value) in body.exprs().iter() {
                 if let HirExpr::TokenRef(segs, ns) = value
                     && role == BundleRole::App
@@ -1043,6 +1059,7 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         admission.max_blur_radius_dp = admission.max_blur_radius_dp.max(image.mod_max_blur);
     }
 
+    image.select_pseudo_encoding(skin_count != 0)?;
     // Phase 3: Compact Mod imported token slots, prune unreferenced resources, and freeze types.
     if role == BundleRole::Mod {
         image.project_imported_slots(i, &themes)?;
@@ -1096,6 +1113,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             .ok_or(INVALID)?
             .root
             .clone();
+        if image.static_refs.contains_key(&meta.dag) {
+            continue;
+        }
         let pooled = if meta.style_prop.as_deref() == Some("bg_image") {
             let reference = image.pools.bg_image(
                 &root_expr,
@@ -1237,7 +1257,12 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
     // Serialize SkinAndKeyframe section.
     let mut style = Vec::new();
     let mut tables = Vec::new();
-    words(&mut style, [ns, 0, 0, skin_count]);
+    let lut_flag = if image.wide && skin_count != 0 {
+        SKIN_AND_KEYFRAME_WIDE_LUT_BIT
+    } else {
+        0
+    };
+    words(&mut style, [ns, 0, 0, skin_count | lut_flag]);
     for skin in built_skins {
         let (_, _, body) = u.body(skin.origin).ok_or(INVALID)?;
         let owner = Owner {
@@ -1294,6 +1319,9 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                 &mut template,
                 [nc, count(parts.len())?, 0, count(globals.len())? + contexts],
             );
+            image
+                .attachments
+                .link(&mut built_templates, &mut image.strings, &mut sections)?;
             for comp in built_templates {
                 let (_, _, body) = u.body(comp.origin).ok_or(INVALID)?;
                 Owner {

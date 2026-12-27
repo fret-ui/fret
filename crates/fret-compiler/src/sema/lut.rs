@@ -49,14 +49,14 @@ impl Style {
 /// Rows use first-occurrence numbering. A true flag marks a residual runtime test.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct StateTable<M = u16> {
+pub struct StateTable<M = u32> {
     /// State bits in ABI order.
     pub pseudo_mask: M,
     /// Entry ranges for enabled and disabled buckets per variant.
     pub buckets: Vec<[(u32, usize); 2]>,
     /// Semantic cascade tier per guard, in source order.
     pub tiers: Vec<u8>,
-    authored_mask: u32,
+    pub(crate) authored_mask: u32,
     /// Previous sibling in an exclusive when/match ladder.
     pub previous: Vec<Option<usize>>,
     /// Pattern guard on a match input.
@@ -75,7 +75,7 @@ pub struct StateTable<M = u16> {
 /// Per-package frozen specialization result. None selects schema defaults.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct ThemeSkinLut<M = u16> {
+pub struct ThemeSkinLut<M = u32> {
     /// One dynamic-theme-safe table per skin.
     pub states: BTreeMap<OwnerId, StateTable<M>>,
     /// Ordered assignments keyed by (theme, skin).
@@ -268,7 +268,7 @@ impl Collector<'_> {
     }
 }
 
-// Only the Freeze A emitter requests the narrow encoding.
+// Compact images use the original packed pseudo-state order.
 pub(crate) trait PseudoBits: Sized {
     fn bit(name: &str) -> Option<Self>;
 }
@@ -1513,55 +1513,9 @@ impl StateTable<u32> {
     }
 }
 impl ThemeSkinLut<u32> {
-    // FB-1C removes this projection together with the old 16-bit encoder.
-    pub(crate) fn freeze_a(&self, inputs: &Inputs) -> Result<ThemeSkinLut<u16>, QueryError> {
-        let mut output = ThemeSkinLut {
-            tokens: self.tokens.clone(),
-            ..Default::default()
-        };
-        for (&o, t) in &self.states {
-            let mut old = StateTable {
-                axes: t.axes.clone(),
-                ..StateTable::<u16>::default()
-            };
-            let mut pairs = Vec::new();
-            for name in crate::model::expr::FREEZE_A_STATES {
-                let bit = pseudo::<u32>(name).unwrap_or(RTL);
-                if t.authored_mask & bit != 0 {
-                    old.pseudo_mask |= pseudo::<u16>(name).unwrap_or_default();
-                    pairs.push(bit);
-                }
-            }
-            if t.authored_mask != pairs.iter().fold(0, |mask, bit| mask | bit)
-                || (t.buckets.len() << pairs.len()) > 512
-            {
-                let u = inputs.universe();
-                return Err(QueryError::PackageLoad(vec![CompilerDiagnostic::error(
-                    "E416",
-                    u.path(o.file),
-                    u.snapshot(o.file)
-                        .and_then(|snap| super::owner_span(snap, o)),
-                    "specialized skin requires the wide pseudo-state ROM encoder",
-                )]));
-            }
-            for v in 0..t.buckets.len() {
-                for bucket in 0..1usize << pairs.len() {
-                    let bits = pairs
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| bucket & (1 << i) != 0)
-                        .fold(0, |a, (_, bit)| a | bit);
-                    let mut row = t.row_for(v, bits).unwrap_or_default().to_vec();
-                    row.sort_unstable();
-                    let index = old.rows.iter().position(|r| *r == row).unwrap_or_else(|| {
-                        old.rows.push(row);
-                        old.rows.len() - 1
-                    });
-                    old.entries.push(index as u16);
-                }
-            }
-            output.states.insert(o, old);
-        }
-        Ok(output)
+    // Borrow the full specialization at both query entry points. The encoder
+    // selects the representation once all owners have been lowered.
+    pub(crate) fn freeze_a(&self, _: &Inputs) -> Result<&Self, QueryError> {
+        Ok(self)
     }
 }

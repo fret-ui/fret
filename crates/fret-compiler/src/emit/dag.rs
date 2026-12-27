@@ -639,7 +639,9 @@ impl<'a> Builder<'a> {
 
     fn load(&mut self, opcode: u8, a: u16, b: u16, ty: u16) -> Result<Register, LoadError> {
         match opcode {
-            OP_LOAD_PSEUDO_STATE if ty == TY_BOOL_ID && b == 0 => {}
+            OP_LOAD_PSEUDO_STATE if ty == TY_BOOL_ID => {
+                fret_loader::PseudoStateMask::from_split_u16(a, b)?;
+            }
             OP_LOAD_TOKEN | OP_IS_PROVIDED => self.record_source(opcode, a, b, ty)?,
             OP_LOAD_PARAM
             | OP_LOAD_EXTERN

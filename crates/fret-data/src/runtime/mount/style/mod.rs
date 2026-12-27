@@ -92,7 +92,7 @@ pub(super) struct Inputs<'a> {
 enum Cascade {
     All,
     Resting,
-    Response,
+    Response(u16),
 }
 
 pub(super) fn layout_direction(tree: &UiTree, node: NodeId) -> Direction {

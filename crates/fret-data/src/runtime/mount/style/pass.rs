@@ -58,7 +58,7 @@ struct ContrastInputs<'a, 'b> {
 
 impl vm::VmInputs for ContrastInputs<'_, '_> {
     fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
-        if source.opcode == OP_LOAD_PSEUDO_STATE && source.a == 0 {
+        if source.opcode == OP_LOAD_PSEUDO_STATE && source.a == 0 && source.b == 0 {
             return Some(vm::InputValue {
                 ty: source.ty,
                 value: vm::Input::Bits(self.contrast.into()),
@@ -122,6 +122,14 @@ fn style_gates_pass(
     matched: Option<bool>,
 ) -> bool {
     let guards = &prop.guards;
+    if input
+        .pseudo
+        .state
+        .contains(fret_core::PseudoState::DISABLED)
+        && guards.iter().map(|g| g.tier).max() == Some(1)
+    {
+        return false;
+    }
     let contrast = &input.image.pools.contrast_guards;
     if guards.is_empty()
         || contrast.is_empty()
@@ -1425,8 +1433,18 @@ impl MountedBundle {
         projection.seeded_pseudo_mask = seeded_mask;
         projection.seeded_pseudo_bits = seeded_bits;
         projection.preview_pseudo = preview;
-        if node.features.has(Features::SKIN) {
-            for cascade in [Cascade::Resting, Cascade::Response] {
+        if node.features.has(Features::SKIN)
+            || node
+                .props
+                .iter()
+                .any(|p| p.guards.iter().any(|g| g.tier != 0))
+        {
+            for cascade in [
+                Cascade::Resting,
+                Cascade::Response(1),
+                Cascade::Response(2),
+                Cascade::Response(3),
+            ] {
                 scope.cascade = cascade;
                 self.project_style_layer(index, &scope, tree, projection)?;
             }
@@ -1518,11 +1536,15 @@ impl MountedBundle {
         let node = &self.nodes[index];
         let image = scope.image;
         let bundle = image.bundle;
-        let response = scope.cascade == Cascade::Response;
-        let dynamic = |prop: &super::super::Property| {
-            prop.guards
-                .iter()
-                .any(|guard| response_guard(bundle, guard.dag))
+        let phase = |prop: &super::super::Property| {
+            let tier = prop.guards.iter().map(|g| g.tier).max().unwrap_or(0);
+            if tier != 0 {
+                Cascade::Response(tier)
+            } else if prop.guards.iter().any(|g| response_guard(bundle, g.dag)) {
+                Cascade::Response(1)
+            } else {
+                Cascade::Resting
+            }
         };
         projection.property_origin = StyleOrigin::Skin;
         if node.features.has(Features::SKIN) {
@@ -1532,8 +1554,9 @@ impl MountedBundle {
                 .enumerate()
                 .filter(|(_, prop)| prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
             {
-                let dynamic = dynamic(prop);
-                if dynamic && !response {
+                let layer = phase(prop);
+                let dynamic = layer != Cascade::Resting;
+                if dynamic && layer != scope.cascade {
                     continue;
                 }
                 let (_, matched) = self.queries.projection(index, property, tree.tree());
@@ -1569,7 +1592,7 @@ impl MountedBundle {
             let (native_layout, matched) = self.queries.projection(index, property, tree.tree());
             let mut input = projection.projected_inputs(scope, node, tree.tree());
             if native_layout
-                || scope.cascade != Cascade::All && dynamic(prop) != response
+                || scope.cascade != Cascade::All && phase(prop) != scope.cascade
                 || (node.features.has(Features::SKIN)
                     && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
                 || !style_gates_pass(prop, input, node.node, tree, matched)
@@ -2516,7 +2539,7 @@ impl<'a> Projection<'a> {
         }
         for (index, record) in owner.children(parent) {
             match record.tag {
-                rom::PROPERTY if input.cascade != Cascade::Response => {
+                rom::PROPERTY if !matches!(input.cascade, Cascade::Response(_)) => {
                     for binding in owner.refs(record) {
                         self.bind(
                             bundle,
@@ -2527,7 +2550,7 @@ impl<'a> Projection<'a> {
                         )?;
                     }
                 }
-                rom::DIRECTIVE if input.cascade != Cascade::Response => {
+                rom::DIRECTIVE if !matches!(input.cascade, Cascade::Response(_)) => {
                     for (index, record) in owner.children(index) {
                         if record.tag == rom::DIRECTIVE_ATTACHMENT {
                             self.directive(
@@ -2550,8 +2573,18 @@ impl<'a> Projection<'a> {
                     let mut current = self.projected_inputs(input, node, tree.tree());
                     let contrast = current.layer.is_none()
                         && current.image.pools.contrast_guards.contains(&dag);
-                    if current.cascade != Cascade::All && response_guard(bundle, dag) {
-                        if current.cascade == Cascade::Resting {
+                    if record.flags == 1
+                        && current
+                            .pseudo
+                            .state
+                            .contains(fret_core::PseudoState::DISABLED)
+                    {
+                        continue;
+                    }
+                    if current.cascade != Cascade::All
+                        && (record.flags != 0 || response_guard(bundle, dag))
+                    {
+                        if current.cascade != Cascade::Response(record.flags.max(1)) {
                             continue;
                         }
                         current.cascade = Cascade::All;

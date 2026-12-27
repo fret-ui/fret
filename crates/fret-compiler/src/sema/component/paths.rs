@@ -528,36 +528,9 @@ pub(super) fn validate<'a>(
         let ctrl = CONTROLLERS
             .iter()
             .find(|c| Some(c.name) == rest.split("::").next());
-        // Host-only kits still declare two-segment wrappers in Freeze A. They
-        // are not controller IDs and can never acquire a wire endpoint.
-        let host = matches!(
-            rest,
-            "TextInput"
-                | "TextArea"
-                | "Calendar"
-                | "ColorPicker"
-                | "DataGrid"
-                | "DataTable"
-                | "DatePicker"
-                | "DateField"
-                | "DateTimePicker"
-                | "DevToolsPanel"
-                | "DevToolsElement"
-                | "GameCombatFeed"
-                | "GameCompassTape"
-                | "GameDamageNumbers"
-                | "GameResourceBar"
-                | "GameThreatRing"
-                | "GameWorldMarkers"
-                | "GraphCanvas"
-                | "TimelineCurveEditor"
-                | "TimelineDopeSheet"
-                | "TimePicker"
-        ) || root
-            .and_then(|id| b.nodes().get(id))
-            .and_then(|n| nominal_name(b, n.tag))
-            .is_some_and(|tag| crate::catalog::wrapper_declares_tag(&w.path, &tag));
-        if rest.contains("::") && w.wire_role.is_none() || ctrl.is_none() && !host {
+        // Two-segment wrappers can name a host protocol registered at mount
+        // time. Only a nominal endpoint needs a built-in byte pair here.
+        if rest.contains("::") && (ctrl.is_none() || w.wire_role.is_none()) {
             r.error_owner(
                 owner,
                 "E205",

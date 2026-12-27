@@ -705,7 +705,7 @@ impl Image {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write_token_slot(
+    pub(super) fn write_token_slot(
         &mut self,
         bytes: &mut Vec<u8>,
         schema_pkg: PackageId,

@@ -266,12 +266,16 @@ impl ExprChecker<'_> {
             }) = b.exprs().get(leaf)
             {
                 let dot = b.text(*name).unwrap_or_default();
+                // These enum domains share a spelling with the foreground sentinel.
+                let inherited_keyword =
+                    dot == "inherit" && matches!(key, "direction" | "typography_boundary");
                 if (nodes::radius(key) && !matches!(dot, "parent_radius" | "concentric"))
                     || (matches!(dot, "parent_radius" | "concentric")
                         && (!nodes::radius(key) || *has_argument_list))
                     || (matches!(dot, "inherit" | "transparent")
                         && (*has_argument_list
-                            || !(matches!(key, "bg" | "color" | "tint" | "fill" | "outline")
+                            || !(inherited_keyword
+                                || matches!(key, "bg" | "color" | "tint" | "fill" | "outline")
                                 || key.ends_with("_color"))))
                 {
                     self.push_error(

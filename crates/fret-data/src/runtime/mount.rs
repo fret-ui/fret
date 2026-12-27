@@ -993,6 +993,7 @@ fn static_drop_shadow_blur(bundle: &FretBundle, id: u32) -> Option<f32> {
 
 #[derive(Debug, Clone, Copy)]
 struct Guard {
+    tier: u16,
     instance: usize,
     dag: u32,
     sense: bool,

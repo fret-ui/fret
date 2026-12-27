@@ -4,7 +4,7 @@ use crate::model::resources::{mod_composite_property, mod_property_cost};
 
 pub(super) struct Record {
     pub(super) tag: Tag,
-    name: Option<String>,
+    pub(super) name: Option<String>,
     pub(super) handle: Option<String>,
     pub(super) source_node: Option<NodeId>,
     correspondence: Option<[u8; 32]>,
@@ -12,10 +12,11 @@ pub(super) struct Record {
     symbols: Vec<(usize, String)>,
     type_patches: Vec<(usize, u16)>,
     output_patches: Vec<(usize, String, String)>,
-    flags: u16,
-    size: u32,
+    pub(super) attachment: Option<attachments::Leaf>,
+    pub(super) flags: u16,
+    pub(super) size: u32,
     refs: Vec<u32>,
-    payload: Vec<u32>,
+    pub(super) payload: Vec<u32>,
 }
 
 pub(super) struct BuiltOverride {
@@ -36,7 +37,7 @@ impl Owner<'_, '_> {
         self.records.get(idx).ok_or(INVALID)
     }
 
-    fn rec_mut(&mut self, idx: usize) -> Result<&mut Record> {
+    pub(super) fn rec_mut(&mut self, idx: usize) -> Result<&mut Record> {
         self.records.get_mut(idx).ok_or(INVALID)
     }
 
@@ -52,6 +53,7 @@ impl Owner<'_, '_> {
             symbols: Vec::new(),
             type_patches: Vec::new(),
             output_patches: Vec::new(),
+            attachment: None,
             flags: 0,
             size: 1,
             refs: Vec::new(),
@@ -157,6 +159,7 @@ impl Owner<'_, '_> {
 
     pub(super) fn build(&mut self, name: &str, entries: &[String], public: bool) -> Result<()> {
         let skin = self.origin.local.kind == ItemKind::Skin;
+        self.index_guards();
         let reflect_parameters = !entries.is_empty();
         let ports = if public { entries } else { &[] };
         let host_entry = !ports.is_empty();
@@ -284,7 +287,8 @@ impl Owner<'_, '_> {
                 HirStmt::Param(p) => {
                     let _ = self.param(p, &[], skin)?;
                 }
-                HirStmt::Wraps(e, _) => {
+                HirStmt::Wraps(_, Some(_)) => {}
+                HirStmt::Wraps(e, None) => {
                     self.start(
                         Tag::WrapsClause,
                         sema::body_path_string(self.body, e).as_deref(),
@@ -556,7 +560,8 @@ impl Owner<'_, '_> {
             self.rec_mut(idx)?.payload.push(slot.into());
         }
         for entry in entries {
-            let flags = (u8::from(p.default.is_none()) * ENTRY_PORT_FLAG_REQUIRED)
+            let flags = (u8::from(p.default.is_none() && p.inout_kind != Some(InoutKind::Relay))
+                * ENTRY_PORT_FLAG_REQUIRED)
                 | (u8::from(p.inout.is_some()) * ENTRY_PORT_FLAG_INOUT);
             self.image.bus.entry_ports.insert(
                 (entry.clone(), name.into()),
@@ -570,7 +575,7 @@ impl Owner<'_, '_> {
                 },
             );
         }
-        if let Some(e) = p.default {
+        if let Some(e) = p.state_initializer.or(p.default) {
             let mut value = self.expr(e, Some(ty))?;
             if ty == TY_NUMBER_ID && matches!(value.ty, TY_INT_ID | TY_RATIO_ID) {
                 value = crate::model::tokens::fold(Expr {
@@ -758,8 +763,21 @@ impl Owner<'_, '_> {
                 }
                 HirStmt::Node(id) => self.node(id, b.nodes().get(id).ok_or(INVALID)?)?,
                 HirStmt::Attr(a) => {
-                    if matches!(b.attrs().get(a), Some(HirAttr::Spread(_))) {
-                        self.start(Tag::RootSpread, None);
+                    if let Some(&HirAttr::Spread(caps)) = b.attrs().get(a) {
+                        let idx = self.start(Tag::RootSpread, None);
+                        if let SpreadCaps::Explicit(caps) = caps {
+                            let r = self.rec_mut(idx)?;
+                            r.flags = sema::resolve_caps(b, caps).0.into();
+                            for cap in caps.get(b.caps().values()).ok_or(INVALID)? {
+                                for &k in cap.exclusions.get(b.names()).ok_or(INVALID)? {
+                                    r.symbols.push((
+                                        r.payload.len(),
+                                        b.text(k).ok_or(INVALID)?.to_owned(),
+                                    ));
+                                    r.payload.push(0);
+                                }
+                            }
+                        }
                         continue;
                     }
                     let (key, e, channel) = match *b.attrs().get(a).ok_or(INVALID)? {
@@ -820,19 +838,14 @@ impl Owner<'_, '_> {
                                     })?
                                     .property(label)
                             });
-                    let keyword = match (label, native) {
-                        ("side", Some(NativeProperty::Keyword(c))) => Some(("AnchorSide", c)),
-                        ("align" | "snap_align", Some(NativeProperty::Keyword(c))) => {
-                            Some(("AnchorAlign", c))
-                        }
-                        ("placement", Some(NativeProperty::Keyword(c))) => Some(("Placement", c)),
-                        ("orientation", Some(NativeProperty::Keyword(c))) => {
-                            Some(("Orientation", c))
+                    let keyword = match native {
+                        Some(NativeProperty::Keyword(c)) => {
+                            crate::model::nodes::controller_enum(label).map(|name| (name, c))
                         }
                         _ => None,
                     };
                     let expected = keyword
-                        .map(|(name, _)| self.image.types.prelude_enum(name).map_err(|_| INVALID))
+                        .map(|(name, _)| self.image.prelude(name))
                         .transpose()?;
                     let hint = param.or(expected).or_else(|| {
                         if let Some(native) = native {
@@ -863,7 +876,20 @@ impl Owner<'_, '_> {
                         (label == "direction" || matches!(native, Some(NativeProperty::Keyword(_))))
                             .then_some(TY_U64_ID)
                     });
-                    let mut expr = if let Some((op, block)) = channel {
+                    let ink = if param.is_none()
+                        && (matches!(label, "color" | "bg" | "fill" | "outline" | "tint")
+                            || label.ends_with("_color"))
+                    {
+                        e.and_then(|id| attachments::sentinel(b, id))
+                    } else {
+                        None
+                    };
+                    let mut expr = if ink.is_some() {
+                        Expr {
+                            ty: TY_COLOR_ID,
+                            kind: E::Constant(Constant::Color([0; 4])),
+                        }
+                    } else if let Some((op, block)) = channel {
                         let bind = self.start(Tag::Binding, None);
                         let mut value = None;
                         let mut flags = match op {
@@ -1057,6 +1083,34 @@ impl Owner<'_, '_> {
                             }
                         }
                     }
+                    if !is_param && crate::model::nodes::radius(label) {
+                        let mode = match e.and_then(|id| sema::dot_member_name(b, id)) {
+                            Some("concentric") => Some(RomCornerRadiusMode::Concentric),
+                            Some("parent_radius") => Some(RomCornerRadiusMode::ParentRadius),
+                            _ => None,
+                        };
+                        if let Some(mode) = mode {
+                            self.rec_mut(r)?.payload.push(mode as u32);
+                            expr = expression::constant(V::Int(0), Some(TY_LENGTH_ID))?;
+                        }
+                        let pair = match label {
+                            "radius_start" => Some(["radius_top_start", "radius_bottom_start"]),
+                            "radius_end" => Some(["radius_top_end", "radius_bottom_end"]),
+                            "radius_top" => Some(["radius_top_start", "radius_top_end"]),
+                            "radius_bottom" => Some(["radius_bottom_start", "radius_bottom_end"]),
+                            _ => None,
+                        };
+                        if let Some([first, second]) = pair {
+                            self.rec_mut(r)?.name = Some(first.to_owned());
+                            self.bind_ex(r, first, expr.clone(), None, Some(first.into()))?;
+                            let other = self.start(self.rec(r)?.tag, Some(second));
+                            if let Some(mode) = mode {
+                                self.rec_mut(other)?.payload.push(mode as u32);
+                            }
+                            self.bind_ex(other, second, expr, None, Some(second.into()))?;
+                            continue;
+                        }
+                    }
                     let style_prop = (!is_param && key.is_some()).then(|| label.to_owned());
                     let dag = if label == "transform" && !is_param {
                         let fields = self
@@ -1095,6 +1149,9 @@ impl Owner<'_, '_> {
                             self.bind_ex(r, label, expr, None, style_prop)?
                         }
                     };
+                    if let Some(handle) = ink {
+                        self.image.static_refs.insert(dag, (3, handle));
+                    }
                     if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin)
                         && label == "box_shadow"
                         && let Some(root_expr) = self.image.dags.get(dag as usize).map(|d| &d.root)
@@ -1124,31 +1181,118 @@ impl Owner<'_, '_> {
                         values.insert(label.to_string(), dag);
                     }
                 }
-                HirStmt::Rule(id) => {
-                    let rule = b.rules().get(id).ok_or(INVALID)?;
-                    let r = self.start(Tag::WhenBlock, None);
-                    let value = self.expr(rule.condition, Some(TY_BOOL_ID))?;
-                    let dag = self.bind(r, "when", value, None)?;
-                    self.guards.push(dag);
-                    self.rec_mut(r)?.payload.push(dag);
-                    let mut conditional = BTreeMap::new();
-                    let child_ctx = node
-                        .as_ref()
-                        .map(|(n, _, children)| (*n, &mut conditional, *children));
-                    self.block(rule.effects, Tag::WhenBlock, child_ctx)?;
-                    if let Some((_, values, _)) = &mut node {
-                        for (key, dag) in conditional {
-                            if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
-                                && self.image.dags.get(dag as usize).is_some_and(|d| {
-                                    self.image.types.taint(d.root.ty)
-                                        == crate::model::Taint::OuterSecret
+                HirStmt::StateScope(_) | HirStmt::Pattern(_) => {}
+                HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
+                    let arms = match st {
+                        HirStmt::Rule(id) => {
+                            sema::rule_branches(b, b.rules().get(id).ok_or(INVALID)?)
+                                .map(|(e, body)| (e, None, body))
+                                .collect::<Vec<_>>()
+                        }
+                        HirStmt::SkinMatch(id) => {
+                            let m = b.skin_matches().get(id).ok_or(INVALID)?;
+                            sema::rule_blocks(b, st)
+                                .into_iter()
+                                .map(|body| {
+                                    let p = b.block(body).and_then(|s| {
+                                        s.iter().find_map(|s| {
+                                            if let HirStmt::Pattern(p) = *s {
+                                                Some(p)
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                    });
+                                    (
+                                        Some(m.input),
+                                        p,
+                                        nested(b, body, Control::Scope).unwrap_or(body),
+                                    )
                                 })
-                            {
-                                values.insert("@secret".into(), dag);
+                                .collect()
+                        }
+                        _ => return Err(INVALID),
+                    };
+                    let ladder = arms.len() > 1;
+                    let mut remaining: Option<Expr> = None;
+                    let mut watches = BTreeMap::<String, u32>::new();
+                    let mut previous_tier = 0;
+                    for (condition, pattern, effects) in arms {
+                        let mut tier = previous_tier;
+                        let mut negated = false;
+                        let value = if let Some(e) = condition {
+                            if let Some(p) = pattern {
+                                let input = self.expr(e, None)?;
+                                self.pattern(p, &input)?
+                            } else {
+                                tier = guards::tier(b, e);
+                                sema::expr::visit_expr(b, e, |id, _| {
+                                    if let Some((name, mask)) = self.guard_read(id) {
+                                        *watches.entry(name.into()).or_default() |= mask;
+                                    }
+                                    false
+                                });
+                                if !ladder
+                                    && let Some(&HirExpr::Unary {
+                                        op: UnaryOp::Not,
+                                        expr,
+                                    }) = b.exprs().get(sema::unwrap_group(b, e))
+                                    && let Some((_, mask)) =
+                                        self.guard_read(sema::unwrap_group(b, expr))
+                                {
+                                    negated = true;
+                                    guards::pseudo(mask)
+                                } else {
+                                    self.expr(e, Some(TY_BOOL_ID))?
+                                }
+                            }
+                        } else {
+                            guards::literal(true)
+                        };
+                        previous_tier = tier;
+                        let value = if ladder {
+                            let next = guards::not(value.clone());
+                            if let Some(prev) = remaining.take() {
+                                remaining = Some(guards::and(prev.clone(), next));
+                                guards::and(prev, value)
+                            } else {
+                                remaining = Some(next);
+                                value
+                            }
+                        } else {
+                            value
+                        };
+                        for (name, &mask) in &watches {
+                            self.leaf(
+                                Tag::StateScope,
+                                0,
+                                attachments::Leaf::Consumer(name.clone(), mask, negated),
+                            )?;
+                        }
+                        let r = self.start(Tag::WhenBlock, None);
+                        self.rec_mut(r)?.flags = tier;
+                        let dag = self.bind(r, "when", value, None)?;
+                        self.guards.push(dag);
+                        self.rec_mut(r)?.payload.push(dag);
+                        let mut conditional = BTreeMap::new();
+                        let child_ctx = node
+                            .as_ref()
+                            .map(|(n, _, children)| (*n, &mut conditional, *children));
+                        self.block(effects, Tag::WhenBlock, child_ctx)?;
+                        if let Some((_, values, _)) = &mut node {
+                            for (key, dag) in conditional {
+                                if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
+                                    && self.image.dags.get(dag as usize).is_some_and(|d| {
+                                        self.image.types.taint(d.root.ty)
+                                            == crate::model::Taint::OuterSecret
+                                    })
+                                {
+                                    values.insert("@secret".into(), dag);
+                                }
                             }
                         }
+                        self.end(r)?;
                     }
-                    self.end(r)?;
                 }
                 _ => return Err(INVALID),
             }
@@ -1308,10 +1452,35 @@ impl Owner<'_, '_> {
         {
             self.rec_mut(idx)?.flags |= ROM_NODE_LOCKED_SECRET_TEXT;
         }
+        if let Some(w) = b
+            .block(b.root().fields)
+            .ok_or(INVALID)?
+            .iter()
+            .find_map(|s| {
+                if let HirStmt::Wraps(_, role) = s {
+                    *role
+                } else {
+                    None
+                }
+            })
+            && !self
+                .records
+                .iter()
+                .take(idx)
+                .any(|r| r.tag == Tag::Node && r.size == 1)
+        {
+            self.wire(w)?;
+        }
+        let mut providers = false;
         let mut instantiated = false;
         for &s in b.block(n.children).ok_or(INVALID)? {
+            if matches!(s, HirStmt::Control(Control::Scope, _)) {
+                self.providers(idx, n)?;
+                providers = true;
+            }
             match s {
                 HirStmt::Attach(a) => self.directive(a)?,
+                HirStmt::StateScope(_) => {}
                 HirStmt::Part(part) => {
                     let part = b.parts().get(part).ok_or(INVALID)?;
                     let r = self.start(Tag::PartSpec, b.text(part.name));
@@ -1368,6 +1537,9 @@ impl Owner<'_, '_> {
                 }
                 _ => return Err(INVALID),
             }
+        }
+        if !providers {
+            self.providers(idx, n)?;
         }
         if !instantiated && let (Some(callee), Some((rank, id))) = (callee, variant) {
             self.instantiate(callee, rank, id, node)?;
@@ -1537,7 +1709,11 @@ impl Owner<'_, '_> {
             }
             halves(bytes, [r.tag as u16, short(r.refs.len())?]);
             let mut id = |name: Option<String>| name.map_or(Ok(u32::MAX), |n| image.strings.id(&n));
-            words(bytes, [r.size, id(r.name)?, id(r.handle)?]);
+            if let Some(leaf) = r.attachment {
+                words(bytes, [1, 0, leaf.raw()?]);
+            } else {
+                words(bytes, [r.size, id(r.name)?, id(r.handle)?]);
+            }
             halves(bytes, [r.flags, short(r.payload.len())?]);
             words(bytes, r.refs);
             words(bytes, r.payload);
@@ -1561,18 +1737,36 @@ impl Owner<'_, '_> {
     }
 
     pub(super) fn table(&self, t: &sema::lut::StateTable, bytes: &mut Vec<u8>) -> Result<()> {
-        halves(
-            bytes,
-            [
-                self.id,
-                t.pseudo_mask,
-                t.axes.iter().product(),
-                short(t.axes.len())?,
-                short(t.rows.len())?,
-                short(t.entries.len())?,
-            ],
-        );
-        words(bytes, [*self.image.skins.get(&self.origin).ok_or(INVALID)?]);
+        // All LUTs in the section share the header stride.
+        let lut_wide = self.image.wide;
+        let dense = guards::dense(t, lut_wide)?;
+        let id = *self.image.skins.get(&self.origin).ok_or(INVALID)?;
+        let variants = t.axes.iter().product();
+        let params = short(t.axes.len())?;
+        let rows = short(dense.rows.len())?;
+        let entries = short(dense.entries.len())?;
+        if lut_wide {
+            let mask = PseudoStateMask::from_raw(dense.mask)?;
+            bytes.extend(
+                SkinLutHeader::default()
+                    .with(|h| {
+                        h.owner = self.id;
+                        h.variants = variants;
+                        h.param_count = params;
+                        h.row_count = rows;
+                        h.entry_count = entries;
+                        h.pseudo_mask = mask;
+                        h.id = id;
+                    })
+                    .encode_20b(),
+            );
+        } else {
+            halves(
+                bytes,
+                [self.id, dense.mask as u16, variants, params, rows, entries],
+            );
+            words(bytes, [id]);
+        }
         for (&(slot, ty), &n) in self.params.iter().zip(&t.axes) {
             halves(
                 bytes,
@@ -1588,7 +1782,7 @@ impl Owner<'_, '_> {
                 ],
             );
         }
-        for row in &t.rows {
+        for row in &dense.rows {
             words(bytes, [count(row.len())?]);
             for &(idx, dynamic) in row {
                 words(
@@ -1597,7 +1791,7 @@ impl Owner<'_, '_> {
                 );
             }
         }
-        halves(bytes, t.entries.iter().copied());
+        halves(bytes, dense.entries);
         Ok(())
     }
 }
@@ -1695,6 +1889,25 @@ impl Owner<'_, '_> {
             AttachmentKind::ThemeApply(_) => D::Theme,
             _ => return Err(INVALID),
         };
+        if let Some(w) = a.wire {
+            return self.wire(w);
+        }
+        if d == D::ItemGroup {
+            let node = self
+                .records
+                .iter_mut()
+                .rev()
+                .find(|r| r.tag == Tag::Node && r.size == 1)
+                .ok_or(INVALID)?;
+            node.flags |= ROM_NODE_ITEM_GROUP;
+            return Ok(());
+        }
+        if let Some(patch) = a.patch {
+            self.patch(patch)?;
+            if !matches!(a.kind, AttachmentKind::ThemeApply(_)) {
+                return Ok(());
+            }
+        }
         let key = d.name();
         let wrap = (a.container == Container::Standalone).then(|| self.start(Tag::Directive, None));
         let idx = self.start(Tag::DirectiveAttachment, Some(key));
@@ -2109,13 +2322,13 @@ impl Owner<'_, '_> {
 
 // The ABI accelerates conjunctions of positive and negative pseudo-state tests.
 // More general guards retain a DAG reference and no prefilter.
-pub(super) fn pseudo_masks(expr: &Expr) -> Option<[u16; 2]> {
+pub(super) fn pseudo_masks(expr: &Expr) -> Option<[u32; 2]> {
     match &expr.kind {
         E::Load {
             opcode: OP_LOAD_PSEUDO_STATE,
             a,
-            ..
-        } => Some([*a, 0]),
+            b,
+        } => Some([u32::from(*a) | u32::from(*b) << 16, 0]),
         E::Unary {
             opcode: OP_PURE_ARITH,
             mode: dag::ARITH_NOT,
@@ -2124,8 +2337,8 @@ pub(super) fn pseudo_masks(expr: &Expr) -> Option<[u16; 2]> {
             E::Load {
                 opcode: OP_LOAD_PSEUDO_STATE,
                 a,
-                ..
-            } => Some([0, a]),
+                b,
+            } => Some([0, u32::from(a) | u32::from(b) << 16]),
             _ => None,
         },
         E::Branch { condition, yes, no } if matches!(no.kind, E::Constant(Constant::Bits(0))) => {
@@ -2324,7 +2537,13 @@ impl Image {
     ) -> Result<Section> {
         let len = count(built.len())?;
         let mut bytes = Vec::new();
-        words(&mut bytes, [len, 0, 0, 0]);
+        let wide = self.wide;
+        let flags = if wide && len != 0 {
+            MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK
+        } else {
+            0
+        };
+        words(&mut bytes, [len, flags, 0, 0]);
         for part in built {
             let track_count = count(part.tracks.len() / ROM_MOTION_TRACK_LEN)?;
             bytes.extend(blake3_64(part.name.as_bytes()).to_le_bytes());
@@ -2342,7 +2561,11 @@ impl Image {
             for &dag in &part.guards {
                 let root = &self.dags.get(dag as usize).ok_or(INVALID)?.root;
                 let masks = pseudo_masks(root).unwrap_or_default();
-                halves(&mut bytes, masks);
+                if wide {
+                    words(&mut bytes, masks);
+                } else {
+                    halves(&mut bytes, masks.map(|mask| mask as u16));
+                }
                 words(&mut bytes, [dag]);
             }
             bytes.extend(&part.tracks);
@@ -2662,7 +2885,7 @@ impl Owner<'_, '_> {
                     });
                 }
                 let slot = self.start(Tag::Slot, outer);
-                let payload = nested(b, f.payload, Control::Scope)?;
+                let payload = nested(b, f.payload, Control::Scope).unwrap_or(f.payload);
                 if nested(b, payload, Control::Payload(true)).is_ok() {
                     self.slot_args(payload, outer)?;
                 } else if !args.is_empty() {
@@ -3264,6 +3487,11 @@ impl Owner<'_, '_> {
             };
             match e.kind {
                 E::Constant(Constant::Bits(bits)) if e.ty == TY_BOOL_ID => Some(bits != 0),
+                E::Constant(Constant::String(ref name)) => match name.as_str() {
+                    "multiple" => Some(true),
+                    "single" | "none" => Some(false),
+                    _ => None,
+                },
                 E::Constant(Constant::Bits(bits)) if e.ty == TY_U64_ID => {
                     if bits == blake3_64(b"multiple") {
                         Some(true)
