@@ -1,6 +1,6 @@
 # fret-graph
 
-`JellyflowFretBridge` binds one Jellyflow 0.19 `CanvasEngine` and `GraphStore` to a
+`JellyflowFretBridge` binds one Jellyflow 0.21 `CanvasEngine` and `GraphStore` to a
 live Fret pane. Import engine types from `fret_graph::jellyflow`. The store owns the
 document, validation and undo history. The engine owns camera, selection, gestures,
 routing and hit testing. The host owns the clock, card components and their mount lifetime.
@@ -28,7 +28,10 @@ routing and hit testing. The host owns the clock, card components and their moun
 4. Call `cards.sync_cards(tree, plan)` and run normal Fret layout. Card roots use
    absolute pane-local coordinates and the plan's screen size. Use
    `with_intrinsic_height()` for a content-sized height. Scale internal metrics with
-   the plan's zoom. Measure-only cards participate in layout without painting or picking.
+   the plan's zoom. Set an initial estimate on the graph with
+   `NodeSizing::fixed_width(w).with_fallback(size)` and position unmeasured sockets
+   with `Port::with_fallback_ratio(ratio)`. Measured geometry replaces these estimates.
+   Measure-only cards participate in layout without painting or picking.
 5. Call `bridge.finish_frame_from_tree(tree, &cards)`. Fret's `UiTree::bounds` gives
    untransformed surface boxes. The bridge subtracts the card origin and divides by zoom
    so each wire lands at the socket center. Only resting full-detail cards write canonical
@@ -66,7 +69,9 @@ open target arrow is suppressed for shader wires. Request it per edge with
 `EdgeInk::with_target_marker(EdgeMarkerKind::Arrow)` or globally with
 `GraphPaint::show_default_arrows`. Other authored markers are preserved.
 Fork and organic trunks inherit the common source color and the narrowest branch
-width. The bridge retains edge and trunk styles while deleted paths fade out.
+width. Use `EdgeInk::with_taper(start_px, end_px)` for variable widths. Each pane reuses
+one `EdgeInkPlan` to retain junctions during deletion and paints in Jellyflow's draw order.
+The scene's crossing policy selects hard gaps, feathered halos or raised bridges.
 
 Seed a host path with `GraphProjection::default().to_value()` and pass it to Studio
 `NodeGraph(projection: ...)`. Use `GraphBinding::bind` and `publish` after a completed
@@ -81,5 +86,5 @@ Use Jellyflow IDs for edits. Supply `with_node_title` for accessible names and
 
 Reuse the bridge, slots and draw list. The retained layout test covers 100 warm frames
 including port measurements and projection reads. Forcing 200 or 500 visible nodes and
-up to 1,000 edges through Jellyflow 0.20.0's `begin_frame_into`, finishing, hit
+up to 1,000 edges through Jellyflow 0.21.0's `begin_frame_into`, finishing, hit
 publication, cached updates, and painting all allocate nothing on warmed scenes.

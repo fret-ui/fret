@@ -32,6 +32,7 @@ pub struct EdgeInk {
     start: Color,
     end: Color,
     width_px: Option<f32>,
+    end_width_px: Option<f32>,
     target_marker: Option<jellyflow::EdgeMarkerKind>,
 }
 
@@ -43,6 +44,7 @@ impl EdgeInk {
             start: color,
             end: color,
             width_px: None,
+            end_width_px: None,
             target_marker: None,
         }
     }
@@ -54,6 +56,7 @@ impl EdgeInk {
             start,
             end,
             width_px: None,
+            end_width_px: None,
             target_marker: None,
         }
     }
@@ -62,6 +65,15 @@ impl EdgeInk {
     #[must_use]
     pub const fn with_width(mut self, width_px: f32) -> Self {
         self.width_px = Some(width_px);
+        self.end_width_px = None;
+        self
+    }
+
+    /// Varies the stroke width along the path, in logical pixels.
+    #[must_use]
+    pub const fn with_taper(mut self, start_px: f32, end_px: f32) -> Self {
+        self.width_px = Some(start_px);
+        self.end_width_px = Some(end_px);
         self
     }
 
@@ -596,6 +608,9 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             let resolver = edge_style?;
             resolver(graph, edge_id, role, &palette)
         };
+        let ink_options = jellyflow::EdgeInkPlanOptions::default()
+            .with_default_width_px(1.9)
+            .with_motion(self.engine.reduce_motion(), self.now_ns as f64 * 1e-9);
         if !matches!(pass, Pass::Feedback) {
             self.painter.underlay(
                 out,
@@ -603,6 +618,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 palette,
                 frame,
                 self.engine.view(),
+                ink_options,
                 self.custom_card_chrome,
                 &resolve_accent,
                 &resolve_edge,
@@ -613,7 +629,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             paint::end_pane(out, bounds);
             return;
         }
-        self.painter.feedback(out, palette, frame);
+        self.painter.feedback(out, palette, frame, ink_options);
         if let Some(projection) = frame.minimap_projection {
             let options = minimap_options(&self.engine);
             let scene = self.engine.build_minimap_scene_cached(

@@ -441,6 +441,59 @@ fn offscreen_measurement_supplies_intrinsic_height_without_exposing_controls() {
 }
 
 #[test]
+fn feedback_slot_resolves_preview_without_underlay_at_its_own_opacity() {
+    use fret_core::paint::{
+        PaintCache, PaintOverlay, PaintOverlayContext, extract_draw_list_with_overlay,
+    };
+    use fret_render::DrawCmd;
+
+    struct FeedbackOnly<'a>(&'a mut JellyflowFretBridge<String>, fret_core::NodeId);
+    impl PaintOverlay for FeedbackOnly<'_> {
+        fn bounds(&self, node: fret_core::NodeId, bounds: Rect) -> Option<Rect> {
+            (node == self.1).then_some(bounds)
+        }
+        fn paint(
+            &mut self,
+            tree: &fret_core::UiTree,
+            mut context: PaintOverlayContext,
+            out: &mut DrawList,
+        ) {
+            if context.node == self.1 {
+                context.opacity = 0.5;
+                self.0.paint(tree, context, out);
+            }
+        }
+    }
+    let mut s = Scene::new();
+    let slot = s.find("feedback");
+    assert!(s.bridge.set_feedback_slot(&s.ui.tree, Some(slot)));
+    s.layout();
+    let at = s.center("socket");
+    s.pointer(PointerPhase::Down(PRIMARY), at);
+    s.pointer(PointerPhase::Move([-40., 0.]), [at[0] - 40., at[1]]);
+    assert!(s.bridge.engine().is_connecting());
+    let mut expected = fret_graph::GraphPaint::default().connection_ok;
+    expected.a *= 0.5;
+    let root = s.ui.root();
+    let (tree, text) = s.ui.tree_and_text_cache();
+    let mut draw = DrawList::new();
+    extract_draw_list_with_overlay(
+        tree,
+        root,
+        text,
+        &mut PaintCache::new(),
+        1.,
+        &mut draw,
+        &mut FeedbackOnly(&mut s.bridge, slot),
+    );
+    assert!(
+        draw.commands()
+            .iter()
+            .any(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == expected))
+    );
+}
+
+#[test]
 fn feedback_slot_keeps_the_marquee_above_real_card_content() {
     use fret_core::paint::{PaintCache, extract_draw_list_with_overlay};
     use fret_render::{Color, DrawCmd};

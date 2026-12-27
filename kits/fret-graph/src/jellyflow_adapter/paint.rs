@@ -6,8 +6,10 @@ use fret_render::{
     Rect, SnapMode,
 };
 use jellyflow::{
-    CanvasView, DebugOverlayScene, EdgeId, EdgeVisualRole, FramePlan, MiniMapScene,
-    NodeId as JfNodeId, NodeLayoutItem, ViewPoint, ViewRect,
+    CanvasPalette, CanvasView, DebugOverlayScene, EdgeId, EdgeInkPlanOptions, EdgeVisualRole,
+    FramePlan, MiniMapNodeStyle, MiniMapPalette, MiniMapScene, NodeId as JfNodeId, NodeLayoutItem,
+    OffscreenIndicatorStyle, ViewPoint, ViewRect, resolve_exiting_node_style,
+    resolve_indicator_geometry, resolve_minimap_node_ink,
 };
 
 use super::EdgeInk;
@@ -71,6 +73,7 @@ impl FramePainter {
         paint: GraphPaint,
         frame: &FramePlan,
         view: &CanvasView,
+        options: EdgeInkPlanOptions,
         custom_card_chrome: bool,
         node_accent: &dyn Fn(JfNodeId, bool) -> Option<Color>,
         edge_style: &dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
@@ -133,21 +136,26 @@ impl FramePainter {
                 );
             }
         }
-        self.wires.paint(out, frame, view, paint, edge_style);
-        for item in &frame.exiting_nodes {
-            let bounds = rect(ViewRect::new(item.screen_top_left, item.screen_size));
-            let color = if item.is_container {
-                paint.group
-            } else {
-                paint.node
-            };
-            quad(
-                out,
-                bounds,
-                fade(color, item.opacity),
-                Color::TRANSPARENT,
-                8.0,
-            );
+        self.wires
+            .paint(out, frame, view, paint, options, edge_style);
+        if !frame.exiting_nodes.is_empty() {
+            let mut palette = CanvasPalette::dark().map_color(|_| paint.header);
+            for item in &frame.exiting_nodes {
+                palette.surface.card = if item.is_container {
+                    paint.group
+                } else {
+                    paint.node
+                };
+                let style = resolve_exiting_node_style(item, &palette, fade);
+                bordered_quad(
+                    out,
+                    rect(item.scaled_screen_rect()),
+                    style.fill,
+                    style.border,
+                    style.border_width_px,
+                    style.corner_radius_px,
+                );
+            }
         }
         if !custom_card_chrome {
             for item in &frame.foreground_nodes {
@@ -157,7 +165,13 @@ impl FramePainter {
         }
     }
 
-    pub(super) fn feedback(&mut self, out: &mut DrawList, paint: GraphPaint, frame: &FramePlan) {
+    pub(super) fn feedback(
+        &mut self,
+        out: &mut DrawList,
+        paint: GraphPaint,
+        frame: &FramePlan,
+        options: EdgeInkPlanOptions,
+    ) {
         let select = paint.selection;
         if let Some(bounds) = frame
             .selection_screen_bounds
@@ -245,45 +259,24 @@ impl FramePainter {
                 paint.background,
             );
         }
-        if let Some(preview) = &frame.presentation.connection_preview
-            && let Some(path) = &preview.path
-        {
-            let color = match preview.target {
-                Some((_, jellyflow::ConnectionDecision::Rejected(_))) => paint.connection_rejected,
-                _ => paint.connection_ok,
-            };
-            self.wires
-                .plain(out, &path.commands, frame.viewport, stroke(color, 2.0));
-        }
+        self.wires.preview(out, frame, paint, options);
+        let indicator = OffscreenIndicatorStyle::default();
         for item in frame.offscreen_indicators() {
             let color = if item.includes_selected {
                 select
             } else {
                 paint.port
             };
-            // The engine already publishes this exact logical hit rectangle.
-            quad(out, rect(item.screen_rect), paint.background, color, 8.0);
-            let Some(center) = item.screen_rect.center() else {
-                continue;
-            };
-            let center = xy(center);
-            let [dx, dy] = xy(item.direction);
-            let len = if item.count > 1 { 7.0 } else { 5.0 };
-            triangle(
+            // Keep the engine's published hit rectangle. All coordinates are logical pixels.
+            let geometry = resolve_indicator_geometry(item, None, &indicator, 1.0);
+            quad(
                 out,
-                [
-                    [center[0] + dx * len, center[1] + dy * len],
-                    [
-                        center[0] - dx * len - dy * 4.0,
-                        center[1] - dy * len + dx * 4.0,
-                    ],
-                    [
-                        center[0] - dx * len + dy * 4.0,
-                        center[1] - dy * len - dx * 4.0,
-                    ],
-                ],
+                rect(item.screen_rect),
+                paint.background,
                 color,
+                indicator.corner_radius_px,
             );
+            triangle(out, geometry.arrow.map(xy), color);
         }
     }
 }
@@ -375,45 +368,56 @@ pub(super) fn minimap(
     scene: &MiniMapScene,
     node_accent: &dyn Fn(JfNodeId, bool) -> Option<Color>,
 ) {
-    quad(out, rect(panel), paint.background, paint.header, 8.0);
+    let palette = MiniMapPalette {
+        background: paint.background,
+        border: paint.header,
+        container: paint.group,
+        node: paint.port,
+        node_selected: paint.selection,
+        edge: fade(paint.header, 0.75),
+        viewport_fill: paint.selection_fill,
+        viewport_stroke: paint.selection,
+    };
+    quad(out, rect(panel), palette.background, palette.border, 8.0);
     out.push(DrawCmd::PushClip(ClipShape::new(
         rect(panel),
         Corners::all(8.0),
     )));
-    for item in &scene.containers {
+    let paint_node = |out: &mut DrawList, item: &jellyflow::MiniMapNodeRect| {
         let accent = node_accent(item.node, item.selected);
-        let fill = accent.map_or(paint.group, |c| fade(mix(paint.background, c, 0.4), 0.30));
-        let border = accent.map_or(paint.header, |c| fade(c, 0.55));
-        quad(out, rect(item.rect), fill, border, 2.0);
+        let style = if item.is_container {
+            // Containers need a translucent fill even when the selection color is opaque.
+            let fallback = if item.selected {
+                paint.selection_fill
+            } else {
+                paint.group
+            };
+            let fill = accent.map_or(fallback, |c| fade(mix(paint.background, c, 0.4), 0.30));
+            let border = accent.map_or(paint.header, |c| fade(c, 0.55));
+            Some(MiniMapNodeStyle::new().with_fill(fill).with_border(border))
+        } else {
+            accent.map(|c| MiniMapNodeStyle::new().with_fill(c))
+        };
+        let ink = resolve_minimap_node_ink(item, &palette, style.as_ref());
+        let (border, width) = ink.border.unwrap_or((Color::TRANSPARENT, 0.0));
+        bordered_quad(out, rect(item.rect), ink.fill, border, width, 2.0);
+    };
+    for item in &scene.containers {
+        paint_node(out, item);
     }
     Painter2D::emit_segments(
         out,
         scene.edges.iter().map(|&(a, b)| [xy(a), xy(b)]),
-        stroke(fade(paint.header, 0.75), 1.0),
+        stroke(palette.edge, 1.0),
     );
     for item in &scene.nodes {
-        let color = node_accent(item.node, item.selected).unwrap_or(if item.selected {
-            paint.selection
-        } else {
-            paint.port
-        });
-        quad(
-            out,
-            rect(item.rect),
-            color,
-            if item.selected {
-                paint.selection
-            } else {
-                Color::TRANSPARENT
-            },
-            2.0,
-        );
+        paint_node(out, item);
     }
     quad(
         out,
         rect(scene.viewport_rect),
-        paint.selection_fill,
-        paint.selection,
+        palette.viewport_fill,
+        palette.viewport_stroke,
         2.0,
     );
     out.push(DrawCmd::PopClip);
@@ -566,11 +570,22 @@ fn stroke(color: Color, width: f32) -> Stroke {
 }
 
 fn quad(out: &mut DrawList, bounds: Rect, fill: Color, border: Color, radius: f32) {
+    bordered_quad(out, bounds, fill, border, 1.0, radius);
+}
+
+fn bordered_quad(
+    out: &mut DrawList,
+    bounds: Rect,
+    fill: Color,
+    border: Color,
+    width: f32,
+    radius: f32,
+) {
     if valid_bounds(bounds) {
         out.push_quad(
             bounds,
             fill,
-            BorderWidths::all(if border.a > 0.0 { 1.0 } else { 0.0 }),
+            BorderWidths::all(if border.a > 0.0 { width } else { 0.0 }),
             1.0,
             QuadPaint::default().with(|p| {
                 p.border_color = border;
@@ -596,10 +611,17 @@ fn dot(out: &mut DrawList, center: ViewPoint, radius: f32, fill: Color, border: 
 }
 
 fn triangle(out: &mut DrawList, points: [[f32; 2]; 3], color: Color) {
-    if let Some(clip) = ClipPolygon::new(&points) {
+    polygon(out, &points, color);
+}
+
+fn polygon(out: &mut DrawList, points: &[[f32; 2]], color: Color) -> bool {
+    if let Some(clip) = ClipPolygon::new(points) {
         let bounds = clip.bounds();
         out.push_clip_polygon(clip);
         quad(out, bounds, color, Color::TRANSPARENT, 0.0);
         out.push(DrawCmd::PopClip);
+        true
+    } else {
+        false
     }
 }

@@ -6,8 +6,9 @@ use fret_core::{
 };
 use fret_render::Rect;
 use jellyflow::{
-    CanvasPoint, CanvasRect, CanvasSize, FramePlan, HandlePosition, MeasuredPort, MountPlan,
-    NodeId as GraphNodeId, NodeLayer, NodeLayoutItem, NodeMeasurement, PortId, PortMeasurement,
+    CanvasSize, FramePlan, HandlePosition, MeasuredPort, MountPlan, NodeId as GraphNodeId,
+    NodeLayer, NodeLayoutItem, NodeMeasurement, PortId, PortMeasurement, ViewPoint, ViewRect,
+    ViewSize,
 };
 use rustc_hash::FxHashMap;
 
@@ -296,10 +297,16 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                 let side = port.resolved_side();
                 // Jellyflow anchors on the outward side midpoint. Use the inward half
                 // of the socket so the endpoint coincides with its visual center.
-                let mut rect = CanvasRect::new(
-                    CanvasPoint::new((r.x - root.x) / z, (r.y - root.y) / z),
-                    CanvasSize::new(r.width / z, r.height / z),
-                );
+                let Some(mut measured) = MeasuredPort::from_view_rect(
+                    id,
+                    side,
+                    ViewRect::new(ViewPoint::new(r.x, r.y), ViewSize::new(r.width, r.height)),
+                    ViewPoint::new(root.x, root.y),
+                    z,
+                ) else {
+                    continue;
+                };
+                let rect = &mut measured.rect_in_node;
                 match side {
                     HandlePosition::Left | HandlePosition::Right => {
                         rect.size.width *= 0.5;
@@ -314,11 +321,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
                         }
                     }
                 }
-                ports.push(MeasuredPort {
-                    id,
-                    rect_in_node: rect,
-                    side,
-                });
+                ports.push(measured);
             }
             count += 1;
         }

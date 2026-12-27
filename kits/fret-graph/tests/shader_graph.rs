@@ -2,7 +2,7 @@
 mod support;
 use fret_core::{KeyCode, Modifiers, input::PointerPhase::*};
 use fret_graph::{EdgeInk, GraphProjection, jellyflow::*};
-use fret_render::{Color, DrawList};
+use fret_render::{ClipShape, Color, DrawCmd, DrawList};
 use fret_test::measure_allocations;
 use support::{Canvas, PRIMARY};
 fn node(graph: &mut Graph, x: f32, y: f32) -> NodeId {
@@ -216,6 +216,7 @@ fn shared_stems_keep_their_ink_through_warm_redraws_and_deletion() {
                     EdgeAnchor::side(HandlePosition::Left),
                     (),
                 )
+                .with_id(EdgeId::from_u64(if y == 40. { 1 } else { 2 }))
                 .with_route(route),
             )
         });
@@ -226,7 +227,8 @@ fn shared_stems_keep_their_ink_through_warm_redraws_and_deletion() {
             assert!(graph.edges.contains_key(&id));
             let red = Color::from_srgb8(255, 0, 0, 255);
             let blue = Color::from_srgb8(0, 0, 255, 255);
-            Some(EdgeInk::gradient(red, blue).with_width(6.))
+            let width = if id == EdgeId::from_u64(1) { 10. } else { 6. };
+            Some(EdgeInk::gradient(red, blue).with_width(width))
         });
         assert_eq!(scene.frame().edge_plan.shared_trunks.len(), 1);
         let mut draw = DrawList::new();
@@ -243,7 +245,7 @@ fn shared_stems_keep_their_ink_through_warm_redraws_and_deletion() {
             draw.commands()
                 .iter()
                 .find_map(|cmd| match cmd {
-                    fret_render::DrawCmd::SdfQuad { bounds, fill, .. }
+                    DrawCmd::SdfQuad { bounds, fill, .. }
                         if bounds.x == 128.
                             && bounds.y == 171.
                             && bounds.height == 6.
@@ -256,6 +258,23 @@ fn shared_stems_keep_their_ink_through_warm_redraws_and_deletion() {
                 })
                 .expect("missing styled stem")
         };
+        // The wider leg starts at the stem's narrow width. Its first ribbon section
+        // must survive deletion even though the host can no longer look up the edge.
+        let junction_width = |draw: &DrawList| {
+            draw.commands()
+                .iter()
+                .find_map(|cmd| {
+                    let DrawCmd::PushClip(ClipShape::Polygon(key)) = cmd else {
+                        return None;
+                    };
+                    let [a, _, _, b] = draw.clip_polygon(*key)?.vertices() else {
+                        return None;
+                    };
+                    Some((a[0] - b[0]).hypot(a[1] - b[1]))
+                })
+                .unwrap()
+        };
+        assert!((junction_width(&draw) - 6.).abs() < 0.01);
         assert_eq!(stem_alpha(&draw), 1.);
         let batch = ChangeBatch::new(vec![GraphChange::Delete {
             nodes: vec![],
@@ -270,8 +289,130 @@ fn shared_stems_keep_their_ink_through_warm_redraws_and_deletion() {
             draw.clear();
             scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
             assert!((0.0..1.0).contains(&stem_alpha(&draw)));
+            assert!((junction_width(&draw) - 6.).abs() < 0.01);
+            let (_, allocations) = measure_allocations(|| {
+                draw.clear();
+                scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+            });
+            assert_eq!(allocations, 0);
         }
     }
+}
+
+#[test]
+fn resting_summary_bracket_paints_above_authored_edges() {
+    let mut graph = Graph::new();
+    let root = node(&mut graph, 20., 130.);
+    let [a, b] = [40., 220.].map(|y| {
+        graph.add_node(
+            Node::new("Branch", CanvasPoint::new(200., y), ())
+                .with_fixed_size(CanvasSize::new(90., 54.))
+                .with_branch_parent(root, y as i64),
+        )
+    });
+    let summary = graph.add_node(
+        Node::new("Summary", CanvasPoint::new(440., 130.), ())
+            .with_fixed_size(CanvasSize::new(100., 60.))
+            .with_branch_summary(BranchSummary::new(root, [a, b])),
+    );
+    graph.add_edge(Edge::between_nodes(root, summary).with_route(EdgeRoute::Straight));
+    let mut scene = Canvas::new(
+        GraphStore::new(graph),
+        CanvasEngine::new(CanvasProfile::mindmap()),
+    );
+    scene.bridge = scene
+        .bridge
+        .with_edge_style(|_, _, _, _| Some(EdgeInk::solid(Color::WHITE)));
+    let plan = &scene.frame().edge_plan;
+    assert_eq!(
+        plan.draw_order().last(),
+        Some(EdgePaintOrderItem::RestingBracket(0))
+    );
+    let mut draw = DrawList::new();
+    scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    let port = fret_graph::GraphPaint::default().port;
+    // Brackets use the structural width multiplier, including for vertical segments.
+    let width = resolve_edge_visual_spec(EdgeVisualOptions::new(EdgeKind::Structural, 1., 1.5))
+        .unwrap()
+        .width_px;
+    let wire = draw
+        .commands()
+        .iter()
+        .rposition(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == Color::WHITE))
+        .unwrap();
+    assert!(draw.commands()[wire + 1..].iter().any(|cmd| {
+        matches!(cmd, DrawCmd::SdfQuad { fill, bounds, .. }
+            if *fill == port && ((bounds.height - width).abs() < 0.001 || (bounds.width - width).abs() < 0.001))
+    }));
+}
+
+#[test]
+fn straight_taper_clips_distant_endpoints_before_emitting_geometry() {
+    let mut graph = Graph::new();
+    let a = node(&mut graph, -100_000., 100.);
+    let b = node(&mut graph, 100_000., 100.);
+    graph.add_edge(Edge::between_nodes(a, b).with_route(EdgeRoute::Straight));
+    let mut scene = Canvas::new(GraphStore::new(graph), engine());
+    scene.bridge = scene
+        .bridge
+        .with_edge_style(|_, _, _, _| Some(EdgeInk::solid(Color::WHITE).with_taper(8., 2.)));
+    let mut draw = DrawList::new();
+    scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    let bounds = draw
+        .commands()
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::SdfQuad { bounds, fill, .. } if *fill == Color::WHITE => Some(*bounds),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        bounds.x.abs() < 0.01 && (bounds.width - support::PANE.width).abs() < 0.01,
+        "{bounds:?}"
+    );
+    assert!((bounds.height - 5.).abs() < 0.05, "{bounds:?}");
+}
+
+#[test]
+fn straight_taper_uses_one_convex_outline_and_preserves_explicit_arrows() {
+    let mut graph = Graph::new();
+    let a = node(&mut graph, 20., 100.);
+    let b = node(&mut graph, 400., 100.);
+    graph.add_edge(Edge::between_nodes(a, b).with_route(EdgeRoute::Straight));
+    let mut scene = Canvas::new(GraphStore::new(graph), engine());
+    scene.bridge = scene
+        .bridge
+        .with_edge_style(|_, _, _, _| Some(EdgeInk::solid(Color::WHITE).with_taper(8., 2.)));
+    let mut draw = DrawList::new();
+    let mut record = || {
+        draw.clear();
+        scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    };
+    record();
+    assert_eq!(measure_allocations(record).1, 0);
+    let mut clips = draw.commands().iter().filter_map(|cmd| match cmd {
+        DrawCmd::PushClip(ClipShape::Polygon(key)) => draw.clip_polygon(*key),
+        _ => None,
+    });
+    let points = clips.next().unwrap().vertices();
+    assert_eq!(points.len(), 4);
+    assert_eq!((points[0][1] - points[3][1]).abs(), 8.);
+    assert_eq!((points[1][1] - points[2][1]).abs(), 2.);
+    assert!(clips.next().is_none());
+    scene.bridge = scene.bridge.with_edge_style(|_, _, _, _| {
+        Some(
+            EdgeInk::solid(Color::WHITE)
+                .with_taper(8., 2.)
+                .with_target_marker(EdgeMarkerKind::Arrow),
+        )
+    });
+    draw.clear();
+    scene.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    let white_quads = draw
+        .commands()
+        .iter()
+        .filter(|cmd| matches!(cmd, DrawCmd::SdfQuad { fill, .. } if *fill == Color::WHITE));
+    assert_eq!(white_quads.count(), 3);
 }
 
 fn gradient() -> Canvas {
@@ -313,7 +454,7 @@ fn shader_noodle_has_two_ink_stops_and_no_implicit_markers() {
     let unmarked = draw.commands().len();
     let colors = || {
         draw.commands().iter().filter_map(|cmd| match cmd {
-            fret_render::DrawCmd::SdfQuad { fill, .. } => Some(*fill),
+            DrawCmd::SdfQuad { fill, .. } => Some(*fill),
             _ => None,
         })
     };

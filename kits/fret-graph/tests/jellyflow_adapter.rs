@@ -316,6 +316,55 @@ fn expanding_the_same_pane_rebuilds_once_and_parks() {
 }
 
 #[test]
+fn authored_estimates_yield_to_measurements_per_axis_and_socket() {
+    use jellyflow::{
+        HandlePosition, MeasuredPort, NodeSizing, Port, PortDirection, ViewPoint, ViewRect,
+        ViewSize,
+    };
+    let mut graph = Graph::new();
+    let id = graph.add_node(
+        Node::new("Operator", CanvasPoint::new(30., 40.), "Auto".into())
+            .with_sizing(NodeSizing::fixed_width(120.).with_fallback(CanvasSize::new(200., 80.))),
+    );
+    let port = graph.add_port(Port::new(id, "Input", PortDirection::In).with_fallback_ratio(0.25));
+    let mut f = Fixture::with_graph(instant(), graph, id);
+    let anchor = |f: &Fixture| {
+        f.bridge
+            .engine()
+            .view()
+            .port_anchor(f.bridge.store(), port)
+            .unwrap()
+            .point
+    };
+    assert_eq!(f.item().screen_size, ViewSize::new(120., 80.));
+    assert_eq!(anchor(&f), CanvasPoint::new(30., 60.));
+    f.bridge.request_frame();
+    f.bridge
+        .update_frame(f.bounds, |_, mount, measurements| {
+            let origin = mount.foreground_nodes[0].screen_top_left;
+            let socket = MeasuredPort::from_view_rect(
+                port,
+                HandlePosition::Left,
+                ViewRect::new(
+                    ViewPoint::new(origin.x, origin.y + 32.),
+                    ViewSize::new(6., 12.),
+                ),
+                origin,
+                mount.viewport.zoom,
+            )
+            .unwrap();
+            measurements.push(NodeMeasurement::new(
+                id,
+                CanvasSize::new(180., 64.),
+                PortMeasurement::Measured(vec![socket]),
+            ));
+        })
+        .unwrap();
+    assert_eq!(f.item().screen_size, ViewSize::new(120., 64.));
+    assert_eq!(anchor(&f), CanvasPoint::new(30., 78.));
+}
+
+#[test]
 fn mount_measurements_flow_into_the_completed_plan_once_per_dirty_frame() {
     let mut graph = Graph::new();
     let node = graph.add_node(Node::new(
@@ -527,7 +576,19 @@ fn reduced_motion_finishes_camera_layout_and_exiting_ink() {
     ));
     fixture.frame();
     assert!(fixture.bridge.engine().is_layout_animating());
-    assert!(!fixture.bridge.frame().unwrap().exiting_nodes.is_empty());
+    let ghost = fixture.bridge.frame().unwrap().exiting_nodes[0];
+    let rect = ghost.scaled_screen_rect();
+    let expected = Rect::new(
+        rect.origin.x,
+        rect.origin.y,
+        rect.size.width,
+        rect.size.height,
+    );
+    let mut draw = DrawList::new();
+    fixture.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    assert!(draw.commands().iter().any(|cmd| matches!(cmd,
+        DrawCmd::SdfQuad { bounds, fill, border_width, .. }
+            if *bounds == expected && fill.a == ghost.opacity && *border_width == BorderWidths::all(1.5))));
     let destination = fixture.bridge.engine().viewport_destination();
     assert_ne!(fixture.bridge.engine().viewport(), destination);
     assert_eq!(fixture.bridge.wake_demand(), WakeDemand::ContinuousFrame);
@@ -770,6 +831,129 @@ fn idle_update_and_draw_have_separate_allocation_budgets() {
         });
         if pass >= 4 {
             assert_eq!(allocations, 0, "projection of changing frame {pass}");
+        }
+    }
+}
+
+#[test]
+fn endpoint_bridge_keeps_the_original_shaft_continuous() {
+    let mut profile = instant();
+    // The horizontal shaft spans x=160..400. The crossing at x=295 reaches the target.
+    profile.scene.edge_crossings = EdgeCrossingPolicy::Bridge {
+        width_px: 220.,
+        max_crossings: 8,
+    };
+    let mut f = Fixture::new(profile);
+    f.bridge = f.bridge.with_edge_style(|_, id, _, _| {
+        (id == jellyflow::EdgeId::from_u64(1)).then(|| {
+            fret_graph::EdgeInk::solid(Color::WHITE).with_target_marker(EdgeMarkerKind::None)
+        })
+    });
+    let frame = f.bridge.frame().unwrap();
+    let plan = &frame.edge_plan;
+    let edge = &plan.resting_edges[0];
+    let gaps = plan.crossing_gaps(edge);
+    assert_eq!(gaps.len(), 1);
+    assert!(!jellyflow::build_bridge_path_into(
+        plan.paint_commands(edge, f.bridge.engine().view()).unwrap(),
+        frame.viewport,
+        gaps,
+        &mut Default::default(),
+        &mut Vec::new(),
+    ));
+    let mut draw = DrawList::new();
+    f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    assert!(draw.commands().iter().any(|cmd| matches!(cmd,
+        DrawCmd::SdfQuad { bounds, fill, .. } if *fill == Color::WHITE && bounds.x == 160. && bounds.width == 240.
+    )));
+}
+
+#[test]
+fn selected_minimap_container_without_accent_keeps_translucent_fill() {
+    let mut f = Fixture::new(instant());
+    let group = f.bridge.minimap_scene().unwrap().containers[0].node;
+    f.bridge.focus_node(
+        &mut f.ui.tree,
+        group,
+        jellyflow::FocusOptions::default().with_select(true),
+    );
+    f.frame();
+    let item = &f.bridge.minimap_scene().unwrap().containers[0];
+    assert!(item.selected);
+    let r = item.rect;
+    let expected = Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height);
+    let mut draw = DrawList::new();
+    f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    let fill = draw
+        .commands()
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::SdfQuad { bounds, fill, .. } if *bounds == expected => Some(*fill),
+            _ => None,
+        })
+        .unwrap();
+    let paint = GraphPaint::default();
+    assert_ne!(fill, paint.selection);
+    assert!(fill.a > 0. && fill.a < 1.);
+    assert_eq!(fill, paint.selection_fill);
+}
+
+#[test]
+fn crossing_policies_preserve_tapers_and_reuse_pane_buffers() {
+    for policy in [
+        EdgeCrossingPolicy::Gap {
+            width_px: 24.,
+            max_crossings: 8,
+        },
+        EdgeCrossingPolicy::Halo {
+            width_px: 24.,
+            max_crossings: 8,
+        },
+        EdgeCrossingPolicy::Bridge {
+            width_px: 24.,
+            max_crossings: 8,
+        },
+    ] {
+        let mut profile = instant();
+        profile.scene.edge_crossings = policy;
+        let mut f = Fixture::new(profile);
+        f.bridge = f.bridge.with_edge_style(|_, id, _, _| {
+            (id == jellyflow::EdgeId::from_u64(1))
+                .then(|| fret_graph::EdgeInk::solid(Color::WHITE).with_taper(6., 2.))
+        });
+        let plan = &f.bridge.frame().unwrap().edge_plan;
+        let center = plan.crossing_gaps(&plan.resting_edges[0])[0].center_canvas;
+        let mut draw = DrawList::new();
+        let mut record = || {
+            draw.clear();
+            f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+        };
+        record();
+        assert_eq!(measure_allocations(record).1, 0, "{policy:?}");
+        let strips = draw.commands().iter().filter_map(|cmd| match cmd {
+            DrawCmd::SdfQuad { bounds, fill, .. }
+                if fill.r == 1. && fill.g == 1. && fill.b == 1. =>
+            {
+                Some((*bounds, fill.a))
+            }
+            _ => None,
+        });
+        let feather = strips.clone().any(|(_, alpha)| alpha > 0. && alpha < 1.);
+        let raised = strips.clone().any(|(r, _)| r.y + r.height < center.y - 4.);
+        assert_eq!(feather, matches!(policy, EdgeCrossingPolicy::Halo { .. }));
+        assert_eq!(raised, matches!(policy, EdgeCrossingPolicy::Bridge { .. }));
+        if !raised {
+            assert!(
+                strips
+                    .clone()
+                    .any(|(r, _)| r.x + r.width < center.x && r.height > 5.)
+            );
+            assert!(strips.clone().any(|(r, _)| r.x > center.x && r.height < 5.));
+            assert!(
+                strips
+                    .clone()
+                    .all(|(r, _)| r.x > center.x || r.x + r.width < center.x)
+            );
         }
     }
 }
@@ -1111,6 +1295,13 @@ fn indicator_hit_frames_its_representative_and_focus_can_use_a_safe_anchor() {
     let indicator = &f.bridge.frame().unwrap().offscreen_indicators()[0];
     let id = indicator.representative;
     let center = indicator.screen_rect.center().unwrap();
+    let arrow = jellyflow::resolve_indicator_geometry(indicator, None, &Default::default(), 1.)
+        .arrow
+        .map(|p| [p.x, p.y]);
+    let mut draw = DrawList::new();
+    f.bridge.record_sandwich(&mut draw, |_, _, _| {});
+    assert!(draw.commands().iter().any(|cmd| matches!(cmd,
+        DrawCmd::PushClip(fret_render::ClipShape::Polygon(key)) if draw.clip_polygon(*key).unwrap().vertices() == arrow)));
     let effects = f.click(f.surface_point([center.x, center.y]));
     assert!(effects.events.iter().any(|event| matches!(event, CanvasEvent::OffscreenIndicatorClicked {representative, ..} if *representative == id)));
     f.frame();

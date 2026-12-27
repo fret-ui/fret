@@ -1,22 +1,49 @@
-use super::{dot, fade, mix, stroke, triangle, xy};
+use super::{dot, fade, mix, polygon, stroke, triangle, xy};
 use crate::{GraphPaint, jellyflow_adapter::EdgeInk};
 use fret_canvas::{Painter2D, Stroke};
 use fret_render::{Color, DrawList};
 use jellyflow::{
-    CanvasView, EdgeCrossingGap, EdgeId, EdgeInkInput, EdgeInkPalette, EdgeMarkerKind, EdgeStyle,
+    CanvasView, EdgeCrossingGap, EdgeCrossingPolicy, EdgeId, EdgeInkInput, EdgeInkPalette,
+    EdgeInkPlan, EdgeInkPlanOptions, EdgeMarkerKind, EdgePaintItem, EdgePaintOrderItem, EdgeStyle,
     EdgeStyleTarget, EdgeVisualRole, FramePlan, MarkerPose, PathCommand, PreparedEdgeStroke,
-    ResolvedEdgeInk, StrokeWalkScratch, TrunkStyleAccumulator, ViewPoint, ViewRect,
-    ViewportTransform, flatten_edge_path_to_screen_into, prepare_edge_stroke_into,
-    resolve_edge_ink, walk_visible_stroke_runs_with_scratch,
+    ResolvedEdgeInk, RibbonScratch, StrokeCap, StrokeSample, StrokeWalkScratch, ViewPoint,
+    ViewRect, build_bridge_path_into, crossing_coverage, prepare_crossing_fades_into,
+    prepare_edge_stroke_into, resolve_edge_ink, solve_ribbon_sections_with_stops,
+    walk_tapered_stroke_outlines_into, walk_visible_stroke_runs_with_scratch,
 };
-
-const EDGE_WIDTH: f32 = 1.9;
+use std::ops::Range;
 
 #[derive(Debug, Default)]
 pub(super) struct WirePainter {
-    scratch: StrokeWalkScratch,
-    groups: TrunkStyleAccumulator<Color>,
-    styles: Vec<EdgeStyle<Color>>,
+    ink: EdgeInkPlan<Color>,
+    scratch: StrokeScratch,
+}
+
+#[derive(Debug, Default)]
+struct StrokeScratch {
+    walk: StrokeWalkScratch,
+    bridge: Vec<PathCommand>,
+    ribbon: RibbonPainter,
+}
+
+#[derive(Debug, Default)]
+struct RibbonPainter {
+    fades: Vec<Range<f64>>,
+    stops: Vec<f64>,
+    scratch: RibbonScratch,
+    outline: Vec<ViewPoint>,
+    ramp: Vec<StrokeSample>,
+}
+
+fn edge_palette(paint: GraphPaint) -> EdgeInkPalette<Color> {
+    EdgeInkPalette::new(paint.background, paint.port)
+        .with_selected(paint.selection)
+        .with_hover(paint.selection)
+        .with_cut(paint.connection_rejected)
+        .with_splice(paint.connection_ok)
+        .with_attach(paint.connection_ok)
+        .with_valid(paint.connection_ok)
+        .with_invalid(paint.connection_rejected)
 }
 
 impl WirePainter {
@@ -26,211 +53,371 @@ impl WirePainter {
         frame: &FramePlan,
         view: &CanvasView,
         paint: GraphPaint,
+        options: EdgeInkPlanOptions,
         edge_style: &dyn Fn(EdgeId, EdgeVisualRole) -> Option<EdgeInk>,
     ) {
+        let palette = edge_palette(paint);
+        let Self { ink, scratch } = self;
+        // Only live authored edges consult the host. The plan retains deleted styles and
+        // their last junctions, even when other legs still use the live stem.
+        ink.resolve_frame_into(
+            frame,
+            &palette,
+            options,
+            fade,
+            |c| c.a > 0.,
+            |target| {
+                let mut style = EdgeStyle::new();
+                match target {
+                    EdgeStyleTarget::Edge { item, role } => {
+                        if let Some(custom) =
+                            item.authored_edge().and_then(|id| edge_style(id, role))
+                        {
+                            style = style.with_gradient(custom.start, custom.end);
+                            style.width = custom.width_px;
+                            style.end_width = custom.end_width_px;
+                            style.target_marker = custom.target_marker;
+                        }
+                        if !paint.show_default_arrows && item.target_marker == EdgeMarkerKind::Arrow
+                        {
+                            style.target_marker.get_or_insert(EdgeMarkerKind::None);
+                        }
+                    }
+                    EdgeStyleTarget::SummaryBracket { .. } => style.width = Some(1.5),
+                    _ => {}
+                }
+                style
+            },
+        );
         let plan = &frame.edge_plan;
-        let zoom = frame.viewport.zoom;
-        let palette = EdgeInkPalette::new(paint.background, paint.port)
-            .with_selected(paint.selection)
-            .with_hover(paint.selection)
-            .with_cut(paint.connection_rejected)
-            .with_splice(paint.connection_ok)
-            .with_attach(paint.connection_ok);
-        let resolve = |mut input: EdgeInkInput<Color>| {
-            // Explicit style markers take precedence over the constructor's open arrow.
-            if input.target_marker == EdgeMarkerKind::Arrow && !paint.show_default_arrows {
-                input.target_marker = EdgeMarkerKind::None;
-            }
-            resolve_edge_ink(input, &palette, fade, |c| c.a > 0.)
-        };
-        let clip = ViewRect::new(ViewPoint::default(), frame.viewport_size);
-        let mut path =
-            |commands: &[PathCommand], gaps: &[EdgeCrossingGap], ink: &ResolvedEdgeInk<Color>| {
-                if let Some(prepared) = prepare_edge_stroke_into(
+        let mut path = |commands: &[PathCommand],
+                        gaps: &[EdgeCrossingGap],
+                        live: Option<&EdgePaintItem>,
+                        style: Option<&ResolvedEdgeInk<Color>>| {
+            if let Some(style) = style {
+                scratch.paint(
+                    out,
+                    frame,
                     commands,
-                    frame.viewport,
                     gaps,
-                    &[],
-                    ink.stroke_prepare_options(),
-                    &mut self.scratch,
-                ) {
-                    paint_stroke(
-                        &mut self.scratch,
-                        out,
-                        clip,
-                        prepared,
-                        ink,
-                        paint.scale_factor,
-                    );
+                    live.map(|item| (item, view)),
+                    style,
+                    paint.scale_factor,
+                );
+            }
+        };
+        for (i, trunk) in frame.exiting_trunks.iter().enumerate() {
+            path(trunk.commands(), &[], None, ink.exiting_trunk(i));
+        }
+        for (i, edge) in frame.exiting_edges.iter().enumerate() {
+            path(&edge.path.commands, &[], None, ink.exiting_edge(i));
+        }
+        for layer in plan.draw_order() {
+            use EdgePaintOrderItem::*;
+            let (edge, style) = match layer {
+                SharedTrunk(i) => {
+                    if let Some(trunk) = plan.shared_trunks.get(i)
+                        && let Some(commands) = plan.trunk_commands(trunk)
+                    {
+                        path(
+                            commands,
+                            plan.trunk_crossing_gaps(trunk),
+                            None,
+                            ink.shared_trunk(i),
+                        );
+                    }
+                    continue;
                 }
-            };
-
-        // Capture styles before clearing the last live frame. Deleted edges no longer
-        // have a graph row that the host's style callback can safely consult.
-        self.groups.retain_frame_exits(frame);
-        for trunk in &frame.exiting_trunks {
-            let input = self.groups.exiting_input(trunk, zoom, EDGE_WIDTH);
-            if let Some(mut ink) = resolve(input) {
-                self.groups.finish_stem(&trunk.trunk, &mut ink);
-                path(trunk.commands(), &[], &ink);
-            }
-        }
-        for edge in &frame.exiting_edges {
-            let input = self
-                .groups
-                .exiting_edge_input(edge, EdgeStyle::new(), zoom, EDGE_WIDTH);
-            if let Some(ink) = resolve(input) {
-                path(&edge.path.commands, &[], &ink);
-            }
-        }
-
-        // Resolve each authored edge once. All legs contribute to the shared stem
-        // before any leg is drawn, regardless of selection and paint order.
-        self.groups.clear();
-        self.styles.clear();
-        let edges = plan.resting_edges.iter().chain(&plan.elevated_edges);
-        for edge in edges.clone() {
-            let target = EdgeStyleTarget::from_edge_item(edge, &frame.presentation);
-            let mut style = EdgeStyle::new();
-            if let Some(ink) = target
-                .authored_edge()
-                .and_then(|id| edge_style(id, target.role()))
-            {
-                style = style.with_gradient(ink.start, ink.end);
-                style.width = ink.width_px;
-                style.target_marker = ink.target_marker;
-            }
-            self.groups.record_edge_item(
-                edge,
-                style,
-                palette.base_color(edge.kind, edge.proxied),
-                EDGE_WIDTH,
-            );
-            self.styles.push(style);
-        }
-        for trunk in &plan.shared_trunks {
-            let Some(commands) = plan.trunk_commands(trunk) else {
-                continue;
-            };
-            let input = self
-                .groups
-                .resolve(trunk, EdgeStyle::new(), zoom, EDGE_WIDTH);
-            if let Some(mut ink) = resolve(input) {
-                self.groups.finish_stem(trunk, &mut ink);
-                path(commands, plan.trunk_crossing_gaps(trunk), &ink);
-            }
-        }
-        for bracket in &plan.summary_brackets {
-            let input = EdgeInkInput::from_summary_bracket(bracket, EdgeStyle::new(), zoom, 1.5);
-            if let Some(route) = plan.bracket_path(bracket)
-                && let Some(ink) = resolve(input)
-            {
-                path(route.commands, &[], &ink);
-            }
-        }
-        for (edge, &style) in edges.zip(&self.styles) {
-            let input =
-                EdgeInkInput::from_edge_item(edge, &frame.presentation, style, zoom, EDGE_WIDTH);
-            if let Some(mut ink) = resolve(input) {
-                self.groups.join_leg(edge, &mut ink);
-                // Reuse the frame's projected paint span when available.
-                if let Some(prepared) = frame.prepare_edge_stroke_into(
-                    edge,
-                    view,
-                    &[],
-                    ink.stroke_prepare_options(),
-                    &mut self.scratch,
-                ) {
-                    paint_stroke(
-                        &mut self.scratch,
-                        out,
-                        clip,
-                        prepared,
-                        &ink,
-                        paint.scale_factor,
-                    );
+                RestingBracket(i) | ElevatedBracket(i) => {
+                    if let Some(bracket) = plan.summary_brackets.get(i)
+                        && let Some(route) = plan.bracket_path(bracket)
+                    {
+                        path(route.commands, &[], None, ink.summary_bracket(i));
+                    }
+                    continue;
                 }
+                RestingEdge(i) => (plan.resting_edges.get(i), ink.resting_edge(i)),
+                ElevatedEdge(i) => (plan.elevated_edges.get(i), ink.elevated_edge(i)),
+            };
+            if let Some(edge) = edge
+                && let Some(commands) = plan.paint_commands(edge, view)
+            {
+                path(commands, plan.crossing_gaps(edge), Some(edge), style);
             }
         }
     }
 
-    pub(super) fn plain(
+    pub(super) fn preview(
         &mut self,
         out: &mut DrawList,
-        commands: &[PathCommand],
-        viewport: ViewportTransform,
-        ink: Stroke,
+        frame: &FramePlan,
+        paint: GraphPaint,
+        options: EdgeInkPlanOptions,
     ) {
-        if flatten_edge_path_to_screen_into(commands, viewport, 0.1, &mut self.scratch).is_some() {
-            Painter2D::emit_segments(
+        let Some(preview) = &frame.presentation.connection_preview else {
+            return;
+        };
+        let Some(path) = &preview.path else {
+            return;
+        };
+        // A feedback slot can paint independently and inherit a different opacity.
+        let palette = edge_palette(paint);
+        let input = EdgeInkInput::from_connection_preview(
+            preview,
+            EdgeStyle::new()
+                .with_color(paint.connection_ok)
+                .with_width(2.),
+            &palette,
+            frame.viewport.zoom,
+            options.default_width_px,
+        )
+        .with_emphasis_mode(options.emphasis_mode)
+        .with_dimmed_edge_opacity(options.dimmed_edge_opacity)
+        .with_motion(options.reduce_motion, options.elapsed_secs);
+        if let Some(ink) = resolve_edge_ink(input, &palette, fade, |c| c.a > 0.) {
+            self.scratch.paint(
                 out,
-                self.scratch
-                    .screen_segments
-                    .iter()
-                    .map(|&(a, b, _)| [xy(a), xy(b)]),
-                ink,
+                frame,
+                &path.commands,
+                &[],
+                None,
+                &ink,
+                paint.scale_factor,
             );
         }
     }
 }
 
-fn paint_stroke(
-    scratch: &mut StrokeWalkScratch,
+impl StrokeScratch {
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &mut self,
+        out: &mut DrawList,
+        frame: &FramePlan,
+        commands: &[PathCommand],
+        gaps: &[EdgeCrossingGap],
+        live: Option<(&EdgePaintItem, &CanvasView)>,
+        ink: &ResolvedEdgeInk<Color>,
+        scale_factor: f32,
+    ) {
+        let clip = ViewRect::new(ViewPoint::default(), frame.viewport_size);
+        let tapered =
+            ink.tapered && (ink.width_px != ink.end_width_px || ink.role_multiplier != 1.);
+        // A straight, uninterrupted taper fits one convex Fret clip. Curves and cut runs
+        // need individual ribbon sections to preserve joins and global arc distances.
+        if tapered
+            && !ink.has_gradient
+            && !ink.shared_leg
+            && ink.dash.is_none()
+            && gaps.is_empty()
+            && ink.source_marker == EdgeMarkerKind::None
+            && ink.target_marker == EdgeMarkerKind::None
+            && ink.source_backoff_px == 0.
+            && ink.target_backoff_px == 0.
+            && let [PathCommand::MoveTo(start), PathCommand::LineTo(end)] = commands
+            && [start, end].iter().all(|p| {
+                p.to_view_point(frame.viewport)
+                    .is_some_and(|point| clip.contains_point(point))
+            })
+        {
+            let mut painted = false;
+            walk_tapered_stroke_outlines_into(
+                commands,
+                frame.viewport,
+                ink.width_px,
+                ink.end_width_px,
+                StrokeCap::Butt,
+                &mut self.walk,
+                &mut self.ribbon.scratch,
+                &mut self.ribbon.outline,
+                |points| {
+                    if let &[a, b, c, d, _] = points {
+                        painted = polygon(out, &[a, b, c, d].map(xy), ink.start_color);
+                    }
+                },
+            );
+            // Deduplication can collapse the outline. Only skip the clipped pass if
+            // the renderer actually accepted a convex quad.
+            if painted {
+                return;
+            }
+        }
+        let policy = frame.edge_plan.edge_crossings;
+        let options = ink.stroke_prepare_options();
+        let bridged = !gaps.is_empty()
+            && matches!(policy, EdgeCrossingPolicy::Bridge { .. })
+            && build_bridge_path_into(
+                commands,
+                frame.viewport,
+                gaps,
+                &mut self.walk,
+                &mut self.bridge,
+            );
+        let prepared = if bridged {
+            prepare_edge_stroke_into(
+                &self.bridge,
+                frame.viewport,
+                &[],
+                &[],
+                options,
+                &mut self.walk,
+            )
+        } else if let Some((edge, view)) = live {
+            frame.prepare_edge_stroke_into(edge, view, &[], options, &mut self.walk)
+        } else {
+            prepare_edge_stroke_into(commands, frame.viewport, gaps, &[], options, &mut self.walk)
+        };
+        let Some(prepared) = prepared else {
+            return;
+        };
+        // Endpoint crossings cannot form a raised arc. Keep the original shaft intact.
+        if matches!(policy, EdgeCrossingPolicy::Bridge { .. }) {
+            self.walk.gaps.clear();
+        }
+        let ribbon = &mut self.ribbon;
+        ribbon.prepare(&mut self.walk.gaps, policy, tapered, ink, &prepared);
+        let scratch = &mut self.walk;
+        let interval = &prepared.interval;
+        walk_visible_stroke_runs_with_scratch(
+            &scratch.screen_segments,
+            interval.shaft.clone(),
+            clip,
+            &scratch.knockouts,
+            &scratch.gaps,
+            ink.dash,
+            ink.phase_px,
+            jellyflow::MAX_VISIBLE_DASHES,
+            &mut scratch.intervals,
+            &mut scratch.run,
+            |run| {
+                if tapered || !ribbon.fades.is_empty() {
+                    ribbon.paint_run(out, run, &prepared, ink);
+                } else {
+                    paint_uniform_run(out, run, &prepared, ink, scale_factor);
+                }
+            },
+        );
+        paint_markers(out, &prepared, ink);
+    }
+}
+
+impl RibbonPainter {
+    fn prepare(
+        &mut self,
+        gaps: &mut [Range<f64>],
+        policy: EdgeCrossingPolicy,
+        tapered: bool,
+        ink: &ResolvedEdgeInk<Color>,
+        prepared: &PreparedEdgeStroke,
+    ) {
+        prepare_crossing_fades_into(
+            matches!(policy, EdgeCrossingPolicy::Halo { .. }),
+            gaps,
+            &mut self.fades,
+            &mut self.stops,
+        );
+        if tapered || !self.fades.is_empty() {
+            // Sample the feather on both sides even on long, straight paths.
+            for span in &self.fades {
+                let cut = jellyflow::halo_fade_boundaries(span);
+                for step in 1..4 {
+                    let delta = (cut.start - span.start) * f64::from(step) / 4.;
+                    self.stops.extend([span.start + delta, span.end - delta]);
+                }
+            }
+            if ink.has_gradient {
+                let n = (prepared.total_length_px / 5.).ceil().clamp(1., 1024.) as usize;
+                self.stops
+                    .extend((1..n).map(|i| prepared.total_length_px * i as f64 / n as f64));
+            }
+            self.stops.sort_unstable_by(f64::total_cmp);
+        }
+    }
+
+    fn paint_run(
+        &mut self,
+        out: &mut DrawList,
+        run: &[StrokeSample],
+        prepared: &PreparedEdgeStroke,
+        ink: &ResolvedEdgeInk<Color>,
+    ) {
+        let interval = &prepared.interval;
+        let samples = ink.ramp_samples(run, interval, &mut self.ramp);
+        solve_ribbon_sections_with_stops(
+            samples,
+            [StrokeCap::Butt; 2],
+            &self.stops,
+            |d| 0.5 * ink.width_at(interval.progress(d) as f32),
+            |sections| {
+                for pair in sections.windows(2) {
+                    let [a, b] = [pair[0], pair[1]];
+                    let mid = (a.distance_px + b.distance_px) * 0.5;
+                    let color = fade(
+                        mix(
+                            ink.start_color,
+                            ink.end_color,
+                            interval.progress(mid) as f32,
+                        ),
+                        crossing_coverage(&self.fades, mid),
+                    );
+                    if a.left == b.left {
+                        triangle(out, [a.left, b.right, a.right].map(xy), color);
+                    } else if a.right == b.right {
+                        triangle(out, [a.left, b.left, a.right].map(xy), color);
+                    } else {
+                        polygon(out, &[a.left, b.left, b.right, a.right].map(xy), color);
+                    }
+                }
+            },
+            &mut self.scratch,
+        );
+    }
+}
+
+fn paint_uniform_run(
     out: &mut DrawList,
-    clip: ViewRect,
-    prepared: PreparedEdgeStroke,
+    run: &[StrokeSample],
+    prepared: &PreparedEdgeStroke,
     ink: &ResolvedEdgeInk<Color>,
     scale_factor: f32,
 ) {
-    walk_visible_stroke_runs_with_scratch(
-        &scratch.screen_segments,
-        prepared.interval.shaft.clone(),
-        clip,
-        &scratch.knockouts,
-        &scratch.gaps,
-        ink.dash,
-        ink.phase_px,
-        4096,
-        &mut scratch.intervals,
-        &mut scratch.run,
-        |run| {
-            let mut overlap = 0.0;
-            for pair in run.windows(2) {
-                let [a, b] = [pair[0], pair[1]];
-                let span = b.distance_px - a.distance_px;
-                // Sample color and junction width even on long straight segments.
-                let n = if ink.has_gradient || (ink.tapered && ink.width_px != ink.end_width_px) {
-                    (span / 5.).ceil().clamp(1., 128.) as usize
-                } else {
-                    1
-                };
-                let mut from = xy(a.point);
-                for i in 1..=n {
-                    let t = i as f32 / n as f32;
-                    let to = [
-                        a.point.x + (b.point.x - a.point.x) * t,
-                        a.point.y + (b.point.y - a.point.y) * t,
-                    ];
-                    let mid = prepared
-                        .interval
-                        .progress(a.distance_px + span * (i as f64 - 0.5) / n as f64)
-                        as f32;
-                    let color = mix(ink.start_color, ink.end_color, mid);
-                    // Cover the antialiased butt joint inside an opaque run. Keep
-                    // exact ends at dashes, crossing gaps and translucent fades.
-                    let mut start = from;
-                    if color.a >= 1.0 && span > 0. {
-                        let factor = overlap * n as f32 / span as f32;
-                        start[0] -= (to[0] - from[0]) * factor;
-                        start[1] -= (to[1] - from[1]) * factor;
-                    }
-                    overlap = (0.5 / scale_factor.max(0.5)).min(span as f32 / n as f32);
-                    Painter2D::emit_segments(out, [[start, to]], stroke(color, ink.width_at(mid)));
-                    from = to;
-                }
+    let mut overlap = 0.0;
+    for pair in run.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let span = b.distance_px - a.distance_px;
+        // Sample color even on long straight segments.
+        let n = if ink.has_gradient {
+            (span / 5.).ceil().clamp(1., 128.) as usize
+        } else {
+            1
+        };
+        let mut from = xy(a.point);
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let to = [
+                a.point.x + (b.point.x - a.point.x) * t,
+                a.point.y + (b.point.y - a.point.y) * t,
+            ];
+            let mid = prepared
+                .interval
+                .progress(a.distance_px + span * (i as f64 - 0.5) / n as f64)
+                as f32;
+            let color = mix(ink.start_color, ink.end_color, mid);
+            // Cover the antialiased butt joint inside an opaque run. Keep
+            // exact ends at dashes, crossing gaps and translucent fades.
+            let mut start = from;
+            if color.a >= 1.0 && span > 0. {
+                let factor = overlap * n as f32 / span as f32;
+                start[0] -= (to[0] - from[0]) * factor;
+                start[1] -= (to[1] - from[1]) * factor;
             }
-        },
-    );
+            overlap = (0.5 / scale_factor.max(0.5)).min(span as f32 / n as f32);
+            Painter2D::emit_segments(out, [[start, to]], stroke(color, ink.width_px));
+            from = to;
+        }
+    }
+}
+fn paint_markers(out: &mut DrawList, prepared: &PreparedEdgeStroke, ink: &ResolvedEdgeInk<Color>) {
     for (pose, kind, color, width) in [
         (
             prepared.marker_poses[0],
