@@ -147,6 +147,11 @@ impl Owner<'_, '_> {
         split_owner: Option<usize>,
     ) -> Result<Expr> {
         let value = self.expr_inner(id, want, split_owner)?;
+        self.coerce_expr(value, want)
+    }
+
+    #[inline(never)]
+    fn coerce_expr(&self, value: Expr, want: Option<u16>) -> Result<Expr> {
         if want == Some(TY_NUMBER_ID) && value.ty == TY_INT_ID {
             return Ok(Expr {
                 ty: TY_NUMBER_ID,
@@ -170,6 +175,8 @@ impl Owner<'_, '_> {
         }
         Ok(value)
     }
+
+    // Return each arm directly so unrelated temporaries never span a recursive call.
     fn expr_inner(
         &mut self,
         id: ExprId,
@@ -182,86 +189,9 @@ impl Owner<'_, '_> {
             .or_else(|| self.image.layouts.get(&(self.origin, id)).copied())
             .map(|t| t & !NULLABLE_TYPE_BIT);
         match *b.exprs().get(id).ok_or(INVALID)? {
-            HirExpr::Block(block) => {
-                let parent = self.locals.clone();
-                let mut tail = None;
-                for &s in b.block(block).ok_or(INVALID)? {
-                    match s {
-                        HirStmt::Expr(e) => tail = Some(e),
-                        HirStmt::Declare(Declaration::Let, binding) => {
-                            let mut name = None;
-                            let mut value = None;
-                            let mut hint = None;
-                            for &field in b.block(binding).ok_or(INVALID)? {
-                                match field {
-                                    HirStmt::Pattern(p) => {
-                                        if let Some(HirPattern::Bind(k)) = b.patterns().get(p) {
-                                            name = b.text(*k);
-                                        }
-                                    }
-                                    HirStmt::Expr(e) => value = Some(e),
-                                    HirStmt::Type(t) => {
-                                        hint =
-                                            self.image.annotations.get(&(self.origin, t)).copied()
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            let mut v = self.expr(value.ok_or(INVALID)?, hint)?;
-                            let name = name.ok_or(INVALID)?;
-                            // An inlined function has no template records of its own.
-                            // Its let bindings must remain in the caller's expression.
-                            if self.origin.local.kind != ItemKind::Fn
-                                && self.kind == DagOwnerKind::AppComponent
-                                && (v.preorder_with_branch_depth().any(|(_, depth)| depth >= 16)
-                                    || v.preorder().nth(127).is_some())
-                            {
-                                let slot = self.image.next_state;
-                                self.image.next_state = slot.checked_add(1).ok_or(CAP)?;
-                                let ty = v.ty;
-                                if let Some(record) = split_owner {
-                                    // v1 evaluates these chunks in order in the declaration's
-                                    // scratch space, before its final result binding.
-                                    self.bind(record, "@split_let", v, Some(slot))?;
-                                } else {
-                                    let record = self.start(Tag::Let, None);
-                                    self.binder(name)?;
-                                    self.bind(record, "let", v, Some(slot))?;
-                                    self.end(record)?;
-                                }
-                                v = Expr {
-                                    ty,
-                                    kind: E::Load {
-                                        opcode: OP_LOAD_STATE,
-                                        a: slot,
-                                        b: 0,
-                                    },
-                                };
-                            }
-                            self.locals.insert(name.to_owned(), v);
-                        }
-                        _ => return Err(INVALID),
-                    }
-                }
-                let value = self.expr(tail.ok_or(INVALID)?, want);
-                self.locals = parent;
-                return value;
-            }
-            HirExpr::Literal(Literal::Int(n)) if want == Some(TY_NUMBER_ID) => {
-                let value = b
-                    .text(n)
-                    .ok_or(INVALID)?
-                    .replace('_', "")
-                    .parse::<f64>()
-                    .map_err(|_| INVALID)?;
-                return Ok(bits(TY_NUMBER_ID, value.to_bits()));
-            }
-            HirExpr::HandleRef(k) => {
-                return Ok(bits(
-                    TY_U64_ID,
-                    blake3_64(b.text(k).ok_or(INVALID)?.as_bytes()),
-                ));
-            }
+            HirExpr::Block(block) => self.expr_block(block, want, split_owner),
+            HirExpr::Literal(Literal::Int(n)) if want == Some(TY_NUMBER_ID) => self.expr_number(n),
+            HirExpr::HandleRef(k) => self.expr_handle(k),
             HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))
                 if matches!(
                     want,
@@ -274,829 +204,1020 @@ impl Owner<'_, '_> {
                     )
                 ) =>
             {
-                let asset_ty = want.ok_or(INVALID)?;
-                let raw = sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
-                let pkg = self
-                    .resolver
-                    .universe
-                    .scope(self.origin.file)
-                    .ok_or(INVALID)?
-                    .package;
-                let &index = self.image.resolve_asset_id(pkg, &raw).ok_or(INVALID)?;
-                return Ok(bits(asset_ty, u64::from(index)));
+                self.expr_asset(k, want)
             }
-            HirExpr::FmtString(args) => {
-                let mut parts = Vec::new();
-                for &arg in args.get(b.args()).ok_or(INVALID)? {
-                    parts.push(match arg {
-                        HirArg::Interpolate(e, p) => (
-                            self.expr(e, None)?,
-                            p.and_then(|k| b.text(k))
-                                .map(|s| {
-                                    s.trim_start_matches([':', '.'])
-                                        .parse()
-                                        .map_err(|_| INVALID)
-                                })
-                                .transpose()?,
-                        ),
-                        HirArg::Text(k) => (
-                            constant(V::String(b.text(k).ok_or(INVALID)?.into()), None)?,
-                            None,
-                        ),
-                        HirArg::Escape(k) => {
-                            let s = match b.text(k).ok_or(INVALID)? {
-                                "{{" => "{".into(),
-                                "}}" => "}".into(),
-                                s => fret_syntax::decode_cooked_string_body(s).ok_or(INVALID)?,
-                            };
-                            (constant(V::String(s), None)?, None)
-                        }
-                        _ => return Err(INVALID),
-                    });
-                }
-                return Ok(Expr {
-                    ty: self.lift_if_secret(TY_STRING_ID, parts.iter().map(|(v, _)| v))?,
-                    kind: E::Format(parts),
-                });
-            }
-            HirExpr::Match { input, arms } => {
-                let value = self.expr(input, None)?;
-                let mut choices = Vec::new();
-                for &s in b.block(arms).ok_or(INVALID)? {
-                    let HirStmt::ValueArm(arm) = s else {
-                        return Err(INVALID);
-                    };
-                    let [HirStmt::Pattern(p), HirStmt::Expr(e)] = *b.block(arm).ok_or(INVALID)?
-                    else {
-                        return Err(INVALID);
-                    };
-                    let outer = self.locals.clone();
-                    let condition = self.pattern(p, &value)?;
-                    let arm = self.expr(e, want)?;
-                    let arm = if want == Some(TY_TRACK_SIZE_ID) {
-                        as_track_size(arm)
-                    } else if want == Some(TY_SIZE_SPEC_ID) {
-                        as_size(arm)
-                    } else {
-                        arm
-                    };
-                    choices.push((condition, arm));
-                    self.locals = outer;
-                }
-                let (_, mut result) = choices.pop().ok_or(INVALID)?;
-                for (cond, mut yes) in choices.into_iter().rev() {
-                    self.compatible_layers(&mut yes, &mut result)?;
-                    result = branch(cond, yes, result);
-                }
-                return Ok(result);
-            }
-            HirExpr::Record(args) => {
-                let want = self
-                    .image
-                    .layouts
-                    .get(&(self.origin, id))
-                    .copied()
-                    .filter(|_| want == Some(TY_LENGTH_ID))
-                    .or(want);
-                let args = args.get(b.args()).ok_or(INVALID)?;
-                if let Some(ty) = want {
-                    return self.record(args, ty);
-                }
-                return self.inline_record(args, false);
-            }
-            HirExpr::Tuple(args) if want.is_none() => {
-                let values = args
-                    .get(b.args())
-                    .ok_or(INVALID)?
-                    .iter()
-                    .map(|arg| match *arg {
-                        HirArg::Value(e) => self.expr(e, None),
-                        _ => Err(INVALID),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                return self.pack_tuple(values);
-            }
-            HirExpr::List(args) if want.is_none() => {
-                let args = args.get(b.args()).ok_or(INVALID)?;
-                let Some(HirArg::Value(e)) = args.first() else {
-                    return Err(INVALID);
-                };
-                let first = self.expr(*e, None)?;
-                let ty = self.image.types.list(first.ty).map_err(|_| CAP)?;
-                return self.expr_inner(id, Some(ty), None);
-            }
-            HirExpr::List(args) | HirExpr::Tuple(args) => {
-                let ty = want.ok_or(INVALID)?;
-                let mut slots = Vec::new();
-                for (index, arg) in args.get(b.args()).ok_or(INVALID)?.iter().enumerate() {
-                    if let HirArg::Spread(e) = *arg {
-                        let E::Composite { slots: values } = self.expr(e, Some(ty))?.kind else {
-                            return Err(INVALID);
-                        };
-                        for (_, v) in values {
-                            slots.push((short(slots.len())?, v));
-                        }
-                        continue;
-                    }
-                    let &HirArg::Value(e) = arg else {
-                        return Err(INVALID);
-                    };
-                    let hint = self
-                        .image
-                        .types
-                        .list_elem(ty)
-                        .or_else(|| self.image.types.get(ty)?.members.get(index).map(|m| m.1))
-                        .ok_or(INVALID)?;
-                    let mut val = self.expr(e, Some(hint))?;
-                    if hint == TY_TRACK_SIZE_ID {
-                        val = as_track_size(val);
-                    }
-                    slots.push((short(slots.len())?, val));
-                }
-                return Ok(Expr {
-                    ty,
-                    kind: E::Composite { slots },
-                });
-            }
+            HirExpr::FmtString(args) => self.expr_format(args),
+            HirExpr::Match { input, arms } => self.expr_match(input, arms, want),
+            HirExpr::Record(args) => self.expr_record(id, args, want),
+            HirExpr::Tuple(args) if want.is_none() => self.expr_tuple(args),
+            HirExpr::List(args) if want.is_none() => self.expr_infer_list(id, args),
+            HirExpr::List(args) | HirExpr::Tuple(args) => self.expr_sequence(args, want),
             HirExpr::Field {
                 base,
                 field,
                 optional,
-            } => {
-                if let Some((_, mask)) = self.guard_read(id) {
-                    return Ok(guards::pseudo(mask));
-                }
-                if let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
-                    && let Some((slot, ty)) = self
-                        .image
-                        .outputs
-                        .get_mut(&(self.origin, b.text(h).ok_or(INVALID)?.to_owned()))
-                        .and_then(|m| m.get_mut(b.text(field)?))
-                {
-                    if *slot == u16::MAX {
-                        *slot = self.image.next_slot;
-                        self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
-                    }
-                    return Ok(Expr {
-                        ty: *ty,
-                        kind: E::Load {
-                            opcode: OP_LOAD_PARAM,
-                            a: *slot,
-                            b: 0,
-                        },
-                    });
-                }
-                if let Some(HirExpr::Ident(sym)) = b.exprs().get(base) {
-                    use fret_loader::schema::{AuthoringSchema, QueryRoot};
-                    let root = match b.text(*sym) {
-                        Some("scroll") => Some(QueryRoot::Scroll),
-                        Some("container") => Some(QueryRoot::Container),
-                        _ => None,
-                    };
-                    if let Some(root) = root {
-                        let input =
-                            AuthoringSchema::query_field(root, b.text(field).ok_or(INVALID)?)
-                                .ok_or(INVALID)?;
-                        let opcode = if root == QueryRoot::Container {
-                            OP_LOAD_CONTAINER
-                        } else if input.type_id == TY_BOOL_ID {
-                            OP_LOAD_SCROLL_CAN_SCROLL
-                        } else {
-                            OP_LOAD_SCROLL_PROGRESS
-                        };
-                        return Ok(Expr {
-                            ty: input.type_id,
-                            kind: E::Load {
-                                opcode,
-                                a: input.slot,
-                                b: 0,
-                            },
-                        });
-                    }
-                }
-                let receiver = Box::new(self.expr(base, None)?);
-                let inner = self.image.types.secret_inner(receiver.ty);
-                let (index, mut ty) = self
-                    .image
-                    .types
-                    .field(inner.unwrap_or(receiver.ty), b.text(field).ok_or(INVALID)?)
-                    .ok_or(INVALID)?;
-                if let Some(inner) = inner {
-                    ty = self
-                        .image
-                        .types
-                        .lift(ty | (inner & NULLABLE_TYPE_BIT))
-                        .map_err(|_| INVALID)?;
-                }
-                return Ok(Expr {
-                    ty: ty | (receiver.ty & NULLABLE_TYPE_BIT),
-                    kind: E::Field {
-                        receiver,
-                        index,
-                        optional,
-                    },
-                });
-            }
+            } => self.expr_field(id, base, field, optional),
             HirExpr::Index {
                 base,
                 index,
                 optional,
-            } => {
-                let receiver = Box::new(self.expr(base, None)?);
-                let ty = self.image.types.list_elem(receiver.ty).ok_or(INVALID)?
-                    | (receiver.ty & NULLABLE_TYPE_BIT);
-                return Ok(Expr {
-                    ty,
-                    kind: E::Index {
-                        receiver,
-                        index: Box::new(self.expr(index, Some(TY_INT_ID))?),
-                        optional,
-                    },
-                });
-            }
+            } => self.expr_index(base, index, optional),
             HirExpr::DotMember {
                 name,
                 args,
                 has_argument_list: true,
-            } if want.is_some() => {
-                let ty = want.ok_or(INVALID)?;
-                if let Some(&layout) = self.image.layouts.get(&(self.origin, id))
-                    && self
-                        .image
-                        .types
-                        .get(layout)
-                        .is_some_and(|n| n.kind == NominalTypeKind::Tuple)
-                {
-                    let mut slots = vec![(
-                        0,
-                        bits(
-                            TY_U64_ID,
-                            blake3_64(b.text(name).ok_or(INVALID)?.as_bytes()),
-                        ),
-                    )];
-                    for arg in args.get(b.args()).ok_or(INVALID)? {
-                        let (HirArg::Value(e) | HirArg::Named(_, e)) = *arg else {
-                            return Err(INVALID);
-                        };
-                        let expected = self
-                            .image
-                            .types
-                            .get(layout)
-                            .and_then(|t| t.members.get(slots.len()))
-                            .map(|m| m.1);
-                        slots.push((short(slots.len())?, self.expr(e, expected)?));
-                    }
-                    return Ok(Expr {
-                        ty: layout,
-                        kind: E::Composite { slots },
-                    });
-                }
-                let (variant, payload) = self
-                    .image
-                    .types
-                    .variant(ty, b.text(name).ok_or(INVALID)?)
-                    .ok_or(INVALID)?;
-                let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
-                    (None, []) => None,
-                    (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
-                    (Some(t), args) => Some(Box::new(self.record(args, t)?)),
-                    _ => return Err(INVALID),
-                };
-                return Ok(Expr {
-                    ty,
-                    kind: E::Enum { variant, payload },
-                });
-            }
+            } if want.is_some() => self.expr_variant(id, name, args, want),
             HirExpr::Literal(Literal::Length(k))
                 if want == Some(TY_RATIO_ID) && b.text(k).is_some_and(|s| s.ends_with('%')) =>
             {
-                let value = b
-                    .text(k)
-                    .and_then(|s| s.strip_suffix('%'))
-                    .ok_or(INVALID)?
-                    .replace('_', "")
-                    .parse::<f64>()
-                    .map_err(|_| INVALID)?;
-                return Ok(bits(TY_RATIO_ID, (value / 100.).to_bits()));
+                self.expr_ratio(k)
             }
-            HirExpr::Literal(Literal::Null) => return Ok(bits(TY_NULL_LITERAL, 0)),
+            HirExpr::Literal(Literal::Null) => Ok(bits(TY_NULL_LITERAL, 0)),
             HirExpr::Call { callee, args }
                 if sema::body_path_string(b, callee).as_deref() == Some("t") =>
             {
-                let [HirArg::Value(e), rest @ ..] = args.get(b.args()).ok_or(INVALID)? else {
-                    return Err(INVALID);
-                };
-                let Some(V::String(key)) =
-                    self.resolver
-                        .eval_const_expr(self.origin, b, *e, &BTreeMap::new(), None)
-                else {
-                    return Err(INVALID);
-                };
-                let pkg = self
-                    .resolver
-                    .universe
-                    .scope(self.origin.file)
-                    .ok_or(INVALID)?
-                    .package;
-                let mode = *self.image.messages.get(&(pkg, key)).ok_or(INVALID)?;
-                let (mut values, mut inline) = (None, None);
-                for &arg in rest {
-                    let HirArg::Named(k, id) = arg else {
-                        return Err(INVALID);
-                    };
-                    match b.text(k) {
-                        Some("args") => values = Some(self.expr(id, None)?),
-                        Some("inline") => inline = Some(self.expr(id, None)?),
-                        _ => return Err(INVALID),
-                    }
-                }
-                if values.is_none() && inline.is_some() {
-                    values = Some(self.pack_tuple(Vec::new())?);
-                }
-                return Ok(Expr {
-                    ty: if inline.is_some() {
-                        TY_RICH_TEXT_ID
-                    } else {
-                        TY_STRING_ID
-                    },
-                    kind: E::Apply {
-                        opcode: OP_LOAD_I18N,
-                        mode,
-                        args: values.into_iter().chain(inline).collect(),
-                    },
-                });
+                self.expr_translation(args)
             }
-            HirExpr::Call { callee, args } => {
-                let name = sema::body_path_string(b, callee).ok_or(INVALID)?;
-                if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && sym.kind == ItemKind::Fn
-                {
-                    return self.function(sym.owner, args.get(b.args()).ok_or(INVALID)?, want);
-                }
-                if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && sym.kind == ItemKind::Skin
-                {
-                    let index = *self.image.skins.get(&sym.owner).ok_or(INVALID)?;
-                    let mut fields = vec![(0, bits(TY_U64_ID, index.into()))];
-                    let args = args.get(b.args()).ok_or(INVALID)?;
-                    if args.is_empty() {
-                        return Ok(bits(TY_U64_ID, index.into()));
-                    }
-                    for (slot, _, value) in self.skin_args(sym.owner, args)? {
-                        fields.push((short(fields.len())?, bits(TY_U64_ID, slot.into())));
-                        fields.push((short(fields.len())?, value));
-                    }
-                    return Ok(Expr {
-                        ty: *self.image.layouts.get(&(self.origin, id)).ok_or(INVALID)?,
-                        kind: E::Composite { slots: fields },
-                    });
-                }
-                if let Some((owner_name, variant_name)) = name.rsplit_once("::")
-                    && let Some(ty) = want.or_else(|| {
-                        let sym = self
-                            .resolver
-                            .universe
-                            .resolve(self.origin.file, owner_name)?;
-                        let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
-                        self.image.projected.get(&id).copied()
-                    })
-                    && let Some((variant, payload)) = self.image.types.variant(ty, variant_name)
-                {
-                    let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
-                        (None, []) => None,
-                        (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
-                        (Some(t), args) => Some(Box::new(self.record(args, t)?)),
-                        _ => return Err(INVALID),
-                    };
-                    return Ok(Expr {
-                        ty,
-                        kind: E::Enum { variant, payload },
-                    });
-                }
-                if let Some(value) =
-                    self.builtin(&name, args.get(b.args()).ok_or(INVALID)?, want)?
-                {
-                    return Ok(value);
-                }
-            }
-            HirExpr::TokenRef(segs, ns) => {
-                let names = segs.get(b.names()).ok_or(INVALID)?;
-                let split = usize::from(ns).checked_add(1).ok_or(INVALID)?;
-                let (head, tail) = names.split_at_checked(split).ok_or(INVALID)?;
-                let schema = head
-                    .iter()
-                    .map(|&n| b.text(n).unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join("::");
-                let key = tail
-                    .iter()
-                    .map(|&n| sema::token_key_segment(b.text(n).unwrap_or_default()))
-                    .collect::<String>();
-                if matches!(schema.as_str(), "env" | "view") {
-                    use fret_loader::schema::QueryRoot;
-                    let root = if schema == "env" {
-                        QueryRoot::Env
-                    } else {
-                        QueryRoot::View
-                    };
-                    let value = crate::model::tokens::builtin_token(root, &key).ok_or(INVALID)?;
-                    if schema == "env" && key == ".color_scheme" && want != Some(TY_STRING_ID) {
-                        // v1 transports the host preference as nullable text.
-                        let ty = self
-                            .image
-                            .types
-                            .prelude_enum("ColorScheme")
-                            .map_err(|_| INVALID)?;
-                        let mut result = bits(TY_NULL_LITERAL, 0);
-                        for &name in fret_loader::schema::COLOR_SCHEME_CASES.iter().rev() {
-                            let (variant, _) = self.image.types.variant(ty, name).ok_or(INVALID)?;
-                            let test = Expr {
-                                ty: TY_BOOL_ID,
-                                kind: E::Binary {
-                                    opcode: OP_EQ_NE_CMP,
-                                    mode: 0,
-                                    left: Box::new(value.clone()),
-                                    right: Box::new(constant(V::String(name.into()), None)?),
-                                },
-                            };
-                            result = branch(
-                                test,
-                                Expr {
-                                    ty,
-                                    kind: E::Enum {
-                                        variant,
-                                        payload: None,
-                                    },
-                                },
-                                result,
-                            );
-                        }
-                        return Ok(result);
-                    }
-                    return Ok(value);
-                }
-                let owner = self
-                    .resolver
-                    .universe
-                    .resolve(self.origin.file, &schema)
-                    .ok_or(INVALID)?
-                    .owner;
-                let (a, slot, ty) = if let Some(&(a, slot, ty)) =
-                    self.image.token_ids.get(&(owner, key.clone()))
-                {
-                    (a, slot, ty)
-                } else if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
-                    self.image.import_host_token(owner, &key)?
-                } else {
-                    return Err(LoadError::TokenAbiMismatch);
-                };
-                return Ok(Expr {
-                    ty,
-                    kind: E::Load {
-                        opcode: OP_LOAD_TOKEN,
-                        a,
-                        b: slot,
-                    },
-                });
-            }
-            HirExpr::Ident(_) | HirExpr::Path(_) => {
-                let name = sema::body_path_string(b, id).ok_or(INVALID)?;
-                if let Some(local) = self.locals.get(&name) {
-                    return Ok(local.clone());
-                }
-                if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && let Some(expr) = self.image.globals.get(&(sym.owner, sym.bus_member.clone()))
-                {
-                    return Ok(expr.clone());
-                }
-                if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && matches!(
-                        sym.kind,
-                        ItemKind::Keyframes | ItemKind::Tokens | ItemKind::Theme
-                    )
-                {
-                    return Ok(bits(TY_U64_ID, blake3_64(sym.name.as_bytes())));
-                }
-                if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
-                    && let Some((_, _, body)) = self.resolver.universe.body(sym.owner)
-                {
-                    let fields = body.block(body.root().fields).ok_or(INVALID)?;
-                    let ty = fields.iter().find_map(|s| match *s {
-                        HirStmt::Type(t) => self.image.annotations.get(&(sym.owner, t)).copied(),
-                        _ => None,
-                    });
-                    let expr = fields.iter().find_map(|s| match *s {
-                        HirStmt::Expr(e) => Some(e),
-                        _ => None,
-                    });
-                    if let (
-                        Some(
-                            ty @ (TY_ASSET_CUE_ID | TY_ASSET_ICON_ID | TY_ASSET_IMAGE_ID
-                            | TY_ASSET_CURSOR_ID | TY_ASSET_FONT_ID),
-                        ),
-                        Some(e),
-                    ) = (ty, expr)
-                        && let Some(V::String(path)) = self.resolver.eval_const_expr(
-                            sym.owner,
-                            body,
-                            e,
-                            &BTreeMap::new(),
-                            None,
-                        )
-                    {
-                        let index = self
-                            .image
-                            .resolve_asset_id(sym.package, &path)
-                            .ok_or(INVALID)?;
-                        return Ok(bits(ty, u64::from(*index)));
-                    }
-                    if let Some(e) = expr {
-                        let target_ty = ty.or(want);
-                        if !self.image.active_functions.insert(sym.owner) {
-                            return Err(INVALID);
-                        }
-                        let value = self.declared_expr_opt(sym.owner, e, target_ty);
-                        self.image.active_functions.remove(&sym.owner);
-                        return value.map(|v| {
-                            let v = crate::model::tokens::fold(v);
-                            if want == Some(TY_SIZE_SPEC_ID) && v.ty == TY_LENGTH_ID {
-                                crate::model::tokens::fold(as_size(v))
-                            } else {
-                                v
-                            }
-                        });
-                    }
-                }
-
-                if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
-                    && let Some(&index) = self.image.skins.get(&sym.owner)
-                {
-                    return Ok(bits(TY_U64_ID, index.into()));
-                }
-                if let Some((owner_name, variant_name)) = name.rsplit_once("::")
-                    && let Some(ty) = want.or_else(|| {
-                        let sym = self
-                            .resolver
-                            .universe
-                            .resolve(self.origin.file, owner_name)?;
-                        let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
-                        self.image.projected.get(&id).copied()
-                    })
-                    && let Some((variant, None)) = self.image.types.variant(ty, variant_name)
-                {
-                    return Ok(Expr {
-                        ty,
-                        kind: E::Enum {
-                            variant,
-                            payload: None,
-                        },
-                    });
-                }
-            }
+            HirExpr::Call { callee, args } => self.expr_call(id, callee, args, want),
+            HirExpr::TokenRef(segs, ns) => self.expr_token(segs, ns, want),
+            HirExpr::Ident(_) | HirExpr::Path(_) => self.expr_path(id, want),
             HirExpr::DotMember {
                 name,
                 has_argument_list: false,
                 ..
-            } => {
-                let name = b.text(name).ok_or(INVALID)?;
-                if let Some(ty) = want
-                    && let Some((variant, None)) = self.image.types.variant(ty, name)
-                {
-                    return Ok(Expr {
-                        ty,
-                        kind: E::Enum {
-                            variant,
-                            payload: None,
-                        },
-                    });
-                }
-                if let Some(value) = crate::model::tokens::preference_predicate(name) {
-                    return Ok(value);
-                }
-                if want != Some(TY_U64_ID)
-                    && let Some(mask) = guards::mask(name)
-                {
-                    return Ok(guards::pseudo(mask));
-                }
-                if name == "fit" && want == Some(TY_TRACK_SIZE_ID) {
-                    return Ok(bits(TY_TRACK_SIZE_ID, length_bits(1, 0.)));
-                }
-                if want == Some(TY_SIZE_SPEC_ID) {
-                    return Ok(bits(
-                        TY_SIZE_SPEC_ID,
-                        match name {
-                            "auto" => 0,
-                            "fill" => length_bits(2, 1.),
-                            "fit" => length_bits(1, 0.),
-                            "split_lead" => length_bits(7, 0.),
-                            "unbounded" => length_bits(8, 0.),
-                            _ => return Err(INVALID),
-                        },
-                    ));
-                }
-                return Ok(bits(TY_U64_ID, blake3_64(name.as_bytes())));
-            }
-            HirExpr::Literal(Literal::Length(n)) => {
-                let raw = b.text(n).ok_or(INVALID)?;
-                let (_, unit) = sema::split_numeric(raw).ok_or(INVALID)?;
-                let want = match unit {
-                    "ms" | "s" => Some(TY_DURATION_ID),
-                    "deg" | "rad" | "turn" => Some(TY_ANGLE_ID),
-                    "x" => Some(TY_RATIO_SCALE_ID),
-                    _ => want,
-                };
-                let v = self
-                    .resolver
-                    .eval_const_expr(self.origin, b, id, &BTreeMap::new(), None)
-                    .ok_or(INVALID)?;
-                return constant(v, want);
-            }
+            } => self.expr_member(name, want),
+            HirExpr::Literal(Literal::Length(n)) => self.expr_length(id, n, want),
             HirExpr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
-            } => {
-                let test = self.expr(cond, Some(TY_BOOL_ID))?;
-                let hint = want;
-                let mut yes = self.expr(then_expr, hint)?;
-                let mut no = self.expr(else_expr, hint)?;
-                if want == Some(TY_TRACK_SIZE_ID) {
-                    yes = as_track_size(yes);
-                    no = as_track_size(no);
-                } else if want == Some(TY_SIZE_SPEC_ID)
-                    || yes.ty == TY_SIZE_SPEC_ID
-                    || no.ty == TY_SIZE_SPEC_ID
-                {
-                    yes = as_size(yes);
-                    no = as_size(no);
-                }
-                self.compatible_layers(&mut yes, &mut no)?;
-                let ty = match (yes.ty, no.ty) {
-                    (TY_NULL_LITERAL, t) | (t, TY_NULL_LITERAL) => t | NULLABLE_TYPE_BIT,
-                    (a, b) if a & !NULLABLE_TYPE_BIT == b & !NULLABLE_TYPE_BIT => a | b,
-                    _ => yes.ty,
-                };
-                let mut result = branch(test, yes, no);
-                result.ty = ty;
-                return Ok(result);
-            }
-            HirExpr::Unary { op, expr } => {
-                // The positive magnitude of i64::MIN cannot be lowered as an Int.
-                if op == UnaryOp::Negate
-                    && let Some(HirExpr::Literal(Literal::Int(k))) = b.exprs().get(expr)
-                    && b.text(*k).is_some_and(|raw| {
-                        raw.replace('_', "").parse::<u64>() == Ok(i64::MIN.unsigned_abs())
-                    })
-                {
-                    return constant(V::Int(i64::MIN), want);
-                }
-                let value = self.expr(expr, want)?;
-                let mode = if op == UnaryOp::Not {
-                    dag::ARITH_NOT
-                } else {
-                    dag::ARITH_NEG
-                };
-                if let Some(n) = crate::model::tokens::fold_unary(mode, &value) {
-                    return Ok(bits(value.ty, n));
-                }
-                return Ok(crate::model::tokens::fold(Expr {
-                    ty: value.ty,
-                    kind: E::Unary {
-                        opcode: OP_PURE_ARITH,
-                        mode,
-                        value: Box::new(value),
-                    },
-                }));
-            }
-            HirExpr::Binary { op, lhs, rhs } => {
-                let text_comparison = matches!(op, Op::Equal | Op::NotEqual)
-                    && matches!(
-                        b.exprs().get(sema::unwrap_group(b, rhs)),
-                        Some(HirExpr::Literal(Literal::Str(_)))
-                    );
-                let mut l = self.expr(lhs, text_comparison.then_some(TY_STRING_ID))?;
-                let hint = match op {
-                    Op::Divide | Op::Multiply => None,
-                    Op::Coalesce | Op::Equal | Op::NotEqual => Some(l.ty & !NULLABLE_TYPE_BIT),
-                    _ if l.ty == TY_INT_ID => None,
-                    _ => Some(l.ty),
-                };
-                let hint = if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
-                    sema::body_path_string(b, lhs)
-                        .and_then(|name| self.resolver.universe.resolve(self.origin.file, &name))
-                        .and_then(|s| {
-                            let (_, _, body) = self.resolver.universe.body(s.owner)?;
-                            body.block(body.root().fields)?
-                                .iter()
-                                .find_map(|st| match *st {
-                                    HirStmt::Type(t) => {
-                                        self.image.annotations.get(&(s.owner, t)).copied()
-                                    }
-                                    _ => None,
-                                })
-                        })
-                        .or(want)
-                } else {
-                    hint
-                };
-                let mut r = self.expr(rhs, hint)?;
-                if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
-                    return Ok(r);
-                }
-                if matches!(op, Op::Equal | Op::NotEqual)
-                    && l.ty & !NULLABLE_TYPE_BIT == TY_U64_ID
-                    && r.ty == TY_INT_ID
-                    && matches!(r.kind, E::Constant(_))
-                {
-                    r.ty = TY_U64_ID;
-                }
-                if matches!(op, Op::Divide | Op::Multiply)
-                    && (l.ty == TY_LENGTH_ID || r.ty == TY_LENGTH_ID)
-                {
-                    for v in [&mut l, &mut r] {
-                        if v.ty == TY_RATIO_ID {
-                            *v = crate::model::tokens::fold(Expr {
-                                ty: TY_NUMBER_ID,
-                                kind: E::Unary {
-                                    opcode: OP_PURE_ARITH,
-                                    mode: dag::ARITH_NUMBER,
-                                    value: Box::new(v.clone()),
-                                },
-                            });
+            } => self.expr_ternary(cond, then_expr, else_expr, want),
+            HirExpr::Unary { op, expr } => self.expr_unary(op, expr, want),
+            HirExpr::Binary { op, lhs, rhs } => self.expr_binary(op, lhs, rhs, want),
+            _ => self.expr_constant(id, want),
+        }
+    }
+
+    #[inline(never)]
+    fn expr_block(
+        &mut self,
+        block: Block,
+        want: Option<u16>,
+        split_owner: Option<usize>,
+    ) -> Result<Expr> {
+        let b = self.body;
+        let parent = self.locals.clone();
+        let mut tail = None;
+        for &s in b.block(block).ok_or(INVALID)? {
+            match s {
+                HirStmt::Expr(e) => tail = Some(e),
+                HirStmt::Declare(Declaration::Let, binding) => {
+                    let mut name = None;
+                    let mut value = None;
+                    let mut hint = None;
+                    for &field in b.block(binding).ok_or(INVALID)? {
+                        match field {
+                            HirStmt::Pattern(p) => {
+                                if let Some(HirPattern::Bind(k)) = b.patterns().get(p) {
+                                    name = b.text(*k);
+                                }
+                            }
+                            HirStmt::Expr(e) => value = Some(e),
+                            HirStmt::Type(t) => {
+                                hint = self.image.annotations.get(&(self.origin, t)).copied()
+                            }
+                            _ => {}
                         }
                     }
-                }
-                let mode = match op {
-                    Op::And => return Ok(branch(l, r, bits(TY_BOOL_ID, 0))),
-                    Op::Or => return Ok(branch(l, bits(TY_BOOL_ID, 1), r)),
-                    Op::Add => dag::ARITH_ADD,
-                    Op::Subtract => dag::ARITH_SUB,
-                    Op::Multiply => dag::ARITH_MUL,
-                    Op::Divide => dag::ARITH_DIV,
-                    Op::Remainder => dag::ARITH_REM,
-                    Op::Equal => 0,
-                    Op::NotEqual => 1,
-                    Op::Less => dag::ARITH_LT,
-                    Op::Greater => dag::ARITH_GT,
-                    Op::LessEqual => dag::ARITH_LE,
-                    Op::GreaterEqual => dag::ARITH_GE,
-                    Op::Coalesce => {
-                        return Ok(Expr {
-                            ty: if r.ty == TY_NULL_LITERAL { l.ty } else { r.ty },
-                            kind: E::Coalesce {
-                                left: Box::new(l),
-                                right: Box::new(r),
+                    let mut v = self.expr(value.ok_or(INVALID)?, hint)?;
+                    let name = name.ok_or(INVALID)?;
+                    // An inlined function has no template records of its own.
+                    // Its let bindings must remain in the caller's expression.
+                    if self.origin.local.kind != ItemKind::Fn
+                        && self.kind == DagOwnerKind::AppComponent
+                        && (v.preorder_with_branch_depth().any(|(_, depth)| depth >= 16)
+                            || v.preorder().nth(127).is_some())
+                    {
+                        let slot = self.image.next_state;
+                        self.image.next_state = slot.checked_add(1).ok_or(CAP)?;
+                        let ty = v.ty;
+                        if let Some(record) = split_owner {
+                            // v1 evaluates these chunks in order in the declaration's
+                            // scratch space, before its final result binding.
+                            self.bind(record, "@split_let", v, Some(slot))?;
+                        } else {
+                            let record = self.start(Tag::Let, None);
+                            self.binder(name)?;
+                            self.bind(record, "let", v, Some(slot))?;
+                            self.end(record)?;
+                        }
+                        v = Expr {
+                            ty,
+                            kind: E::Load {
+                                opcode: OP_LOAD_STATE,
+                                a: slot,
+                                b: 0,
                             },
-                        });
+                        };
                     }
+                    self.locals.insert(name.to_owned(), v);
+                }
+                _ => return Err(INVALID),
+            }
+        }
+        let value = self.expr(tail.ok_or(INVALID)?, want);
+        self.locals = parent;
+        value
+    }
+
+    #[inline(never)]
+    fn expr_number(&mut self, n: Symbol) -> Result<Expr> {
+        let b = self.body;
+        let value = b
+            .text(n)
+            .ok_or(INVALID)?
+            .replace('_', "")
+            .parse::<f64>()
+            .map_err(|_| INVALID)?;
+        Ok(bits(TY_NUMBER_ID, value.to_bits()))
+    }
+
+    #[inline(never)]
+    fn expr_handle(&mut self, k: Symbol) -> Result<Expr> {
+        let b = self.body;
+        Ok(bits(
+            TY_U64_ID,
+            blake3_64(b.text(k).ok_or(INVALID)?.as_bytes()),
+        ))
+    }
+
+    #[inline(never)]
+    fn expr_asset(&mut self, k: Symbol, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let asset_ty = want.ok_or(INVALID)?;
+        let raw = sema::decode_literal_string(b.text(k).ok_or(INVALID)?).ok_or(INVALID)?;
+        let pkg = self
+            .resolver
+            .universe
+            .scope(self.origin.file)
+            .ok_or(INVALID)?
+            .package;
+        let &index = self.image.resolve_asset_id(pkg, &raw).ok_or(INVALID)?;
+        Ok(bits(asset_ty, u64::from(index)))
+    }
+
+    #[inline(never)]
+    fn expr_format(&mut self, args: Slice<HirArg>) -> Result<Expr> {
+        let b = self.body;
+        let mut parts = Vec::new();
+        for &arg in args.get(b.args()).ok_or(INVALID)? {
+            parts.push(match arg {
+                HirArg::Interpolate(e, p) => (
+                    self.expr(e, None)?,
+                    p.and_then(|k| b.text(k))
+                        .map(|s| {
+                            s.trim_start_matches([':', '.'])
+                                .parse()
+                                .map_err(|_| INVALID)
+                        })
+                        .transpose()?,
+                ),
+                HirArg::Text(k) => (
+                    constant(V::String(b.text(k).ok_or(INVALID)?.into()), None)?,
+                    None,
+                ),
+                HirArg::Escape(k) => {
+                    let s = match b.text(k).ok_or(INVALID)? {
+                        "{{" => "{".into(),
+                        "}}" => "}".into(),
+                        s => fret_syntax::decode_cooked_string_body(s).ok_or(INVALID)?,
+                    };
+                    (constant(V::String(s), None)?, None)
+                }
+                _ => return Err(INVALID),
+            });
+        }
+        Ok(Expr {
+            ty: self.lift_if_secret(TY_STRING_ID, parts.iter().map(|(v, _)| v))?,
+            kind: E::Format(parts),
+        })
+    }
+
+    #[inline(never)]
+    fn expr_match(&mut self, input: ExprId, arms: Block, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let value = self.expr(input, None)?;
+        let mut choices = Vec::new();
+        for &s in b.block(arms).ok_or(INVALID)? {
+            let HirStmt::ValueArm(arm) = s else {
+                return Err(INVALID);
+            };
+            let [HirStmt::Pattern(p), HirStmt::Expr(e)] = *b.block(arm).ok_or(INVALID)? else {
+                return Err(INVALID);
+            };
+            let outer = self.locals.clone();
+            let condition = self.pattern(p, &value)?;
+            let arm = self.expr(e, want)?;
+            let arm = if want == Some(TY_TRACK_SIZE_ID) {
+                as_track_size(arm)
+            } else if want == Some(TY_SIZE_SPEC_ID) {
+                as_size(arm)
+            } else {
+                arm
+            };
+            choices.push((condition, arm));
+            self.locals = outer;
+        }
+        let (_, mut result) = choices.pop().ok_or(INVALID)?;
+        for (cond, mut yes) in choices.into_iter().rev() {
+            self.compatible_layers(&mut yes, &mut result)?;
+            result = branch(cond, yes, result);
+        }
+        Ok(result)
+    }
+
+    #[inline(never)]
+    fn expr_record(&mut self, id: ExprId, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let want = self
+            .image
+            .layouts
+            .get(&(self.origin, id))
+            .copied()
+            .filter(|_| want == Some(TY_LENGTH_ID))
+            .or(want);
+        let args = args.get(b.args()).ok_or(INVALID)?;
+        if let Some(ty) = want {
+            return self.record(args, ty);
+        }
+        self.inline_record(args, false)
+    }
+
+    #[inline(never)]
+    fn expr_tuple(&mut self, args: Slice<HirArg>) -> Result<Expr> {
+        let b = self.body;
+        let values = args
+            .get(b.args())
+            .ok_or(INVALID)?
+            .iter()
+            .map(|arg| match *arg {
+                HirArg::Value(e) => self.expr(e, None),
+                _ => Err(INVALID),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        self.pack_tuple(values)
+    }
+
+    #[inline(never)]
+    fn expr_infer_list(&mut self, id: ExprId, args: Slice<HirArg>) -> Result<Expr> {
+        let b = self.body;
+        let args = args.get(b.args()).ok_or(INVALID)?;
+        let Some(HirArg::Value(e)) = args.first() else {
+            return Err(INVALID);
+        };
+        let first = self.expr(*e, None)?;
+        let ty = self.image.types.list(first.ty).map_err(|_| CAP)?;
+        self.expr_inner(id, Some(ty), None)
+    }
+
+    #[inline(never)]
+    fn expr_sequence(&mut self, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let ty = want.ok_or(INVALID)?;
+        let mut slots = Vec::new();
+        for (index, arg) in args.get(b.args()).ok_or(INVALID)?.iter().enumerate() {
+            if let HirArg::Spread(e) = *arg {
+                let E::Composite { slots: values } = self.expr(e, Some(ty))?.kind else {
+                    return Err(INVALID);
                 };
-                let opcode = if matches!(op, Op::Equal | Op::NotEqual) {
-                    OP_EQ_NE_CMP
+                for (_, v) in values {
+                    slots.push((short(slots.len())?, v));
+                }
+                continue;
+            }
+            let &HirArg::Value(e) = arg else {
+                return Err(INVALID);
+            };
+            let hint = self
+                .image
+                .types
+                .list_elem(ty)
+                .or_else(|| self.image.types.get(ty)?.members.get(index).map(|m| m.1))
+                .ok_or(INVALID)?;
+            let mut val = self.expr(e, Some(hint))?;
+            if hint == TY_TRACK_SIZE_ID {
+                val = as_track_size(val);
+            }
+            slots.push((short(slots.len())?, val));
+        }
+        Ok(Expr {
+            ty,
+            kind: E::Composite { slots },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_field(
+        &mut self,
+        id: ExprId,
+        base: ExprId,
+        field: Symbol,
+        optional: bool,
+    ) -> Result<Expr> {
+        let b = self.body;
+        if let Some((_, mask)) = self.guard_read(id) {
+            return Ok(guards::pseudo(mask));
+        }
+        if let Some(&HirExpr::HandleRef(h)) = b.exprs().get(base)
+            && let Some((slot, ty)) = self
+                .image
+                .outputs
+                .get_mut(&(self.origin, b.text(h).ok_or(INVALID)?.to_owned()))
+                .and_then(|m| m.get_mut(b.text(field)?))
+        {
+            if *slot == u16::MAX {
+                *slot = self.image.next_slot;
+                self.image.next_slot = slot.checked_add(1).ok_or(CAP)?;
+            }
+            return Ok(Expr {
+                ty: *ty,
+                kind: E::Load {
+                    opcode: OP_LOAD_PARAM,
+                    a: *slot,
+                    b: 0,
+                },
+            });
+        }
+        if let Some(HirExpr::Ident(sym)) = b.exprs().get(base) {
+            use fret_loader::schema::{AuthoringSchema, QueryRoot};
+            let root = match b.text(*sym) {
+                Some("scroll") => Some(QueryRoot::Scroll),
+                Some("container") => Some(QueryRoot::Container),
+                _ => None,
+            };
+            if let Some(root) = root {
+                let input = AuthoringSchema::query_field(root, b.text(field).ok_or(INVALID)?)
+                    .ok_or(INVALID)?;
+                let opcode = if root == QueryRoot::Container {
+                    OP_LOAD_CONTAINER
+                } else if input.type_id == TY_BOOL_ID {
+                    OP_LOAD_SCROLL_CAN_SCROLL
                 } else {
-                    OP_PURE_ARITH
-                };
-                let ty = if matches!(op, Op::Equal | Op::NotEqual)
-                    && (l.ty == TY_NULL_LITERAL || r.ty == TY_NULL_LITERAL)
-                {
-                    TY_BOOL_ID
-                } else if matches!(
-                    op,
-                    Op::Equal
-                        | Op::NotEqual
-                        | Op::Greater
-                        | Op::Less
-                        | Op::GreaterEqual
-                        | Op::LessEqual
-                ) {
-                    self.lift_if_secret(TY_BOOL_ID, [&l, &r])?
-                } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
-                    && matches!(r.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
-                {
-                    if l.ty == TY_INT_ID && r.ty == TY_INT_ID && op != Op::Divide {
-                        TY_INT_ID
-                    } else {
-                        TY_NUMBER_ID
-                    }
-                } else if op == Op::Divide && l.ty == r.ty && l.ty != TY_U64_ID {
-                    TY_NUMBER_ID
-                } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID) {
-                    r.ty
-                } else {
-                    l.ty
+                    OP_LOAD_SCROLL_PROGRESS
                 };
                 return Ok(Expr {
-                    ty,
-                    kind: E::Binary {
+                    ty: input.type_id,
+                    kind: E::Load {
                         opcode,
-                        mode,
+                        a: input.slot,
+                        b: 0,
+                    },
+                });
+            }
+        }
+        let receiver = Box::new(self.expr(base, None)?);
+        let inner = self.image.types.secret_inner(receiver.ty);
+        let (index, mut ty) = self
+            .image
+            .types
+            .field(inner.unwrap_or(receiver.ty), b.text(field).ok_or(INVALID)?)
+            .ok_or(INVALID)?;
+        if let Some(inner) = inner {
+            ty = self
+                .image
+                .types
+                .lift(ty | (inner & NULLABLE_TYPE_BIT))
+                .map_err(|_| INVALID)?;
+        }
+        Ok(Expr {
+            ty: ty | (receiver.ty & NULLABLE_TYPE_BIT),
+            kind: E::Field {
+                receiver,
+                index,
+                optional,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_index(&mut self, base: ExprId, index: ExprId, optional: bool) -> Result<Expr> {
+        let receiver = Box::new(self.expr(base, None)?);
+        let ty = self.image.types.list_elem(receiver.ty).ok_or(INVALID)?
+            | (receiver.ty & NULLABLE_TYPE_BIT);
+        Ok(Expr {
+            ty,
+            kind: E::Index {
+                receiver,
+                index: Box::new(self.expr(index, Some(TY_INT_ID))?),
+                optional,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_variant(
+        &mut self,
+        id: ExprId,
+        name: Symbol,
+        args: Slice<HirArg>,
+        want: Option<u16>,
+    ) -> Result<Expr> {
+        let b = self.body;
+        let ty = want.ok_or(INVALID)?;
+        if let Some(&layout) = self.image.layouts.get(&(self.origin, id))
+            && self
+                .image
+                .types
+                .get(layout)
+                .is_some_and(|n| n.kind == NominalTypeKind::Tuple)
+        {
+            let mut slots = vec![(
+                0,
+                bits(
+                    TY_U64_ID,
+                    blake3_64(b.text(name).ok_or(INVALID)?.as_bytes()),
+                ),
+            )];
+            for arg in args.get(b.args()).ok_or(INVALID)? {
+                let (HirArg::Value(e) | HirArg::Named(_, e)) = *arg else {
+                    return Err(INVALID);
+                };
+                let expected = self
+                    .image
+                    .types
+                    .get(layout)
+                    .and_then(|t| t.members.get(slots.len()))
+                    .map(|m| m.1);
+                slots.push((short(slots.len())?, self.expr(e, expected)?));
+            }
+            return Ok(Expr {
+                ty: layout,
+                kind: E::Composite { slots },
+            });
+        }
+        let (variant, payload) = self
+            .image
+            .types
+            .variant(ty, b.text(name).ok_or(INVALID)?)
+            .ok_or(INVALID)?;
+        let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
+            (None, []) => None,
+            (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
+            (Some(t), args) => Some(Box::new(self.record(args, t)?)),
+            _ => return Err(INVALID),
+        };
+        Ok(Expr {
+            ty,
+            kind: E::Enum { variant, payload },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_ratio(&mut self, k: Symbol) -> Result<Expr> {
+        let b = self.body;
+        let value = b
+            .text(k)
+            .and_then(|s| s.strip_suffix('%'))
+            .ok_or(INVALID)?
+            .replace('_', "")
+            .parse::<f64>()
+            .map_err(|_| INVALID)?;
+        Ok(bits(TY_RATIO_ID, (value / 100.).to_bits()))
+    }
+
+    #[inline(never)]
+    fn expr_translation(&mut self, args: Slice<HirArg>) -> Result<Expr> {
+        let b = self.body;
+        let [HirArg::Value(e), rest @ ..] = args.get(b.args()).ok_or(INVALID)? else {
+            return Err(INVALID);
+        };
+        let Some(V::String(key)) =
+            self.resolver
+                .eval_const_expr(self.origin, b, *e, &BTreeMap::new(), None)
+        else {
+            return Err(INVALID);
+        };
+        let pkg = self
+            .resolver
+            .universe
+            .scope(self.origin.file)
+            .ok_or(INVALID)?
+            .package;
+        let mode = *self.image.messages.get(&(pkg, key)).ok_or(INVALID)?;
+        let (mut values, mut inline) = (None, None);
+        for &arg in rest {
+            let HirArg::Named(k, id) = arg else {
+                return Err(INVALID);
+            };
+            match b.text(k) {
+                Some("args") => values = Some(self.expr(id, None)?),
+                Some("inline") => inline = Some(self.expr(id, None)?),
+                _ => return Err(INVALID),
+            }
+        }
+        if values.is_none() && inline.is_some() {
+            values = Some(self.pack_tuple(Vec::new())?);
+        }
+        Ok(Expr {
+            ty: if inline.is_some() {
+                TY_RICH_TEXT_ID
+            } else {
+                TY_STRING_ID
+            },
+            kind: E::Apply {
+                opcode: OP_LOAD_I18N,
+                mode,
+                args: values.into_iter().chain(inline).collect(),
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_call(
+        &mut self,
+        id: ExprId,
+        callee: ExprId,
+        args: Slice<HirArg>,
+        want: Option<u16>,
+    ) -> Result<Expr> {
+        let b = self.body;
+        let name = sema::body_path_string(b, callee).ok_or(INVALID)?;
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && sym.kind == ItemKind::Fn
+        {
+            return self.function(sym.owner, args.get(b.args()).ok_or(INVALID)?, want);
+        }
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && sym.kind == ItemKind::Skin
+        {
+            let index = *self.image.skins.get(&sym.owner).ok_or(INVALID)?;
+            let mut fields = vec![(0, bits(TY_U64_ID, index.into()))];
+            let args = args.get(b.args()).ok_or(INVALID)?;
+            if args.is_empty() {
+                return Ok(bits(TY_U64_ID, index.into()));
+            }
+            for (slot, _, value) in self.skin_args(sym.owner, args)? {
+                fields.push((short(fields.len())?, bits(TY_U64_ID, slot.into())));
+                fields.push((short(fields.len())?, value));
+            }
+            return Ok(Expr {
+                ty: *self.image.layouts.get(&(self.origin, id)).ok_or(INVALID)?,
+                kind: E::Composite { slots: fields },
+            });
+        }
+        if let Some((owner_name, variant_name)) = name.rsplit_once("::")
+            && let Some(ty) = want.or_else(|| {
+                let sym = self
+                    .resolver
+                    .universe
+                    .resolve(self.origin.file, owner_name)?;
+                let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
+                self.image.projected.get(&id).copied()
+            })
+            && let Some((variant, payload)) = self.image.types.variant(ty, variant_name)
+        {
+            let payload = match (payload, args.get(b.args()).ok_or(INVALID)?) {
+                (None, []) => None,
+                (Some(t), [HirArg::Value(e)]) => Some(Box::new(self.expr(*e, Some(t))?)),
+                (Some(t), args) => Some(Box::new(self.record(args, t)?)),
+                _ => return Err(INVALID),
+            };
+            return Ok(Expr {
+                ty,
+                kind: E::Enum { variant, payload },
+            });
+        }
+        if let Some(value) = self.builtin(&name, args.get(b.args()).ok_or(INVALID)?, want)? {
+            return Ok(value);
+        }
+        self.expr_constant(id, want)
+    }
+
+    #[inline(never)]
+    fn expr_token(&mut self, segs: Slice<Symbol>, ns: u16, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let names = segs.get(b.names()).ok_or(INVALID)?;
+        let split = usize::from(ns).checked_add(1).ok_or(INVALID)?;
+        let (head, tail) = names.split_at_checked(split).ok_or(INVALID)?;
+        let schema = head
+            .iter()
+            .map(|&n| b.text(n).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("::");
+        let key = tail
+            .iter()
+            .map(|&n| sema::token_key_segment(b.text(n).unwrap_or_default()))
+            .collect::<String>();
+        if matches!(schema.as_str(), "env" | "view") {
+            use fret_loader::schema::QueryRoot;
+            let root = if schema == "env" {
+                QueryRoot::Env
+            } else {
+                QueryRoot::View
+            };
+            let value = crate::model::tokens::builtin_token(root, &key).ok_or(INVALID)?;
+            if schema == "env" && key == ".color_scheme" && want != Some(TY_STRING_ID) {
+                // v1 transports the host preference as nullable text.
+                let ty = self
+                    .image
+                    .types
+                    .prelude_enum("ColorScheme")
+                    .map_err(|_| INVALID)?;
+                let mut result = bits(TY_NULL_LITERAL, 0);
+                for &name in fret_loader::schema::COLOR_SCHEME_CASES.iter().rev() {
+                    let (variant, _) = self.image.types.variant(ty, name).ok_or(INVALID)?;
+                    let test = Expr {
+                        ty: TY_BOOL_ID,
+                        kind: E::Binary {
+                            opcode: OP_EQ_NE_CMP,
+                            mode: 0,
+                            left: Box::new(value.clone()),
+                            right: Box::new(constant(V::String(name.into()), None)?),
+                        },
+                    };
+                    result = branch(
+                        test,
+                        Expr {
+                            ty,
+                            kind: E::Enum {
+                                variant,
+                                payload: None,
+                            },
+                        },
+                        result,
+                    );
+                }
+                return Ok(result);
+            }
+            return Ok(value);
+        }
+        let owner = self
+            .resolver
+            .universe
+            .resolve(self.origin.file, &schema)
+            .ok_or(INVALID)?
+            .owner;
+        let (a, slot, ty) =
+            if let Some(&(a, slot, ty)) = self.image.token_ids.get(&(owner, key.clone())) {
+                (a, slot, ty)
+            } else if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin) {
+                self.image.import_host_token(owner, &key)?
+            } else {
+                return Err(LoadError::TokenAbiMismatch);
+            };
+        Ok(Expr {
+            ty,
+            kind: E::Load {
+                opcode: OP_LOAD_TOKEN,
+                a,
+                b: slot,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_path(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let name = sema::body_path_string(b, id).ok_or(INVALID)?;
+        if let Some(local) = self.locals.get(&name) {
+            return Ok(local.clone());
+        }
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && let Some(expr) = self.image.globals.get(&(sym.owner, sym.bus_member.clone()))
+        {
+            return Ok(expr.clone());
+        }
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && matches!(
+                sym.kind,
+                ItemKind::Keyframes | ItemKind::Tokens | ItemKind::Theme
+            )
+        {
+            return Ok(bits(TY_U64_ID, blake3_64(sym.name.as_bytes())));
+        }
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && matches!(sym.kind, ItemKind::Const | ItemKind::PureAlias)
+            && let Some((_, _, body)) = self.resolver.universe.body(sym.owner)
+        {
+            let fields = body.block(body.root().fields).ok_or(INVALID)?;
+            let ty = fields.iter().find_map(|s| match *s {
+                HirStmt::Type(t) => self.image.annotations.get(&(sym.owner, t)).copied(),
+                _ => None,
+            });
+            let expr = fields.iter().find_map(|s| match *s {
+                HirStmt::Expr(e) => Some(e),
+                _ => None,
+            });
+            if let (
+                Some(
+                    ty @ (TY_ASSET_CUE_ID | TY_ASSET_ICON_ID | TY_ASSET_IMAGE_ID
+                    | TY_ASSET_CURSOR_ID | TY_ASSET_FONT_ID),
+                ),
+                Some(e),
+            ) = (ty, expr)
+                && let Some(V::String(path)) =
+                    self.resolver
+                        .eval_const_expr(sym.owner, body, e, &BTreeMap::new(), None)
+            {
+                let index = self
+                    .image
+                    .resolve_asset_id(sym.package, &path)
+                    .ok_or(INVALID)?;
+                return Ok(bits(ty, u64::from(*index)));
+            }
+            if let Some(e) = expr {
+                let target_ty = ty.or(want);
+                if !self.image.active_functions.insert(sym.owner) {
+                    return Err(INVALID);
+                }
+                let value = self.declared_expr_opt(sym.owner, e, target_ty);
+                self.image.active_functions.remove(&sym.owner);
+                return value.map(|v| {
+                    let v = crate::model::tokens::fold(v);
+                    if want == Some(TY_SIZE_SPEC_ID) && v.ty == TY_LENGTH_ID {
+                        crate::model::tokens::fold(as_size(v))
+                    } else {
+                        v
+                    }
+                });
+            }
+        }
+
+        if let Some(sym) = self.resolver.universe.resolve(self.origin.file, &name)
+            && let Some(&index) = self.image.skins.get(&sym.owner)
+        {
+            return Ok(bits(TY_U64_ID, index.into()));
+        }
+        if let Some((owner_name, variant_name)) = name.rsplit_once("::")
+            && let Some(ty) = want.or_else(|| {
+                let sym = self
+                    .resolver
+                    .universe
+                    .resolve(self.origin.file, owner_name)?;
+                let id = self.resolver.resolve_nominal_decl(&sym, &[]).ok()?;
+                self.image.projected.get(&id).copied()
+            })
+            && let Some((variant, None)) = self.image.types.variant(ty, variant_name)
+        {
+            return Ok(Expr {
+                ty,
+                kind: E::Enum {
+                    variant,
+                    payload: None,
+                },
+            });
+        }
+        self.expr_constant(id, want)
+    }
+
+    #[inline(never)]
+    fn expr_member(&mut self, name: Symbol, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let name = b.text(name).ok_or(INVALID)?;
+        if let Some(ty) = want
+            && let Some((variant, None)) = self.image.types.variant(ty, name)
+        {
+            return Ok(Expr {
+                ty,
+                kind: E::Enum {
+                    variant,
+                    payload: None,
+                },
+            });
+        }
+        if let Some(value) = crate::model::tokens::preference_predicate(name) {
+            return Ok(value);
+        }
+        if want != Some(TY_U64_ID)
+            && let Some(mask) = guards::mask(name)
+        {
+            return Ok(guards::pseudo(mask));
+        }
+        if name == "fit" && want == Some(TY_TRACK_SIZE_ID) {
+            return Ok(bits(TY_TRACK_SIZE_ID, length_bits(1, 0.)));
+        }
+        if want == Some(TY_SIZE_SPEC_ID) {
+            return Ok(bits(
+                TY_SIZE_SPEC_ID,
+                match name {
+                    "auto" => 0,
+                    "fill" => length_bits(2, 1.),
+                    "fit" => length_bits(1, 0.),
+                    "split_lead" => length_bits(7, 0.),
+                    "unbounded" => length_bits(8, 0.),
+                    _ => return Err(INVALID),
+                },
+            ));
+        }
+        Ok(bits(TY_U64_ID, blake3_64(name.as_bytes())))
+    }
+
+    #[inline(never)]
+    fn expr_length(&mut self, id: ExprId, n: Symbol, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let raw = b.text(n).ok_or(INVALID)?;
+        let (_, unit) = sema::split_numeric(raw).ok_or(INVALID)?;
+        let want = match unit {
+            "ms" | "s" => Some(TY_DURATION_ID),
+            "deg" | "rad" | "turn" => Some(TY_ANGLE_ID),
+            "x" => Some(TY_RATIO_SCALE_ID),
+            _ => want,
+        };
+        let v = self
+            .resolver
+            .eval_const_expr(self.origin, b, id, &BTreeMap::new(), None)
+            .ok_or(INVALID)?;
+        constant(v, want)
+    }
+
+    #[inline(never)]
+    fn expr_ternary(
+        &mut self,
+        cond: ExprId,
+        then_expr: ExprId,
+        else_expr: ExprId,
+        want: Option<u16>,
+    ) -> Result<Expr> {
+        let test = self.expr(cond, Some(TY_BOOL_ID))?;
+        let hint = want;
+        let mut yes = self.expr(then_expr, hint)?;
+        let mut no = self.expr(else_expr, hint)?;
+        if want == Some(TY_TRACK_SIZE_ID) {
+            yes = as_track_size(yes);
+            no = as_track_size(no);
+        } else if want == Some(TY_SIZE_SPEC_ID)
+            || yes.ty == TY_SIZE_SPEC_ID
+            || no.ty == TY_SIZE_SPEC_ID
+        {
+            yes = as_size(yes);
+            no = as_size(no);
+        }
+        self.compatible_layers(&mut yes, &mut no)?;
+        let ty = match (yes.ty, no.ty) {
+            (TY_NULL_LITERAL, t) | (t, TY_NULL_LITERAL) => t | NULLABLE_TYPE_BIT,
+            (a, b) if a & !NULLABLE_TYPE_BIT == b & !NULLABLE_TYPE_BIT => a | b,
+            _ => yes.ty,
+        };
+        let mut result = branch(test, yes, no);
+        result.ty = ty;
+        Ok(result)
+    }
+
+    #[inline(never)]
+    fn expr_unary(&mut self, op: UnaryOp, expr: ExprId, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        // The positive magnitude of i64::MIN cannot be lowered as an Int.
+        if op == UnaryOp::Negate
+            && let Some(HirExpr::Literal(Literal::Int(k))) = b.exprs().get(expr)
+            && b.text(*k).is_some_and(|raw| {
+                raw.replace('_', "").parse::<u64>() == Ok(i64::MIN.unsigned_abs())
+            })
+        {
+            return constant(V::Int(i64::MIN), want);
+        }
+        let value = self.expr(expr, want)?;
+        let mode = if op == UnaryOp::Not {
+            dag::ARITH_NOT
+        } else {
+            dag::ARITH_NEG
+        };
+        if let Some(n) = crate::model::tokens::fold_unary(mode, &value) {
+            return Ok(bits(value.ty, n));
+        }
+        Ok(crate::model::tokens::fold(Expr {
+            ty: value.ty,
+            kind: E::Unary {
+                opcode: OP_PURE_ARITH,
+                mode,
+                value: Box::new(value),
+            },
+        }))
+    }
+
+    #[inline(never)]
+    fn expr_binary(&mut self, op: Op, lhs: ExprId, rhs: ExprId, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
+        let text_comparison = matches!(op, Op::Equal | Op::NotEqual)
+            && matches!(
+                b.exprs().get(sema::unwrap_group(b, rhs)),
+                Some(HirExpr::Literal(Literal::Str(_)))
+            );
+        let mut l = self.expr(lhs, text_comparison.then_some(TY_STRING_ID))?;
+        let hint = match op {
+            Op::Divide | Op::Multiply => None,
+            Op::Coalesce | Op::Equal | Op::NotEqual => Some(l.ty & !NULLABLE_TYPE_BIT),
+            _ if l.ty == TY_INT_ID => None,
+            _ => Some(l.ty),
+        };
+        let hint = if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
+            sema::body_path_string(b, lhs)
+                .and_then(|name| self.resolver.universe.resolve(self.origin.file, &name))
+                .and_then(|s| {
+                    let (_, _, body) = self.resolver.universe.body(s.owner)?;
+                    body.block(body.root().fields)?
+                        .iter()
+                        .find_map(|st| match *st {
+                            HirStmt::Type(t) => self.image.annotations.get(&(s.owner, t)).copied(),
+                            _ => None,
+                        })
+                })
+                .or(want)
+        } else {
+            hint
+        };
+        let mut r = self.expr(rhs, hint)?;
+        if op == Op::Coalesce && l.ty == TY_NULL_LITERAL {
+            return Ok(r);
+        }
+        if matches!(op, Op::Equal | Op::NotEqual)
+            && l.ty & !NULLABLE_TYPE_BIT == TY_U64_ID
+            && r.ty == TY_INT_ID
+            && matches!(r.kind, E::Constant(_))
+        {
+            r.ty = TY_U64_ID;
+        }
+        if matches!(op, Op::Divide | Op::Multiply) && (l.ty == TY_LENGTH_ID || r.ty == TY_LENGTH_ID)
+        {
+            for v in [&mut l, &mut r] {
+                if v.ty == TY_RATIO_ID {
+                    *v = crate::model::tokens::fold(Expr {
+                        ty: TY_NUMBER_ID,
+                        kind: E::Unary {
+                            opcode: OP_PURE_ARITH,
+                            mode: dag::ARITH_NUMBER,
+                            value: Box::new(v.clone()),
+                        },
+                    });
+                }
+            }
+        }
+        let mode = match op {
+            Op::And => return Ok(branch(l, r, bits(TY_BOOL_ID, 0))),
+            Op::Or => return Ok(branch(l, bits(TY_BOOL_ID, 1), r)),
+            Op::Add => dag::ARITH_ADD,
+            Op::Subtract => dag::ARITH_SUB,
+            Op::Multiply => dag::ARITH_MUL,
+            Op::Divide => dag::ARITH_DIV,
+            Op::Remainder => dag::ARITH_REM,
+            Op::Equal => 0,
+            Op::NotEqual => 1,
+            Op::Less => dag::ARITH_LT,
+            Op::Greater => dag::ARITH_GT,
+            Op::LessEqual => dag::ARITH_LE,
+            Op::GreaterEqual => dag::ARITH_GE,
+            Op::Coalesce => {
+                return Ok(Expr {
+                    ty: if r.ty == TY_NULL_LITERAL { l.ty } else { r.ty },
+                    kind: E::Coalesce {
                         left: Box::new(l),
                         right: Box::new(r),
                     },
                 });
             }
-            _ => {}
-        }
+        };
+        let opcode = if matches!(op, Op::Equal | Op::NotEqual) {
+            OP_EQ_NE_CMP
+        } else {
+            OP_PURE_ARITH
+        };
+        let ty = if matches!(op, Op::Equal | Op::NotEqual)
+            && (l.ty == TY_NULL_LITERAL || r.ty == TY_NULL_LITERAL)
+        {
+            TY_BOOL_ID
+        } else if matches!(
+            op,
+            Op::Equal | Op::NotEqual | Op::Greater | Op::Less | Op::GreaterEqual | Op::LessEqual
+        ) {
+            self.lift_if_secret(TY_BOOL_ID, [&l, &r])?
+        } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
+            && matches!(r.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID)
+        {
+            if l.ty == TY_INT_ID && r.ty == TY_INT_ID && op != Op::Divide {
+                TY_INT_ID
+            } else {
+                TY_NUMBER_ID
+            }
+        } else if op == Op::Divide && l.ty == r.ty && l.ty != TY_U64_ID {
+            TY_NUMBER_ID
+        } else if matches!(l.ty, TY_NUMBER_ID | TY_RATIO_ID | TY_INT_ID) {
+            r.ty
+        } else {
+            l.ty
+        };
+        Ok(Expr {
+            ty,
+            kind: E::Binary {
+                opcode,
+                mode,
+                left: Box::new(l),
+                right: Box::new(r),
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn expr_constant(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
+        let b = self.body;
         constant(
             self.resolver
                 .eval_const_expr(self.origin, b, id, &BTreeMap::new(), None)

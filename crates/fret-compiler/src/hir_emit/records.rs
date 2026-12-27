@@ -32,6 +32,17 @@ pub(super) struct BuiltOverride {
     pub records: Vec<Record>,
 }
 
+type NodeContext<'a> = (&'a str, &'a mut BTreeMap<String, u32>, Option<Block>);
+type DelayedHandler = (usize, Block, BTreeMap<String, Expr>, usize);
+struct NodeRecord {
+    idx: usize,
+    tag: String,
+    callee: Option<OwnerId>,
+    variant: Option<(usize, u16)>,
+    values: BTreeMap<String, u32>,
+    providers: bool,
+    instantiated: bool,
+}
 impl Owner<'_, '_> {
     fn rec(&self, idx: usize) -> Result<&Record> {
         self.records.get(idx).ok_or(INVALID)
@@ -603,11 +614,13 @@ impl Owner<'_, '_> {
         Ok(Some((slot, idx, name.to_owned(), ty)))
     }
 
+    // Unoptimized builds reserve space for every match arm. Keep setup, per-statement
+    // work and delayed handlers off the recursive block/node path.
     pub(super) fn block(
         &mut self,
         block: Block,
         tag: Tag,
-        mut node: Option<(&str, &mut BTreeMap<String, u32>, Option<Block>)>,
+        mut node: Option<NodeContext<'_>>,
     ) -> Result<()> {
         let parent_locals =
             matches!(tag, Tag::Body | Tag::NodeBody | Tag::Handler).then(|| self.locals.clone());
@@ -618,27 +631,7 @@ impl Owner<'_, '_> {
         };
         let b = self.body;
         if tag == Tag::ComponentBody {
-            // Native wrappers look up the exported event on the component body
-            // before linking its handler to the inner controller.
-            let exported = b
-                .forwards()
-                .values()
-                .iter()
-                .filter(|f| f.kind == ForwardKind::Event)
-                .filter_map(|f| f.effective_outer.and_then(|k| b.text(k)))
-                .collect::<BTreeSet<_>>();
-            for name in exported {
-                let fields = self
-                    .image
-                    .events
-                    .get(&(self.origin, name.to_owned()))
-                    .cloned()
-                    .ok_or(INVALID)?;
-                let record = self.start(Tag::Event, Some(name));
-                for (key, ty) in fields {
-                    self.event_field(record, key.as_deref(), ty)?;
-                }
-            }
+            self.export_events()?;
         }
         let mut delayed = Vec::new();
         let native = node.as_ref().is_some_and(|(tag, _, _)| {
@@ -655,715 +648,769 @@ impl Owner<'_, '_> {
                         .is_none()
         });
         for &st in b.block(block).ok_or(INVALID)? {
-            match st {
-                HirStmt::Attach(a) => self.directive(a)?,
-                HirStmt::Motion(Motion::Choreography, fields) => self.choreography(fields)?,
-                HirStmt::Modifier(_) if tag == Tag::Frame => {}
-                HirStmt::Control(Control::Scope, scope) if tag == Tag::Frame => {
-                    self.block(scope, Tag::SkinLeafBody, None)?
-                }
-                HirStmt::Control(Control::If, block) => self.conditional(block)?,
-                HirStmt::Control(Control::Override, fields) => {
-                    let name = target(b, fields).ok_or(INVALID)?;
-                    let r = self.start(Tag::OverridePart, Some(&name));
-                    self.block(nested(b, fields, Control::Scope)?, Tag::SkinLeafBody, None)?;
-                    self.end(r)?;
-                }
-                HirStmt::Control(Control::Part, fields) => {
-                    let name = target(b, fields).ok_or(INVALID)?;
-                    let r = self.start(Tag::PartSkin, Some(&name));
-                    self.block(nested(b, fields, Control::Scope)?, Tag::SkinLeafBody, None)?;
-                    self.end(r)?;
-                }
-                HirStmt::Control(Control::Mask, block) => {
-                    let key = target(b, block)
-                        .or_else(|| block_modifier(b, block).map(str::to_owned))
-                        .ok_or(INVALID)?;
-                    let r = self.start(Tag::ContextMask, Some(&key));
-                    self.bind(
-                        r,
-                        &format!("@command_mask:{key}"),
-                        Expr {
-                            ty: TY_BOOL_ID,
-                            kind: E::Constant(Constant::Bits(1)),
-                        },
-                        None,
-                    )?;
-                }
-                HirStmt::Control(Control::CommandContext, block) => {
-                    self.block(block, Tag::CommandContext, None)?
-                }
-                HirStmt::Control(Control::Match, block) => {
-                    self.match_node(block, tag == Tag::Handler)?
-                }
-                HirStmt::Control(Control::On(_), block) if native => delayed.push((
-                    self.records.len(),
-                    block,
-                    self.locals.clone(),
-                    self.image.tracks.len(),
-                )),
-                HirStmt::Control(Control::On(_), block) => {
-                    let ctx = node
-                        .as_ref()
-                        .map(|(t, vals, children)| (*t, &**vals, *children));
-                    self.on(block, ctx)?;
-                }
-                HirStmt::Control(Control::Set, block) => self.set(block)?,
-                HirStmt::Control(Control::Spread(_), fields) => {
-                    let name = target(b, fields).ok_or(INVALID)?;
-                    let sym = self
-                        .resolver
-                        .universe
-                        .resolve(self.origin.file, &name)
-                        .ok_or(INVALID)?;
-                    let id = *self.image.skins.get(&sym.owner).ok_or(INVALID)?;
-                    let r = self.start(Tag::SkinSpread, None);
-                    self.rec_mut(r)?.payload.push(id);
-                    let args = b
-                        .block(fields)
-                        .ok_or(INVALID)?
-                        .iter()
-                        .filter_map(|s| match s {
-                            HirStmt::Argument(h) => b.args().get(h.index()).copied(),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    for (slot, key, value) in self.skin_args(sym.owner, &args)? {
-                        let rec = self.start(Tag::Arg, key.as_deref());
-                        self.bind(rec, "skin_spread", value, Some(slot))?;
-                    }
-                    self.end(r)?;
-                }
-                HirStmt::Declare(Declaration::Event, fields) => self.event(fields)?,
-                HirStmt::Control(Control::Emit, fields) => self.emit(fields)?,
-                HirStmt::Control(Control::WriteIntent, fields) => self.write_intent(fields)?,
-                HirStmt::Control(Control::Fill(_), block) => {
-                    self.fill(block, node.as_ref().map(|v| v.0))?
-                }
-                HirStmt::Slot(id) => self.slot(id)?,
-                HirStmt::Forward(h) => self.forward(h, node.as_ref().map(|v| v.0))?,
-                HirStmt::Control(Control::ExportGroup(_), block) => {
-                    for s in b.block(block).ok_or(INVALID)? {
-                        let HirStmt::Forward(h) = *s else {
-                            return Err(INVALID);
-                        };
-                        self.forward(h, node.as_ref().map(|v| v.0))?;
-                    }
-                }
-                HirStmt::Declare(
-                    kind @ (Declaration::Let
-                    | Declaration::State
-                    | Declaration::Computed
-                    | Declaration::Output),
-                    block,
-                ) => self.local(kind, block)?,
-                HirStmt::Control(Control::For, block) => self.for_loop(block)?,
-                HirStmt::Control(op @ (Control::Provide(_) | Control::Consume(_)), block) => {
-                    self.channel(block, op)?
-                }
-                HirStmt::Node(id) => self.node(id, b.nodes().get(id).ok_or(INVALID)?)?,
-                HirStmt::Attr(a) => {
-                    if let Some(&HirAttr::Spread(caps)) = b.attrs().get(a) {
-                        let idx = self.start(Tag::RootSpread, None);
-                        if let SpreadCaps::Explicit(caps) = caps {
-                            let r = self.rec_mut(idx)?;
-                            r.flags = sema::resolve_caps(b, caps).0.into();
-                            for cap in caps.get(b.caps().values()).ok_or(INVALID)? {
-                                for &k in cap.exclusions.get(b.names()).ok_or(INVALID)? {
-                                    r.symbols.push((
-                                        r.payload.len(),
-                                        b.text(k).ok_or(INVALID)?.to_owned(),
-                                    ));
-                                    r.payload.push(0);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    let (key, e, channel) = match *b.attrs().get(a).ok_or(INVALID)? {
-                        HirAttr::Property(k, e) => (k, Some(e), None),
-                        HirAttr::Binding(k, op, block) => (Some(k), None, Some((op, block))),
-                        _ => return Err(INVALID),
-                    };
-                    let key = key.and_then(|k| b.text(k));
-                    let label = key
-                        .or_else(|| {
-                            node.as_ref().map(|n| match n.0 {
-                                "spacer" => "len",
-                                "image" => "src",
-                                other => other,
-                            })
-                        })
-                        .ok_or(INVALID)?;
-                    let actual = tag == Tag::Actuals;
-                    let r = self.start(
-                        if actual {
-                            Tag::Actual
-                        } else if tag == Tag::CommandContext {
-                            Tag::ContextEntry
-                        } else {
-                            Tag::Property
-                        },
-                        key,
-                    );
-                    let param = if actual {
-                        node.as_ref()
-                            .and_then(|(tag, _, _)| {
-                                self.resolver.universe.resolve(self.origin.file, tag)
-                            })
-                            .and_then(|sym| {
-                                let (_, _, callee) = self.resolver.universe.body(sym.owner)?;
-                                let ty = callee
-                                    .params()
-                                    .values()
-                                    .iter()
-                                    .find(|p| {
-                                        p.caps.is_none() && callee.text(p.name) == Some(label)
-                                    })?
-                                    .ty?;
-                                self.image.annotations.get(&(sym.owner, ty)).copied()
-                            })
-                    } else {
-                        None
-                    };
-                    let native =
-                        node.as_ref()
-                            .filter(|_| param.is_none())
-                            .and_then(|(tag, _, _)| {
-                                Controller::for_node_tag(tag)
-                                    .or_else(|| {
-                                        Controller::for_tag(
-                                            self.image.controllers.get(&self.origin)?,
-                                        )
-                                    })?
-                                    .property(label)
-                            });
-                    let keyword = match native {
-                        Some(NativeProperty::Keyword(c)) => {
-                            crate::model::nodes::controller_enum(label).map(|name| (name, c))
-                        }
-                        _ => None,
-                    };
-                    let expected = keyword
-                        .map(|(name, _)| self.image.prelude(name))
-                        .transpose()?;
-                    let hint = param.or(expected).or_else(|| {
-                        if let Some(native) = native {
-                            match native {
-                                NativeProperty::Exact(ty @ (TY_LENGTH_ID | TY_DURATION_ID)) => {
-                                    Some(ty | NULLABLE_TYPE_BIT)
-                                }
-                                NativeProperty::Style => property_type(label),
-                                _ => None,
-                            }
-                        } else if key.is_none() && label == "len" {
-                            Some(TY_SIZE_SPEC_ID)
-                        } else if (label == "src" || (key.is_none() && label == "image"))
-                            && node.as_ref().is_some_and(|(tag, _, _)| *tag == "image")
-                        {
-                            Some(TY_ASSET_IMAGE_ID)
-                        } else if label == "icon"
-                            || (label == "src"
-                                && node.as_ref().is_some_and(|(tag, _, _)| *tag == "icon"))
-                        {
-                            Some(TY_ASSET_ICON_ID)
-                        } else {
-                            property_type(label)
-                        }
-                    });
-                    // Direction keywords share spelling with state predicates.
-                    let hint = hint.or_else(|| {
-                        (label == "direction" || matches!(native, Some(NativeProperty::Keyword(_))))
-                            .then_some(TY_U64_ID)
-                    });
-                    let ink = if param.is_none()
-                        && (matches!(label, "color" | "bg" | "fill" | "outline" | "tint")
-                            || label.ends_with("_color"))
-                    {
-                        e.and_then(|id| attachments::sentinel(b, id))
-                    } else {
-                        None
-                    };
-                    let mut expr = if ink.is_some() {
-                        Expr {
-                            ty: TY_COLOR_ID,
-                            kind: E::Constant(Constant::Color([0; 4])),
-                        }
-                    } else if let Some((op, block)) = channel {
-                        let bind = self.start(Tag::Binding, None);
-                        let mut value = None;
-                        let mut flags = match op {
-                            BindOp::Writable => 2,
-                            BindOp::Forward => 3,
-                            BindOp::Value => 1,
-                        };
-                        for part in b.block(block).ok_or(INVALID)? {
-                            match *part {
-                                HirStmt::Expr(e) => {
-                                    value = Some(if op == BindOp::Forward {
-                                        self.forward_value(e, hint)?
-                                    } else {
-                                        self.expr(e, hint)?
-                                    });
-                                }
-                                HirStmt::Control(Control::Place, path) => {
-                                    value = Some(self.writable(path)?.1);
-                                }
-                                HirStmt::Control(Control::Policy, p) => {
-                                    let mut key = None;
-                                    for item in b.block(p).ok_or(INVALID)? {
-                                        let HirStmt::Label(k) = *item else {
-                                            return Err(INVALID);
-                                        };
-                                        let choice = b.text(k).ok_or(INVALID)?;
-                                        key.get_or_insert(choice);
-                                        flags |= match choice {
-                                            "change" => 4,
-                                            "blur" => 8,
-                                            "enter" => 16,
-                                            _ => return Err(INVALID),
-                                        };
-                                    }
-                                    self.start(Tag::Policy, key);
-                                }
-                                _ => return Err(INVALID),
-                            }
-                        }
-                        self.rec_mut(bind)?.flags = flags;
-                        self.end(bind)?;
-                        value.ok_or(INVALID)?
-                    } else if param.is_none() && label == "skin" {
-                        self.skin_choice(e.ok_or(INVALID)?)?
-                    } else {
-                        self.expr(e.ok_or(INVALID)?, hint)?
-                    };
-                    if param.is_none()
-                        && matches!(label, "texture" | "fallback_texture")
-                        && expr.ty & !NULLABLE_TYPE_BIT != TY_ASSET_IMAGE_ID
-                        && expr.ty != TY_NULL_LITERAL
-                    {
-                        self.image.diagnostic = Some(CompilerDiagnostic::error(
-                            "E205",
-                            self.resolver.universe.path(self.origin.file),
-                            None,
-                            "expression type must be AssetRef<Image>?",
-                        ));
-                        return Err(INVALID);
-                    }
-                    if let Some((_, cases)) = keyword
-                        && Some(expr.ty & !NULLABLE_TYPE_BIT) == expected
-                    {
-                        expr = crate::model::nodes::native_keyword(expr, cases).ok_or(INVALID)?;
-                    }
-                    if param.is_none()
-                        && matches!(label, "cols" | "rows")
-                        && expr.ty == TY_TRACK_SIZE_ID
-                    {
-                        expr = Expr {
-                            ty: self.image.types.list(TY_TRACK_SIZE_ID).map_err(|_| CAP)?,
-                            kind: E::Composite {
-                                slots: vec![(0, expr)],
-                            },
-                        };
-                    }
-                    if param.is_none()
-                        && matches!(label, "shadow" | "box_shadow")
-                        && self
-                            .image
-                            .types
-                            .list_elem(expr.ty)
-                            .is_some_and(|ty| ty & NULLABLE_TYPE_BIT == 0)
-                    {
-                        let layer = self.image.record_layout(label, Vec::new())?;
-                        let list = self
-                            .image
-                            .types
-                            .list(layer | NULLABLE_TYPE_BIT)
-                            .map_err(|_| CAP)?;
-                        expr = self.shadow_layers(expr, list, layer)?;
-                    }
-                    if param.is_none() && label == "scroll_bounce" && expr.ty != TY_NULL_LITERAL {
-                        let fields = fret_loader::schema::scroll_bounce_record::FIELDS;
-                        let indices = fields
-                            .iter()
-                            .map(|(name, _)| {
-                                self.image
-                                    .types
-                                    .field(expr.ty, name)
-                                    .map(|v| v.0)
-                                    .ok_or(INVALID)
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        if indices.iter().copied().ne(0..short(fields.len())?) {
-                            let ty = self
-                                .image
-                                .types
-                                .anonymous(
-                                    NominalTypeKind::Struct,
-                                    fields.map(|(name, t)| (name.to_owned(), t)).to_vec(),
-                                )
-                                .map_err(|_| CAP)?;
-                            expr = Expr {
-                                ty: ty | (expr.ty & NULLABLE_TYPE_BIT),
-                                kind: E::Reorder {
-                                    receiver: Box::new(expr),
-                                    indices,
-                                },
-                            };
-                        }
-                    }
-                    if matches!(expr.ty, TY_INT_ID | TY_RATIO_ID)
-                        && (hint.map(|t| t & !NULLABLE_TYPE_BIT) == Some(TY_NUMBER_ID)
-                            || matches!(native, Some(NativeProperty::Exact(TY_NUMBER_ID))))
-                    {
-                        expr = crate::model::tokens::fold(Expr {
-                            ty: TY_NUMBER_ID,
-                            kind: E::Unary {
-                                opcode: OP_PURE_ARITH,
-                                mode: dag::ARITH_NUMBER,
-                                value: Box::new(expr),
-                            },
-                        });
-                    }
-                    if expr.ty == TY_LENGTH_ID && hint == Some(TY_SIZE_SPEC_ID) {
-                        expr = expression::as_size(expr);
-                    }
-                    let is_param = param.is_some();
-                    if !is_param
-                        && expr.ty & !NULLABLE_TYPE_BIT == TY_LENGTH_ID
-                        && let Some((tag, _, _)) = &node
-                    {
-                        let controller = Controller::for_node_tag(tag)
-                            .or_else(|| {
-                                Controller::for_tag(self.image.controllers.get(&self.origin)?)
-                            })
-                            .or_else(|| {
-                                b.stmts().iter().find_map(|s| match *s {
-                                    HirStmt::Wraps(e, _) => {
-                                        Controller::for_tag(&sema::body_path_string(b, e)?)
-                                    }
-                                    _ => None,
-                                })
-                            });
-                        if matches!(
-                            controller.and_then(|c| c.property(label)),
-                            Some(
-                                NativeProperty::ScalarOr(TY_LENGTH_ID)
-                                    | NativeProperty::Exact(TY_LENGTH_ID)
-                            )
-                        ) {
-                            let unit = match expr.kind {
-                                E::Constant(Constant::Bits(n)) => {
-                                    Some(crate::model::expr::length_parts(n).0)
-                                }
-                                _ => None,
-                            };
-                            let both = matches!(unit, None | Some(LEN_TAG_VMIN | LEN_TAG_VMAX));
-                            for (needed, name, token) in [
-                                (
-                                    unit.is_none_or(|u| u == LEN_TAG_REM),
-                                    "__controller_font_scale",
-                                    ".text_a11y_scale",
-                                ),
-                                (both || unit == Some(LEN_TAG_VW), "__controller_width", ".w"),
-                                (
-                                    both || unit == Some(LEN_TAG_VH),
-                                    "__controller_height",
-                                    ".h",
-                                ),
-                            ] {
-                                if needed
-                                    && let Some(metric) = crate::model::tokens::builtin_token(
-                                        fret_loader::schema::QueryRoot::View,
-                                        token,
-                                    )
-                                {
-                                    self.bind(r, name, metric, None)?;
-                                }
-                            }
-                        }
-                    }
-                    if !is_param && crate::model::nodes::radius(label) {
-                        let mode = match e.and_then(|id| sema::dot_member_name(b, id)) {
-                            Some("concentric") => Some(RomCornerRadiusMode::Concentric),
-                            Some("parent_radius") => Some(RomCornerRadiusMode::ParentRadius),
-                            _ => None,
-                        };
-                        if let Some(mode) = mode {
-                            self.rec_mut(r)?.payload.push(mode as u32);
-                            expr = expression::constant(V::Int(0), Some(TY_LENGTH_ID))?;
-                        }
-                        let pair = match label {
-                            "radius_start" => Some(["radius_top_start", "radius_bottom_start"]),
-                            "radius_end" => Some(["radius_top_end", "radius_bottom_end"]),
-                            "radius_top" => Some(["radius_top_start", "radius_top_end"]),
-                            "radius_bottom" => Some(["radius_bottom_start", "radius_bottom_end"]),
-                            _ => None,
-                        };
-                        if let Some([first, second]) = pair {
-                            self.rec_mut(r)?.name = Some(first.to_owned());
-                            self.bind_ex(r, first, expr.clone(), None, Some(first.into()))?;
-                            let other = self.start(self.rec(r)?.tag, Some(second));
-                            if let Some(mode) = mode {
-                                self.rec_mut(other)?.payload.push(mode as u32);
-                            }
-                            self.bind_ex(other, second, expr, None, Some(second.into()))?;
-                            continue;
-                        }
-                    }
-                    let style_prop = (!is_param && key.is_some()).then(|| label.to_owned());
-                    let dag = if label == "transform" && !is_param {
-                        let fields = self
-                            .image
-                            .types
-                            .get(expr.ty)
-                            .ok_or(INVALID)?
-                            .members
-                            .clone();
-                        let first = count(self.image.dags.len())?;
-                        for (idx, (field, ty)) in fields.into_iter().enumerate() {
-                            let index = short(idx)?;
-                            let value = match &expr.kind {
-                                E::Composite { slots } => slots
-                                    .iter()
-                                    .find(|(i, _)| *i == index)
-                                    .ok_or(INVALID)?
-                                    .1
-                                    .clone(),
-                                _ => Expr {
-                                    ty,
-                                    kind: E::Field {
-                                        receiver: Box::new(expr.clone()),
-                                        index,
-                                        optional: false,
-                                    },
-                                },
-                            };
-                            self.bind(r, &field, value, None)?;
-                        }
-                        first
-                    } else {
-                        if tag == Tag::CommandContext {
-                            self.bind(r, &format!("@command_context:{label}"), expr, None)?
-                        } else {
-                            self.bind_ex(r, label, expr, None, style_prop)?
-                        }
-                    };
-                    if let Some(handle) = ink {
-                        self.image.static_refs.insert(dag, (3, handle));
-                    }
-                    if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin)
-                        && label == "box_shadow"
-                        && let Some(root_expr) = self.image.dags.get(dag as usize).map(|d| &d.root)
-                        && let E::Composite { slots } = &root_expr.kind
-                        && let Some((field, _)) = self.image.types.field(root_expr.ty, "blur")
-                        && slots.iter().any(|(slot, _)| *slot == field)
-                    {
-                        self.rec_mut(r)?.payload.push(u32::from(field));
-                    }
-                    if actual && key.is_some() {
-                        if channel.is_none() {
-                            let binding = self.start(Tag::Binding, None);
-                            self.rec_mut(binding)?.flags = 1;
-                        }
-                        if let Some(&HirExpr::HandleRef(k)) = e.and_then(|h| b.exprs().get(h)) {
-                            self.records.last_mut().ok_or(INVALID)?.handle =
-                                b.text(k).map(str::to_owned);
-                        }
-                        self.end(r)?;
-                    }
-                    if !actual
-                        && let Some(&HirExpr::HandleRef(k)) = e.and_then(|h| b.exprs().get(h))
-                    {
-                        self.rec_mut(r)?.handle = b.text(k).map(str::to_owned);
-                    }
-                    if let Some((_, values, _)) = &mut node {
-                        values.insert(label.to_string(), dag);
-                    }
-                }
-                HirStmt::StateScope(_) | HirStmt::Pattern(_) => {}
-                HirStmt::Rule(_) | HirStmt::SkinMatch(_) => {
-                    let arms = match st {
-                        HirStmt::Rule(id) => {
-                            sema::rule_branches(b, b.rules().get(id).ok_or(INVALID)?)
-                                .map(|(e, body)| (e, None, body))
-                                .collect::<Vec<_>>()
-                        }
-                        HirStmt::SkinMatch(id) => {
-                            let m = b.skin_matches().get(id).ok_or(INVALID)?;
-                            sema::rule_blocks(b, st)
-                                .into_iter()
-                                .map(|body| {
-                                    let p = b.block(body).and_then(|s| {
-                                        s.iter().find_map(|s| {
-                                            if let HirStmt::Pattern(p) = *s {
-                                                Some(p)
-                                            } else {
-                                                None
-                                            }
-                                        })
-                                    });
-                                    (
-                                        Some(m.input),
-                                        p,
-                                        nested(b, body, Control::Scope).unwrap_or(body),
-                                    )
-                                })
-                                .collect()
-                        }
-                        _ => return Err(INVALID),
-                    };
-                    let ladder = arms.len() > 1;
-                    let mut remaining: Option<Expr> = None;
-                    let mut watches = BTreeMap::<String, u32>::new();
-                    let mut previous_tier = 0;
-                    for (condition, pattern, effects) in arms {
-                        let mut tier = previous_tier;
-                        let mut negated = false;
-                        let value = if let Some(e) = condition {
-                            if let Some(p) = pattern {
-                                let input = self.expr(e, None)?;
-                                self.pattern(p, &input)?
-                            } else {
-                                tier = guards::tier(b, e);
-                                sema::expr::visit_expr(b, e, |id, _| {
-                                    if let Some((name, mask)) = self.guard_read(id) {
-                                        *watches.entry(name.into()).or_default() |= mask;
-                                    }
-                                    false
-                                });
-                                if !ladder
-                                    && let Some(&HirExpr::Unary {
-                                        op: UnaryOp::Not,
-                                        expr,
-                                    }) = b.exprs().get(sema::unwrap_group(b, e))
-                                    && let Some((_, mask)) =
-                                        self.guard_read(sema::unwrap_group(b, expr))
-                                {
-                                    negated = true;
-                                    guards::pseudo(mask)
-                                } else {
-                                    self.expr(e, Some(TY_BOOL_ID))?
-                                }
-                            }
-                        } else {
-                            guards::literal(true)
-                        };
-                        previous_tier = tier;
-                        let value = if ladder {
-                            let next = guards::not(value.clone());
-                            if let Some(prev) = remaining.take() {
-                                remaining = Some(guards::and(prev.clone(), next));
-                                guards::and(prev, value)
-                            } else {
-                                remaining = Some(next);
-                                value
-                            }
-                        } else {
-                            value
-                        };
-                        for (name, &mask) in &watches {
-                            self.leaf(
-                                Tag::StateScope,
-                                0,
-                                attachments::Leaf::Consumer(name.clone(), mask, negated),
-                            )?;
-                        }
-                        let r = self.start(Tag::WhenBlock, None);
-                        self.rec_mut(r)?.flags = tier;
-                        let dag = self.bind(r, "when", value, None)?;
-                        self.guards.push(dag);
-                        self.rec_mut(r)?.payload.push(dag);
-                        let mut conditional = BTreeMap::new();
-                        let child_ctx = node
-                            .as_ref()
-                            .map(|(n, _, children)| (*n, &mut conditional, *children));
-                        self.block(effects, Tag::WhenBlock, child_ctx)?;
-                        if let Some((_, values, _)) = &mut node {
-                            for (key, dag) in conditional {
-                                if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
-                                    && self.image.dags.get(dag as usize).is_some_and(|d| {
-                                        self.image.types.taint(d.root.ty)
-                                            == crate::model::Taint::OuterSecret
-                                    })
-                                {
-                                    values.insert("@secret".into(), dag);
-                                }
-                            }
-                        }
-                        self.end(r)?;
-                    }
-                }
-                _ => return Err(INVALID),
-            }
+            self.block_stmt(st, tag, &mut node, native, &mut delayed)?;
         }
-        // Native event types depend on all body properties. Check handlers last,
-        // then restore their lexical record positions without reordering the DAG.
         if !delayed.is_empty() {
-            let outer = self.locals.clone();
-            let mut offset = 0usize;
-            for (at, block, env, track_start) in delayed {
-                self.locals = env;
-                let at = at.checked_add(offset).ok_or(CAP)?;
-                let begin = self.records.len();
-                let ctx = node
-                    .as_ref()
-                    .map(|(t, vals, children)| (*t, &**vals, *children));
-                self.on(block, ctx)?;
-                let len = self.records.len().checked_sub(begin).ok_or(INVALID)?;
-                for (i, rec) in self
-                    .records
-                    .get_mut(at..)
-                    .ok_or(INVALID)?
-                    .iter_mut()
-                    .enumerate()
-                {
-                    let indices: &[usize] = match rec.tag {
-                        Tag::IfNode | Tag::IfHandler => &[1, 2],
-                        Tag::NodeArm | Tag::HandlerArm => &[1],
-                        Tag::ForNode => &[2],
-                        _ => &[],
-                    };
-                    for &field in indices {
-                        let target = rec.payload.get_mut(field).ok_or(INVALID)?;
-                        if *target != u32::MAX {
-                            *target = if i + at < begin {
-                                target.checked_add(count(len)?)
-                            } else {
-                                target.checked_sub(count(begin.checked_sub(at).ok_or(INVALID)?)?)
-                            }
-                            .ok_or(CAP)?;
-                        }
-                    }
-                }
-                let (tracks, rem) = self
-                    .image
-                    .tracks
-                    .get_mut(track_start..)
-                    .ok_or(INVALID)?
-                    .as_chunks_mut::<52>();
-                if !rem.is_empty() {
-                    return Err(INVALID);
-                }
-                for track in tracks {
-                    if u16::from_le_bytes([track[14], track[15]]) == self.id {
-                        let pos = u32::from_le_bytes([track[28], track[29], track[30], track[31]]);
-                        let updated = pos.checked_add(count(len)?).ok_or(CAP)?;
-                        track
-                            .get_mut(28..32)
-                            .ok_or(INVALID)?
-                            .copy_from_slice(&updated.to_le_bytes());
-                    }
-                }
-                self.records.get_mut(at..).ok_or(INVALID)?.rotate_right(len);
-                offset = offset.checked_add(len).ok_or(CAP)?;
-            }
-            self.locals = outer;
+            self.delayed_handlers(delayed, &node)?;
         }
         if let Some(locals) = parent_locals {
             self.locals = locals;
         }
         self.end(idx)
+    }
+
+    #[inline(never)]
+    fn export_events(&mut self) -> Result<()> {
+        let b = self.body;
+        // Native wrappers look up the exported event on the component body
+        // before linking its handler to the inner controller.
+        let exported = b
+            .forwards()
+            .values()
+            .iter()
+            .filter(|f| f.kind == ForwardKind::Event)
+            .filter_map(|f| f.effective_outer.and_then(|k| b.text(k)))
+            .collect::<BTreeSet<_>>();
+        for name in exported {
+            let fields = self
+                .image
+                .events
+                .get(&(self.origin, name.to_owned()))
+                .cloned()
+                .ok_or(INVALID)?;
+            let record = self.start(Tag::Event, Some(name));
+            for (key, ty) in fields {
+                self.event_field(record, key.as_deref(), ty)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn block_stmt(
+        &mut self,
+        st: HirStmt,
+        tag: Tag,
+        node: &mut Option<NodeContext<'_>>,
+        native: bool,
+        delayed: &mut Vec<DelayedHandler>,
+    ) -> Result<()> {
+        let b = self.body;
+        match st {
+            HirStmt::Attach(a) => self.directive(a),
+            HirStmt::Motion(Motion::Choreography, fields) => self.choreography(fields),
+            HirStmt::Modifier(_) if tag == Tag::Frame => Ok(()),
+            HirStmt::Control(Control::Scope, scope) if tag == Tag::Frame => {
+                self.block(scope, Tag::SkinLeafBody, None)
+            }
+            HirStmt::Control(Control::If, block) => self.conditional(block),
+            HirStmt::Control(Control::Override, fields) => {
+                self.skin_part(fields, Tag::OverridePart)
+            }
+            HirStmt::Control(Control::Part, fields) => self.skin_part(fields, Tag::PartSkin),
+            HirStmt::Control(Control::Mask, block) => self.context_mask(block),
+            HirStmt::Control(Control::CommandContext, block) => {
+                self.block(block, Tag::CommandContext, None)
+            }
+            HirStmt::Control(Control::Match, block) => self.match_node(block, tag == Tag::Handler),
+            HirStmt::Control(Control::On(_), block) if native => {
+                delayed.push((
+                    self.records.len(),
+                    block,
+                    self.locals.clone(),
+                    self.image.tracks.len(),
+                ));
+                Ok(())
+            }
+            HirStmt::Control(Control::On(_), block) => {
+                let ctx = node
+                    .as_ref()
+                    .map(|(t, vals, children)| (*t, &**vals, *children));
+                self.on(block, ctx)
+            }
+            HirStmt::Control(Control::Set, block) => self.set(block),
+            HirStmt::Control(Control::Spread(_), fields) => self.skin_spread(fields),
+            HirStmt::Declare(Declaration::Event, fields) => self.event(fields),
+            HirStmt::Control(Control::Emit, fields) => self.emit(fields),
+            HirStmt::Control(Control::WriteIntent, fields) => self.write_intent(fields),
+            HirStmt::Control(Control::Fill(_), block) => {
+                self.fill(block, node.as_ref().map(|v| v.0))
+            }
+            HirStmt::Slot(id) => self.slot(id),
+            HirStmt::Forward(h) => self.forward(h, node.as_ref().map(|v| v.0)),
+            HirStmt::Control(Control::ExportGroup(_), block) => {
+                self.export_group(block, node.as_ref().map(|v| v.0))
+            }
+            HirStmt::Declare(
+                kind @ (Declaration::Let
+                | Declaration::State
+                | Declaration::Computed
+                | Declaration::Output),
+                block,
+            ) => self.local(kind, block),
+            HirStmt::Control(Control::For, block) => self.for_loop(block),
+            HirStmt::Control(op @ (Control::Provide(_) | Control::Consume(_)), block) => {
+                self.channel(block, op)
+            }
+            HirStmt::Node(id) => self.node(id, b.nodes().get(id).ok_or(INVALID)?),
+            HirStmt::Attr(a) => self.attribute(a, tag, node),
+            HirStmt::StateScope(_) | HirStmt::Pattern(_) => Ok(()),
+            HirStmt::Rule(_) | HirStmt::SkinMatch(_) => self.style_rule(st, node),
+            _ => Err(INVALID),
+        }
+    }
+
+    #[inline(never)]
+    fn skin_part(&mut self, fields: Block, tag: Tag) -> Result<()> {
+        let b = self.body;
+        let name = target(b, fields).ok_or(INVALID)?;
+        let r = self.start(tag, Some(&name));
+        self.block(nested(b, fields, Control::Scope)?, Tag::SkinLeafBody, None)?;
+        self.end(r)
+    }
+
+    #[inline(never)]
+    fn context_mask(&mut self, block: Block) -> Result<()> {
+        let b = self.body;
+        let key = target(b, block)
+            .or_else(|| block_modifier(b, block).map(str::to_owned))
+            .ok_or(INVALID)?;
+        let r = self.start(Tag::ContextMask, Some(&key));
+        self.bind(
+            r,
+            &format!("@command_mask:{key}"),
+            Expr {
+                ty: TY_BOOL_ID,
+                kind: E::Constant(Constant::Bits(1)),
+            },
+            None,
+        )?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn skin_spread(&mut self, fields: Block) -> Result<()> {
+        let b = self.body;
+        let name = target(b, fields).ok_or(INVALID)?;
+        let sym = self
+            .resolver
+            .universe
+            .resolve(self.origin.file, &name)
+            .ok_or(INVALID)?;
+        let id = *self.image.skins.get(&sym.owner).ok_or(INVALID)?;
+        let r = self.start(Tag::SkinSpread, None);
+        self.rec_mut(r)?.payload.push(id);
+        let args = b
+            .block(fields)
+            .ok_or(INVALID)?
+            .iter()
+            .filter_map(|s| match s {
+                HirStmt::Argument(h) => b.args().get(h.index()).copied(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (slot, key, value) in self.skin_args(sym.owner, &args)? {
+            let rec = self.start(Tag::Arg, key.as_deref());
+            self.bind(rec, "skin_spread", value, Some(slot))?;
+        }
+        self.end(r)
+    }
+
+    #[inline(never)]
+    fn export_group(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
+        let b = self.body;
+        for s in b.block(block).ok_or(INVALID)? {
+            let HirStmt::Forward(h) = *s else {
+                return Err(INVALID);
+            };
+            self.forward(h, tag)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn attribute(
+        &mut self,
+        a: Handle<HirAttr>,
+        tag: Tag,
+        node: &mut Option<NodeContext<'_>>,
+    ) -> Result<()> {
+        let b = self.body;
+        if let Some(&HirAttr::Spread(caps)) = b.attrs().get(a) {
+            let idx = self.start(Tag::RootSpread, None);
+            if let SpreadCaps::Explicit(caps) = caps {
+                let r = self.rec_mut(idx)?;
+                r.flags = sema::resolve_caps(b, caps).0.into();
+                for cap in caps.get(b.caps().values()).ok_or(INVALID)? {
+                    for &k in cap.exclusions.get(b.names()).ok_or(INVALID)? {
+                        r.symbols
+                            .push((r.payload.len(), b.text(k).ok_or(INVALID)?.to_owned()));
+                        r.payload.push(0);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        let (key, e, channel) = match *b.attrs().get(a).ok_or(INVALID)? {
+            HirAttr::Property(k, e) => (k, Some(e), None),
+            HirAttr::Binding(k, op, block) => (Some(k), None, Some((op, block))),
+            _ => return Err(INVALID),
+        };
+        let key = key.and_then(|k| b.text(k));
+        let label = key
+            .or_else(|| {
+                node.as_ref().map(|n| match n.0 {
+                    "spacer" => "len",
+                    "image" => "src",
+                    other => other,
+                })
+            })
+            .ok_or(INVALID)?;
+        let actual = tag == Tag::Actuals;
+        let r = self.start(
+            if actual {
+                Tag::Actual
+            } else if tag == Tag::CommandContext {
+                Tag::ContextEntry
+            } else {
+                Tag::Property
+            },
+            key,
+        );
+        let param = if actual {
+            node.as_ref()
+                .and_then(|(tag, _, _)| self.resolver.universe.resolve(self.origin.file, tag))
+                .and_then(|sym| {
+                    let (_, _, callee) = self.resolver.universe.body(sym.owner)?;
+                    let ty = callee
+                        .params()
+                        .values()
+                        .iter()
+                        .find(|p| p.caps.is_none() && callee.text(p.name) == Some(label))?
+                        .ty?;
+                    self.image.annotations.get(&(sym.owner, ty)).copied()
+                })
+        } else {
+            None
+        };
+        let native = node
+            .as_ref()
+            .filter(|_| param.is_none())
+            .and_then(|(tag, _, _)| {
+                Controller::for_node_tag(tag)
+                    .or_else(|| Controller::for_tag(self.image.controllers.get(&self.origin)?))?
+                    .property(label)
+            });
+        let keyword = match native {
+            Some(NativeProperty::Keyword(c)) => {
+                crate::model::nodes::controller_enum(label).map(|name| (name, c))
+            }
+            _ => None,
+        };
+        let expected = keyword
+            .map(|(name, _)| self.image.prelude(name))
+            .transpose()?;
+        let hint = param.or(expected).or_else(|| {
+            if let Some(native) = native {
+                match native {
+                    NativeProperty::Exact(ty @ (TY_LENGTH_ID | TY_DURATION_ID)) => {
+                        Some(ty | NULLABLE_TYPE_BIT)
+                    }
+                    NativeProperty::Style => property_type(label),
+                    _ => None,
+                }
+            } else if key.is_none() && label == "len" {
+                Some(TY_SIZE_SPEC_ID)
+            } else if (label == "src" || (key.is_none() && label == "image"))
+                && node.as_ref().is_some_and(|(tag, _, _)| *tag == "image")
+            {
+                Some(TY_ASSET_IMAGE_ID)
+            } else if label == "icon"
+                || (label == "src" && node.as_ref().is_some_and(|(tag, _, _)| *tag == "icon"))
+            {
+                Some(TY_ASSET_ICON_ID)
+            } else {
+                property_type(label)
+            }
+        });
+        // Direction keywords share spelling with state predicates.
+        let hint = hint.or_else(|| {
+            (label == "direction" || matches!(native, Some(NativeProperty::Keyword(_))))
+                .then_some(TY_U64_ID)
+        });
+        let ink = if param.is_none()
+            && (matches!(label, "color" | "bg" | "fill" | "outline" | "tint")
+                || label.ends_with("_color"))
+        {
+            e.and_then(|id| attachments::sentinel(b, id))
+        } else {
+            None
+        };
+        let mut expr = if ink.is_some() {
+            Expr {
+                ty: TY_COLOR_ID,
+                kind: E::Constant(Constant::Color([0; 4])),
+            }
+        } else if let Some((op, block)) = channel {
+            let bind = self.start(Tag::Binding, None);
+            let mut value = None;
+            let mut flags = match op {
+                BindOp::Writable => 2,
+                BindOp::Forward => 3,
+                BindOp::Value => 1,
+            };
+            for part in b.block(block).ok_or(INVALID)? {
+                match *part {
+                    HirStmt::Expr(e) => {
+                        value = Some(if op == BindOp::Forward {
+                            self.forward_value(e, hint)?
+                        } else {
+                            self.expr(e, hint)?
+                        });
+                    }
+                    HirStmt::Control(Control::Place, path) => {
+                        value = Some(self.writable(path)?.1);
+                    }
+                    HirStmt::Control(Control::Policy, p) => {
+                        let mut key = None;
+                        for item in b.block(p).ok_or(INVALID)? {
+                            let HirStmt::Label(k) = *item else {
+                                return Err(INVALID);
+                            };
+                            let choice = b.text(k).ok_or(INVALID)?;
+                            key.get_or_insert(choice);
+                            flags |= match choice {
+                                "change" => 4,
+                                "blur" => 8,
+                                "enter" => 16,
+                                _ => return Err(INVALID),
+                            };
+                        }
+                        self.start(Tag::Policy, key);
+                    }
+                    _ => return Err(INVALID),
+                }
+            }
+            self.rec_mut(bind)?.flags = flags;
+            self.end(bind)?;
+            value.ok_or(INVALID)?
+        } else if param.is_none() && label == "skin" {
+            self.skin_choice(e.ok_or(INVALID)?)?
+        } else {
+            self.expr(e.ok_or(INVALID)?, hint)?
+        };
+        if param.is_none()
+            && matches!(label, "texture" | "fallback_texture")
+            && expr.ty & !NULLABLE_TYPE_BIT != TY_ASSET_IMAGE_ID
+            && expr.ty != TY_NULL_LITERAL
+        {
+            self.image.diagnostic = Some(CompilerDiagnostic::error(
+                "E205",
+                self.resolver.universe.path(self.origin.file),
+                None,
+                "expression type must be AssetRef<Image>?",
+            ));
+            return Err(INVALID);
+        }
+        if let Some((_, cases)) = keyword
+            && Some(expr.ty & !NULLABLE_TYPE_BIT) == expected
+        {
+            expr = crate::model::nodes::native_keyword(expr, cases).ok_or(INVALID)?;
+        }
+        if param.is_none() && matches!(label, "cols" | "rows") && expr.ty == TY_TRACK_SIZE_ID {
+            expr = Expr {
+                ty: self.image.types.list(TY_TRACK_SIZE_ID).map_err(|_| CAP)?,
+                kind: E::Composite {
+                    slots: vec![(0, expr)],
+                },
+            };
+        }
+        if param.is_none()
+            && matches!(label, "shadow" | "box_shadow")
+            && self
+                .image
+                .types
+                .list_elem(expr.ty)
+                .is_some_and(|ty| ty & NULLABLE_TYPE_BIT == 0)
+        {
+            let layer = self.image.record_layout(label, Vec::new())?;
+            let list = self
+                .image
+                .types
+                .list(layer | NULLABLE_TYPE_BIT)
+                .map_err(|_| CAP)?;
+            expr = self.shadow_layers(expr, list, layer)?;
+        }
+        if param.is_none() && label == "scroll_bounce" && expr.ty != TY_NULL_LITERAL {
+            let fields = fret_loader::schema::scroll_bounce_record::FIELDS;
+            let indices = fields
+                .iter()
+                .map(|(name, _)| {
+                    self.image
+                        .types
+                        .field(expr.ty, name)
+                        .map(|v| v.0)
+                        .ok_or(INVALID)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            if indices.iter().copied().ne(0..short(fields.len())?) {
+                let ty = self
+                    .image
+                    .types
+                    .anonymous(
+                        NominalTypeKind::Struct,
+                        fields.map(|(name, t)| (name.to_owned(), t)).to_vec(),
+                    )
+                    .map_err(|_| CAP)?;
+                expr = Expr {
+                    ty: ty | (expr.ty & NULLABLE_TYPE_BIT),
+                    kind: E::Reorder {
+                        receiver: Box::new(expr),
+                        indices,
+                    },
+                };
+            }
+        }
+        if matches!(expr.ty, TY_INT_ID | TY_RATIO_ID)
+            && (hint.map(|t| t & !NULLABLE_TYPE_BIT) == Some(TY_NUMBER_ID)
+                || matches!(native, Some(NativeProperty::Exact(TY_NUMBER_ID))))
+        {
+            expr = crate::model::tokens::fold(Expr {
+                ty: TY_NUMBER_ID,
+                kind: E::Unary {
+                    opcode: OP_PURE_ARITH,
+                    mode: dag::ARITH_NUMBER,
+                    value: Box::new(expr),
+                },
+            });
+        }
+        if expr.ty == TY_LENGTH_ID && hint == Some(TY_SIZE_SPEC_ID) {
+            expr = expression::as_size(expr);
+        }
+        let is_param = param.is_some();
+        if !is_param
+            && expr.ty & !NULLABLE_TYPE_BIT == TY_LENGTH_ID
+            && let Some((tag, _, _)) = node.as_ref()
+        {
+            let controller = Controller::for_node_tag(tag)
+                .or_else(|| Controller::for_tag(self.image.controllers.get(&self.origin)?))
+                .or_else(|| {
+                    b.stmts().iter().find_map(|s| match *s {
+                        HirStmt::Wraps(e, _) => Controller::for_tag(&sema::body_path_string(b, e)?),
+                        _ => None,
+                    })
+                });
+            if matches!(
+                controller.and_then(|c| c.property(label)),
+                Some(NativeProperty::ScalarOr(TY_LENGTH_ID) | NativeProperty::Exact(TY_LENGTH_ID))
+            ) {
+                let unit = match expr.kind {
+                    E::Constant(Constant::Bits(n)) => Some(crate::model::expr::length_parts(n).0),
+                    _ => None,
+                };
+                let both = matches!(unit, None | Some(LEN_TAG_VMIN | LEN_TAG_VMAX));
+                for (needed, name, token) in [
+                    (
+                        unit.is_none_or(|u| u == LEN_TAG_REM),
+                        "__controller_font_scale",
+                        ".text_a11y_scale",
+                    ),
+                    (both || unit == Some(LEN_TAG_VW), "__controller_width", ".w"),
+                    (
+                        both || unit == Some(LEN_TAG_VH),
+                        "__controller_height",
+                        ".h",
+                    ),
+                ] {
+                    if needed
+                        && let Some(metric) = crate::model::tokens::builtin_token(
+                            fret_loader::schema::QueryRoot::View,
+                            token,
+                        )
+                    {
+                        self.bind(r, name, metric, None)?;
+                    }
+                }
+            }
+        }
+        if !is_param && crate::model::nodes::radius(label) {
+            let mode = match e.and_then(|id| sema::dot_member_name(b, id)) {
+                Some("concentric") => Some(RomCornerRadiusMode::Concentric),
+                Some("parent_radius") => Some(RomCornerRadiusMode::ParentRadius),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                self.rec_mut(r)?.payload.push(mode as u32);
+                expr = expression::constant(V::Int(0), Some(TY_LENGTH_ID))?;
+            }
+            let pair = match label {
+                "radius_start" => Some(["radius_top_start", "radius_bottom_start"]),
+                "radius_end" => Some(["radius_top_end", "radius_bottom_end"]),
+                "radius_top" => Some(["radius_top_start", "radius_top_end"]),
+                "radius_bottom" => Some(["radius_bottom_start", "radius_bottom_end"]),
+                _ => None,
+            };
+            if let Some([first, second]) = pair {
+                self.rec_mut(r)?.name = Some(first.to_owned());
+                self.bind_ex(r, first, expr.clone(), None, Some(first.into()))?;
+                let other = self.start(self.rec(r)?.tag, Some(second));
+                if let Some(mode) = mode {
+                    self.rec_mut(other)?.payload.push(mode as u32);
+                }
+                self.bind_ex(other, second, expr, None, Some(second.into()))?;
+                return Ok(());
+            }
+        }
+        let style_prop = (!is_param && key.is_some()).then(|| label.to_owned());
+        let dag = if label == "transform" && !is_param {
+            let fields = self
+                .image
+                .types
+                .get(expr.ty)
+                .ok_or(INVALID)?
+                .members
+                .clone();
+            let first = count(self.image.dags.len())?;
+            for (idx, (field, ty)) in fields.into_iter().enumerate() {
+                let index = short(idx)?;
+                let value = match &expr.kind {
+                    E::Composite { slots } => slots
+                        .iter()
+                        .find(|(i, _)| *i == index)
+                        .ok_or(INVALID)?
+                        .1
+                        .clone(),
+                    _ => Expr {
+                        ty,
+                        kind: E::Field {
+                            receiver: Box::new(expr.clone()),
+                            index,
+                            optional: false,
+                        },
+                    },
+                };
+                self.bind(r, &field, value, None)?;
+            }
+            first
+        } else {
+            if tag == Tag::CommandContext {
+                self.bind(r, &format!("@command_context:{label}"), expr, None)?
+            } else {
+                self.bind_ex(r, label, expr, None, style_prop)?
+            }
+        };
+        if let Some(handle) = ink {
+            self.image.static_refs.insert(dag, (3, handle));
+        }
+        if matches!(self.kind, DagOwnerKind::ModOverride | DagOwnerKind::ModSkin)
+            && label == "box_shadow"
+            && let Some(root_expr) = self.image.dags.get(dag as usize).map(|d| &d.root)
+            && let E::Composite { slots } = &root_expr.kind
+            && let Some((field, _)) = self.image.types.field(root_expr.ty, "blur")
+            && slots.iter().any(|(slot, _)| *slot == field)
+        {
+            self.rec_mut(r)?.payload.push(u32::from(field));
+        }
+        if actual && key.is_some() {
+            if channel.is_none() {
+                let binding = self.start(Tag::Binding, None);
+                self.rec_mut(binding)?.flags = 1;
+            }
+            if let Some(&HirExpr::HandleRef(k)) = e.and_then(|h| b.exprs().get(h)) {
+                self.records.last_mut().ok_or(INVALID)?.handle = b.text(k).map(str::to_owned);
+            }
+            self.end(r)?;
+        }
+        if !actual && let Some(&HirExpr::HandleRef(k)) = e.and_then(|h| b.exprs().get(h)) {
+            self.rec_mut(r)?.handle = b.text(k).map(str::to_owned);
+        }
+        if let Some((_, values, _)) = node {
+            values.insert(label.to_string(), dag);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn style_rule(&mut self, st: HirStmt, node: &mut Option<NodeContext<'_>>) -> Result<()> {
+        let b = self.body;
+        let arms = match st {
+            HirStmt::Rule(id) => sema::rule_branches(b, b.rules().get(id).ok_or(INVALID)?)
+                .map(|(e, body)| (e, None, body))
+                .collect::<Vec<_>>(),
+            HirStmt::SkinMatch(id) => {
+                let m = b.skin_matches().get(id).ok_or(INVALID)?;
+                sema::rule_blocks(b, st)
+                    .into_iter()
+                    .map(|body| {
+                        let p = b.block(body).and_then(|s| {
+                            s.iter().find_map(|s| {
+                                if let HirStmt::Pattern(p) = *s {
+                                    Some(p)
+                                } else {
+                                    None
+                                }
+                            })
+                        });
+                        (
+                            Some(m.input),
+                            p,
+                            nested(b, body, Control::Scope).unwrap_or(body),
+                        )
+                    })
+                    .collect()
+            }
+            _ => return Err(INVALID),
+        };
+        let ladder = arms.len() > 1;
+        let mut remaining: Option<Expr> = None;
+        let mut watches = BTreeMap::<String, u32>::new();
+        let mut previous_tier = 0;
+        for (condition, pattern, effects) in arms {
+            let mut tier = previous_tier;
+            let mut negated = false;
+            let value = if let Some(e) = condition {
+                if let Some(p) = pattern {
+                    let input = self.expr(e, None)?;
+                    self.pattern(p, &input)?
+                } else {
+                    tier = guards::tier(b, e);
+                    sema::expr::visit_expr(b, e, |id, _| {
+                        if let Some((name, mask)) = self.guard_read(id) {
+                            *watches.entry(name.into()).or_default() |= mask;
+                        }
+                        false
+                    });
+                    if !ladder
+                        && let Some(&HirExpr::Unary {
+                            op: UnaryOp::Not,
+                            expr,
+                        }) = b.exprs().get(sema::unwrap_group(b, e))
+                        && let Some((_, mask)) = self.guard_read(sema::unwrap_group(b, expr))
+                    {
+                        negated = true;
+                        guards::pseudo(mask)
+                    } else {
+                        self.expr(e, Some(TY_BOOL_ID))?
+                    }
+                }
+            } else {
+                guards::literal(true)
+            };
+            previous_tier = tier;
+            let value = if ladder {
+                let next = guards::not(value.clone());
+                if let Some(prev) = remaining.take() {
+                    remaining = Some(guards::and(prev.clone(), next));
+                    guards::and(prev, value)
+                } else {
+                    remaining = Some(next);
+                    value
+                }
+            } else {
+                value
+            };
+            for (name, &mask) in &watches {
+                self.leaf(
+                    Tag::StateScope,
+                    0,
+                    attachments::Leaf::Consumer(name.clone(), mask, negated),
+                )?;
+            }
+            let r = self.start(Tag::WhenBlock, None);
+            self.rec_mut(r)?.flags = tier;
+            let dag = self.bind(r, "when", value, None)?;
+            self.guards.push(dag);
+            self.rec_mut(r)?.payload.push(dag);
+            let mut conditional = BTreeMap::new();
+            let child_ctx = node
+                .as_ref()
+                .map(|(n, _, children)| (*n, &mut conditional, *children));
+            self.block(effects, Tag::WhenBlock, child_ctx)?;
+            if let Some((_, values, _)) = node {
+                for (key, dag) in conditional {
+                    if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
+                        && self.image.dags.get(dag as usize).is_some_and(|d| {
+                            self.image.types.taint(d.root.ty) == crate::model::Taint::OuterSecret
+                        })
+                    {
+                        values.insert("@secret".into(), dag);
+                    }
+                }
+            }
+            self.end(r)?;
+        }
+        Ok(())
+    }
+
+    // Native event types depend on all body properties. Check handlers last,
+    // then restore their lexical record positions without reordering the DAG.
+
+    #[inline(never)]
+    fn delayed_handlers(
+        &mut self,
+        delayed: Vec<DelayedHandler>,
+        node: &Option<NodeContext<'_>>,
+    ) -> Result<()> {
+        let outer = self.locals.clone();
+        let mut offset = 0usize;
+        for (at, block, env, track_start) in delayed {
+            self.locals = env;
+            let at = at.checked_add(offset).ok_or(CAP)?;
+            let begin = self.records.len();
+            let ctx = node
+                .as_ref()
+                .map(|(t, vals, children)| (*t, &**vals, *children));
+            self.on(block, ctx)?;
+            let len = self.records.len().checked_sub(begin).ok_or(INVALID)?;
+            for (i, rec) in self
+                .records
+                .get_mut(at..)
+                .ok_or(INVALID)?
+                .iter_mut()
+                .enumerate()
+            {
+                let indices: &[usize] = match rec.tag {
+                    Tag::IfNode | Tag::IfHandler => &[1, 2],
+                    Tag::NodeArm | Tag::HandlerArm => &[1],
+                    Tag::ForNode => &[2],
+                    _ => &[],
+                };
+                for &field in indices {
+                    let target = rec.payload.get_mut(field).ok_or(INVALID)?;
+                    if *target != u32::MAX {
+                        *target = if i + at < begin {
+                            target.checked_add(count(len)?)
+                        } else {
+                            target.checked_sub(count(begin.checked_sub(at).ok_or(INVALID)?)?)
+                        }
+                        .ok_or(CAP)?;
+                    }
+                }
+            }
+            let (tracks, rem) = self
+                .image
+                .tracks
+                .get_mut(track_start..)
+                .ok_or(INVALID)?
+                .as_chunks_mut::<52>();
+            if !rem.is_empty() {
+                return Err(INVALID);
+            }
+            for track in tracks {
+                if u16::from_le_bytes([track[14], track[15]]) == self.id {
+                    let pos = u32::from_le_bytes([track[28], track[29], track[30], track[31]]);
+                    let updated = pos.checked_add(count(len)?).ok_or(CAP)?;
+                    track
+                        .get_mut(28..32)
+                        .ok_or(INVALID)?
+                        .copy_from_slice(&updated.to_le_bytes());
+                }
+            }
+            self.records.get_mut(at..).ok_or(INVALID)?.rotate_right(len);
+            offset = offset.checked_add(len).ok_or(CAP)?;
+        }
+        self.locals = outer;
+        Ok(())
     }
 
     // A first call can allocate a specialized owner while the caller still has
@@ -1411,11 +1458,19 @@ impl Owner<'_, '_> {
     }
 
     fn node(&mut self, node: Handle<HirNode>, n: &HirNode) -> Result<()> {
+        let mut record = self.start_node(node, n)?;
+        for &s in self.body.block(n.children).ok_or(INVALID)? {
+            self.node_child(node, n, &mut record, s)?;
+        }
+        self.finish_node(node, n, record)
+    }
+
+    #[inline(never)]
+    fn start_node(&mut self, node: NodeId, n: &HirNode) -> Result<NodeRecord> {
         let b = self.body;
         let tag = sema::nominal_name(b, n.tag).ok_or(INVALID)?;
         let idx = self.start(Tag::Node, Some(&tag));
         self.rec_mut(idx)?.source_node = Some(node);
-        let mut values = BTreeMap::new();
         self.rec_mut(idx)?.handle = n.handle.and_then(|id| match *b.exprs().get(id)? {
             HirExpr::HandleRef(s) => b.text(s).map(str::to_owned),
             _ => None,
@@ -1471,73 +1526,114 @@ impl Owner<'_, '_> {
         {
             self.wire(w)?;
         }
-        let mut providers = false;
-        let mut instantiated = false;
-        for &s in b.block(n.children).ok_or(INVALID)? {
-            if matches!(s, HirStmt::Control(Control::Scope, _)) {
-                self.providers(idx, n)?;
-                providers = true;
-            }
-            match s {
-                HirStmt::Attach(a) => self.directive(a)?,
-                HirStmt::StateScope(_) => {}
-                HirStmt::Part(part) => {
-                    let part = b.parts().get(part).ok_or(INVALID)?;
-                    let r = self.start(Tag::PartSpec, b.text(part.name));
-                    self.rec_mut(r)?.flags = u16::from(part.exported);
-                    if let Some(caps) = part.caps {
-                        let first = caps
-                            .get(b.caps().values())
-                            .ok_or(INVALID)?
-                            .first()
-                            .and_then(|cap| b.text(cap.name));
-                        self.start(Tag::TypeArgs, first);
-                        self.end(r)?;
-                    }
-                    if let Some(inner) = part.inner {
-                        self.rec_mut(r)?
-                            .symbols
-                            .push((0, b.text(inner).ok_or(INVALID)?.to_owned()));
-                        self.rec_mut(r)?.payload.push(0);
-                    }
-                }
-                HirStmt::Control(Control::Actuals, block) => {
-                    self.block(
-                        block,
-                        Tag::Actuals,
-                        Some((&tag, &mut values, Some(n.children))),
-                    )?;
-                    if let (Some(callee), Some((rank, id))) = (callee, variant) {
-                        instantiated = true;
-                        self.instantiate(callee, rank, id, node)?;
-                    }
-                }
-                HirStmt::Control(Control::Scope, block) => {
-                    let body = b.block(block).ok_or(INVALID)?;
-                    if callee.is_some() && !body.is_empty() && body.iter().all(|s| matches!(*s,HirStmt::Control(Control::ExportGroup(_),group) if b.block(group).is_some_and(<[_]>::is_empty))) {continue;}
-                    let start = self.records.len();
-                    self.block(
-                        block,
-                        Tag::NodeBody,
-                        Some((&tag, &mut values, Some(n.children))),
-                    )?;
-                    if start >= 2
-                        && self
-                            .records
-                            .get(start - 1)
-                            .is_some_and(|r| r.tag == Tag::DirectivePayload && r.size == 1)
-                        && self
-                            .records
-                            .get(start - 2)
-                            .is_some_and(|r| r.name.as_deref() == Some("scroll_scope"))
-                    {
-                        let refs = self.rec(start - 1)?.refs.clone();
-                        self.rec_mut(start)?.refs = refs;
-                    }
-                }
-                _ => return Err(INVALID),
-            }
+        Ok(NodeRecord {
+            idx,
+            tag,
+            callee,
+            variant,
+            values: BTreeMap::new(),
+            providers: false,
+            instantiated: false,
+        })
+    }
+
+    #[inline(never)]
+    fn node_child(
+        &mut self,
+        node: NodeId,
+        n: &HirNode,
+        record: &mut NodeRecord,
+        s: HirStmt,
+    ) -> Result<()> {
+        let b = self.body;
+        if matches!(s, HirStmt::Control(Control::Scope, _)) {
+            self.providers(record.idx, n)?;
+            record.providers = true;
         }
+        match s {
+            HirStmt::Attach(a) => self.directive(a)?,
+            HirStmt::StateScope(_) => {}
+            HirStmt::Part(part) => self.node_part(part)?,
+            HirStmt::Control(Control::Actuals, block) => {
+                self.block(
+                    block,
+                    Tag::Actuals,
+                    Some((&record.tag, &mut record.values, Some(n.children))),
+                )?;
+                if let (Some(callee), Some((rank, id))) = (record.callee, record.variant) {
+                    record.instantiated = true;
+                    self.instantiate(callee, rank, id, node)?;
+                }
+            }
+            HirStmt::Control(Control::Scope, block) => {
+                let body = b.block(block).ok_or(INVALID)?;
+                if record.callee.is_some() && !body.is_empty() && body.iter().all(|s| matches!(*s,HirStmt::Control(Control::ExportGroup(_),group) if b.block(group).is_some_and(<[_]>::is_empty))) {return Ok(());}
+                let start = self.records.len();
+                self.block(
+                    block,
+                    Tag::NodeBody,
+                    Some((&record.tag, &mut record.values, Some(n.children))),
+                )?;
+                self.scroll_scope_refs(start)?;
+            }
+            _ => return Err(INVALID),
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn node_part(&mut self, part: Handle<VisualPart>) -> Result<()> {
+        let b = self.body;
+        let part = b.parts().get(part).ok_or(INVALID)?;
+        let r = self.start(Tag::PartSpec, b.text(part.name));
+        self.rec_mut(r)?.flags = u16::from(part.exported);
+        if let Some(caps) = part.caps {
+            let first = caps
+                .get(b.caps().values())
+                .ok_or(INVALID)?
+                .first()
+                .and_then(|cap| b.text(cap.name));
+            self.start(Tag::TypeArgs, first);
+            self.end(r)?;
+        }
+        if let Some(inner) = part.inner {
+            self.rec_mut(r)?
+                .symbols
+                .push((0, b.text(inner).ok_or(INVALID)?.to_owned()));
+            self.rec_mut(r)?.payload.push(0);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn scroll_scope_refs(&mut self, start: usize) -> Result<()> {
+        if start >= 2
+            && self
+                .records
+                .get(start - 1)
+                .is_some_and(|r| r.tag == Tag::DirectivePayload && r.size == 1)
+            && self
+                .records
+                .get(start - 2)
+                .is_some_and(|r| r.name.as_deref() == Some("scroll_scope"))
+        {
+            let refs = self.rec(start - 1)?.refs.clone();
+            self.rec_mut(start)?.refs = refs;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_node(&mut self, node: NodeId, n: &HirNode, record: NodeRecord) -> Result<()> {
+        let NodeRecord {
+            idx,
+            tag,
+            callee,
+            variant,
+            values,
+            providers,
+            instantiated,
+        } = record;
         if !providers {
             self.providers(idx, n)?;
         }

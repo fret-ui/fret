@@ -8,6 +8,25 @@ pub(super) struct MaxDepthBound {
     pub binder: Option<String>,
 }
 
+// Component calls allocate slots in depth-first order. Retain only the caller's
+// traversal state and the information needed to link a completed callee.
+struct LayoutPlan<'a> {
+    body: &'a BodyHir,
+    scope: &'a sema::ModuleScope,
+    rank: usize,
+    local_count: u16,
+    forwarded: u16,
+    steps: std::vec::IntoIter<(Step, u16)>,
+}
+struct LayoutCall<'a> {
+    key: InstanceKey,
+    node: NodeId,
+    relays: Vec<(ForwardKind, &'a str, &'a str)>,
+    fresh: bool,
+    pending: u16,
+    start: u16,
+}
+
 fn kosaraju_sccs(graph: &BTreeMap<OwnerId, BTreeSet<OwnerId>>) -> Vec<Vec<OwnerId>> {
     let mut reversed: BTreeMap<OwnerId, Vec<OwnerId>> = BTreeMap::new();
     for (&site, edges) in graph {
@@ -639,10 +658,7 @@ impl Image {
                     self.component_layout(
                         i,
                         r,
-                        origin,
-                        &BTreeMap::new(),
-                        NativeInputs::new(),
-                        0,
+                        &(origin, BTreeMap::new(), NativeInputs::new(), 0),
                         0,
                     )?;
                 }
@@ -669,28 +685,43 @@ impl Image {
             }
         }
         for origin in deferred {
-            self.component_layout(i, r, origin, &BTreeMap::new(), NativeInputs::new(), 0, 0)?;
+            self.component_layout(i, r, &(origin, BTreeMap::new(), NativeInputs::new(), 0), 0)?;
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     fn component_layout(
         &mut self,
         i: &Inputs,
         r: &mut HirResolver<'_>,
-        origin: OwnerId,
-        subst: &sema::types::TypeSubst,
-        inputs: NativeInputs,
-        rec_depth: u16,
+        key: &InstanceKey,
         call_depth: usize,
     ) -> Result<()> {
         if call_depth > 64 {
             return Err(CAP);
         }
-        let key = (origin, subst.clone(), inputs.clone(), rec_depth);
-        if self.instances.contains_key(&key) {
+        if self.instances.contains_key(key) {
             return Ok(());
         }
+        let mut plan = self.begin_layout(i, r, key)?;
+        while let Some(step) = plan.steps.next() {
+            let Some(ref call) = self.prepare_call(i, r, key, &mut plan, step)? else {
+                continue;
+            };
+            self.component_layout(i, r, &call.key, call_depth + 1)?;
+            self.finish_call(key.0, &plan, call)?;
+        }
+        self.next_slot = self.next_slot.checked_add(plan.forwarded).ok_or(CAP)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn begin_layout<'a, 'u: 'a>(
+        &mut self,
+        i: &'a Inputs,
+        r: &mut HirResolver<'u>,
+        key: &InstanceKey,
+    ) -> Result<LayoutPlan<'a>> {
+        let (origin, ref subst, _, rec_depth) = *key;
         if let Some(&group) = self.recursion_groups.get(&origin) {
             let count = self.recursion_clone_counts.entry(group).or_default();
             if *count >= 32 {
@@ -700,7 +731,7 @@ impl Image {
         }
         let rank = self.next_rank;
         self.next_rank += 1;
-        self.instances.insert(key, rank);
+        self.instances.insert(key.clone(), rank);
         if rec_depth == 0 {
             self.ranks.insert(origin, rank);
         } else {
@@ -964,310 +995,353 @@ impl Image {
                     .insert(field_name.to_owned(), (slot, ty));
             }
         }
-        let mut forwarded = 0u16;
         self.projections.get_mut(&rank).ok_or(INVALID)?.annotations = b
             .types()
             .iter()
             .filter_map(|(h, _)| self.annotations.get(&(origin, h)).map(|&ty| (h, ty)))
             .collect();
 
-        for (step, before) in call_order(b, &pruned_ifs)? {
-            if let Step::Channel(block) = step
-                && let Some((name, _, _)) = channel(b, block)
-                && let Some(sym) = scope.resolve(&name)
-                && !self.channels.contains_key(&sym.owner)
-            {
-                let id = self.context_slot()?;
-                self.channels.insert(sym.owner, id);
-            }
-            let Step::Node(node) = step else { continue };
-            let n = b.nodes().get(node).ok_or(INVALID)?;
-            let arguments = sema::nominal_type_args(b, n.tag);
+        Ok(LayoutPlan {
+            body: b,
+            scope,
+            rank,
+            local_count,
+            forwarded: 0,
+            steps: call_order(b, &pruned_ifs)?.into_iter(),
+        })
+    }
 
-            let Some(tag) = sema::nominal_name(b, n.tag) else {
-                continue;
-            };
-            let Some(sym) = scope.resolve(&tag) else {
-                continue;
-            };
-            if sym.kind != ItemKind::Component {
-                continue;
-            }
-            let Some((_, _, callee)) = r.universe.body(sym.owner) else {
-                continue;
-            };
-
-            let mut relays = Vec::new();
-            let callee_pkg = i.scopes.get(&sym.owner.file).ok_or(INVALID)?.package;
-            if let Some(component) = i
-                .libraries
-                .get(&callee_pkg)
-                .and_then(|lib| lib.component(sym.owner))
-            {
-                for stmt in b.block(n.children).unwrap_or_default() {
-                    let HirStmt::Control(Control::Scope, children) = *stmt else {
-                        continue;
-                    };
-                    for s in b
-                        .block(children)
-                        .unwrap_or_default()
-                        .iter()
-                        .flat_map(|s| match *s {
-                            HirStmt::Control(Control::ExportGroup(_), group) => {
-                                b.block(group).unwrap_or_default()
-                            }
-                            _ => std::slice::from_ref(s),
-                        })
-                    {
-                        if let HirStmt::Forward(h) = *s
-                            && let Some(f) = b.forwards().get(h)
-                            && !f.has_binder_list
-                        {
-                            let slot = f.inner.and_then(|k| b.text(k)).unwrap_or_default();
-                            if matches!(f.kind, ForwardKind::Slot | ForwardKind::Event) {
-                                let outer = f
-                                    .effective_outer
-                                    .and_then(|k| b.text(k))
-                                    .unwrap_or_default();
-                                relays.push((f.kind, slot, outer));
-                            }
-                            let n = match f.kind {
-                                ForwardKind::Slot => component
-                                    .contract
-                                    .slots
-                                    .get(slot)
-                                    .map_or(0, |c| c.fields.len()),
-                                ForwardKind::Event => {
-                                    component.contract.events.get(slot).map_or(0, Vec::len)
-                                }
-                                ForwardKind::Part => 0,
-                            };
-                            forwarded = forwarded.checked_add(short(n)?).ok_or(CAP)?;
-                        }
-                    }
-                }
-            }
-            let names = sema::resolve::extract_type_params(callee);
-            let mut bound = BTreeMap::new();
-            for (name, t) in names.iter().zip(arguments) {
-                bound.insert(
-                    name.clone(),
-                    r.resolve_hir_type(origin, b, t, subst)
-                        .map_err(|_| INVALID)?,
-                );
-            }
-            if bound.len() != names.len()
-                && let Some(args) =
-                    sema::component::node_actuals_block(b, n).and_then(|s| b.block(s))
-            {
-                for arg in args {
-                    let HirStmt::Attr(a) = *arg else { continue };
-                    let (key, e, place) = match b.attrs().get(a) {
-                        Some(&HirAttr::Property(Some(k), e)) => (k, Some(e), None),
-                        Some(&HirAttr::Binding(k, _, fields)) => {
-                            let xs = b.block(fields).unwrap_or_default();
-                            let expr = xs.iter().find_map(|s| {
-                                if let HirStmt::Expr(e) = *s {
-                                    Some(e)
-                                } else {
-                                    None
-                                }
-                            });
-                            let place = xs.iter().find_map(|s| {
-                                if let HirStmt::Control(Control::Place, path) = *s {
-                                    Some(path)
-                                } else {
-                                    None
-                                }
-                            });
-                            (k, expr, place)
-                        }
-                        _ => continue,
-                    };
-                    let Some(t) = callee
-                        .params()
-                        .values()
-                        .iter()
-                        .find(|p| callee.text(p.name) == b.text(key))
-                        .and_then(|p| p.ty)
-                    else {
-                        continue;
-                    };
-                    let local = place
-                        .and_then(|path| records::target(b, path))
-                        .or_else(|| sema::body_path_string(b, e?));
-                    let mut value = local
-                        .as_ref()
-                        .and_then(|n| {
-                            b.params()
-                                .values()
-                                .iter()
-                                .find(|p| b.text(p.name) == Some(n))
-                                .and_then(|p| p.ty)
-                        })
-                        .and_then(|h| r.resolve_hir_type(origin, b, h, subst).ok());
-                    if value.is_none()
-                        && let Some(n) = &local
-                    {
-                        for s in b.stmts() {
-                            if let HirStmt::Declare(
-                                Declaration::State
-                                | Declaration::Let
-                                | Declaration::Computed
-                                | Declaration::Output,
-                                fields,
-                            ) = *s
-                                && records::target(b, fields).as_ref() == Some(n)
-                            {
-                                value =
-                                    b.block(fields).unwrap_or_default().iter().find_map(
-                                        |s| match *s {
-                                            HirStmt::Type(t) => {
-                                                r.resolve_hir_type(origin, b, t, subst).ok()
-                                            }
-                                            _ => None,
-                                        },
-                                    );
-                                break;
-                            }
-                        }
-                    }
-                    // A writable actual has a place instead of an expression.
-                    // Resolve its declaration before inferring generic arguments.
-                    if value.is_none()
-                        && let Some(sym) = local.as_deref().and_then(|n| scope.resolve(n))
-                        && matches!(
-                            sym.kind,
-                            ItemKind::Extern | ItemKind::State | ItemKind::Computed
-                        )
-                        && let Some((_, _, decl)) = r.universe.body(sym.owner)
-                    {
-                        let fields = if sym.bus_member.is_some() {
-                            bus_blocks(decl, sym.owner, Declaration::Extern)?
-                                .into_iter()
-                                .find_map(|(name, fields)| {
-                                    (name == sym.bus_member).then_some(fields)
-                                })
-                        } else {
-                            decl.block(decl.root().fields)
-                        };
-                        if let Some(fields) = fields
-                            && let Some(t) = fields.iter().find_map(|s| match *s {
-                                HirStmt::Type(t) => Some(t),
-                                _ => None,
-                            })
-                        {
-                            value = r
-                                .resolve_hir_type(sym.owner, decl, t, &BTreeMap::new())
-                                .ok();
-                            if fields.iter().any(|s|matches!(*s,HirStmt::Modifier(k) if decl.text(k)==Some("secret"))) {
-                                value = value.and_then(|ty|r.types.secret(ty).ok());
-                            }
-                        }
-                    }
-                    // Infer T from the writable leaf, e.g. rows[i].number_value,
-                    // after resolving the root in the caller's scope.
-                    if let Some(path) = place {
-                        value = value.and_then(|ty| writable_type(&mut r.types, b, path, ty));
-                    }
-                    if value.is_none()
-                        && let Some(label) = e.and_then(|id| {
-                            i.typed
-                                .get(&origin)?
-                                .expr_type_labels
-                                .get(id.index())?
-                                .as_deref()
-                        })
-                    {
-                        value = resolve_label(r, file, label, subst, 0);
-                    }
-                    if let Some(value) = value
-                        && !r.types.is_unknown(value)
-                        && !r.types.is_null(value)
-                    {
-                        r.infer_hir_type_args(sym.owner.file, callee, t, value, &names, &mut bound);
-                    }
-                    if names.len() == bound.len() {
-                        break;
-                    }
-                }
-            }
-            if names.len() != bound.len() {
-                continue;
-            }
-            let same_group = self.same_recursion_group(origin, sym.owner);
-            let callee_depth = if same_group {
-                let next = rec_depth.checked_add(1).ok_or(CAP)?;
-                let caller_limit = self.max_depths.get(&origin).ok_or(INVALID)?.limit;
-                let callee_limit = self.max_depths.get(&sym.owner).ok_or(INVALID)?.limit;
-                if next >= caller_limit || next >= callee_limit {
-                    return Err(CAP);
-                }
-                next
-            } else {
-                0
-            };
-            let native = native_inputs(i, origin, b, n, callee);
-            let key = (sym.owner, bound.clone(), native.clone(), callee_depth);
-            let fresh = !self.instances.contains_key(&key);
-            // Allocate a new callee after its actuals, before any caller handlers or fills.
-            let pending = local_count.saturating_sub(before);
-            self.next_slot = self.next_slot.checked_sub(pending).ok_or(CAP)?;
-            let start = self.next_slot;
-            self.component_layout(
-                i,
-                r,
-                sym.owner,
-                &bound,
-                native,
-                callee_depth,
-                call_depth + 1,
-            )?;
-            // Resolve relays in the declaring scope. A private payload type
-            // need not be imported by the forwarding component.
-            for (kind, inner, outer) in relays {
-                let fields = match kind {
-                    ForwardKind::Event => &mut self.events,
-                    ForwardKind::Slot => &mut self.slot_fields,
-                    ForwardKind::Part => continue,
-                };
-                if let Some(payload) = fields.get(&(sym.owner, inner.to_owned())).cloned() {
-                    if kind == ForwardKind::Event {
-                        self.projections
-                            .get_mut(&rank)
-                            .ok_or(INVALID)?
-                            .events
-                            .insert(outer.to_owned(), payload.clone());
-                    }
-                    fields.insert((origin, outer.to_owned()), payload);
-                }
-            }
-            let size = self.next_slot.checked_sub(start).ok_or(CAP)?;
-
-            self.next_slot = self.next_slot.checked_add(pending).ok_or(CAP)?;
-            let callee_rank = *self.instances.get(&key).ok_or(INVALID)?;
-            if fresh {
-                let layout = self.projections.get_mut(&callee_rank).ok_or(INVALID)?;
-                layout.caller = Some((rank, node));
-                layout.reserved = size;
-            }
-            if let Some(controller) = self.controllers.get(&origin).cloned()
-                && sema::component::component_body_block(b)
-                    .and_then(|body| b.block(body))
-                    .is_some_and(|ss| {
-                        ss.iter()
-                            .any(|s| matches!(*s, HirStmt::Node(h) if h == node))
-                    })
-            {
-                self.controllers.entry(sym.owner).or_insert(controller);
-            }
-            self.projections
-                .get_mut(&rank)
-                .ok_or(INVALID)?
-                .calls
-                .insert(node, callee_rank);
+    #[inline(never)]
+    fn prepare_call<'a>(
+        &mut self,
+        i: &Inputs,
+        r: &mut HirResolver<'_>,
+        key: &InstanceKey,
+        plan: &mut LayoutPlan<'a>,
+        (step, before): (Step, u16),
+    ) -> Result<Option<LayoutCall<'a>>> {
+        let (origin, ref subst, _, rec_depth) = *key;
+        let file = origin.file;
+        let LayoutPlan {
+            body: b,
+            scope,
+            local_count,
+            ..
+        } = *plan;
+        if let Step::Channel(block) = step
+            && let Some((name, _, _)) = channel(b, block)
+            && let Some(sym) = scope.resolve(&name)
+            && !self.channels.contains_key(&sym.owner)
+        {
+            let id = self.context_slot()?;
+            self.channels.insert(sym.owner, id);
         }
-        self.next_slot = self.next_slot.checked_add(forwarded).ok_or(CAP)?;
+        let Step::Node(node) = step else {
+            return Ok(None);
+        };
+        let n = b.nodes().get(node).ok_or(INVALID)?;
+        let arguments = sema::nominal_type_args(b, n.tag);
+
+        let Some(tag) = sema::nominal_name(b, n.tag) else {
+            return Ok(None);
+        };
+        let Some(sym) = scope.resolve(&tag) else {
+            return Ok(None);
+        };
+        if sym.kind != ItemKind::Component {
+            return Ok(None);
+        }
+        let Some((_, _, callee)) = r.universe.body(sym.owner) else {
+            return Ok(None);
+        };
+
+        let mut relays = Vec::new();
+        let callee_pkg = i.scopes.get(&sym.owner.file).ok_or(INVALID)?.package;
+        if let Some(component) = i
+            .libraries
+            .get(&callee_pkg)
+            .and_then(|lib| lib.component(sym.owner))
+        {
+            for stmt in b.block(n.children).unwrap_or_default() {
+                let HirStmt::Control(Control::Scope, children) = *stmt else {
+                    continue;
+                };
+                for s in b
+                    .block(children)
+                    .unwrap_or_default()
+                    .iter()
+                    .flat_map(|s| match *s {
+                        HirStmt::Control(Control::ExportGroup(_), group) => {
+                            b.block(group).unwrap_or_default()
+                        }
+                        _ => std::slice::from_ref(s),
+                    })
+                {
+                    if let HirStmt::Forward(h) = *s
+                        && let Some(f) = b.forwards().get(h)
+                        && !f.has_binder_list
+                    {
+                        let slot = f.inner.and_then(|k| b.text(k)).unwrap_or_default();
+                        if matches!(f.kind, ForwardKind::Slot | ForwardKind::Event) {
+                            let outer = f
+                                .effective_outer
+                                .and_then(|k| b.text(k))
+                                .unwrap_or_default();
+                            relays.push((f.kind, slot, outer));
+                        }
+                        let n = match f.kind {
+                            ForwardKind::Slot => component
+                                .contract
+                                .slots
+                                .get(slot)
+                                .map_or(0, |c| c.fields.len()),
+                            ForwardKind::Event => {
+                                component.contract.events.get(slot).map_or(0, Vec::len)
+                            }
+                            ForwardKind::Part => 0,
+                        };
+                        plan.forwarded = plan.forwarded.checked_add(short(n)?).ok_or(CAP)?;
+                    }
+                }
+            }
+        }
+        let names = sema::resolve::extract_type_params(callee);
+        let mut bound = BTreeMap::new();
+        for (name, t) in names.iter().zip(arguments) {
+            bound.insert(
+                name.clone(),
+                r.resolve_hir_type(origin, b, t, subst)
+                    .map_err(|_| INVALID)?,
+            );
+        }
+        if bound.len() != names.len()
+            && let Some(args) = sema::component::node_actuals_block(b, n).and_then(|s| b.block(s))
+        {
+            for arg in args {
+                let HirStmt::Attr(a) = *arg else { continue };
+                let (key, e, place) = match b.attrs().get(a) {
+                    Some(&HirAttr::Property(Some(k), e)) => (k, Some(e), None),
+                    Some(&HirAttr::Binding(k, _, fields)) => {
+                        let xs = b.block(fields).unwrap_or_default();
+                        let expr = xs.iter().find_map(|s| {
+                            if let HirStmt::Expr(e) = *s {
+                                Some(e)
+                            } else {
+                                None
+                            }
+                        });
+                        let place = xs.iter().find_map(|s| {
+                            if let HirStmt::Control(Control::Place, path) = *s {
+                                Some(path)
+                            } else {
+                                None
+                            }
+                        });
+                        (k, expr, place)
+                    }
+                    _ => continue,
+                };
+                let Some(t) = callee
+                    .params()
+                    .values()
+                    .iter()
+                    .find(|p| callee.text(p.name) == b.text(key))
+                    .and_then(|p| p.ty)
+                else {
+                    continue;
+                };
+                let local = place
+                    .and_then(|path| records::target(b, path))
+                    .or_else(|| sema::body_path_string(b, e?));
+                let mut value = local
+                    .as_ref()
+                    .and_then(|n| {
+                        b.params()
+                            .values()
+                            .iter()
+                            .find(|p| b.text(p.name) == Some(n))
+                            .and_then(|p| p.ty)
+                    })
+                    .and_then(|h| r.resolve_hir_type(origin, b, h, subst).ok());
+                if value.is_none()
+                    && let Some(n) = &local
+                {
+                    for s in b.stmts() {
+                        if let HirStmt::Declare(
+                            Declaration::State
+                            | Declaration::Let
+                            | Declaration::Computed
+                            | Declaration::Output,
+                            fields,
+                        ) = *s
+                            && records::target(b, fields).as_ref() == Some(n)
+                        {
+                            value =
+                                b.block(fields)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .find_map(|s| match *s {
+                                        HirStmt::Type(t) => {
+                                            r.resolve_hir_type(origin, b, t, subst).ok()
+                                        }
+                                        _ => None,
+                                    });
+                            break;
+                        }
+                    }
+                }
+                // A writable actual has a place instead of an expression.
+                // Resolve its declaration before inferring generic arguments.
+                if value.is_none()
+                    && let Some(sym) = local.as_deref().and_then(|n| scope.resolve(n))
+                    && matches!(
+                        sym.kind,
+                        ItemKind::Extern | ItemKind::State | ItemKind::Computed
+                    )
+                    && let Some((_, _, decl)) = r.universe.body(sym.owner)
+                {
+                    let fields = if sym.bus_member.is_some() {
+                        bus_blocks(decl, sym.owner, Declaration::Extern)?
+                            .into_iter()
+                            .find_map(|(name, fields)| (name == sym.bus_member).then_some(fields))
+                    } else {
+                        decl.block(decl.root().fields)
+                    };
+                    if let Some(fields) = fields
+                        && let Some(t) = fields.iter().find_map(|s| match *s {
+                            HirStmt::Type(t) => Some(t),
+                            _ => None,
+                        })
+                    {
+                        value = r
+                            .resolve_hir_type(sym.owner, decl, t, &BTreeMap::new())
+                            .ok();
+                        if fields.iter().any(
+                            |s| matches!(*s,HirStmt::Modifier(k) if decl.text(k)==Some("secret")),
+                        ) {
+                            value = value.and_then(|ty| r.types.secret(ty).ok());
+                        }
+                    }
+                }
+                // Infer T from the writable leaf, e.g. rows[i].number_value,
+                // after resolving the root in the caller's scope.
+                if let Some(path) = place {
+                    value = value.and_then(|ty| writable_type(&mut r.types, b, path, ty));
+                }
+                if value.is_none()
+                    && let Some(label) = e.and_then(|id| {
+                        i.typed
+                            .get(&origin)?
+                            .expr_type_labels
+                            .get(id.index())?
+                            .as_deref()
+                    })
+                {
+                    value = resolve_label(r, file, label, subst, 0);
+                }
+                if let Some(value) = value
+                    && !r.types.is_unknown(value)
+                    && !r.types.is_null(value)
+                {
+                    r.infer_hir_type_args(sym.owner.file, callee, t, value, &names, &mut bound);
+                }
+                if names.len() == bound.len() {
+                    break;
+                }
+            }
+        }
+        if names.len() != bound.len() {
+            return Ok(None);
+        }
+        let same_group = self.same_recursion_group(origin, sym.owner);
+        let callee_depth = if same_group {
+            let next = rec_depth.checked_add(1).ok_or(CAP)?;
+            let caller_limit = self.max_depths.get(&origin).ok_or(INVALID)?.limit;
+            let callee_limit = self.max_depths.get(&sym.owner).ok_or(INVALID)?.limit;
+            if next >= caller_limit || next >= callee_limit {
+                return Err(CAP);
+            }
+            next
+        } else {
+            0
+        };
+        let native = native_inputs(i, origin, b, n, callee);
+        let key = (sym.owner, bound, native, callee_depth);
+        let fresh = !self.instances.contains_key(&key);
+        // Allocate a new callee after its actuals, before any caller handlers or fills.
+        let pending = local_count.saturating_sub(before);
+        self.next_slot = self.next_slot.checked_sub(pending).ok_or(CAP)?;
+        let start = self.next_slot;
+        Ok(Some(LayoutCall {
+            key,
+            node,
+            relays,
+            fresh,
+            pending,
+            start,
+        }))
+    }
+
+    #[inline(never)]
+    fn finish_call(
+        &mut self,
+        origin: OwnerId,
+        plan: &LayoutPlan<'_>,
+        call: &LayoutCall<'_>,
+    ) -> Result<()> {
+        let LayoutPlan { body: b, rank, .. } = *plan;
+        let LayoutCall {
+            ref key,
+            node,
+            ref relays,
+            fresh,
+            pending,
+            start,
+        } = *call;
+        let callee = key.0;
+        // Resolve relays in the declaring scope. A private payload type
+        // need not be imported by the forwarding component.
+        for &(kind, inner, outer) in relays {
+            let fields = match kind {
+                ForwardKind::Event => &mut self.events,
+                ForwardKind::Slot => &mut self.slot_fields,
+                ForwardKind::Part => continue,
+            };
+            if let Some(payload) = fields.get(&(callee, inner.to_owned())).cloned() {
+                if kind == ForwardKind::Event {
+                    self.projections
+                        .get_mut(&rank)
+                        .ok_or(INVALID)?
+                        .events
+                        .insert(outer.to_owned(), payload.clone());
+                }
+                fields.insert((origin, outer.to_owned()), payload);
+            }
+        }
+        let size = self.next_slot.checked_sub(start).ok_or(CAP)?;
+
+        self.next_slot = self.next_slot.checked_add(pending).ok_or(CAP)?;
+        let callee_rank = *self.instances.get(key).ok_or(INVALID)?;
+        if fresh {
+            let layout = self.projections.get_mut(&callee_rank).ok_or(INVALID)?;
+            layout.caller = Some((rank, node));
+            layout.reserved = size;
+        }
+        if let Some(controller) = self.controllers.get(&origin).cloned()
+            && sema::component::component_body_block(b)
+                .and_then(|body| b.block(body))
+                .is_some_and(|ss| {
+                    ss.iter()
+                        .any(|s| matches!(*s, HirStmt::Node(h) if h == node))
+                })
+        {
+            self.controllers.entry(callee).or_insert(controller);
+        }
+        self.projections
+            .get_mut(&rank)
+            .ok_or(INVALID)?
+            .calls
+            .insert(node, callee_rank);
         Ok(())
     }
     fn context_slot(&mut self) -> Result<u16> {

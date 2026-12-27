@@ -777,90 +777,11 @@ impl<'a> ExprChecker<'a> {
 
     fn check_stmt(&mut self, stmt: HirStmt, env: &mut LocalEnv, in_style: bool) {
         match stmt {
-            HirStmt::Declare(Declaration::Let, b) => {
-                let stmts = self.body.block(b).unwrap_or_default();
-                let pat = stmts.iter().find_map(|s| match *s {
-                    HirStmt::Pattern(p) => Some(p),
-                    _ => None,
-                });
-                let expected = stmts
-                    .iter()
-                    .find_map(|s| match *s {
-                        HirStmt::Type(t) => Some(t),
-                        _ => None,
-                    })
-                    .and_then(|t| {
-                        self.resolver
-                            .resolve_hir_type(self.owner, self.body, t, &env.subst)
-                            .ok()
-                    });
-                let expr_id = stmts.iter().find_map(|s| match *s {
-                    HirStmt::Expr(e) => Some(e),
-                    _ => None,
-                });
-                if let Some(eid) = expr_id {
-                    let ty = match expected {
-                        Some(exp) => self.check_expr_assigned(eid, env, exp),
-                        None => self.check_expr(eid, env, None),
-                    };
-                    if let Some(p) = pat {
-                        let projections = self.projected_values(eid, env);
-                        let value = domains::integer(self.body, eid, env).or_else(|| {
-                            let first = domains::integer(self.body, *projections.first()?, env)?;
-                            projections
-                                .iter()
-                                .all(|v| domains::integer(self.body, *v, env) == Some(first))
-                                .then_some(first)
-                        });
-                        self.bind_pattern(p, ty, env);
-                        if let Some(HirPattern::Bind(n)) = self.body.patterns().get(p)
-                            && let Some(name) = self.body.text(*n)
-                        {
-                            env.immutable.insert(name.into(), eid);
-                            if let Some(i) = value {
-                                env.int_constants.insert(name.into(), i);
-                            }
-                        }
-                    }
-                }
-            }
+            HirStmt::Declare(Declaration::Let, b) => self.check_let(b, env),
             HirStmt::Declare(
                 kind @ (Declaration::State | Declaration::Computed | Declaration::Output),
                 b,
-            ) => {
-                let stmts = self.body.block(b).unwrap_or_default();
-                let name = stmts
-                    .iter()
-                    .find_map(|s| match *s {
-                        HirStmt::Binder(sym) => self.body.text(sym).map(str::to_owned),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let expected = stmts
-                    .iter()
-                    .find_map(|s| match *s {
-                        HirStmt::Type(t) => Some(t),
-                        _ => None,
-                    })
-                    .and_then(|t| {
-                        self.resolver
-                            .resolve_hir_type(self.owner, self.body, t, &env.subst)
-                            .ok()
-                    });
-                let init = stmts.iter().find_map(|s| match *s {
-                    HirStmt::Expr(e) => Some(e),
-                    _ => None,
-                });
-                let ty = if let Some(eid) = init {
-                    match expected {
-                        Some(exp) => self.check_expr_assigned(eid, env, exp),
-                        None => self.check_expr(eid, env, None),
-                    }
-                } else {
-                    expected.unwrap_or_else(|| self.resolver.types.unknown())
-                };
-                env.bind(name, ty, kind == Declaration::State, false, false);
-            }
+            ) => self.check_declaration(kind, b, env),
             HirStmt::Node(nid) => self.check_node(nid, env),
             HirStmt::Slot(sid) => self.check_slot_stmt(sid, env),
             HirStmt::Forward(fid) => self.check_forward_stmt(fid, env),
@@ -919,83 +840,8 @@ impl<'a> ExprChecker<'a> {
                     self.check_match_arms(m.arms, Some(m.input), env, true, true);
                 }
             }
-            HirStmt::Rule(rid) => {
-                if let Some(rule) = self.body.rules().get(rid) {
-                    let mut branch_env = env.clone();
-                    for (condition, block) in super::rule_branches(self.body, rule) {
-                        let mut local = branch_env.clone();
-                        if let Some(e) = condition {
-                            let mut guard = branch_env.clone();
-                            guard.in_pseudo = true;
-                            let boolean = self.prim(PrimitiveType::Bool);
-                            let ty = self.check_expr(e, &guard, Some(boolean));
-                            TaintFirewall::check_sink(
-                                &self.resolver.types,
-                                ty,
-                                TaintSink::ControlFlowCondition,
-                                self.universe.path(self.owner.file),
-                                self.expr_span(e),
-                                &mut self.resolver.diagnostics,
-                            );
-                            if self.resolver.types.taint(ty) == Taint::Public
-                                && !self.resolver.types.is_unknown(ty)
-                                && ty != boolean
-                            {
-                                self.push_error(
-                                    self.expr_span(e),
-                                    "E205",
-                                    "when guard must be Bool",
-                                );
-                            }
-                            self.assume(e, true, &mut local);
-                            self.assume(e, false, &mut branch_env);
-                            local.scroll_guard |= self.reads_scroll(e, env);
-                        }
-                        self.check_block_stmts(block, &mut local, true);
-                    }
-                }
-            }
-            HirStmt::Attr(aid) => {
-                if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
-                    let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
-                    let sink_ty = env.secret_sink_node.and_then(|node_name| {
-                        secret_sink_type_for(node_name, prop, &mut self.resolver.types)
-                    });
-                    if let Some(expected) = sink_ty {
-                        let ty = self.check_expr(*eid, env, Some(expected));
-                        self.check_secret_sink_type(*eid, ty, expected);
-                        if self.resolver.types.taint(ty) == Taint::OuterSecret
-                            && let Some(axes) = env.secret_axes
-                            && let Some((w, h)) = TaintFirewall::require_secret_axes(
-                                axes,
-                                self.universe.path(self.owner.file),
-                                self.expr_span(*eid),
-                                &mut self.resolver.diagnostics,
-                            )
-                        {
-                            self.layout_requirements.0 |= w;
-                            self.layout_requirements.1 |= h;
-                        }
-                    } else {
-                        let ty = self.check_domain(
-                            env.property_target.as_ref(),
-                            aid,
-                            prop,
-                            *eid,
-                            env,
-                            in_style,
-                        );
-                        TaintFirewall::check_sink(
-                            &self.resolver.types,
-                            ty,
-                            TaintSink::StyleOrGeometryProp(prop),
-                            self.universe.path(self.owner.file),
-                            checked_span(self.snapshot, self.owner, *eid),
-                            &mut self.resolver.diagnostics,
-                        );
-                    }
-                }
-            }
+            HirStmt::Rule(rid) => self.check_rule(rid, env),
+            HirStmt::Attr(aid) => self.check_attr(aid, env, in_style),
             HirStmt::Control(
                 Control::Override
                 | Control::Part
@@ -1003,10 +849,7 @@ impl<'a> ExprChecker<'a> {
                 | Control::Handler
                 | Control::ExportGroup(_),
                 b,
-            ) => {
-                let mut nested = env.clone();
-                self.check_block_stmts(b, &mut nested, in_style);
-            }
+            ) => self.check_nested_block(b, env, in_style),
             HirStmt::Motion(crate::hir::Motion::Frame, b) => self.check_block_stmts(b, env, true),
             HirStmt::Motion(crate::hir::Motion::Choreography, cb) => {
                 for s in self.body.block(cb).unwrap_or_default() {
@@ -1027,10 +870,179 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    fn check_node(&mut self, nid: NodeId, env: &LocalEnv) {
-        let Some(node) = self.body.nodes().get(nid) else {
-            return;
+    #[inline(never)]
+    fn check_let(&mut self, b: Block, env: &mut LocalEnv) {
+        let stmts = self.body.block(b).unwrap_or_default();
+        let pat = stmts.iter().find_map(|s| match *s {
+            HirStmt::Pattern(p) => Some(p),
+            _ => None,
+        });
+        let expected = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Type(t) => Some(t),
+                _ => None,
+            })
+            .and_then(|t| {
+                self.resolver
+                    .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                    .ok()
+            });
+        let expr_id = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        });
+        if let Some(eid) = expr_id {
+            let ty = match expected {
+                Some(exp) => self.check_expr_assigned(eid, env, exp),
+                None => self.check_expr(eid, env, None),
+            };
+            if let Some(p) = pat {
+                let projections = self.projected_values(eid, env);
+                let value = domains::integer(self.body, eid, env).or_else(|| {
+                    let first = domains::integer(self.body, *projections.first()?, env)?;
+                    projections
+                        .iter()
+                        .all(|v| domains::integer(self.body, *v, env) == Some(first))
+                        .then_some(first)
+                });
+                self.bind_pattern(p, ty, env);
+                if let Some(HirPattern::Bind(n)) = self.body.patterns().get(p)
+                    && let Some(name) = self.body.text(*n)
+                {
+                    env.immutable.insert(name.into(), eid);
+                    if let Some(i) = value {
+                        env.int_constants.insert(name.into(), i);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn check_declaration(&mut self, kind: Declaration, b: Block, env: &mut LocalEnv) {
+        let stmts = self.body.block(b).unwrap_or_default();
+        let name = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Binder(sym) => self.body.text(sym).map(str::to_owned),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let expected = stmts
+            .iter()
+            .find_map(|s| match *s {
+                HirStmt::Type(t) => Some(t),
+                _ => None,
+            })
+            .and_then(|t| {
+                self.resolver
+                    .resolve_hir_type(self.owner, self.body, t, &env.subst)
+                    .ok()
+            });
+        let init = stmts.iter().find_map(|s| match *s {
+            HirStmt::Expr(e) => Some(e),
+            _ => None,
+        });
+        let ty = if let Some(eid) = init {
+            match expected {
+                Some(exp) => self.check_expr_assigned(eid, env, exp),
+                None => self.check_expr(eid, env, None),
+            }
+        } else {
+            expected.unwrap_or_else(|| self.resolver.types.unknown())
         };
+        env.bind(name, ty, kind == Declaration::State, false, false);
+    }
+
+    #[inline(never)]
+    fn check_rule(&mut self, rid: Handle<crate::hir::RuleArm>, env: &LocalEnv) {
+        if let Some(rule) = self.body.rules().get(rid) {
+            let mut branch_env = env.clone();
+            for (condition, block) in super::rule_branches(self.body, rule) {
+                let mut local = branch_env.clone();
+                if let Some(e) = condition {
+                    let mut guard = branch_env.clone();
+                    guard.in_pseudo = true;
+                    let boolean = self.prim(PrimitiveType::Bool);
+                    let ty = self.check_expr(e, &guard, Some(boolean));
+                    TaintFirewall::check_sink(
+                        &self.resolver.types,
+                        ty,
+                        TaintSink::ControlFlowCondition,
+                        self.universe.path(self.owner.file),
+                        self.expr_span(e),
+                        &mut self.resolver.diagnostics,
+                    );
+                    if self.resolver.types.taint(ty) == Taint::Public
+                        && !self.resolver.types.is_unknown(ty)
+                        && ty != boolean
+                    {
+                        self.push_error(self.expr_span(e), "E205", "when guard must be Bool");
+                    }
+                    self.assume(e, true, &mut local);
+                    self.assume(e, false, &mut branch_env);
+                    local.scroll_guard |= self.reads_scroll(e, env);
+                }
+                self.check_block_stmts(block, &mut local, true);
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn check_attr(&mut self, aid: Handle<HirAttr>, env: &LocalEnv, in_style: bool) {
+        if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
+            let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
+            let sink_ty = env.secret_sink_node.and_then(|node_name| {
+                secret_sink_type_for(node_name, prop, &mut self.resolver.types)
+            });
+            if let Some(expected) = sink_ty {
+                let ty = self.check_expr(*eid, env, Some(expected));
+                self.check_secret_sink_type(*eid, ty, expected);
+                if self.resolver.types.taint(ty) == Taint::OuterSecret
+                    && let Some(axes) = env.secret_axes
+                    && let Some((w, h)) = TaintFirewall::require_secret_axes(
+                        axes,
+                        self.universe.path(self.owner.file),
+                        self.expr_span(*eid),
+                        &mut self.resolver.diagnostics,
+                    )
+                {
+                    self.layout_requirements.0 |= w;
+                    self.layout_requirements.1 |= h;
+                }
+            } else {
+                let ty =
+                    self.check_domain(env.property_target.as_ref(), aid, prop, *eid, env, in_style);
+                TaintFirewall::check_sink(
+                    &self.resolver.types,
+                    ty,
+                    TaintSink::StyleOrGeometryProp(prop),
+                    self.universe.path(self.owner.file),
+                    checked_span(self.snapshot, self.owner, *eid),
+                    &mut self.resolver.diagnostics,
+                );
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn check_nested_block(&mut self, b: Block, env: &LocalEnv, in_style: bool) {
+        let mut nested = env.clone();
+        self.check_block_stmts(b, &mut nested, in_style);
+    }
+
+    // Finish checking the header before descending. Only the child scope needs
+    // to survive while checking a nested node body on a debug-build stack.
+    fn check_node(&mut self, nid: NodeId, env: &LocalEnv) {
+        if let Some((block, ref mut child)) = self.check_node_header(nid, env) {
+            self.check_block_stmts(block, child, false);
+        }
+    }
+
+    #[inline(never)]
+    fn check_node_header(&mut self, nid: NodeId, env: &LocalEnv) -> Option<(Block, LocalEnv)> {
+        let node = self.body.nodes().get(nid)?;
         let tag = nominal_name(self.body, node.tag).unwrap_or_default();
         if tag == "host_slot" {
             let key = crate::sema::component::node_prop_expr(self.body, node, "key");
@@ -1701,47 +1713,45 @@ impl<'a> ExprChecker<'a> {
             }
         }
 
-        // Recurse into NodeBody with updated child axes & attached component context.
-        if let Some(body_b) = node_body_block(self.body, node) {
-            let mut child_env = env.clone();
-            if matches!(tag.as_str(), "scroll_view" | "scroll") {
-                child_env.scroll_axis = Some(
-                    seen_props
-                        .get("axis")
-                        .map_or("y", |(e, _)| {
-                            dot_member_name(self.body, *e).unwrap_or("dynamic")
-                        })
-                        .into(),
-                );
-            }
-            child_env.native_node = Some(nid);
-            child_env.property_target = Some(target);
-            child_env.secret_sink_node = secret_sink_node;
-            child_env.secret_axes = Some((width, if one_line { Axis::Extrinsic } else { height }));
-            child_env.attached = attached;
-            child_env.attached_axes = attached_axes
-                .into_iter()
-                .map(|(k, axes)| (k, combine_slot_axes(axes, env.parent_axes)))
-                .collect();
-            child_env.parent_axes = if callee_owner.is_some() {
-                child_env
-                    .attached_axes
-                    .get("")
-                    .copied()
-                    .unwrap_or(env.parent_axes)
-            } else {
-                TaintFirewall::child_axes(
-                    &tag,
-                    self.body,
-                    seen_props.get("display").map(|&(e, _)| e),
-                    seen_props.get("wrap").map(|&(e, _)| e),
-                    seen_props.get("dir").map(|&(e, _)| e),
-                    (width, height),
-                    env.parent_axes,
-                )
-            };
-            self.check_block_stmts(body_b, &mut child_env, false);
+        let body_b = node_body_block(self.body, node)?;
+        let mut child_env = env.clone();
+        if matches!(tag.as_str(), "scroll_view" | "scroll") {
+            child_env.scroll_axis = Some(
+                seen_props
+                    .get("axis")
+                    .map_or("y", |(e, _)| {
+                        dot_member_name(self.body, *e).unwrap_or("dynamic")
+                    })
+                    .into(),
+            );
         }
+        child_env.native_node = Some(nid);
+        child_env.property_target = Some(target);
+        child_env.secret_sink_node = secret_sink_node;
+        child_env.secret_axes = Some((width, if one_line { Axis::Extrinsic } else { height }));
+        child_env.attached = attached;
+        child_env.attached_axes = attached_axes
+            .into_iter()
+            .map(|(k, axes)| (k, combine_slot_axes(axes, env.parent_axes)))
+            .collect();
+        child_env.parent_axes = if callee_owner.is_some() {
+            child_env
+                .attached_axes
+                .get("")
+                .copied()
+                .unwrap_or(env.parent_axes)
+        } else {
+            TaintFirewall::child_axes(
+                &tag,
+                self.body,
+                seen_props.get("display").map(|&(e, _)| e),
+                seen_props.get("wrap").map(|&(e, _)| e),
+                seen_props.get("dir").map(|&(e, _)| e),
+                (width, height),
+                env.parent_axes,
+            )
+        };
+        Some((body_b, child_env))
     }
 
     fn propagate_callee_secret_axes(&mut self, nid: NodeId, req: (bool, bool), parent_axes: Axes) {
@@ -3365,21 +3375,7 @@ impl<'a> ExprChecker<'a> {
             HirExpr::FmtString(args) => self.check_fmt_string(expr_id, args, env),
             HirExpr::Call { callee, args } => self.check_call(expr_id, callee, args, env, want),
             HirExpr::Match { input, arms } => self.check_match_expr(input, arms, env, want),
-            HirExpr::Block(block) => {
-                let mut inner = env.clone();
-                let mut last = None;
-                for &stmt in self.body.block(block).unwrap_or_default() {
-                    if let HirStmt::Expr(e) = stmt {
-                        last = Some(e);
-                    } else {
-                        self.check_stmt(stmt, &mut inner, false);
-                    }
-                }
-                match last {
-                    Some(e) => self.check_expr(e, &inner, expected),
-                    None => self.resolver.types.unknown(),
-                }
-            }
+            HirExpr::Block(block) => self.check_expr_block(block, env, expected),
             HirExpr::Lambda { body: body_e, .. } => self.check_expr(body_e, env, want),
         };
         if let Some(slot) = self.expr_types.get_mut(expr_id.index()) {
@@ -3388,6 +3384,27 @@ impl<'a> ExprChecker<'a> {
         ty
     }
 
+    #[inline(never)]
+    fn check_expr_block(
+        &mut self,
+        block: Block,
+        env: &LocalEnv,
+        expected: Option<TypeId>,
+    ) -> TypeId {
+        let mut inner = env.clone();
+        let mut last = None;
+        for &stmt in self.body.block(block).unwrap_or_default() {
+            if let HirStmt::Expr(e) = stmt {
+                last = Some(e);
+            } else {
+                self.check_stmt(stmt, &mut inner, false);
+            }
+        }
+        match last {
+            Some(e) => self.check_expr(e, &inner, expected),
+            None => self.resolver.types.unknown(),
+        }
+    }
     fn check_literal(&mut self, lit: Literal, want: Option<TypeId>) -> TypeId {
         let want_prim = want.and_then(|t| self.resolver.types.as_primitive(t));
         match lit {

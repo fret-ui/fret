@@ -379,6 +379,34 @@ struct Ancestor<'a> {
     def: Option<usize>,
     pending: usize,
 }
+
+// Only these checkpoints survive a recursive visit. Keep token processing and
+// reduction in separate frames even when the compiler builds without optimization.
+struct WalkFrame<'a> {
+    start: usize,
+    scope: usize,
+    pending: usize,
+    definition: bool,
+    shape: bool,
+    attribute: bool,
+    offset: usize,
+    default: bool,
+    capture: bool,
+    public_default: bool,
+    before: FxHasher,
+    ref_start: usize,
+    ancestor: bool,
+    binder: Option<&'a str>,
+    source_tok_end: Option<usize>,
+    source_ref_end: Option<usize>,
+}
+struct ChildCheckpoint {
+    from: usize,
+    child_ref_start: usize,
+    pat_pending: usize,
+    defer: bool,
+    prev_defer: bool,
+}
 impl<'a> LowerScratch<'a> {
     fn reset(&mut self) {
         self.contract = FxHasher::default();
@@ -438,6 +466,53 @@ impl<'a> LowerScratch<'a> {
         parent: K,
         mode: Mode,
     ) -> Result<Value<'a>, ArenaError> {
+        let mut frame = self.enter_node(n, parent, mode)?;
+        self.walk_children(b, n, parent, mode, &mut frame)?;
+        self.finish_node(b, n, parent, mode, frame)
+    }
+
+    #[inline(never)]
+    fn walk_children(
+        &mut self,
+        b: &mut Builder<'a>,
+        n: GreenCursor<'a>,
+        parent: K,
+        mode: Mode,
+        frame: &mut WalkFrame<'a>,
+    ) -> Result<(), ArenaError> {
+        let k = n.kind();
+        for child in n.children_with_tokens() {
+            let ck = child.kind();
+            if ck.is_trivia() {
+                if ck == K::DocComment {
+                    b.map.anchor(Anchor::DocComment, child.range());
+                }
+                continue;
+            }
+            match child {
+                GreenElementRef::Token(t) => self.lower_token(b, n, parent, mode, frame, t)?,
+                GreenElementRef::Node(node) => {
+                    let checkpoint = self.before_child(frame, k, ck)?;
+                    let v = self.walk(b, node, k, mode.child(k, ck))?;
+                    self.after_child(frame, k, parent, node, checkpoint)?;
+                    self.stack.push(Child {
+                        k: ck,
+                        span: node.range(),
+                        v,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn enter_node(
+        &mut self,
+        n: GreenCursor<'a>,
+        parent: K,
+        mode: Mode,
+    ) -> Result<WalkFrame<'a>, ArenaError> {
         let k = n.kind();
         let start = self.stack.len();
         let scope = self.locals.len();
@@ -463,11 +538,7 @@ impl<'a> LowerScratch<'a> {
         }
         let attribute = matches!(k, K::Actual | K::Property)
             && self.ancestors.last().is_some_and(|a| a.kind == K::Node);
-        let mut binder = None;
-        let mut source_tok_end = None;
-        let mut source_ref_end = None;
         let offset = self.tokens.len();
-        let span = n.range();
         let default = matches!(
             parent,
             K::Param | K::FnParam | K::SkinParam | K::ContextDecl | K::Field
@@ -545,238 +616,327 @@ impl<'a> LowerScratch<'a> {
                 pending,
             })
         }
-        for child in n.children_with_tokens() {
-            let ck = child.kind();
-            if ck.is_trivia() {
-                if ck == K::DocComment {
-                    b.map.anchor(Anchor::DocComment, child.range());
-                }
-                continue;
-            }
-            let v = match child {
-                GreenElementRef::Token(t) => {
-                    let text = t.text();
-                    if k == K::ForSource
-                        && ck == K::Ident
-                        && text == "key"
-                        && source_tok_end.is_none()
-                    {
-                        source_tok_end = Some(self.tokens.len());
-                        source_ref_end = Some(self.references.len());
-                    }
-                    if self.capture != 0 {
-                        let tag = crate::model::tokens::frozen_token_tag!(ck, K);
-                        if tag == u16::MAX {
-                            return Err(ArenaError);
-                        }
-                        self.tokens.extend_from_slice(&tag.to_le_bytes());
-                        self.tokens
-                            .extend_from_slice(&(text.len() as u32).to_le_bytes());
-                        self.tokens.extend_from_slice(text.as_bytes());
-                    }
-                    (ck, text).hash(&mut self.content);
-                    if public_default {
-                        let decoded = matches!(ck, K::String | K::Raw)
-                            .then(|| decode(text))
-                            .flatten();
-                        let value = decoded.as_deref().unwrap_or(text);
-                        let kind = if decoded.is_some() { K::String } else { ck };
-                        write!(self.default_text, "t{kind:?}:").map_err(|_| ArenaError)?;
-                        self.default_text
-                            .extend_from_slice(&(value.len() as u64).to_le_bytes());
-                        self.default_text.extend_from_slice(value.as_bytes());
-                    }
-                    if k == K::TypeParams && ck == K::Ident {
-                        self.params.push(text)
-                    }
-                    // A qualified member can share a spelling with a generic.
-                    let generic = (ck == K::Ident
-                        && (k == K::TypeParams
-                            || k == K::Name && parent == K::TypeExpr && n.text().trim() == text))
-                        .then(|| self.params.iter().position(|&x| x == text))
-                        .flatten();
-                    if let Some(i) = generic {
-                        (0u8, i).hash(&mut self.eval_content);
-                    } else {
-                        (1u8, ck, text).hash(&mut self.eval_content);
-                    }
-                    if mode == Mode::Contract
-                        && !matches!(ck, K::Semicolon)
-                        && !(matches!(k, K::FnDecl | K::Out | K::Computed) && ck == K::Eq)
-                    {
-                        if let Some(i) = generic {
-                            i.hash(&mut self.contract)
-                        } else {
-                            (ck, text).hash(&mut self.contract)
-                        }
-                    }
-                    if !matches!(ck, K::Ident | K::NumCandidate | K::RBracket)
-                        && matches!(
-                            k,
-                            K::BinaryExpr
-                                | K::PrefixExpr
-                                | K::TernaryExpr
-                                | K::Binding
-                                | K::PostfixField
-                                | K::PostfixIndex
-                        )
-                    {
-                        b.map.anchor(Anchor::Operator, t.range())
-                    }
-                    if matches!(text, "export" | "package" | "inout" | "readonly" | "secret")
-                        && ck == K::Ident
-                        && !matches!(k, K::Name | K::SurfaceKey)
-                        || matches!(ck, K::Bang | K::Question) && k == K::Param
-                    {
-                        b.map.anchor(Anchor::Modifier, t.range())
-                    }
-                    Value::Token(text)
-                }
-                GreenElementRef::Node(node) => {
-                    if self.capture == 0 {
-                        self.tokens.clear();
-                    }
-                    let from = self.tokens.len();
-                    let child_ref_start = self.references.len();
-                    let pat_pending = self.pending.len();
-                    if ancestor && matches!(ck, K::Body | K::NodeArm | K::ElseNode | K::IfNode) {
-                        self.ancestors.last_mut().ok_or(ArenaError)?.stopped = true;
-                    }
-                    if k == K::FillSlot && ck == K::SlotDelegation {
-                        // Include the authored name and payload binders only for delegation.
-                        self.tokens[offset..from].hash(&mut self.contract);
-                    }
-                    // Branch-local bindings are invisible to sibling alternatives.
-                    if k == K::WhenBlock && ck == K::WhenElse
-                        || matches!(k, K::IfNode | K::IfHandler)
-                            && matches!(ck, K::ElseNode | K::ElseHandler)
-                    {
-                        self.locals.truncate(scope);
-                    }
-                    let defer = matches!((k, ck), (K::IfLet | K::NodeArm, K::Pattern));
-                    let prev_defer = self.defer_pattern;
-                    if defer {
-                        self.defer_pattern = true;
-                    }
-                    let v = self.walk(b, node, k, mode.child(k, ck))?;
-                    if defer {
-                        self.defer_pattern = prev_defer;
-                    }
-                    if matches!(ck, K::Name | K::LocalBind) {
-                        binder = Some(node.text().trim());
-                    }
-                    if self.depth == 2
-                        && k == K::DirectiveAttachment
-                        && parent == K::Directive
-                        && ck == K::SurfaceKey
-                    {
-                        self.target = Some(hash(node.text().trim()));
-                    }
-                    if k == K::ModOverride && ck == K::Name {
-                        self.target = Some(hash(&self.tokens[from..]));
-                    }
-                    if k == K::Node && ck == K::Name {
-                        if self.references.len() > child_ref_start
-                            && self
-                                .ancestors
-                                .last()
-                                .is_some_and(|a| a.has_body && a.transparent)
-                        {
-                            let id = self.definitions.len();
-                            self.definitions.push(Definition {
-                                digest: hash(&self.tokens[from..]),
-                                used: false,
-                                edges: child_ref_start..self.references.len(),
-                                parent: None,
-                            });
-                            self.ancestors.last_mut().ok_or(ArenaError)?.def = Some(id);
-                        }
-                        if shape {
-                            self.tokens[from..].hash(&mut self.flow_shape);
-                            if let Some(a) = self.ancestors.last()
-                                && a.transparent
-                                && let Some(name) = a.tag_name
-                            {
-                                self.references.push(Read {
-                                    name,
-                                    contract: true,
-                                    value: false,
-                                    local: None,
-                                });
-                            }
-                        }
-                    }
-                    if k == K::Node
-                        && ck == K::Actuals
-                        && self
-                            .ancestors
-                            .last()
-                            .is_some_and(|a| a.has_body && a.transparent)
-                    {
-                        let prev = self.ancestors.last().and_then(|a| a.def);
-                        let id = self.definitions.len();
-                        self.definitions.push(Definition {
-                            digest: hash(&self.tokens[from..]),
-                            used: false,
-                            edges: child_ref_start..self.references.len(),
-                            parent: prev,
-                        });
-                        self.ancestors.last_mut().ok_or(ArenaError)?.def = Some(id);
-                    }
-                    if k == K::MatchNode && expression(ck) {
-                        let id = self.definitions.len();
-                        self.definitions.push(Definition {
-                            digest: hash(&self.tokens[from..]),
-                            used: false,
-                            edges: child_ref_start..self.references.len(),
-                            parent: None,
-                        });
-                        self.ancestors.last_mut().ok_or(ArenaError)?.def = Some(id);
-                    }
-                    if k == K::NodeArm && ck == K::Pattern {
-                        let match_def = self
-                            .ancestors
-                            .iter()
-                            .rev()
-                            .find(|a| a.kind == K::MatchNode)
-                            .and_then(|a| a.def);
-                        let id = self.definitions.len();
-                        self.definitions.push(Definition {
-                            digest: hash(&self.tokens[from..]),
-                            used: false,
-                            edges: child_ref_start..self.references.len(),
-                            parent: match_def,
-                        });
-                        for name in self.pending.drain(pat_pending..) {
-                            if name != "_" {
-                                self.locals.push(Local {
-                                    name,
-                                    definition: Some(id),
-                                });
-                            }
-                        }
-                    }
-                    if ancestor {
-                        let a = self.ancestors.last_mut().ok_or(ArenaError)?;
-                        if !a.stopped {
-                            if a.start == offset && a.end == offset {
-                                a.start = from;
-                            }
-                            a.end = self.tokens.len();
-                        }
-                        if k == K::Node && ck == K::Name {
-                            a.tag = Some(hash(&self.tokens[from..]));
-                        }
-                    }
-                    v
-                }
-            };
-            self.stack.push(Child {
-                k: ck,
-                span: child.range(),
-                v,
-            });
+        Ok(WalkFrame {
+            start,
+            scope,
+            pending,
+            definition,
+            shape,
+            attribute,
+            offset,
+            default,
+            capture,
+            public_default,
+            before,
+            ref_start,
+            ancestor,
+            binder: None,
+            source_tok_end: None,
+            source_ref_end: None,
+        })
+    }
+
+    #[inline(never)]
+    fn lower_token(
+        &mut self,
+        b: &mut Builder<'a>,
+        n: GreenCursor<'a>,
+        parent: K,
+        mode: Mode,
+        frame: &mut WalkFrame<'a>,
+        t: fret_syntax::GreenTokenRef<'a>,
+    ) -> Result<(), ArenaError> {
+        let k = n.kind();
+        let ck = t.kind();
+        let text = t.text();
+        if k == K::ForSource && ck == K::Ident && text == "key" && frame.source_tok_end.is_none() {
+            frame.source_tok_end = Some(self.tokens.len());
+            frame.source_ref_end = Some(self.references.len());
         }
+        if self.capture != 0 {
+            let tag = crate::model::tokens::frozen_token_tag!(ck, K);
+            if tag == u16::MAX {
+                return Err(ArenaError);
+            }
+            self.tokens.extend_from_slice(&tag.to_le_bytes());
+            self.tokens
+                .extend_from_slice(&(text.len() as u32).to_le_bytes());
+            self.tokens.extend_from_slice(text.as_bytes());
+        }
+        (ck, text).hash(&mut self.content);
+        if frame.public_default {
+            let decoded = matches!(ck, K::String | K::Raw)
+                .then(|| decode(text))
+                .flatten();
+            let value = decoded.as_deref().unwrap_or(text);
+            let kind = if decoded.is_some() { K::String } else { ck };
+            write!(self.default_text, "t{kind:?}:").map_err(|_| ArenaError)?;
+            self.default_text
+                .extend_from_slice(&(value.len() as u64).to_le_bytes());
+            self.default_text.extend_from_slice(value.as_bytes());
+        }
+        if k == K::TypeParams && ck == K::Ident {
+            self.params.push(text)
+        }
+        // A qualified member can share a spelling with a generic.
+        let generic = (ck == K::Ident
+            && (k == K::TypeParams
+                || k == K::Name && parent == K::TypeExpr && n.text().trim() == text))
+            .then(|| self.params.iter().position(|&x| x == text))
+            .flatten();
+        if let Some(i) = generic {
+            (0u8, i).hash(&mut self.eval_content);
+        } else {
+            (1u8, ck, text).hash(&mut self.eval_content);
+        }
+        if mode == Mode::Contract
+            && !matches!(ck, K::Semicolon)
+            && !(matches!(k, K::FnDecl | K::Out | K::Computed) && ck == K::Eq)
+        {
+            if let Some(i) = generic {
+                i.hash(&mut self.contract)
+            } else {
+                (ck, text).hash(&mut self.contract)
+            }
+        }
+        if !matches!(ck, K::Ident | K::NumCandidate | K::RBracket)
+            && matches!(
+                k,
+                K::BinaryExpr
+                    | K::PrefixExpr
+                    | K::TernaryExpr
+                    | K::Binding
+                    | K::PostfixField
+                    | K::PostfixIndex
+            )
+        {
+            b.map.anchor(Anchor::Operator, t.range())
+        }
+        if matches!(text, "export" | "package" | "inout" | "readonly" | "secret")
+            && ck == K::Ident
+            && !matches!(k, K::Name | K::SurfaceKey)
+            || matches!(ck, K::Bang | K::Question) && k == K::Param
+        {
+            b.map.anchor(Anchor::Modifier, t.range())
+        }
+        self.stack.push(Child {
+            k: ck,
+            span: t.range(),
+            v: Value::Token(text),
+        });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn before_child(
+        &mut self,
+        frame: &WalkFrame<'a>,
+        k: K,
+        ck: K,
+    ) -> Result<ChildCheckpoint, ArenaError> {
+        let WalkFrame {
+            ancestor,
+            offset,
+            scope,
+            ..
+        } = *frame;
+        if self.capture == 0 {
+            self.tokens.clear();
+        }
+        let from = self.tokens.len();
+        let child_ref_start = self.references.len();
+        let pat_pending = self.pending.len();
+        if ancestor && matches!(ck, K::Body | K::NodeArm | K::ElseNode | K::IfNode) {
+            self.ancestors.last_mut().ok_or(ArenaError)?.stopped = true;
+        }
+        if k == K::FillSlot && ck == K::SlotDelegation {
+            // Include the authored name and payload binders only for delegation.
+            self.tokens[offset..from].hash(&mut self.contract);
+        }
+        // Branch-local bindings are invisible to sibling alternatives.
+        if k == K::WhenBlock && ck == K::WhenElse
+            || matches!(k, K::IfNode | K::IfHandler) && matches!(ck, K::ElseNode | K::ElseHandler)
+        {
+            self.locals.truncate(scope);
+        }
+        let defer = matches!((k, ck), (K::IfLet | K::NodeArm, K::Pattern));
+        let prev_defer = self.defer_pattern;
+        if defer {
+            self.defer_pattern = true;
+        }
+        Ok(ChildCheckpoint {
+            from,
+            child_ref_start,
+            pat_pending,
+            defer,
+            prev_defer,
+        })
+    }
+
+    #[inline(never)]
+    fn after_child(
+        &mut self,
+        frame: &mut WalkFrame<'a>,
+        k: K,
+        parent: K,
+        node: GreenCursor<'a>,
+        checkpoint: ChildCheckpoint,
+    ) -> Result<(), ArenaError> {
+        let ck = node.kind();
+        let WalkFrame {
+            ancestor,
+            offset,
+            shape,
+            ..
+        } = *frame;
+        let ChildCheckpoint {
+            from,
+            child_ref_start,
+            pat_pending,
+            defer,
+            prev_defer,
+        } = checkpoint;
+        if defer {
+            self.defer_pattern = prev_defer;
+        }
+        if matches!(ck, K::Name | K::LocalBind) {
+            frame.binder = Some(node.text().trim());
+        }
+        if self.depth == 2
+            && k == K::DirectiveAttachment
+            && parent == K::Directive
+            && ck == K::SurfaceKey
+        {
+            self.target = Some(hash(node.text().trim()));
+        }
+        if k == K::ModOverride && ck == K::Name {
+            self.target = Some(hash(&self.tokens[from..]));
+        }
+        if k == K::Node && ck == K::Name {
+            if self.references.len() > child_ref_start
+                && self
+                    .ancestors
+                    .last()
+                    .is_some_and(|a| a.has_body && a.transparent)
+            {
+                let id = self.definitions.len();
+                self.definitions.push(Definition {
+                    digest: hash(&self.tokens[from..]),
+                    used: false,
+                    edges: child_ref_start..self.references.len(),
+                    parent: None,
+                });
+                self.ancestors.last_mut().ok_or(ArenaError)?.def = Some(id);
+            }
+            if shape {
+                self.tokens[from..].hash(&mut self.flow_shape);
+                if let Some(a) = self.ancestors.last()
+                    && a.transparent
+                    && let Some(name) = a.tag_name
+                {
+                    self.references.push(Read {
+                        name,
+                        contract: true,
+                        value: false,
+                        local: None,
+                    });
+                }
+            }
+        }
+        if k == K::Node
+            && ck == K::Actuals
+            && self
+                .ancestors
+                .last()
+                .is_some_and(|a| a.has_body && a.transparent)
+        {
+            let prev = self.ancestors.last().and_then(|a| a.def);
+            let id = self.definitions.len();
+            self.definitions.push(Definition {
+                digest: hash(&self.tokens[from..]),
+                used: false,
+                edges: child_ref_start..self.references.len(),
+                parent: prev,
+            });
+            self.ancestors.last_mut().ok_or(ArenaError)?.def = Some(id);
+        }
+        if k == K::MatchNode && expression(ck) {
+            let id = self.definitions.len();
+            self.definitions.push(Definition {
+                digest: hash(&self.tokens[from..]),
+                used: false,
+                edges: child_ref_start..self.references.len(),
+                parent: None,
+            });
+            self.ancestors.last_mut().ok_or(ArenaError)?.def = Some(id);
+        }
+        if k == K::NodeArm && ck == K::Pattern {
+            let match_def = self
+                .ancestors
+                .iter()
+                .rev()
+                .find(|a| a.kind == K::MatchNode)
+                .and_then(|a| a.def);
+            let id = self.definitions.len();
+            self.definitions.push(Definition {
+                digest: hash(&self.tokens[from..]),
+                used: false,
+                edges: child_ref_start..self.references.len(),
+                parent: match_def,
+            });
+            for name in self.pending.drain(pat_pending..) {
+                if name != "_" {
+                    self.locals.push(Local {
+                        name,
+                        definition: Some(id),
+                    });
+                }
+            }
+        }
+        if ancestor {
+            let a = self.ancestors.last_mut().ok_or(ArenaError)?;
+            if !a.stopped {
+                if a.start == offset && a.end == offset {
+                    a.start = from;
+                }
+                a.end = self.tokens.len();
+            }
+            if k == K::Node && ck == K::Name {
+                a.tag = Some(hash(&self.tokens[from..]));
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finish_node(
+        &mut self,
+        b: &mut Builder<'a>,
+        n: GreenCursor<'a>,
+        parent: K,
+        mode: Mode,
+        frame: WalkFrame<'a>,
+    ) -> Result<Value<'a>, ArenaError> {
+        let k = n.kind();
+        let span = n.range();
+        let WalkFrame {
+            start,
+            scope,
+            pending,
+            definition,
+            shape,
+            attribute,
+            offset,
+            default,
+            capture,
+            public_default,
+            before,
+            ref_start,
+            ancestor,
+            binder,
+            source_tok_end,
+            source_ref_end,
+        } = frame;
         if public_default {
             self.default_text.push(b')');
         }

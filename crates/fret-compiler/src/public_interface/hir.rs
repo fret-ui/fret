@@ -24,8 +24,9 @@ use crate::{
     ParameterDirection,
     emit::dag::{Constant, Expr, ExprKind},
     hir::{
-        BinaryOp, BodyHir, Declaration, ExactDigest, ExprId, Handle, HirArg, HirAttr, HirExpr,
-        HirStmt, HirType, InoutKind, ItemKind, Literal, OwnerId, SpreadCaps, UnaryOp, Visibility,
+        BinaryOp, Block, BodyHir, Declaration, ExactDigest, ExprId, Handle, HirArg, HirAttr,
+        HirExpr, HirStmt, HirType, InoutKind, ItemKind, Literal, OwnerId, Slice, SpreadCaps,
+        Symbol, UnaryOp, Visibility,
     },
     library_api::{DependencyBinding, DependencyIdentity, DependencyPackage},
     model::{
@@ -53,6 +54,12 @@ struct DependencyIndex {
 }
 
 type DepFacadeSymbol = (usize, String, String, ResolvedSymbol);
+
+struct DefaultScope<'a> {
+    owner: OwnerId,
+    body: &'a BodyHir,
+    params: &'a BTreeMap<String, (u16, Ty)>,
+}
 
 struct Builder<'a> {
     inputs: &'a Inputs,
@@ -1930,772 +1937,953 @@ impl<'a> Builder<'a> {
     ) -> Option<Expr> {
         let expr_id = sema::unwrap_group(body, expr_id);
         let expr = body.exprs().get(expr_id)?;
-        match expr {
-            HirExpr::Literal(lit) => self.eval_literal(body, *lit, want),
-            HirExpr::Ident(sym) => {
-                let name = body.text(*sym)?;
-                for scope in self.eval_locals.iter().rev() {
-                    if let Some(val) = scope.get(name) {
-                        return Some(val.clone());
-                    }
-                }
-                if let Some(&(slot, ty)) = params.get(name) {
-                    return Some(Expr {
-                        ty,
-                        kind: ExprKind::Load {
-                            opcode: OP_LOAD_PARAM,
-                            a: slot,
-                            b: 0,
-                        },
-                    });
-                }
-                let resolved = self.inputs.scopes.get(&owner.file)?.resolve(name)?;
-                self.eval_resolved_symbol(&resolved, want)
-            }
-            HirExpr::Match { input, arms } => {
-                let value = self.eval_default_expr(owner, body, *input, None, params)?;
-                let mut choices = Vec::new();
-                for &s in body.block(*arms)? {
-                    let HirStmt::ValueArm(arm) = s else {
-                        return None;
-                    };
-                    let [HirStmt::Pattern(p), HirStmt::Expr(e)] = *body.block(arm)? else {
-                        return None;
-                    };
-                    self.eval_locals.push(BTreeMap::new());
-                    let cond = self.eval_default_pattern(body, p, &value);
-                    let res = cond.and_then(|c| {
-                        self.eval_default_expr(owner, body, e, want, params)
-                            .map(|r| (c, r))
-                    });
-                    self.eval_locals.pop();
-                    choices.push(res?);
-                }
-                let (_, mut result) = choices.pop()?;
-                for (cond, yes) in choices.into_iter().rev() {
-                    let ty = result.ty;
-                    result = Expr {
-                        ty,
-                        kind: ExprKind::Branch {
-                            condition: Box::new(cond),
-                            yes: Box::new(yes),
-                            no: Box::new(result),
-                        },
-                    };
-                }
-                Some(result)
-            }
-            HirExpr::Block(block) => {
-                self.eval_locals.push(BTreeMap::new());
-                let mut last = None;
-                for &stmt in body.block(*block)? {
-                    match stmt {
-                        HirStmt::Declare(Declaration::Let, fblock) => {
-                            let fstmts = body.block(fblock)?;
-                            let binder = fstmts.iter().find_map(|s| match *s {
-                                HirStmt::Pattern(p) => match body.patterns().get(p)? {
-                                    crate::hir::HirPattern::Bind(k) => body.text(*k),
-                                    _ => None,
-                                },
-                                HirStmt::Binder(k) => body.text(k),
-                                _ => None,
-                            })?;
-                            let init = fstmts.iter().find_map(|s| match *s {
-                                HirStmt::Expr(e) => Some(e),
-                                _ => None,
-                            })?;
-                            let Some(val) = self.eval_default_expr(owner, body, init, None, params)
-                            else {
-                                self.eval_locals.pop();
-                                return None;
-                            };
-                            if let Some(top) = self.eval_locals.last_mut() {
-                                top.insert(binder.to_owned(), val);
-                            }
-                        }
-                        HirStmt::Expr(e) => {
-                            last = self.eval_default_expr(owner, body, e, want, params);
-                        }
-                        _ => {}
-                    }
-                }
-                self.eval_locals.pop();
-                last
-            }
+        let scope = &DefaultScope {
+            owner,
+            body,
+            params,
+        };
+        match *expr {
+            HirExpr::Literal(lit) => self.eval_literal(body, lit, want),
+            HirExpr::Ident(sym) => self.eval_default_ident(scope, sym, want),
+            HirExpr::Match { input, arms } => self.eval_default_match(scope, input, arms, want),
+            HirExpr::Block(block) => self.eval_default_block(scope, block, want),
             HirExpr::Path(_) | HirExpr::Specialized(_) => {
-                let path = sema::body_path_string(body, expr_id)?;
-                if let Some((head, variant)) = path.rsplit_once("::")
-                    && let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(head)
-                    && sym.kind == ItemKind::Enum
-                {
-                    let ty = want.map(base)?;
-                    let (idx, payload_ty) = self.types.variant(ty, variant)?;
-                    if payload_ty.is_none() {
-                        return Some(Expr {
-                            ty,
-                            kind: ExprKind::Enum {
-                                variant: idx,
-                                payload: None,
-                            },
-                        });
-                    }
-                }
-                let resolved = self.inputs.scopes.get(&owner.file)?.resolve(&path)?;
-                self.eval_resolved_symbol(&resolved, want)
+                self.eval_default_path(owner, body, expr_id, want)
             }
-            HirExpr::DotMember { name, .. } => {
-                let member = body.text(*name)?;
-                let target_ty = want.map(base)?;
-                if let Some((idx, payload)) = self.types.variant(target_ty, member)
-                    && payload.is_none()
-                {
-                    return Some(Expr {
-                        ty: target_ty,
-                        kind: ExprKind::Enum {
-                            variant: idx,
-                            payload: None,
-                        },
-                    });
-                }
-                if target_ty == TY_COLOR_ID && member == "transparent" {
-                    return Some(Expr {
-                        ty: TY_COLOR_ID,
-                        kind: ExprKind::Constant(Constant::Color([0, 0, 0, 0])),
-                    });
-                }
-                if target_ty == TY_SIZE_SPEC_ID {
-                    let raw = match member {
-                        "auto" => 0,
-                        "fill" => length_bits(2, 1.0),
-                        "fit" => length_bits(1, 0.0),
-                        "split_lead" => length_bits(7, 0.0),
-                        "unbounded" => length_bits(8, 0.0),
-                        _ => return None,
-                    };
-                    return Some(Expr {
-                        ty: TY_SIZE_SPEC_ID,
-                        kind: ExprKind::Constant(Constant::Bits(raw)),
-                    });
-                }
-                if target_ty == TY_TRACK_SIZE_ID && member == "fit" {
-                    return Some(Expr {
-                        ty: TY_TRACK_SIZE_ID,
-                        kind: ExprKind::Constant(Constant::Bits(length_bits(1, 0.0))),
-                    });
-                }
-                None
-            }
+            HirExpr::DotMember { name, .. } => self.eval_default_member(body, name, want),
             HirExpr::Field {
                 base: recv_expr,
                 field,
                 optional: is_opt,
-            } => {
-                let recv = self.eval_default_expr(owner, body, *recv_expr, None, params)?;
-                let field_name = body.text(*field)?;
-                let recv_base = base(recv.ty);
-                let (index, field_ty) = self.types.field(recv_base, field_name)?;
-                let out_ty = if *is_opt || crate::model::types::optional(recv.ty) {
-                    field_ty | NULLABLE_TYPE_BIT
-                } else {
-                    field_ty
-                };
-                Some(Expr {
-                    ty: out_ty,
-                    kind: ExprKind::Field {
-                        receiver: Box::new(recv),
-                        index,
-                        optional: *is_opt,
-                    },
-                })
-            }
-            HirExpr::FmtString(args) => {
-                let mut parts = Vec::new();
-                for &arg in args.get(body.args())? {
-                    parts.push(match arg {
-                        HirArg::Interpolate(e, p) => {
-                            let val = self.eval_default_expr(owner, body, e, None, params)?;
-                            let prec = match p.and_then(|k| body.text(k)) {
-                                Some(s) => Some(s.trim_start_matches([':', '.']).parse().ok()?),
-                                None => None,
-                            };
-                            (val, prec)
-                        }
-                        HirArg::Text(k) => (
-                            Expr {
-                                ty: TY_STRING_ID,
-                                kind: ExprKind::Constant(Constant::String(
-                                    body.text(k)?.to_owned(),
-                                )),
-                            },
-                            None,
-                        ),
-                        HirArg::Escape(k) => {
-                            let s = match body.text(k)? {
-                                "{{" => "{".to_owned(),
-                                "}}" => "}".to_owned(),
-                                other => fret_syntax::decode_cooked_string_body(other)?,
-                            };
-                            (
-                                Expr {
-                                    ty: TY_STRING_ID,
-                                    kind: ExprKind::Constant(Constant::String(s)),
-                                },
-                                None,
-                            )
-                        }
-                        _ => return None,
-                    });
-                }
-                Some(Expr {
-                    ty: TY_STRING_ID,
-                    kind: ExprKind::Format(parts),
-                })
-            }
-            HirExpr::Unary { op, expr: inner } => {
-                let val = self.eval_default_expr(owner, body, *inner, want, params)?;
-                let (mode, ty) = match op {
-                    UnaryOp::Not => (crate::emit::dag::ARITH_NOT, TY_BOOL_ID),
-                    UnaryOp::Negate => (crate::emit::dag::ARITH_NEG, val.ty),
-                };
-                Some(Expr {
-                    ty,
-                    kind: ExprKind::Unary {
-                        opcode: fret_loader::OP_PURE_ARITH,
-                        mode,
-                        value: Box::new(val),
-                    },
-                })
-            }
-            HirExpr::Binary { op, lhs, rhs } => {
-                if *op == BinaryOp::Coalesce {
-                    let left = self.eval_default_expr(owner, body, *lhs, want, params)?;
-                    let right = self.eval_default_expr(owner, body, *rhs, want, params)?;
-                    let ty = want.unwrap_or(right.ty);
-                    return Some(Expr {
-                        ty,
-                        kind: ExprKind::Coalesce {
-                            left: Box::new(left),
-                            right: Box::new(right),
-                        },
-                    });
-                }
-                if *op == BinaryOp::And {
-                    let left =
-                        self.eval_default_expr(owner, body, *lhs, Some(TY_BOOL_ID), params)?;
-                    let right =
-                        self.eval_default_expr(owner, body, *rhs, Some(TY_BOOL_ID), params)?;
-                    return Some(Expr {
-                        ty: TY_BOOL_ID,
-                        kind: ExprKind::Branch {
-                            condition: Box::new(left),
-                            yes: Box::new(right),
-                            no: Box::new(Expr {
-                                ty: TY_BOOL_ID,
-                                kind: ExprKind::Constant(Constant::Bits(0)),
-                            }),
-                        },
-                    });
-                }
-                if *op == BinaryOp::Or {
-                    let left =
-                        self.eval_default_expr(owner, body, *lhs, Some(TY_BOOL_ID), params)?;
-                    let right =
-                        self.eval_default_expr(owner, body, *rhs, Some(TY_BOOL_ID), params)?;
-                    return Some(Expr {
-                        ty: TY_BOOL_ID,
-                        kind: ExprKind::Branch {
-                            condition: Box::new(left),
-                            yes: Box::new(Expr {
-                                ty: TY_BOOL_ID,
-                                kind: ExprKind::Constant(Constant::Bits(1)),
-                            }),
-                            no: Box::new(right),
-                        },
-                    });
-                }
-                let lhs_want = match op {
-                    BinaryOp::Equal
-                    | BinaryOp::NotEqual
-                    | BinaryOp::Less
-                    | BinaryOp::LessEqual
-                    | BinaryOp::Greater
-                    | BinaryOp::GreaterEqual
-                    | BinaryOp::Multiply
-                    | BinaryOp::Divide => None,
-                    _ => want.filter(|&w| base(w) != TY_SIZE_SPEC_ID),
-                };
-                let mut left = self.eval_default_expr(owner, body, *lhs, lhs_want, params)?;
-                let rhs_want = match op {
-                    BinaryOp::Equal | BinaryOp::NotEqual => {
-                        (left.ty != TY_NULL_LITERAL).then_some(base(left.ty))
-                    }
-                    BinaryOp::Divide | BinaryOp::Multiply => None,
-                    _ if left.ty == TY_INT_ID => None,
-                    _ => Some(left.ty),
-                };
-                let mut right = self.eval_default_expr(owner, body, *rhs, rhs_want, params)?;
-                if matches!(op, BinaryOp::Multiply | BinaryOp::Divide)
-                    && (left.ty == TY_LENGTH_ID || right.ty == TY_LENGTH_ID)
-                {
-                    for v in [&mut left, &mut right] {
-                        if v.ty == TY_RATIO_ID {
-                            *v = Expr {
-                                ty: TY_NUMBER_ID,
-                                kind: ExprKind::Unary {
-                                    opcode: fret_loader::OP_PURE_ARITH,
-                                    mode: crate::emit::dag::ARITH_NUMBER,
-                                    value: Box::new(v.clone()),
-                                },
-                            };
-                        }
-                    }
-                }
-                if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
-                    && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL)
-                {
-                    let value = if left.ty == TY_NULL_LITERAL {
-                        right
-                    } else {
-                        left
-                    };
-                    let is_eq = *op == BinaryOp::Equal;
-                    return Some(
-                        if !crate::model::types::optional(value.ty) || value.ty == TY_NULL_LITERAL {
-                            Expr {
-                                ty: TY_BOOL_ID,
-                                kind: ExprKind::Constant(Constant::Bits(u64::from(
-                                    (value.ty == TY_NULL_LITERAL) == is_eq,
-                                ))),
-                            }
-                        } else {
-                            let check = Expr {
-                                ty: TY_BOOL_ID,
-                                kind: ExprKind::Unary {
-                                    opcode: fret_loader::OP_IS_NULL,
-                                    mode: 0,
-                                    value: Box::new(value),
-                                },
-                            };
-                            if is_eq {
-                                check
-                            } else {
-                                Expr {
-                                    ty: TY_BOOL_ID,
-                                    kind: ExprKind::Unary {
-                                        opcode: fret_loader::OP_PURE_ARITH,
-                                        mode: crate::emit::dag::ARITH_NOT,
-                                        value: Box::new(check),
-                                    },
-                                }
-                            }
-                        },
-                    );
-                }
-                if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
-                    && base(left.ty) == TY_U64_ID
-                    && right.ty == TY_INT_ID
-                    && matches!(right.kind, ExprKind::Constant(_))
-                {
-                    right.ty = TY_U64_ID;
-                }
-                let (opcode, mode, ty) = binary_op_info(*op, left.ty)?;
-                Some(Expr {
-                    ty,
-                    kind: ExprKind::Binary {
-                        opcode,
-                        mode,
-                        left: Box::new(left),
-                        right: Box::new(right),
-                    },
-                })
-            }
-            HirExpr::List(args) => {
-                let ty = want.map(base)?;
-                let elem_ty = self.types.list_elem(ty)?;
-                let mut slots = Vec::new();
-                for (idx, &arg) in args.get(body.args())?.iter().enumerate() {
-                    let HirArg::Value(e) = arg else {
-                        return None;
-                    };
-                    let val = self.eval_default_expr(owner, body, e, Some(elem_ty), params)?;
-                    slots.push((u16::try_from(idx).ok()?, val));
-                }
-                Some(Expr {
-                    ty,
-                    kind: ExprKind::Composite { slots },
-                })
-            }
-            HirExpr::Tuple(args) => {
-                let ty = want.map(base)?;
-                let nominal = self.types.get(ty)?.clone();
-                let mut slots = Vec::new();
-                for (idx, &arg) in args.get(body.args())?.iter().enumerate() {
-                    let HirArg::Value(e) = arg else {
-                        return None;
-                    };
-                    let elem_ty = nominal.members.get(idx).map(|(_, t)| *t);
-                    let val = self.eval_default_expr(owner, body, e, elem_ty, params)?;
-                    slots.push((u16::try_from(idx).ok()?, val));
-                }
-                Some(Expr {
-                    ty,
-                    kind: ExprKind::Composite { slots },
-                })
-            }
-            HirExpr::Record(args) => {
-                let ty = want.map(base)?;
-                let nominal = self.types.get(ty)?.clone();
-                let mut provided = BTreeMap::new();
-                for &arg in args.get(body.args())? {
-                    let HirArg::Named(k, e) = arg else {
-                        return None;
-                    };
-                    let field_name = body.text(k)?;
-                    let (idx, field_ty) = self.types.field(ty, field_name)?;
-                    let mut val = self.eval_default_expr(owner, body, e, Some(field_ty), params)?;
-                    if base(field_ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
-                        val = Expr {
-                            ty: TY_NUMBER_ID,
-                            kind: ExprKind::Unary {
-                                opcode: fret_loader::OP_PURE_ARITH,
-                                mode: crate::emit::dag::ARITH_NUMBER,
-                                value: Box::new(val),
-                            },
-                        };
-                    }
-                    provided.insert(idx, val);
-                }
-                if provided.len() != nominal.members.len() {
-                    let struct_owner = nominal
-                        .origin
-                        .and_then(|o| self.origin_to_owner.get(&o).copied())?;
-                    let (_, _, struct_body) = self.resolver.universe.body(struct_owner)?;
-                    let empty_params = BTreeMap::new();
-                    for (idx, (field_name, field_ty)) in nominal.members.iter().enumerate() {
-                        let slot = u16::try_from(idx).ok()?;
-                        if provided.contains_key(&slot) {
-                            continue;
-                        }
-                        let default_expr = struct_body
-                            .block(struct_body.root().fields)?
-                            .iter()
-                            .find_map(|s| {
-                                let HirStmt::Declare(Declaration::Field, fblock) = *s else {
-                                    return None;
-                                };
-                                let fstmts = struct_body.block(fblock)?;
-                                let matches_name = fstmts.iter().any(|fs| match *fs {
-                                    HirStmt::Binder(k) | HirStmt::Label(k) => {
-                                        struct_body.text(k) == Some(field_name.as_str())
-                                    }
-                                    _ => false,
-                                });
-                                if !matches_name {
-                                    return None;
-                                }
-                                fstmts.iter().find_map(|fs| match *fs {
-                                    HirStmt::Expr(e) => Some(e),
-                                    _ => None,
-                                })
-                            })?;
-                        let mut val = self.eval_default_expr(
-                            struct_owner,
-                            struct_body,
-                            default_expr,
-                            Some(*field_ty),
-                            &empty_params,
-                        )?;
-                        if base(*field_ty) == TY_NUMBER_ID
-                            && matches!(val.ty, TY_INT_ID | TY_RATIO_ID)
-                        {
-                            val = Expr {
-                                ty: TY_NUMBER_ID,
-                                kind: ExprKind::Unary {
-                                    opcode: fret_loader::OP_PURE_ARITH,
-                                    mode: crate::emit::dag::ARITH_NUMBER,
-                                    value: Box::new(val),
-                                },
-                            };
-                        }
-                        provided.insert(slot, val);
-                    }
-                }
-                if provided.len() != nominal.members.len() {
-                    return None;
-                }
-                Some(Expr {
-                    ty,
-                    kind: ExprKind::Composite {
-                        slots: provided.into_iter().collect(),
-                    },
-                })
-            }
-            HirExpr::TokenRef(segs, ns) => {
-                let names = segs.get(body.names())?;
-                let head_len = usize::from(*ns) + 1;
-                let head = names
-                    .iter()
-                    .take(head_len)
-                    .map(|&s| body.text(s))
-                    .collect::<Option<Vec<_>>>()?
-                    .join("::");
-                let mut key = String::new();
-                for &seg in names.iter().skip(head_len) {
-                    key.push_str(&sema::token_key_segment(body.text(seg)?));
-                }
-                if matches!(head.as_str(), "view" | "env") {
-                    let root = if head == "view" {
-                        fret_loader::schema::QueryRoot::View
-                    } else {
-                        fret_loader::schema::QueryRoot::Env
-                    };
-                    return crate::model::tokens::builtin_token(root, &key);
-                }
-                let sym = self.inputs.scopes.get(&owner.file)?.resolve(&head)?;
-                if sym.kind != ItemKind::Tokens {
-                    return None;
-                }
-                let schema = self
-                    .inputs
-                    .tables
-                    .get(&sym.owner.file)?
-                    .tokens
-                    .get(&sym.owner)?;
-                let slot = schema.slots.get(&key)?;
-                let empty_sema = BTreeMap::new();
-                let empty_tys = BTreeMap::new();
-                let (slot_ty, _) = self.resolve_label_ty(
-                    sym.owner.file,
-                    &slot.ty_label,
-                    &empty_sema,
-                    &empty_tys,
-                    0,
-                )?;
-                let idx = u16::try_from(self.symbolic_tokens.len()).ok()?;
-                self.symbolic_tokens
-                    .push((sym.owner, schema.name.clone(), key));
-                Some(Expr {
-                    ty: slot_ty,
-                    kind: ExprKind::Load {
-                        opcode: OP_LOAD_TOKEN,
-                        a: 2,
-                        b: idx,
-                    },
-                })
-            }
+            } => self.eval_default_field(scope, recv_expr, field, is_opt),
+            HirExpr::FmtString(args) => self.eval_default_format(scope, args),
+            HirExpr::Unary { op, expr: inner } => self.eval_default_unary(scope, op, inner, want),
+            HirExpr::Binary { op, lhs, rhs } => self.eval_default_binary(scope, op, lhs, rhs, want),
+            HirExpr::List(args) => self.eval_default_list(scope, args, want),
+            HirExpr::Tuple(args) => self.eval_default_tuple(scope, args, want),
+            HirExpr::Record(args) => self.eval_default_record(scope, args, want),
+            HirExpr::TokenRef(segs, ns) => self.eval_default_token(owner, body, segs, ns),
             HirExpr::Ternary {
                 cond,
                 then_expr,
                 else_expr,
-            } => {
-                let c = self.eval_default_expr(owner, body, *cond, Some(TY_BOOL_ID), params)?;
-                let y = self.eval_default_expr(owner, body, *then_expr, want, params)?;
-                let n =
-                    self.eval_default_expr(owner, body, *else_expr, want.or(Some(y.ty)), params)?;
-                Some(Expr {
-                    ty: want.unwrap_or(y.ty),
-                    kind: ExprKind::Branch {
-                        condition: Box::new(c),
-                        yes: Box::new(y),
-                        no: Box::new(n),
-                    },
-                })
-            }
+            } => self.eval_default_ternary(scope, cond, then_expr, else_expr, want),
             HirExpr::Call { callee, args } => {
-                let name = sema::body_path_string(body, *callee)?;
-                let arg_slice = args.get(body.args())?;
-                if name == "t" {
-                    let first = arg_slice.first().and_then(|arg| match *arg {
-                        HirArg::Value(e) | HirArg::Named(_, e) => self
-                            .resolver
-                            .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
-                            .and_then(|v| match v {
-                                V::String(s) => Some(s),
-                                _ => None,
-                            }),
-                        _ => None,
-                    })?;
-                    let mut i18n_args = None;
-                    let mut i18n_inline = None;
-                    for &arg in arg_slice.iter().skip(1) {
-                        if let HirArg::Named(k, e) = arg {
-                            let arg_name = body.text(k)?;
-                            let rec = self.eval_inline_record(owner, body, e, params)?;
-                            if arg_name == "args" {
-                                i18n_args = Some(rec);
-                            } else if arg_name == "inline" {
-                                i18n_inline = Some(rec);
-                            }
-                        }
-                    }
-                    if i18n_inline.is_some() && i18n_args.is_none() {
-                        let empty_tuple_ty = self.types.tuple([]).ok()?;
-                        i18n_args = Some(Expr {
-                            ty: empty_tuple_ty,
-                            kind: ExprKind::Composite { slots: Vec::new() },
-                        });
-                    }
-                    let call_args: Vec<Expr> = i18n_args.into_iter().chain(i18n_inline).collect();
-                    let idx = u16::try_from(self.symbolic_i18n.len()).ok()?;
-                    self.symbolic_i18n.push(first);
-                    return Some(Expr {
-                        ty: want.map(base).unwrap_or(TY_STRING_ID),
-                        kind: ExprKind::Apply {
-                            opcode: OP_LOAD_I18N,
-                            mode: idx,
-                            args: call_args,
-                        },
-                    });
-                }
-                if let Some((arity, mut opcode, mode)) = builtin_apply_info(&name)
-                    && arg_slice.len() == arity
-                {
-                    let want_base = want.map(base);
-                    let mut evaluated = Vec::with_capacity(arity);
-                    for (idx, &arg) in arg_slice.iter().enumerate() {
-                        let (HirArg::Value(e) | HirArg::Named(_, e)) = arg else {
-                            return None;
-                        };
-                        let hint = match name.as_str() {
-                            "len" => None,
-                            "fit_content" => Some(TY_LENGTH_ID),
-                            "repeat" if idx == 0 => Some(TY_INT_ID),
-                            "minmax" | "repeat" | "auto_fill" | "auto_fit" => {
-                                Some(TY_TRACK_SIZE_ID)
-                            }
-                            "clamp"
-                                if matches!(want_base, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) =>
-                            {
-                                if matches!(body.exprs().get(e), Some(HirExpr::Ternary { .. })) {
-                                    Some(TY_LENGTH_ID)
-                                } else {
-                                    Some(TY_SIZE_SPEC_ID)
-                                }
-                            }
-                            "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => {
-                                Some(TY_NUMBER_ID)
-                            }
-                            "oklch" if idx < 2 => Some(TY_NUMBER_ID),
-                            "mix_color" | "with_alpha" => Some(if idx + 1 == arity {
-                                TY_NUMBER_ID
-                            } else {
-                                TY_COLOR_ID
-                            }),
-                            _ => want_base.filter(|&w| w != TY_SIZE_SPEC_ID),
-                        };
-                        let mut val = self.eval_default_expr(owner, body, e, hint, params)?;
-                        if hint == Some(TY_NUMBER_ID) && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
-                            val = Expr {
-                                ty: TY_NUMBER_ID,
-                                kind: ExprKind::Unary {
-                                    opcode: fret_loader::OP_PURE_ARITH,
-                                    mode: crate::emit::dag::ARITH_NUMBER,
-                                    value: Box::new(val),
-                                },
-                            };
-                        }
-                        evaluated.push(val);
-                    }
-                    let ty = match name.as_str() {
-                        "clamp"
-                            if want_base == Some(TY_SIZE_SPEC_ID)
-                                || evaluated.iter().any(|v| v.ty == TY_SIZE_SPEC_ID) =>
-                        {
-                            opcode = fret_loader::OP_CONSTRUCT_SIZE;
-                            evaluated = evaluated.into_iter().map(as_size_expr).collect();
-                            TY_SIZE_SPEC_ID
-                        }
-                        "len" => TY_INT_ID,
-                        "fit_content" | "minmax" | "repeat" | "auto_fill" | "auto_fit" => {
-                            TY_TRACK_SIZE_ID
-                        }
-                        "pct" => TY_LENGTH_ID,
-                        "ratio" => TY_RATIO_ID,
-                        "fr" if want_base == Some(TY_TRACK_SIZE_ID) => TY_TRACK_SIZE_ID,
-                        "fr" | "flex_fit" => TY_SIZE_SPEC_ID,
-                        "srgba" | "linear_rgba" | "oklch" | "with_alpha" | "mix_color" => {
-                            TY_COLOR_ID
-                        }
-                        "sin" | "cos" | "inverse_lerp" => TY_NUMBER_ID,
-                        "atan2" => TY_ANGLE_ID,
-                        _ => want_base
-                            .filter(|&w| w != TY_SIZE_SPEC_ID)
-                            .or_else(|| evaluated.first().map(|e| e.ty))?,
-                    };
-                    return Some(Expr {
-                        ty,
-                        kind: ExprKind::Apply {
-                            opcode,
-                            mode,
-                            args: evaluated,
-                        },
-                    });
-                }
-                if let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(&name)
-                    && sym.kind == ItemKind::Fn
-                {
-                    return self
-                        .eval_default_fn_call(sym.owner, owner, body, arg_slice, want, params);
-                }
-                if let Some((kind, ty)) = match name.as_str() {
-                    "icon" => Some((1u8, TY_ASSET_ICON_ID)),
-                    "image" => Some((2u8, TY_ASSET_IMAGE_ID)),
-                    "cue" => Some((3u8, TY_ASSET_CUE_ID)),
-                    "font" => Some((4u8, TY_ASSET_FONT_ID)),
-                    "cursor" => Some((5u8, TY_ASSET_CURSOR_ID)),
-                    _ => None,
-                } {
-                    let raw = arg_slice.first().and_then(|arg| match *arg {
-                        HirArg::Value(e) | HirArg::Named(_, e) => self
-                            .resolver
-                            .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
-                            .and_then(|v| match v {
-                                V::String(s) => Some(s),
-                                _ => None,
-                            }),
-                        _ => None,
-                    })?;
-                    let pkg = self.inputs.scopes.get(&owner.file)?.package;
-                    let spec = self.inputs.specs.get(&pkg)?;
-                    let pkg_idx = *self.pkg_index.get(&pkg)?;
-                    let normalized = raw.trim_start_matches("./");
-                    let resolved = if spec.resources.contains_key(normalized) {
-                        normalized.to_owned()
-                    } else if let Some(found) = spec.resources.keys().find(|path| {
-                        let stripped = path.strip_prefix("assets/").unwrap_or(path);
-                        stripped == normalized
-                            || stripped
-                                .rsplit_once('.')
-                                .is_some_and(|(stem, ext)| stem == normalized && !ext.contains('/'))
-                    }) {
-                        found.clone()
-                    } else {
-                        normalized.to_owned()
-                    };
-                    return Some(Expr {
-                        ty,
-                        kind: ExprKind::Constant(Constant::Asset {
-                            id: 0,
-                            origin: std::rc::Rc::new(crate::emit::dag::AssetOrigin {
-                                package: pkg_idx,
-                                kind,
-                                path: resolved,
-                            }),
-                        }),
-                    });
-                }
-                let val =
-                    self.resolver
-                        .eval_const_expr(owner, body, expr_id, &BTreeMap::new(), None)?;
-                self.const_to_expr(val, want)
+                self.eval_default_call(scope, expr_id, callee, args, want)
             }
-            _ => {
-                let val =
-                    self.resolver
-                        .eval_const_expr(owner, body, expr_id, &BTreeMap::new(), None)?;
-                self.const_to_expr(val, want)
+            _ => self.eval_default_constant(owner, body, expr_id, want),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_default_ident(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        sym: Symbol,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let name = body.text(sym)?;
+        for scope in self.eval_locals.iter().rev() {
+            if let Some(val) = scope.get(name) {
+                return Some(val.clone());
             }
         }
+        if let Some(&(slot, ty)) = params.get(name) {
+            return Some(Expr {
+                ty,
+                kind: ExprKind::Load {
+                    opcode: OP_LOAD_PARAM,
+                    a: slot,
+                    b: 0,
+                },
+            });
+        }
+        let resolved = self.inputs.scopes.get(&owner.file)?.resolve(name)?;
+        self.eval_resolved_symbol(&resolved, want)
+    }
+
+    #[inline(never)]
+    fn eval_default_match(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        input: ExprId,
+        arms: Block,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let value = self.eval_default_expr(owner, body, input, None, params)?;
+        let mut choices = Vec::new();
+        for &s in body.block(arms)? {
+            let HirStmt::ValueArm(arm) = s else {
+                return None;
+            };
+            let [HirStmt::Pattern(p), HirStmt::Expr(e)] = *body.block(arm)? else {
+                return None;
+            };
+            self.eval_locals.push(BTreeMap::new());
+            let cond = self.eval_default_pattern(body, p, &value);
+            let res = cond.and_then(|c| {
+                self.eval_default_expr(owner, body, e, want, params)
+                    .map(|r| (c, r))
+            });
+            self.eval_locals.pop();
+            choices.push(res?);
+        }
+        let (_, mut result) = choices.pop()?;
+        for (cond, yes) in choices.into_iter().rev() {
+            let ty = result.ty;
+            result = Expr {
+                ty,
+                kind: ExprKind::Branch {
+                    condition: Box::new(cond),
+                    yes: Box::new(yes),
+                    no: Box::new(result),
+                },
+            };
+        }
+        Some(result)
+    }
+
+    #[inline(never)]
+    fn eval_default_block(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        block: Block,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        self.eval_locals.push(BTreeMap::new());
+        let mut last = None;
+        for &stmt in body.block(block)? {
+            match stmt {
+                HirStmt::Declare(Declaration::Let, fblock) => {
+                    let fstmts = body.block(fblock)?;
+                    let binder = fstmts.iter().find_map(|s| match *s {
+                        HirStmt::Pattern(p) => match body.patterns().get(p)? {
+                            crate::hir::HirPattern::Bind(k) => body.text(*k),
+                            _ => None,
+                        },
+                        HirStmt::Binder(k) => body.text(k),
+                        _ => None,
+                    })?;
+                    let init = fstmts.iter().find_map(|s| match *s {
+                        HirStmt::Expr(e) => Some(e),
+                        _ => None,
+                    })?;
+                    let Some(val) = self.eval_default_expr(owner, body, init, None, params) else {
+                        self.eval_locals.pop();
+                        return None;
+                    };
+                    if let Some(top) = self.eval_locals.last_mut() {
+                        top.insert(binder.to_owned(), val);
+                    }
+                }
+                HirStmt::Expr(e) => {
+                    last = self.eval_default_expr(owner, body, e, want, params);
+                }
+                _ => {}
+            }
+        }
+        self.eval_locals.pop();
+        last
+    }
+
+    #[inline(never)]
+    fn eval_default_path(
+        &mut self,
+        owner: OwnerId,
+        body: &BodyHir,
+        expr_id: ExprId,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let path = sema::body_path_string(body, expr_id)?;
+        if let Some((head, variant)) = path.rsplit_once("::")
+            && let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(head)
+            && sym.kind == ItemKind::Enum
+        {
+            let ty = want.map(base)?;
+            let (idx, payload_ty) = self.types.variant(ty, variant)?;
+            if payload_ty.is_none() {
+                return Some(Expr {
+                    ty,
+                    kind: ExprKind::Enum {
+                        variant: idx,
+                        payload: None,
+                    },
+                });
+            }
+        }
+        let resolved = self.inputs.scopes.get(&owner.file)?.resolve(&path)?;
+        self.eval_resolved_symbol(&resolved, want)
+    }
+
+    #[inline(never)]
+    fn eval_default_member(
+        &mut self,
+        body: &BodyHir,
+        name: Symbol,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let member = body.text(name)?;
+        let target_ty = want.map(base)?;
+        if let Some((idx, payload)) = self.types.variant(target_ty, member)
+            && payload.is_none()
+        {
+            return Some(Expr {
+                ty: target_ty,
+                kind: ExprKind::Enum {
+                    variant: idx,
+                    payload: None,
+                },
+            });
+        }
+        if target_ty == TY_COLOR_ID && member == "transparent" {
+            return Some(Expr {
+                ty: TY_COLOR_ID,
+                kind: ExprKind::Constant(Constant::Color([0, 0, 0, 0])),
+            });
+        }
+        if target_ty == TY_SIZE_SPEC_ID {
+            let raw = match member {
+                "auto" => 0,
+                "fill" => length_bits(2, 1.0),
+                "fit" => length_bits(1, 0.0),
+                "split_lead" => length_bits(7, 0.0),
+                "unbounded" => length_bits(8, 0.0),
+                _ => return None,
+            };
+            return Some(Expr {
+                ty: TY_SIZE_SPEC_ID,
+                kind: ExprKind::Constant(Constant::Bits(raw)),
+            });
+        }
+        if target_ty == TY_TRACK_SIZE_ID && member == "fit" {
+            return Some(Expr {
+                ty: TY_TRACK_SIZE_ID,
+                kind: ExprKind::Constant(Constant::Bits(length_bits(1, 0.0))),
+            });
+        }
+        None
+    }
+
+    #[inline(never)]
+    fn eval_default_field(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        recv_expr: ExprId,
+        field: Symbol,
+        is_opt: bool,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let recv = self.eval_default_expr(owner, body, recv_expr, None, params)?;
+        let field_name = body.text(field)?;
+        let recv_base = base(recv.ty);
+        let (index, field_ty) = self.types.field(recv_base, field_name)?;
+        let out_ty = if is_opt || crate::model::types::optional(recv.ty) {
+            field_ty | NULLABLE_TYPE_BIT
+        } else {
+            field_ty
+        };
+        Some(Expr {
+            ty: out_ty,
+            kind: ExprKind::Field {
+                receiver: Box::new(recv),
+                index,
+                optional: is_opt,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_format(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        args: Slice<HirArg>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let mut parts = Vec::new();
+        for &arg in args.get(body.args())? {
+            parts.push(match arg {
+                HirArg::Interpolate(e, p) => {
+                    let val = self.eval_default_expr(owner, body, e, None, params)?;
+                    let prec = match p.and_then(|k| body.text(k)) {
+                        Some(s) => Some(s.trim_start_matches([':', '.']).parse().ok()?),
+                        None => None,
+                    };
+                    (val, prec)
+                }
+                HirArg::Text(k) => (
+                    Expr {
+                        ty: TY_STRING_ID,
+                        kind: ExprKind::Constant(Constant::String(body.text(k)?.to_owned())),
+                    },
+                    None,
+                ),
+                HirArg::Escape(k) => {
+                    let s = match body.text(k)? {
+                        "{{" => "{".to_owned(),
+                        "}}" => "}".to_owned(),
+                        other => fret_syntax::decode_cooked_string_body(other)?,
+                    };
+                    (
+                        Expr {
+                            ty: TY_STRING_ID,
+                            kind: ExprKind::Constant(Constant::String(s)),
+                        },
+                        None,
+                    )
+                }
+                _ => return None,
+            });
+        }
+        Some(Expr {
+            ty: TY_STRING_ID,
+            kind: ExprKind::Format(parts),
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_unary(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        op: UnaryOp,
+        inner: ExprId,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let val = self.eval_default_expr(owner, body, inner, want, params)?;
+        let (mode, ty) = match op {
+            UnaryOp::Not => (crate::emit::dag::ARITH_NOT, TY_BOOL_ID),
+            UnaryOp::Negate => (crate::emit::dag::ARITH_NEG, val.ty),
+        };
+        Some(Expr {
+            ty,
+            kind: ExprKind::Unary {
+                opcode: fret_loader::OP_PURE_ARITH,
+                mode,
+                value: Box::new(val),
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_binary(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        op: BinaryOp,
+        lhs: ExprId,
+        rhs: ExprId,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        if op == BinaryOp::Coalesce {
+            let left = self.eval_default_expr(owner, body, lhs, want, params)?;
+            let right = self.eval_default_expr(owner, body, rhs, want, params)?;
+            let ty = want.unwrap_or(right.ty);
+            return Some(Expr {
+                ty,
+                kind: ExprKind::Coalesce {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                },
+            });
+        }
+        if op == BinaryOp::And {
+            let left = self.eval_default_expr(owner, body, lhs, Some(TY_BOOL_ID), params)?;
+            let right = self.eval_default_expr(owner, body, rhs, Some(TY_BOOL_ID), params)?;
+            return Some(Expr {
+                ty: TY_BOOL_ID,
+                kind: ExprKind::Branch {
+                    condition: Box::new(left),
+                    yes: Box::new(right),
+                    no: Box::new(Expr {
+                        ty: TY_BOOL_ID,
+                        kind: ExprKind::Constant(Constant::Bits(0)),
+                    }),
+                },
+            });
+        }
+        if op == BinaryOp::Or {
+            let left = self.eval_default_expr(owner, body, lhs, Some(TY_BOOL_ID), params)?;
+            let right = self.eval_default_expr(owner, body, rhs, Some(TY_BOOL_ID), params)?;
+            return Some(Expr {
+                ty: TY_BOOL_ID,
+                kind: ExprKind::Branch {
+                    condition: Box::new(left),
+                    yes: Box::new(Expr {
+                        ty: TY_BOOL_ID,
+                        kind: ExprKind::Constant(Constant::Bits(1)),
+                    }),
+                    no: Box::new(right),
+                },
+            });
+        }
+        let lhs_want = match op {
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual
+            | BinaryOp::Multiply
+            | BinaryOp::Divide => None,
+            _ => want.filter(|&w| base(w) != TY_SIZE_SPEC_ID),
+        };
+        let mut left = self.eval_default_expr(owner, body, lhs, lhs_want, params)?;
+        let rhs_want = match op {
+            BinaryOp::Equal | BinaryOp::NotEqual => {
+                (left.ty != TY_NULL_LITERAL).then_some(base(left.ty))
+            }
+            BinaryOp::Divide | BinaryOp::Multiply => None,
+            _ if left.ty == TY_INT_ID => None,
+            _ => Some(left.ty),
+        };
+        let mut right = self.eval_default_expr(owner, body, rhs, rhs_want, params)?;
+        if matches!(op, BinaryOp::Multiply | BinaryOp::Divide)
+            && (left.ty == TY_LENGTH_ID || right.ty == TY_LENGTH_ID)
+        {
+            for v in [&mut left, &mut right] {
+                if v.ty == TY_RATIO_ID {
+                    *v = Expr {
+                        ty: TY_NUMBER_ID,
+                        kind: ExprKind::Unary {
+                            opcode: fret_loader::OP_PURE_ARITH,
+                            mode: crate::emit::dag::ARITH_NUMBER,
+                            value: Box::new(v.clone()),
+                        },
+                    };
+                }
+            }
+        }
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && (left.ty == TY_NULL_LITERAL || right.ty == TY_NULL_LITERAL)
+        {
+            let value = if left.ty == TY_NULL_LITERAL {
+                right
+            } else {
+                left
+            };
+            let is_eq = op == BinaryOp::Equal;
+            return Some(
+                if !crate::model::types::optional(value.ty) || value.ty == TY_NULL_LITERAL {
+                    Expr {
+                        ty: TY_BOOL_ID,
+                        kind: ExprKind::Constant(Constant::Bits(u64::from(
+                            (value.ty == TY_NULL_LITERAL) == is_eq,
+                        ))),
+                    }
+                } else {
+                    let check = Expr {
+                        ty: TY_BOOL_ID,
+                        kind: ExprKind::Unary {
+                            opcode: fret_loader::OP_IS_NULL,
+                            mode: 0,
+                            value: Box::new(value),
+                        },
+                    };
+                    if is_eq {
+                        check
+                    } else {
+                        Expr {
+                            ty: TY_BOOL_ID,
+                            kind: ExprKind::Unary {
+                                opcode: fret_loader::OP_PURE_ARITH,
+                                mode: crate::emit::dag::ARITH_NOT,
+                                value: Box::new(check),
+                            },
+                        }
+                    }
+                },
+            );
+        }
+        if matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+            && base(left.ty) == TY_U64_ID
+            && right.ty == TY_INT_ID
+            && matches!(right.kind, ExprKind::Constant(_))
+        {
+            right.ty = TY_U64_ID;
+        }
+        let (opcode, mode, ty) = binary_op_info(op, left.ty)?;
+        Some(Expr {
+            ty,
+            kind: ExprKind::Binary {
+                opcode,
+                mode,
+                left: Box::new(left),
+                right: Box::new(right),
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_list(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        args: Slice<HirArg>,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let ty = want.map(base)?;
+        let elem_ty = self.types.list_elem(ty)?;
+        let mut slots = Vec::new();
+        for (idx, &arg) in args.get(body.args())?.iter().enumerate() {
+            let HirArg::Value(e) = arg else {
+                return None;
+            };
+            let val = self.eval_default_expr(owner, body, e, Some(elem_ty), params)?;
+            slots.push((u16::try_from(idx).ok()?, val));
+        }
+        Some(Expr {
+            ty,
+            kind: ExprKind::Composite { slots },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_tuple(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        args: Slice<HirArg>,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let ty = want.map(base)?;
+        let nominal = self.types.get(ty)?.clone();
+        let mut slots = Vec::new();
+        for (idx, &arg) in args.get(body.args())?.iter().enumerate() {
+            let HirArg::Value(e) = arg else {
+                return None;
+            };
+            let elem_ty = nominal.members.get(idx).map(|(_, t)| *t);
+            let val = self.eval_default_expr(owner, body, e, elem_ty, params)?;
+            slots.push((u16::try_from(idx).ok()?, val));
+        }
+        Some(Expr {
+            ty,
+            kind: ExprKind::Composite { slots },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_record(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        args: Slice<HirArg>,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let ty = want.map(base)?;
+        let nominal = self.types.get(ty)?.clone();
+        let mut provided = BTreeMap::new();
+        for &arg in args.get(body.args())? {
+            let HirArg::Named(k, e) = arg else {
+                return None;
+            };
+            let field_name = body.text(k)?;
+            let (idx, field_ty) = self.types.field(ty, field_name)?;
+            let mut val = self.eval_default_expr(owner, body, e, Some(field_ty), params)?;
+            if base(field_ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
+                val = Expr {
+                    ty: TY_NUMBER_ID,
+                    kind: ExprKind::Unary {
+                        opcode: fret_loader::OP_PURE_ARITH,
+                        mode: crate::emit::dag::ARITH_NUMBER,
+                        value: Box::new(val),
+                    },
+                };
+            }
+            provided.insert(idx, val);
+        }
+        if provided.len() != nominal.members.len() {
+            let struct_owner = nominal
+                .origin
+                .and_then(|o| self.origin_to_owner.get(&o).copied())?;
+            let (_, _, struct_body) = self.resolver.universe.body(struct_owner)?;
+            let empty_params = BTreeMap::new();
+            for (idx, (field_name, field_ty)) in nominal.members.iter().enumerate() {
+                let slot = u16::try_from(idx).ok()?;
+                if provided.contains_key(&slot) {
+                    continue;
+                }
+                let default_expr = struct_body
+                    .block(struct_body.root().fields)?
+                    .iter()
+                    .find_map(|s| {
+                        let HirStmt::Declare(Declaration::Field, fblock) = *s else {
+                            return None;
+                        };
+                        let fstmts = struct_body.block(fblock)?;
+                        let matches_name = fstmts.iter().any(|fs| match *fs {
+                            HirStmt::Binder(k) | HirStmt::Label(k) => {
+                                struct_body.text(k) == Some(field_name.as_str())
+                            }
+                            _ => false,
+                        });
+                        if !matches_name {
+                            return None;
+                        }
+                        fstmts.iter().find_map(|fs| match *fs {
+                            HirStmt::Expr(e) => Some(e),
+                            _ => None,
+                        })
+                    })?;
+                let mut val = self.eval_default_expr(
+                    struct_owner,
+                    struct_body,
+                    default_expr,
+                    Some(*field_ty),
+                    &empty_params,
+                )?;
+                if base(*field_ty) == TY_NUMBER_ID && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
+                    val = Expr {
+                        ty: TY_NUMBER_ID,
+                        kind: ExprKind::Unary {
+                            opcode: fret_loader::OP_PURE_ARITH,
+                            mode: crate::emit::dag::ARITH_NUMBER,
+                            value: Box::new(val),
+                        },
+                    };
+                }
+                provided.insert(slot, val);
+            }
+        }
+        if provided.len() != nominal.members.len() {
+            return None;
+        }
+        Some(Expr {
+            ty,
+            kind: ExprKind::Composite {
+                slots: provided.into_iter().collect(),
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_token(
+        &mut self,
+        owner: OwnerId,
+        body: &BodyHir,
+        segs: Slice<Symbol>,
+        ns: u16,
+    ) -> Option<Expr> {
+        let names = segs.get(body.names())?;
+        let head_len = usize::from(ns) + 1;
+        let head = names
+            .iter()
+            .take(head_len)
+            .map(|&s| body.text(s))
+            .collect::<Option<Vec<_>>>()?
+            .join("::");
+        let mut key = String::new();
+        for &seg in names.iter().skip(head_len) {
+            key.push_str(&sema::token_key_segment(body.text(seg)?));
+        }
+        if matches!(head.as_str(), "view" | "env") {
+            let root = if head == "view" {
+                fret_loader::schema::QueryRoot::View
+            } else {
+                fret_loader::schema::QueryRoot::Env
+            };
+            return crate::model::tokens::builtin_token(root, &key);
+        }
+        let sym = self.inputs.scopes.get(&owner.file)?.resolve(&head)?;
+        if sym.kind != ItemKind::Tokens {
+            return None;
+        }
+        let schema = self
+            .inputs
+            .tables
+            .get(&sym.owner.file)?
+            .tokens
+            .get(&sym.owner)?;
+        let slot = schema.slots.get(&key)?;
+        let empty_sema = BTreeMap::new();
+        let empty_tys = BTreeMap::new();
+        let (slot_ty, _) =
+            self.resolve_label_ty(sym.owner.file, &slot.ty_label, &empty_sema, &empty_tys, 0)?;
+        let idx = u16::try_from(self.symbolic_tokens.len()).ok()?;
+        self.symbolic_tokens
+            .push((sym.owner, schema.name.clone(), key));
+        Some(Expr {
+            ty: slot_ty,
+            kind: ExprKind::Load {
+                opcode: OP_LOAD_TOKEN,
+                a: 2,
+                b: idx,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_ternary(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        cond: ExprId,
+        then_expr: ExprId,
+        else_expr: ExprId,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let c = self.eval_default_expr(owner, body, cond, Some(TY_BOOL_ID), params)?;
+        let y = self.eval_default_expr(owner, body, then_expr, want, params)?;
+        let n = self.eval_default_expr(owner, body, else_expr, want.or(Some(y.ty)), params)?;
+        Some(Expr {
+            ty: want.unwrap_or(y.ty),
+            kind: ExprKind::Branch {
+                condition: Box::new(c),
+                yes: Box::new(y),
+                no: Box::new(n),
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn eval_default_call(
+        &mut self,
+        scope: &DefaultScope<'_>,
+        expr_id: ExprId,
+        callee: ExprId,
+        args: Slice<HirArg>,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let DefaultScope {
+            owner,
+            body,
+            params,
+        } = *scope;
+        let name = sema::body_path_string(body, callee)?;
+        let arg_slice = args.get(body.args())?;
+        if name == "t" {
+            let first = arg_slice.first().and_then(|arg| match *arg {
+                HirArg::Value(e) | HirArg::Named(_, e) => self
+                    .resolver
+                    .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
+                    .and_then(|v| match v {
+                        V::String(s) => Some(s),
+                        _ => None,
+                    }),
+                _ => None,
+            })?;
+            let mut i18n_args = None;
+            let mut i18n_inline = None;
+            for &arg in arg_slice.iter().skip(1) {
+                if let HirArg::Named(k, e) = arg {
+                    let arg_name = body.text(k)?;
+                    let rec = self.eval_inline_record(owner, body, e, params)?;
+                    if arg_name == "args" {
+                        i18n_args = Some(rec);
+                    } else if arg_name == "inline" {
+                        i18n_inline = Some(rec);
+                    }
+                }
+            }
+            if i18n_inline.is_some() && i18n_args.is_none() {
+                let empty_tuple_ty = self.types.tuple([]).ok()?;
+                i18n_args = Some(Expr {
+                    ty: empty_tuple_ty,
+                    kind: ExprKind::Composite { slots: Vec::new() },
+                });
+            }
+            let call_args: Vec<Expr> = i18n_args.into_iter().chain(i18n_inline).collect();
+            let idx = u16::try_from(self.symbolic_i18n.len()).ok()?;
+            self.symbolic_i18n.push(first);
+            return Some(Expr {
+                ty: want.map(base).unwrap_or(TY_STRING_ID),
+                kind: ExprKind::Apply {
+                    opcode: OP_LOAD_I18N,
+                    mode: idx,
+                    args: call_args,
+                },
+            });
+        }
+        if let Some((arity, mut opcode, mode)) = builtin_apply_info(&name)
+            && arg_slice.len() == arity
+        {
+            let want_base = want.map(base);
+            let mut evaluated = Vec::with_capacity(arity);
+            for (idx, &arg) in arg_slice.iter().enumerate() {
+                let (HirArg::Value(e) | HirArg::Named(_, e)) = arg else {
+                    return None;
+                };
+                let hint = match name.as_str() {
+                    "len" => None,
+                    "fit_content" => Some(TY_LENGTH_ID),
+                    "repeat" if idx == 0 => Some(TY_INT_ID),
+                    "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
+                    "clamp" if matches!(want_base, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
+                        if matches!(body.exprs().get(e), Some(HirExpr::Ternary { .. })) {
+                            Some(TY_LENGTH_ID)
+                        } else {
+                            Some(TY_SIZE_SPEC_ID)
+                        }
+                    }
+                    "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => {
+                        Some(TY_NUMBER_ID)
+                    }
+                    "oklch" if idx < 2 => Some(TY_NUMBER_ID),
+                    "mix_color" | "with_alpha" => Some(if idx + 1 == arity {
+                        TY_NUMBER_ID
+                    } else {
+                        TY_COLOR_ID
+                    }),
+                    _ => want_base.filter(|&w| w != TY_SIZE_SPEC_ID),
+                };
+                let mut val = self.eval_default_expr(owner, body, e, hint, params)?;
+                if hint == Some(TY_NUMBER_ID) && matches!(val.ty, TY_INT_ID | TY_RATIO_ID) {
+                    val = Expr {
+                        ty: TY_NUMBER_ID,
+                        kind: ExprKind::Unary {
+                            opcode: fret_loader::OP_PURE_ARITH,
+                            mode: crate::emit::dag::ARITH_NUMBER,
+                            value: Box::new(val),
+                        },
+                    };
+                }
+                evaluated.push(val);
+            }
+            let ty = match name.as_str() {
+                "clamp"
+                    if want_base == Some(TY_SIZE_SPEC_ID)
+                        || evaluated.iter().any(|v| v.ty == TY_SIZE_SPEC_ID) =>
+                {
+                    opcode = fret_loader::OP_CONSTRUCT_SIZE;
+                    evaluated = evaluated.into_iter().map(as_size_expr).collect();
+                    TY_SIZE_SPEC_ID
+                }
+                "len" => TY_INT_ID,
+                "fit_content" | "minmax" | "repeat" | "auto_fill" | "auto_fit" => TY_TRACK_SIZE_ID,
+                "pct" => TY_LENGTH_ID,
+                "ratio" => TY_RATIO_ID,
+                "fr" if want_base == Some(TY_TRACK_SIZE_ID) => TY_TRACK_SIZE_ID,
+                "fr" | "flex_fit" => TY_SIZE_SPEC_ID,
+                "srgba" | "linear_rgba" | "oklch" | "with_alpha" | "mix_color" => TY_COLOR_ID,
+                "sin" | "cos" | "inverse_lerp" => TY_NUMBER_ID,
+                "atan2" => TY_ANGLE_ID,
+                _ => want_base
+                    .filter(|&w| w != TY_SIZE_SPEC_ID)
+                    .or_else(|| evaluated.first().map(|e| e.ty))?,
+            };
+            return Some(Expr {
+                ty,
+                kind: ExprKind::Apply {
+                    opcode,
+                    mode,
+                    args: evaluated,
+                },
+            });
+        }
+        if let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(&name)
+            && sym.kind == ItemKind::Fn
+        {
+            return self.eval_default_fn_call(sym.owner, owner, body, arg_slice, want, params);
+        }
+        if let Some((kind, ty)) = match name.as_str() {
+            "icon" => Some((1u8, TY_ASSET_ICON_ID)),
+            "image" => Some((2u8, TY_ASSET_IMAGE_ID)),
+            "cue" => Some((3u8, TY_ASSET_CUE_ID)),
+            "font" => Some((4u8, TY_ASSET_FONT_ID)),
+            "cursor" => Some((5u8, TY_ASSET_CURSOR_ID)),
+            _ => None,
+        } {
+            let raw = arg_slice.first().and_then(|arg| match *arg {
+                HirArg::Value(e) | HirArg::Named(_, e) => self
+                    .resolver
+                    .eval_const_expr(owner, body, e, &BTreeMap::new(), None)
+                    .and_then(|v| match v {
+                        V::String(s) => Some(s),
+                        _ => None,
+                    }),
+                _ => None,
+            })?;
+            let pkg = self.inputs.scopes.get(&owner.file)?.package;
+            let spec = self.inputs.specs.get(&pkg)?;
+            let pkg_idx = *self.pkg_index.get(&pkg)?;
+            let normalized = raw.trim_start_matches("./");
+            let resolved = if spec.resources.contains_key(normalized) {
+                normalized.to_owned()
+            } else if let Some(found) = spec.resources.keys().find(|path| {
+                let stripped = path.strip_prefix("assets/").unwrap_or(path);
+                stripped == normalized
+                    || stripped
+                        .rsplit_once('.')
+                        .is_some_and(|(stem, ext)| stem == normalized && !ext.contains('/'))
+            }) {
+                found.clone()
+            } else {
+                normalized.to_owned()
+            };
+            return Some(Expr {
+                ty,
+                kind: ExprKind::Constant(Constant::Asset {
+                    id: 0,
+                    origin: std::rc::Rc::new(crate::emit::dag::AssetOrigin {
+                        package: pkg_idx,
+                        kind,
+                        path: resolved,
+                    }),
+                }),
+            });
+        }
+        self.eval_default_constant(owner, body, expr_id, want)
+    }
+
+    #[inline(never)]
+    fn eval_default_constant(
+        &mut self,
+        owner: OwnerId,
+        body: &BodyHir,
+        expr_id: ExprId,
+        want: Option<Ty>,
+    ) -> Option<Expr> {
+        let val = self
+            .resolver
+            .eval_const_expr(owner, body, expr_id, &BTreeMap::new(), None)?;
+        self.const_to_expr(val, want)
     }
 
     fn eval_default_pattern(
