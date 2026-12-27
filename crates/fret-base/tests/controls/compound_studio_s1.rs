@@ -285,8 +285,8 @@ export component Main() {
  row(w: .fit) {
  for i in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] key i { frame(w: 1px, h: 1px, hit: .none) {} }
  tooltip() {
- row(display: .contents) as part trigger { s::IconButton(label: "Move", key: "move") { on activate => emit run(1u64) } }
- text("Move") as part content
+ row(display: .contents) @wire(headless::Tooltip::Trigger) as part trigger { s::IconButton(label: "Move", key: "move") { on activate => emit run(1u64) } }
+ text("Move") @wire(headless::Tooltip::Content) as part content
  }
  }
  }
@@ -403,8 +403,8 @@ export component Main() {
 
  tabs(default_value: "outer", w: 600px, h: 420px) {
  col(w: 1fr,h: 1fr) {
- row(item_key: "outer", key: "outside") as part tab { text("Scene") }
- col(item_key: "outer", w: 1fr, h: 360px) as part panel {
+ row(item_key: "outer", key: "outside") @wire(headless::Tabs::Tab) as part tab { text("Scene") }
+ col(item_key: "outer", w: 1fr, h: 360px) @wire(headless::Tabs::Panel) as part panel {
  s::DockTabBarRoot(key: "dock", default_active: "a", w: 580px, h: 300px) {
  on close(k) => emit request(k)
  fill strip { s::DockTabBarStrip() {
@@ -413,7 +413,7 @@ export component Main() {
  s::DockTabBarTab(value: "c", label: "C", key: "c")
  } }
  fill { s::DockTabBarPanel(value: "a") {
- tabs(default_value: "nested") { row(item_key: "nested", key: "inside") as part tab {text("Inner")} }
+ tabs(default_value: "nested") { row(item_key: "nested", key: "inside") @wire(headless::Tabs::Tab) as part tab {text("Inner")} }
  }
  if show {s::DockTabBarPanel(value: "b") {text("B")}}
  s::DockTabBarPanel(value: "c") {text("C")}
@@ -471,7 +471,7 @@ action expanded(Bool) = "tree.expanded"
 action deleted()
 action renamed()
 action dropped()
-export component CustomRow() {
+export component CustomRow() wraps headless::TreeView::Item {
  state row_key: String = ""
  state label: String = ""
  state variable_row_height: Bool = false
@@ -520,7 +520,15 @@ export component Main() {
         assert_eq!(
             mount
                 .live_nodes()
-                .filter(|&n| mount.part(n) == Some(name))
+                .filter(|&n| mount
+                    .wire_attachment(n)
+                    .and_then(|w| fret_base::CONTROL_TAGS
+                        .iter()
+                        .find(|s| s.tag == "tree_view")
+                        .unwrap()
+                        .wire_role(w))
+                    .or_else(|| mount.part(n))
+                    == Some(name))
                 .count(),
             1,
             "{name}"
@@ -719,7 +727,7 @@ export component Main() {
     let mut handles: Vec<_> = ui
         .mount
         .live_nodes()
-        .filter(|&id| ui.mount.part(id) == Some("sortable_handle"))
+        .filter(|&id| ui.mount.controller_part(id) == Some("sortable_handle"))
         .collect();
     assert_eq!(handles.len(), 2);
     handles.sort_by_key(|&id| ui.tree.bounds(id).unwrap().x as i32);
@@ -741,21 +749,21 @@ fn tree_view_warm_scroll_source_and_fretb_paint_five_resident_pools_without_allo
     use fret_base::CONTROL_TAGS;
     use fret_data::{frame::SurfaceFrameInput, patch::CompiledModule, runtime::FretBundle};
     let source = r#"@fret(1)
-export component PerfRow(){
+export component PerfRow() wraps headless::TreeView::Item{
  state row_key: RowKey = 0u64
  state label: String = ""
- row(w:240px,h:28px) as part item {
- frame(w:12px,h:12px) as part trigger {}
- frame(w:8px,h:12px) as part indent {}
+ row(w:240px,h:28px)  as part item {
+ frame(w:12px,h:12px) @wire(headless::TreeView::Trigger) as part trigger {}
+ frame(w:8px,h:12px) @wire(headless::TreeView::Indent) as part indent {}
  text(label,selectable:false)
- frame(w:12px,h:12px,checked:false) as part toggle {}
+ frame(w:12px,h:12px,checked:false) @wire(headless::TreeView::Toggle) as part toggle {}
  }
 }
 export component Main() {
  row(w: 1200px,h: 480px) {
  for n in [0,1,2,3,4] key n {
  tree_view(w:240px,h:392px,row_height:28,row_template:"PerfRow",row_capacity:32,row_overscan:2){
- scroll_view(key:"rows",w:100%,h:100%,axis:.y){host_slot(key:"canvas") as part content}
+ scroll_view(key:"rows",w:100%,h:100%,axis:.y){host_slot(key:"canvas") @wire(headless::TreeView::Content) as part content}
  }
  }
  }
@@ -918,7 +926,7 @@ impl Workbench {
         let mut nodes: Vec<_> = self
             .mount
             .live_nodes()
-            .filter(|&n| self.mount.part(n) == Some(part))
+            .filter(|&n| self.mount.controller_part(n) == Some(part))
             .collect();
         nodes.sort_by_key(|&n| {
             let b = self.tree.bounds(n).unwrap();
@@ -1073,11 +1081,24 @@ export component Main(){s::TreeOutlinerRoot(w:400px,view_height:144px,swipe_togg
     ui.flush();
     let point = |ui: &Workbench, k: u64| {
         let view = ui.base.tree_view(id).unwrap();
-        let row = view.row_node_by_key(&RowKey::Uint(k)).unwrap();
+        let row = view.row_node_by_key(&RowKey::Uint(k)).unwrap_or_else(|| {
+            panic!(
+                "missing row {k}, mounted {:?}",
+                view.mounted_rows().map(|(key, _)| key).collect::<Vec<_>>()
+            )
+        });
         let (_, m) = view.row_slots().find(|(_, m)| m.is_live_node(row)).unwrap();
         let n = m
             .live_nodes()
-            .find(|&n| m.part(n) == Some("toggle"))
+            .find(|&n| {
+                m.wire_attachment(n).and_then(|w| {
+                    fret_base::CONTROL_TAGS
+                        .iter()
+                        .find(|s| s.tag == "tree_view")
+                        .unwrap()
+                        .wire_role(w)
+                }) == Some("toggle")
+            })
             .unwrap();
         center(&ui.tree, n)
     };

@@ -32,7 +32,7 @@ fn tree_view_fixture() -> (
                 h: 60dp,
             ) {
                 scroll_view &rows(key: "rows", axis: .y, w: 120dp, h: 60dp) as part viewport {
-                    host_slot &content(key: "content", w: 120dp, h: .fit) as part content
+                    host_slot &content(key: "content", w: 120dp, h: .fit) @wire(headless::TreeView::Content) as part content
                 }
             }
         }
@@ -43,7 +43,7 @@ fn tree_view_fixture() -> (
             }
         }
 
-        export component Row() {
+        export component Row() wraps headless::TreeView::Item {
             state row_key: RowKey = 0u64
             state label: String = ""
 
@@ -51,7 +51,7 @@ fn tree_view_fixture() -> (
                     text_input &rename(
                         key: "rename", w: 100dp, h: 20dp, select_all_on_focus: true, clear_on_escape: false,
                     )
-                        as export part input: Skin<Paint, Typography>
+                        @wire(headless::TreeView::Input) as export part input: Skin<Paint, Typography>
             }
         }
         "#,
@@ -195,7 +195,7 @@ fn plain_button_space_press_stays_idle_and_an_intercepted_release_cancels_it() {
         export component Main() {
             base_button {
                 on press => emit pressed()
-                frame &hit(key: "hit", w: 100dp, h: 24dp) as part trigger
+                frame &hit(key: "hit", w: 100dp, h: 24dp) @wire(headless::Button::Trigger) as part trigger
             }
         }
     "#,
@@ -236,11 +236,11 @@ fn on_demand_resize_updates_a_pooled_tree_window_after_layout() {
 export component Main() {
     tree_view(key: "outline", w: 120px, h: 100vh, row_height: 20, row_template: "Entry", row_capacity: 32, row_overscan: 0) {
         scroll_view(w: 120px, h: 100vh, axis: .y) as part viewport {
-            host_slot(key: "rows", w: 120px, h: .fit) as part content
+            host_slot(key: "rows", w: 120px, h: .fit) @wire(headless::TreeView::Content) as part content
         }
     }
 }
-export component Entry() {
+export component Entry() wraps headless::TreeView::Item {
     state row_key: RowKey = 0u64
     state label: String = ""
     row(w: 120px, h: 20px, item_key: row_key) as export part item: Skin<Paint> { text(label) }

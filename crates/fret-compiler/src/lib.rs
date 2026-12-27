@@ -558,30 +558,52 @@ mod controller_tests {
     }
 
     #[test]
-    fn controller_prelude_params_and_legacy_inputs_coexist() {
+    fn controller_prelude_params_require_nominal_values() {
         let source = r#"@fret(1)
-component Panel(edge: AnchorSide, alignment: AnchorAlign, pos: Placement, axis: Orientation, space: Length, legacy: String) {
+component Panel(edge: AnchorSide, alignment: AnchorAlign, pos: Placement, axis: Orientation, space: Length, label: String) {
     col {
-        popover(side: edge, align: alignment, placement_gap: space, placement_margin: 0.5rem)
-        tooltip(side: .top, align: .start, placement: .bottom_start, placement_gap: 8dp)
-        menu(placement: pos, side: edge == .right ? .start : .end, placement_gap: 12px)
-        menu(arg: $env.color_scheme == "light")
-        tabs(orientation: axis)
-        split_pane(orientation: .vertical, min_first: 8dp, max_first: 120px, min_second: 1rem, max_second: 90dp, reset_size: space)
-        popover(side: legacy, align: "end", placement_gap: 4.5)
-        tabs(orientation: axis == .horizontal ? "horizontal" : "vertical")
-        toast_viewport(peek_size: space, swipe_threshold: 10dp)
+        popover(side: edge, align: alignment, placement_gap: space, placement_margin: 0.5rem) { row @wire(headless::Popover::Content) }
+        tooltip(side: .top, align: .start, placement: .bottom_start, placement_gap: 8dp) { row @wire(headless::Tooltip::Trigger) }
+        menu(placement: pos, side: edge == .right ? .start : .end, placement_gap: 12px) { row @wire(headless::Menu::Content) }
+        menu(arg: $env.color_scheme == "light") { row @wire(headless::Menu::Content) }
+        tabs(orientation: axis) { row @wire(headless::Tabs::Tab) }
+        split_pane(orientation: .vertical, min_first: 8dp, max_first: 120px, min_second: 1rem, max_second: 90dp, reset_size: space) {
+            row @wire(headless::SplitPane::First)
+            row @wire(headless::SplitPane::Handle)
+            row @wire(headless::SplitPane::Second)
+        }
+        popover(side: .left, align: .end, placement_gap: 4.5) { row @wire(headless::Popover::Content) }
+        tabs(orientation: axis == .horizontal ? .horizontal : .vertical) { row @wire(headless::Tabs::Tab) }
+        toast_viewport(peek_size: space, swipe_threshold: 10dp) { row @wire(headless::ToastViewport::Item) }
         carousel(swipe_threshold: 0.5rem)
-        command_palette(placement_inset: 4, results_height: 12px)
-        scroll_bar(content_size: 48dp, viewport_size: 20px, min_thumb_length: space)
+        command_palette(placement_inset: 4, results_height: 12px) {
+            row @wire(headless::CommandPalette::Content)
+            text_input(placeholder: label) @wire(headless::CommandPalette::Input)
+        }
+        scroll_bar(content_size: 48dp, viewport_size: 20px, min_thumb_length: space) {
+            row @wire(headless::ScrollBar::Track)
+            row @wire(headless::ScrollBar::Thumb)
+        }
     }
 }
 export component Main() {
-    Panel(edge: .right, alignment: .center, pos: .end_bottom, axis: .horizontal, space: 8dp, legacy: "left")
+    Panel(edge: .right, alignment: .center, pos: .end_bottom, axis: .horizontal, space: 8dp, label: "left")
 }
 "#;
         let output = compile(source);
         assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+        for (valid, invalid) in [
+            ("side: edge,", "side: label,"),
+            ("align: .end", r#"align: "end""#),
+            ("orientation: axis)", r#"orientation: "horizontal")"#),
+        ] {
+            let rejected = compile(&source.replace(valid, invalid));
+            assert!(
+                rejected.fretb.is_none() && rejected.diagnostics.iter().any(|d| d.code == "E205"),
+                "{invalid} {:#?}",
+                rejected.diagnostics
+            );
+        }
     }
 
     #[test]

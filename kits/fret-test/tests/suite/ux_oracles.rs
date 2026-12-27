@@ -653,8 +653,8 @@ export component Scene() {
                 h: 32dp,
                 a11y_label: "Base",
                 outline: { width: 2dp, offset: 1dp, color: #3B82F6 },
-            ) as part trigger { text("Base", color: #FAFAFA) }
-            frame(key: "pop-panel", w: 160dp, h: 64dp, bg: #27272A, pad: 8dp) as part content {
+            ) @wire(headless::Popover::Trigger) as part trigger { text("Base", color: #FAFAFA) }
+            frame(key: "pop-panel", w: 160dp, h: 64dp, bg: #27272A, pad: 8dp) @wire(headless::Popover::Content) as part content {
                 button(
                     key: "overlay-btn",
                     w: 120dp,
@@ -862,10 +862,10 @@ export component Scene() {
 export component Scene() {
     col(w: 100%, h: 100%, pad: 12dp, bg: #141416) {
         popover(key: "pop") {
-            button(key: "open-btn", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Open") as part trigger {
+            button(key: "open-btn", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Open") @wire(headless::Popover::Trigger) as part trigger {
                 text("Open", color: #FAFAFA)
             }
-            frame(key: "pop_panel", w: 140dp, h: 60dp, bg: #27272A) as part content {
+            frame(key: "pop_panel", w: 140dp, h: 60dp, bg: #27272A) @wire(headless::Popover::Content) as part content {
                 text("Pop", color: #FAFAFA)
             }
         }
@@ -953,11 +953,11 @@ action arm_delayed()
 export component Scene() {
     col(w: 100%, h: 100%, pad: 12dp, bg: #141416) {
         popover(key: "delayed_pop", open: open_delayed) {
-            button(key: "trigger", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Trigger") as part trigger {
+            button(key: "trigger", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Trigger") @wire(headless::Popover::Trigger) as part trigger {
                 on click => emit arm_delayed()
                 text("Trigger", color: #FAFAFA)
             }
-            frame(key: "delayed_panel", w: 160dp, h: 80dp, bg: #27272A) as part content {
+            frame(key: "delayed_panel", w: 160dp, h: 80dp, bg: #27272A) @wire(headless::Popover::Content) as part content {
                 @animation(
                     frames: fade_in,
                     duration: 120ms,
@@ -1017,10 +1017,10 @@ keyframes endless {
 export component Scene() {
     col(w: 100%, h: 100%, pad: 12dp, bg: #141416) {
         popover(key: "endless_pop") {
-            button(key: "open", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Open") as part trigger {
+            button(key: "open", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Open") @wire(headless::Popover::Trigger) as part trigger {
                 text("Open", color: #FAFAFA)
             }
-            frame(key: "endless_panel", w: 160dp, h: 80dp, bg: #27272A) as part content {
+            frame(key: "endless_panel", w: 160dp, h: 80dp, bg: #27272A) @wire(headless::Popover::Content) as part content {
                 @animation(
                     frames: endless,
                     duration: 120ms,
@@ -1073,11 +1073,11 @@ export component Scene() {
     state open: Bool = false
     col(w: 100%, h: 100%, pad: 12dp, bg: #141416) {
         popover(key: "vanish_pop", open: open) {
-            button(key: "open_vanish", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Flash") as part trigger {
+            button(key: "open_vanish", w: 120dp, h: 32dp, bg: #27272A, a11y_label: "Flash") @wire(headless::Popover::Trigger) as part trigger {
                 on click => set open = true
                 text("Flash", color: #FAFAFA)
             }
-            frame(key: "vanish_panel", w: 160dp, h: 80dp, bg: #27272A) as part content {
+            frame(key: "vanish_panel", w: 160dp, h: 80dp, bg: #27272A) @wire(headless::Popover::Content) as part content {
                 @animation(
                     frames: quick_pulse,
                     duration: 16ms,
@@ -1320,10 +1320,10 @@ export component Scene() {
     state inner_clicks: Int = 0
     col(w: 100%, h: 100%, pad: 12dp, gap: 8dp, bg: #141416) {
         popover(key: "menu_pop") {
-            button(key: "open_trigger", w: 140dp, h: 32dp, bg: #27272A, a11y_label: "Open Menu") as part trigger {
+            button(key: "open_trigger", w: 140dp, h: 32dp, bg: #27272A, a11y_label: "Open Menu") @wire(headless::Popover::Trigger) as part trigger {
                 text("Open Menu", color: #FAFAFA)
             }
-            col(key: "menu_panel", w: 180dp, h: 80dp, pad: 8dp, bg: #27272A) as part content {
+            col(key: "menu_panel", w: 180dp, h: 80dp, pad: 8dp, bg: #27272A) @wire(headless::Popover::Content) as part content {
                 button(key: "inside_action", w: 140dp, h: 32dp, bg: #3F3F46, a11y_label: "Inside Action") {
                     on click => set inner_clicks = inner_clicks + 1
                     text("Inside Action", color: #FAFAFA)
@@ -1809,15 +1809,15 @@ fn interactive_sweep_runs_multiscale_on_nested_overlays_and_separates_same_keyed
 export component Scene() {
     col(w: 100%, h: 100%, pad: 16dp, bg: #141416) {
         popover(key: "outer_pop") {
-            button(key: "open_outer", w: 140dp, h: 32dp, bg: #27272A, a11y_label: "Open Outer") as part trigger {
+            button(key: "open_outer", w: 140dp, h: 32dp, bg: #27272A, a11y_label: "Open Outer") @wire(headless::Popover::Trigger) as part trigger {
                 text("Open Outer", color: #FAFAFA)
             }
-            col(key: "outer_panel", w: 220dp, h: 120dp, pad: 12dp, bg: #1E1E22) as part content {
+            col(key: "outer_panel", w: 220dp, h: 120dp, pad: 12dp, bg: #1E1E22) @wire(headless::Popover::Content) as part content {
                 popover(key: "inner_pop") {
-                    button(key: "open_inner", w: 140dp, h: 32dp, bg: #3F3F46, a11y_label: "Open Inner") as part trigger {
+                    button(key: "open_inner", w: 140dp, h: 32dp, bg: #3F3F46, a11y_label: "Open Inner") @wire(headless::Popover::Trigger) as part trigger {
                         text("Open Inner", color: #FAFAFA)
                     }
-                    col(key: "inner_panel", w: 200dp, h: clamp(0dp, .fit, 320dp), pad: 8dp, bg: #27272A) as part content {
+                    col(key: "inner_panel", w: 200dp, h: clamp(0dp, .fit, 320dp), pad: 8dp, bg: #27272A) @wire(headless::Popover::Content) as part content {
                         scroll_view(key: "inner_sv", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) {
                             frame(w: 100%, h: 60dp, bg: #3F3F46) {
                                 text("Nested", color: #FAFAFA)

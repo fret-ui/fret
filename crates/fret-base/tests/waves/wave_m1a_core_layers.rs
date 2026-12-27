@@ -138,7 +138,7 @@ fn projected_toggle_is_a_spatial_navigation_and_recovery_candidate() {
         row {
             button(key: "start", w: 40px, h: 32px)
             toggle {
-                row(key: "toggle-trigger", w: 40px, h: 32px) as export part trigger
+                row(key: "toggle-trigger", w: 40px, h: 32px) @wire(headless::Toggle::Trigger) as export part trigger
             }
         }
     }
@@ -163,11 +163,11 @@ fn popover_click_through_closes_and_activates_the_external_checkbox_once() {
     export component Main() {
         row(gap: 180px) {
             popover(key: "popover", default_open: true) {
-                row(w: 80px, h: 32px) as export part trigger
-                row(key: "panel", w: 96px, h: 64px) as export part content
+                row(w: 80px, h: 32px) @wire(headless::Popover::Trigger) as export part trigger
+                row(key: "panel", w: 96px, h: 64px) @wire(headless::Popover::Content) as export part content
             }
             checkbox(key: "checkbox", default_value: false) {
-                row(key: "check", w: 80px, h: 32px) as export part trigger
+                row(key: "check", w: 80px, h: 32px) @wire(headless::Checkbox::Trigger) as export part trigger
             }
         }
     }
@@ -192,10 +192,10 @@ fn modal_backdrop_dismissal_blocks_background_checkbox_activation() {
     export component Main() {
         col {
             checkbox(key: "checkbox", default_value: false) {
-                row(key: "check", w: 80px, h: 32px) as export part trigger
+                row(key: "check", w: 80px, h: 32px) @wire(headless::Checkbox::Trigger) as export part trigger
             }
             dialog(default_open: true, dismiss_on_backdrop: true) {
-                row(key: "panel", w: 96px, h: 64px) as export part content
+                row(key: "panel", w: 96px, h: 64px) @wire(headless::Dialog::Content) as export part content
             }
         }
     }
@@ -220,12 +220,12 @@ fn late_popover_close_receipt_preserves_a_new_child_dialog() {
         row {
             popover(key: "parent", open: parent_open) {
                 on open_change(open) => emit request_close(open)
-                button(key: "anchor", w: 80px, h: 32px) as export part trigger
-                col(key: "parent-panel", w: 180px, h: 100px) as export part content {
+                button(key: "anchor", w: 80px, h: 32px) @wire(headless::Popover::Trigger) as export part trigger
+                col(key: "parent-panel", w: 180px, h: 100px) @wire(headless::Popover::Content) as export part content {
                     dialog(open <=> child_open) {
-                        button(w: 96px, h: 32px) as export part trigger
-                        row(key: "child-panel", w: 125px, h: 72px) as export part content {
-                            button(key: "close", w: 60px, h: 30px) as export part close
+                        button(w: 96px, h: 32px) @wire(headless::Dialog::Trigger) as export part trigger
+                        row(key: "child-panel", w: 125px, h: 72px) @wire(headless::Dialog::Content) as export part content {
+                            button(key: "close", w: 60px, h: 30px) @wire(headless::Dialog::Close) as export part close
                         }
                     }
                 }
@@ -308,9 +308,9 @@ fn read_only_dialog_releases_focus_when_its_close_wrapper_becomes_unavailable() 
             col {{
                 button(key: "background", w: 80px, h: 32px)
                 dialog(key: "dialog", open: shown, dismiss_on_escape: false, dismiss_on_backdrop: false) {{
-                    row(key: "panel", w: 200px, h: 100px) as export part content {{
+                    row(key: "panel", w: 200px, h: 100px) @wire(headless::Dialog::Content) as export part content {{
                         row({prop}) {{
-                            button(key: "close", w: 60px, h: 30px) as export part authored_close {{
+                            button(key: "close", w: 60px, h: 30px) @wire(headless::Dialog::AuthoredClose) as export part authored_close {{
                                 on click => emit close()
                             }}
                         }}
@@ -350,20 +350,20 @@ const CAROUSEL: &str = r#"
 @fret(1)
 export component Main() {
     carousel(key: "carousel") {
-        row(h: 100px) as export part slide {
+        row(h: 100px) @wire(headless::Carousel::Slide) as export part slide {
             toggle {
-                row(key: "first", w: 40px, h: 32px) as export part trigger
+                row(key: "first", w: 40px, h: 32px) @wire(headless::Toggle::Trigger) as export part trigger
             }
         }
-        row(h: 100px) as export part slide {
+        row(h: 100px) @wire(headless::Carousel::Slide) as export part slide {
             toggle {
-                row(key: "second", w: 40px, h: 32px) as export part trigger
+                row(key: "second", w: 40px, h: 32px) @wire(headless::Toggle::Trigger) as export part trigger
             }
         }
-        row(h: 100px) as export part slide
-        button(key: "first-dot", w: 24px, h: 24px) as export part dot
-        button(w: 24px, h: 24px) as export part dot
-        button(w: 24px, h: 24px) as export part dot
+        row(h: 100px) @wire(headless::Carousel::Slide) as export part slide
+        button(key: "first-dot", w: 24px, h: 24px) @wire(headless::Carousel::Dot) as export part dot
+        button(w: 24px, h: 24px) @wire(headless::Carousel::Dot) as export part dot
+        button(w: 24px, h: 24px) @wire(headless::Carousel::Dot) as export part dot
     }
 }
 "#;
@@ -428,7 +428,7 @@ fn zero_delay_stick_navigation_advances_once_per_shared_frame() {
     export component Main() {
         row {
             toggle {
-                row(key: "first", w: 40px, h: 32px) as export part trigger
+                row(key: "first", w: 40px, h: 32px) @wire(headless::Toggle::Trigger) as export part trigger
             }
             button(key: "second", w: 40px, h: 32px)
             button(key: "third", w: 40px, h: 32px)

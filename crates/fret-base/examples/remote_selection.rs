@@ -36,13 +36,13 @@ export component Main() {
         row {
             for tag in selected key tag {
                 row {
-                    text(tag, item_key: tag, w: 80px, h: 24px) as export part chip
-                    row(item_key: tag, hit: .opaque, w: 16px, h: 24px) as export part chip_remove
+                    text(tag, item_key: tag, w: 80px, h: 24px) @wire(headless::Combobox::Chip) as export part chip
+                    row(item_key: tag, hit: .opaque, w: 16px, h: 24px) @wire(headless::Combobox::ChipRemove) as export part chip_remove
                 }
             }
-            text_input(key: "search", w: 160px, h: 24px) as export part input
+            text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
         }
-        col(key: "options", w: 240px) as export part content {
+        col(key: "options", w: 240px) @wire(headless::Combobox::Content) as export part content {
             for item in page key item.id {
                 text(
                     item.label,
@@ -52,11 +52,11 @@ export component Main() {
                     hit: .opaque,
                     w: 180px,
                     h: 24px,
-                ) as export part option
+                ) @wire(headless::Combobox::Option) as export part option
             }
-            text("Loading...", key: "loading") as export part loading
-            text("Failed to load", key: "failure") as export part failure
-            text("No matches", key: "empty") as export part empty
+            text("Loading...", key: "loading") @wire(headless::Combobox::Loading) as export part loading
+            text("Failed to load", key: "failure") @wire(headless::Combobox::Failure) as export part failure
+            text("No matches", key: "empty") @wire(headless::Combobox::Empty) as export part empty
         }
     }
 }

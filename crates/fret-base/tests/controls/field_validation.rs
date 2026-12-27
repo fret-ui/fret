@@ -31,18 +31,18 @@ export component Editor() {
         col(w: 100%) {
             field &title(key: "title", value <=> title using .enter, valid: true) {
                 col {
-                    text_input &editor(key: "editor", h: 32px) as export part input
-                    text &feedback("", key: "feedback", role: .alert, h: 24px) as export part error
+                    text_input &editor(key: "editor", h: 32px) @wire(headless::Field::Input) as export part input
+                    text &feedback("", key: "feedback", role: .alert, h: 24px) @wire(headless::Field::Error) as export part error
                 }
             }
-            row &save(key: "save", w: 100%, h: 32px, a11y_label: "Save") as export part trigger
+            row &save(key: "save", w: 100%, h: 32px, a11y_label: "Save") @wire(headless::Form::Trigger) as export part trigger
         }
     }
 }
 "#;
 
 const FIELD_VALUE: &str = "value <=> title using .enter, ";
-const EDITOR: &str = r#"text_input &editor(key: "editor", h: 32px) as export part input"#;
+const EDITOR: &str = r#"text_input &editor(key: "editor", h: 32px) @wire(headless::Field::Input) as export part input"#;
 
 struct Harness {
     runtime: BaseRuntime,
@@ -334,7 +334,7 @@ fn pasted_field_text_survives_entering_read_only_while_its_commit_is_pending() {
 fn native_text_area_form() -> String {
     FORM.replace(FIELD_VALUE, "").replace(
         EDITOR,
-        r#"text_area &editor(key: "editor", primary_enter_submit: true, value <=> title using .blur, h: 32px) as export part input"#,
+        r#"text_area &editor(key: "editor", primary_enter_submit: true, value <=> title using .blur, h: 32px) @wire(headless::Field::Input) as export part input"#,
     )
 }
 
@@ -466,9 +466,9 @@ fn retiring_the_local_editor_with_its_commit_cancels_the_dependent_submit() {
     let source = local_text_area_form()
         .replace(
             "text_area &editor(",
-            "row as export part input { if notes == \"Draft\" { text_area &editor(",
+            "row @wire(headless::Field::Input) as export part input { if notes == \"Draft\" { text_area &editor(",
         )
-        .replace("h: 32px) as export part input", "h: 32px) } }");
+        .replace("h: 32px) @wire(headless::Field::Input) as export part input", "h: 32px) } }");
     let mut ui = Harness::with_source(&source);
     commit_native_text_area(&mut ui);
     let editor = ui.tree.occupant_id(ui.node("editor")).unwrap();
@@ -540,7 +540,7 @@ fn generic_feedback_projects_to_native_editors_and_control_focus_parts() {
             r#"
 text &outer_hint("Outer hint", key: "outer_hint")
 text &inner_hint("Inner hint", key: "inner_hint")
-row as export part input { @EDITOR@ }
+row @wire(headless::Field::Input) as export part input { @EDITOR@ }
 "#,
         );
     let editor = r#"key: "editor", described_by: &inner_hint, w: 100px, h: 32px"#;
@@ -552,31 +552,37 @@ row as export part input { @EDITOR@ }
         ),
         (
             format!(
-                "scroll_area {{ scroll_view(focusable: true) as export part viewport {{ text_area({editor}) }} }}"
+                "scroll_area {{ scroll_view(focusable: true) @wire(headless::ScrollArea::Viewport) as export part viewport {{ text_area({editor}) }} }}"
             ),
             SemanticsRole::MultilineTextInput,
         ),
         (
-            format!("switch {{ row({editor}) as export part trigger }}"),
+            format!(
+                "switch {{ row({editor}) @wire(headless::Switch::Trigger) as export part trigger }}"
+            ),
             SemanticsRole::Switch,
         ),
         (
-            format!("checkbox {{ row({editor}) as export part trigger }}"),
+            format!(
+                "checkbox {{ row({editor}) @wire(headless::Checkbox::Trigger) as export part trigger }}"
+            ),
             SemanticsRole::CheckBox,
         ),
         (
-            format!("toggle {{ row({editor}) as export part trigger }}"),
+            format!(
+                "toggle {{ row({editor}) @wire(headless::Toggle::Trigger) as export part trigger }}"
+            ),
             SemanticsRole::Button,
         ),
         (
             format!(
-                "drag_number(default_value: 24) {{ text(\"\", {editor}) as export part input }}"
+                "drag_number(default_value: 24) {{ text(\"\", {editor}) @wire(headless::DragNumber::Input) as export part input }}"
             ),
             SemanticsRole::SpinButton,
         ),
         (
             format!(
-                "slider(default_value: 24) {{ row as export part track {{ row({editor}) as export part thumb }} }}"
+                "slider(default_value: 24) {{ row @wire(headless::Slider::Track) as export part track {{ row({editor}) @wire(headless::Slider::Thumb) as export part thumb }} }}"
             ),
             SemanticsRole::Slider,
         ),
@@ -618,10 +624,10 @@ row as export part input { @EDITOR@ }
 fn invalid_roving_field_focuses_checked_or_first_enabled_item() {
     let source = FORM.replace(FIELD_VALUE, "required: true, ").replace(
         EDITOR,
-        r#"row as export part input { @GROUP@(default_value: @VALUE@) {
-            row(key: "disabled", item_key: "disabled", disabled: true, h: 32px) as export part item
-            row(key: "first", item_key: "first", h: 32px) as export part item
-            row(key: "checked", item_key: "checked", h: 32px) as export part item
+        r#"row @wire(headless::Field::Input) as export part input { @GROUP@(default_value: @VALUE@) {
+            row(key: "disabled", item_key: "disabled", disabled: true, h: 32px) @wire(headless::GROUP_WIRE::Item) as export part item
+            row(key: "first", item_key: "first", h: 32px) @wire(headless::GROUP_WIRE::Item) as export part item
+            row(key: "checked", item_key: "checked", h: 32px) @wire(headless::GROUP_WIRE::Item) as export part item
         } }"#,
     );
     for (group, value, owner) in [
@@ -629,8 +635,19 @@ fn invalid_roving_field_focuses_checked_or_first_enabled_item() {
         ("radio_group", "\"checked\"", "checked"),
         ("toggle_group", "[\"checked\"]", "checked"),
     ] {
-        let mut ui =
-            Harness::with_source(&source.replace("@GROUP@", group).replace("@VALUE@", value));
+        let mut ui = Harness::with_source(
+            &source
+                .replace(
+                    "GROUP_WIRE",
+                    if group == "toggle_group" {
+                        "ToggleGroup"
+                    } else {
+                        "RadioGroup"
+                    },
+                )
+                .replace("@GROUP@", group)
+                .replace("@VALUE@", value),
+        );
         ui.layout();
         let field = ui.field();
         let validation = ui
@@ -671,13 +688,13 @@ fn nested_select_fields_combine_feedback_without_losing_the_inner_field() {
 @fret(1)
 export component Editor() {
     field &outer(key: "title", required: true, described_by: &outer_hint) {
-        row as export part input {
+        row @wire(headless::Field::Input) as export part input {
             field &inner(key: "inner", described_by: &inner_hint) {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     select(default_value: "selected") {
-                        row(key: "editor", described_by: &local_hint) as export part trigger
-                        row as export part content {
-                            text("Selected", item_key: "selected") as export part option
+                        row(key: "editor", described_by: &local_hint) @wire(headless::Select::Trigger) as export part trigger
+                        row @wire(headless::Select::Content) as export part content {
+                            text("Selected", item_key: "selected") @wire(headless::Select::Option) as export part option
                         }
                     }
                 }
@@ -686,7 +703,7 @@ export component Editor() {
             }
         }
         text &outer_hint("Outer hint", key: "outer_hint")
-        text("", key: "feedback") as export part error
+        text("", key: "feedback") @wire(headless::Field::Error) as export part error
     }
 }
 "##,
@@ -734,25 +751,25 @@ export component Editor() {
         on submit => emit save()
         field &title(key: "title", required: true, described_by: &field_hint) {
             text &field_hint("Choose a destination", key: "field_hint")
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 @COLLECTION@ &collection(key: "collection", default_value: "home") {
                     @OWNER@
-                    row &popup(key: "popup") as export part content {
+                    row &popup(key: "popup") @wire(headless::COLLECTION_WIRE::Content) as export part content {
                         @SEARCH@
-                        text("Home", item_key: "home", h: 24px) as export part option
+                        text("Home", item_key: "home", h: 24px) @wire(headless::COLLECTION_WIRE::Option) as export part option
                     }
                 }
             }
             text &local_hint("Use your main address", key: "local_hint")
-            text &feedback("", key: "feedback", h: 24px) as export part error
+            text &feedback("", key: "feedback", h: 24px) @wire(headless::Field::Error) as export part error
         }
-        row &save(key: "save", a11y_label: "Save", w: 100px, h: 32px) as export part trigger
+        row &save(key: "save", a11y_label: "Save", w: 100px, h: 32px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "##;
-    let selector = r##"row &owner(key: "owner", a11y_label: "Destination", described_by: &local_hint, w: 160px, h: 32px) as export part trigger"##;
-    let inline_editor = r##"text_input &owner(key: "owner", a11y_label: "Destination", described_by: &local_hint, w: 160px, h: 32px) as export part input"##;
-    let search = r#"text_input &search(key: "search", w: 160px, h: 32px) as export part input"#;
+    let selector = r##"row &owner(key: "owner", a11y_label: "Destination", described_by: &local_hint, w: 160px, h: 32px) @wire(headless::COLLECTION_WIRE::Trigger) as export part trigger"##;
+    let inline_editor = r##"text_input &owner(key: "owner", a11y_label: "Destination", described_by: &local_hint, w: 160px, h: 32px) @wire(headless::COLLECTION_WIRE::Input) as export part input"##;
+    let search = r#"text_input &search(key: "search", w: 160px, h: 32px) @wire(headless::COLLECTION_WIRE::Input) as export part input"#;
     for (tag, owner, search) in [
         ("select", selector, ""),
         ("combobox", selector, search),
@@ -763,7 +780,16 @@ export component Editor() {
             &SOURCE
                 .replace("@COLLECTION@", tag)
                 .replace("@OWNER@", owner)
-                .replace("@SEARCH@", search),
+                .replace("@SEARCH@", search)
+                .replace(
+                    "COLLECTION_WIRE",
+                    match tag {
+                        "select" => "Select",
+                        "combobox" => "Combobox",
+                        "autocomplete" => "Autocomplete",
+                        _ => unreachable!(),
+                    },
+                ),
         );
         ui.layout();
         let field = ui.field();
@@ -1039,7 +1065,7 @@ fn same_value_commit_preserves_pending_validation_and_blocks_form_submit() {
 fn nested_editor_rebind_rejects_pending_validation_for_identical_values() {
     let source = FORM.replace(FIELD_VALUE, "").replace(
         EDITOR,
-        &format!(r#"row as export part input {{ drag_number &amount(key: "amount", value <=> amount) {{ {EDITOR} }} }}"#),
+        &format!(r#"row @wire(headless::Field::Input) as export part input {{ drag_number &amount(key: "amount", value <=> amount) {{ {} }} }}"#, EDITOR.replace("Field::", "DragNumber::")),
     );
     let mut ui = Harness::with_source(&source);
     let field = ui.field();
@@ -1229,8 +1255,8 @@ extern title: String
 export component Editor() {
     field &title(key: "title", value <=> title, valid: true) {
         text &hint("Use an existing name", key: "hint")
-        text_input &editor(key: "editor", described_by: &hint) as export part input
-        text &feedback("", key: "feedback") as export part error
+        text_input &editor(key: "editor", described_by: &hint) @wire(headless::Field::Input) as export part input
+        text &feedback("", key: "feedback") @wire(headless::Field::Error) as export part error
         text &tooltip("Extra context", key: "tooltip")
     }
 }

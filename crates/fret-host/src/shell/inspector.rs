@@ -963,8 +963,8 @@ mod tests {
             export component Scrubber() {
                 drag_number &number(key: "number", value <=> amount, min: 0, max: 100, w: 120dp, h: 32dp) {
                     row {
-                        frame &handle(key: "handle", w: 60dp, h: 32dp) as part handle
-                        text_input(w: 60dp, h: 32dp) as part input
+                        frame &handle(key: "handle", w: 60dp, h: 32dp) @wire(headless::DragNumber::Handle) as part handle
+                        text_input(w: 60dp, h: 32dp) @wire(headless::DragNumber::Input) as part input
                     }
                 }
             }

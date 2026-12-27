@@ -564,14 +564,21 @@ impl FretBundle {
                             .children(index)
                             .find(|(_, item)| item.tag == rom::PART)
                             .and_then(|(_, item)| self.string(item.symbol));
-                        let part = wraps.is_none().then_some(authored_part).flatten();
+                        let part = authored_part.filter(|_| {
+                            wraps.is_none()
+                                && parent
+                                    .and_then(|p: usize| anatomy.nodes[p].boundary)
+                                    .and_then(|root| anatomy.nodes[root].control)
+                                    .is_none_or(|spec| spec.wire_id() == 0)
+                        });
                         let tag = self.string(record.symbol).ok_or(rom::INVALID)?;
                         let spec =
                             wraps.or_else(|| crate::schema::registered_tag(tags, tag).copied());
                         let self_part = wraps
                             .zip(authored_part)
                             .filter(|(spec, name)| {
-                                spec.parts().iter().any(|part| part.name == *name)
+                                spec.wire_id() == 0
+                                    && spec.parts().iter().any(|part| part.name == *name)
                             })
                             .map(|(_, name)| name);
                         let may_attach = parent.is_none()
@@ -616,14 +623,10 @@ impl FretBundle {
                 );
                 pending[start..].reverse();
             }
-            if templates.attachments.has_wires() {
-                for site in &mut anatomy.nodes {
-                    if site
-                        .control
-                        .is_some_and(|tag| templates.attachments.has_controller(tag.wire_id()))
-                    {
-                        site.deferred = true;
-                    }
+            // Nominal wires resolve after component and slot expansion at mount.
+            for site in &mut anatomy.nodes {
+                if site.control.is_some_and(|tag| tag.wire_id() != 0) {
+                    site.deferred = true;
                 }
             }
             anatomy.validate().map_err(BundleError::ControlPart)?;

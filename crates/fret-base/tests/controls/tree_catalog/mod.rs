@@ -47,7 +47,7 @@ export component SeedLedger() {
     Ledger &ledger {
         on rename(key: row, label: label) => emit inscribe(key: row, label: label)
         scroll_view &cabinet(key: "cabinet", w: 184px, h: 80px, axis: .y) {
-            host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content
+            host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content
         }
     }
 }
@@ -56,14 +56,14 @@ export component SeedLedger() {
 const ROW_TEMPLATE: &str = r#"
 @fret(1)
 tokens RowTokens as row_tokens { opacity: Number = 1.0 }
-export component HerbariumSlip() {
+export component HerbariumSlip() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row &leaf_mat(key: "leaf_mat", w: 184px, h: 20px, opacity: $row_tokens.opacity) as export part item {
-        row &hinge(key: "hinge", w: 16px, h: 20px) as export part trigger
+    row &leaf_mat(key: "leaf_mat", w: 184px, h: 20px, opacity: $row_tokens.opacity)  as export part item {
+        row &hinge(key: "hinge", w: 16px, h: 20px) @wire(headless::TreeView::Trigger) as export part trigger
         row &paper(key: "paper", w: 140px, h: 20px) {
             text &species(label, key: "species", w: 70px)
-            text &inscription("", key: "inscription", w: 70px, h: 20px) as export part input
+            text &inscription("", key: "inscription", w: 70px, h: 20px) @wire(headless::TreeView::Input) as export part input
         }
     }
 }

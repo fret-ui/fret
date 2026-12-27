@@ -53,8 +53,8 @@ extern amount: Number
 export component Main() {
     drag_number(value <=> amount) {
         row {
-            row(key: "handle", w: 120px, h: 30px) as export part handle
-            text_input(w: 48px, h: 30px) as export part input
+            row(key: "handle", w: 120px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle
+            text_input(w: 48px, h: 30px) @wire(headless::DragNumber::Input) as export part input
         }
     }
 }

@@ -228,8 +228,8 @@ fn injected_dispatch_time_sets_the_control_timer_deadline() {
         r#"@fret(1)
         export component Main() {
             toast_viewport(key: "deck", default_expanded: true) {
-                frame(w: 100dp, h: 20dp) as part item {
-                    text("") as part message
+                frame(w: 100dp, h: 20dp) @wire(headless::ToastViewport::Item) as part item {
+                    text("") @wire(headless::ToastViewport::Message) as part message
                 }
             }
         }
@@ -1293,8 +1293,8 @@ fn disabling_a_scrubber_in_the_admitted_batch_releases_its_native_lock() {
         export component Scrubber() {
             drag_number(value <=> amount, min: 0, max: 100, w: 120dp, h: 32dp, disabled: disabled, hide_scrub_cursor: false) {
                 row {
-                    frame(w: 60dp, h: 32dp) as part handle
-                    text_input(w: 60dp, h: 32dp) as part input
+                    frame(w: 60dp, h: 32dp) @wire(headless::DragNumber::Handle) as part handle
+                    text_input(w: 60dp, h: 32dp) @wire(headless::DragNumber::Input) as part input
                 }
             }
         }

@@ -316,7 +316,7 @@ fn radial_wheel_pointer_and_gamepad_agree_without_stealing_the_other_seat() {
         r#"
 radial_menu &wheel(key: "wheel", a11y_label: "Action wheel", w: 264px, h: 264px, value: null) {
     on change(value) => emit aim(value)
-    frame(a11y_label: "First", item_key: "first", w: 64px, h: 40px) as part item
+    frame(a11y_label: "First", item_key: "first", w: 64px, h: 40px) @wire(headless::RadialMenu::Item) as part item
 }
 "#,
         "Action wheel",
@@ -901,7 +901,7 @@ fn assert_hud_cue_profile(item_type: &str, call: &str, event: &str, label: &str)
     for configured in [false, true] {
         let radial = label == "Action wheel";
         let config = if configured {
-            format!(r#", feedback: {{ asset: "{CUE}", haptic: "light" }}"#)
+            format!(r#", feedback: {{ asset: "{CUE}", haptic: .light }}"#)
         } else {
             String::new()
         };

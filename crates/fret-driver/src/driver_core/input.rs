@@ -249,8 +249,8 @@ mod tests {
         let bundle = FretBundle::compile_single_module(
             r#"@fret(1)
 export component Main() {
-    pin_input(length: 6, pattern: "numeric", default_value: "123456") {
-        text_input(key: "editor", w: 160px, h: 32px) as export part input
+    pin_input(length: 6, pattern: .numeric, default_value: "123456") {
+        text_input(key: "editor", w: 160px, h: 32px) @wire(headless::PinInput::Input) as export part input
     }
 }"#,
         )
@@ -321,7 +321,7 @@ export component Main() {
     col {
         input_capture(key: "capture", value <=> binding) {
             on cancel => emit cancelled()
-            button(key: "trigger", w: 100px, h: 32px) as export part trigger
+            button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
         }
         button(key: "other", w: 100px, h: 32px)
     }

@@ -277,8 +277,8 @@ export component Main() {
             offset_y: 8px,
             anchor: .top_start,
         ) {
-            button(key: "trig_tl", w: 60px, h: 24px, a11y_label: "TL") as part trigger
-            frame(key: "body_tl", w: 140px, h: 90px) as part content {
+            button(key: "trig_tl", w: 60px, h: 24px, a11y_label: "TL") @wire(headless::Popover::Trigger) as part trigger
+            frame(key: "body_tl", w: 140px, h: 90px) @wire(headless::Popover::Content) as part content {
                 button(key: "tl_ok", w: 60px, h: 24px, a11y_label: "TL OK")
             }
         }
@@ -291,8 +291,8 @@ export component Main() {
             offset_y: 8px,
             anchor: .top_start,
         ) {
-            button(key: "trig_tr", w: 60px, h: 24px, a11y_label: "TR") as part trigger
-            frame(key: "body_tr", w: 140px, h: 90px) as part content {
+            button(key: "trig_tr", w: 60px, h: 24px, a11y_label: "TR") @wire(headless::Popover::Trigger) as part trigger
+            frame(key: "body_tr", w: 140px, h: 90px) @wire(headless::Popover::Content) as part content {
                 button(key: "tr_ok", w: 60px, h: 24px, a11y_label: "TR OK")
             }
         }
@@ -305,8 +305,8 @@ export component Main() {
             offset_y: 268px,
             anchor: .top_start,
         ) {
-            button(key: "trig_bl", w: 60px, h: 24px, a11y_label: "BL") as part trigger
-            frame(key: "body_bl", w: 140px, h: 90px) as part content {
+            button(key: "trig_bl", w: 60px, h: 24px, a11y_label: "BL") @wire(headless::Popover::Trigger) as part trigger
+            frame(key: "body_bl", w: 140px, h: 90px) @wire(headless::Popover::Content) as part content {
                 button(key: "bl_ok", w: 60px, h: 24px, a11y_label: "BL OK")
             }
         }
@@ -319,8 +319,8 @@ export component Main() {
             offset_y: 268px,
             anchor: .top_start,
         ) {
-            button(key: "trig_br", w: 60px, h: 24px, a11y_label: "BR") as part trigger
-            frame(key: "body_br", w: 140px, h: 90px) as part content {
+            button(key: "trig_br", w: 60px, h: 24px, a11y_label: "BR") @wire(headless::Popover::Trigger) as part trigger
+            frame(key: "body_br", w: 140px, h: 90px) @wire(headless::Popover::Content) as part content {
                 button(key: "br_ok", w: 60px, h: 24px, a11y_label: "BR OK")
             }
         }
@@ -391,8 +391,8 @@ export component Main() {
         col(w: 320px, h: 600px, pad: 16px) {
             frame(h: 24px)
             popover(key: "scroll_pop", open <=> open, side: .bottom, dismiss_on_wheel: false) {
-                button(key: "scroll_trig", w: 120px, h: 28px, a11y_label: "Anchor") as part trigger
-                frame(key: "scroll_body", w: 140px, h: 50px) as part content {
+                button(key: "scroll_trig", w: 120px, h: 28px, a11y_label: "Anchor") @wire(headless::Popover::Trigger) as part trigger
+                frame(key: "scroll_body", w: 140px, h: 50px) @wire(headless::Popover::Content) as part content {
                     button(key: "scroll_ok", w: 80px, h: 24px, a11y_label: "OK")
                 }
             }
@@ -460,13 +460,13 @@ export component Main() {
             h: 100px,
         ) {
             scroll_view &scroll(key: "scroll", w: 240px, h: 100px, axis: .y) {
-                host_slot &content(key: "content", w: 240px) as part content
+                host_slot &content(key: "content", w: 240px) @wire(headless::TreeView::Content) as part content
             }
         }
     }
 }
 
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(key: "item", w: 240px, h: 20px) as part item {
@@ -561,11 +561,11 @@ export component Main() {
     state locked: List<String> = ["a"]
     col(w: 320px, h: 260px, gap: 12px) {
         select(key: "multi_select", multiple: true, value <=> picked) {
-            button(key: "sel_trig", w: 160px, h: 28px, a11y_label: "Tags") as part trigger
-            col(key: "sel_popup", w: 160px) as part content {
-                frame(key: "s1", item_key: "one", h: 24px, a11y_label: "One") as part option
-                frame(key: "s2", item_key: "two", h: 24px, a11y_label: "Two") as part option
-                frame(key: "s3", item_key: "three", disabled: true, h: 24px, a11y_label: "Three") as part option
+            button(key: "sel_trig", w: 160px, h: 28px, a11y_label: "Tags") @wire(headless::Select::Trigger) as part trigger
+            col(key: "sel_popup", w: 160px) @wire(headless::Select::Content) as part content {
+                frame(key: "s1", item_key: "one", h: 24px, a11y_label: "One") @wire(headless::Select::Option) as part option
+                frame(key: "s2", item_key: "two", h: 24px, a11y_label: "Two") @wire(headless::Select::Option) as part option
+                frame(key: "s3", item_key: "three", disabled: true, h: 24px, a11y_label: "Three") @wire(headless::Select::Option) as part option
             }
         }
         listbox(
@@ -577,9 +577,9 @@ export component Main() {
             w: 160px,
             h: 80px,
         ) {
-            col() as part content {
-                frame(key: "la", item_key: "a", h: 24px, a11y_label: "A") as part option
-                frame(key: "lb", item_key: "b", h: 24px, a11y_label: "B") as part option
+            col() @wire(headless::Listbox::Content) as part content {
+                frame(key: "la", item_key: "a", h: 24px, a11y_label: "A") @wire(headless::Listbox::Option) as part option
+                frame(key: "lb", item_key: "b", h: 24px, a11y_label: "B") @wire(headless::Listbox::Option) as part option
             }
         }
     }
@@ -654,20 +654,20 @@ export component Main() {
     col(w: 300px, h: 160px, pad: 10px, gap: 6px) {
         drag_number(key: "tx", value <=> x, scrub_group: "pos", relative: true, step: 1) {
             row() {
-                frame(key: "hx", w: 80px, h: 28px, hit: .opaque) as part handle
-                text_input(key: "ix", w: 80px, h: 28px, a11y_label: "X") as part input
+                frame(key: "hx", w: 80px, h: 28px, hit: .opaque) @wire(headless::DragNumber::Handle) as part handle
+                text_input(key: "ix", w: 80px, h: 28px, a11y_label: "X") @wire(headless::DragNumber::Input) as part input
             }
         }
         drag_number(key: "ty", value <=> y, scrub_group: "pos", relative: true, step: 1) {
             row() {
-                frame(key: "hy", w: 80px, h: 28px, hit: .opaque) as part handle
-                text_input(key: "iy", w: 80px, h: 28px, a11y_label: "Y") as part input
+                frame(key: "hy", w: 80px, h: 28px, hit: .opaque) @wire(headless::DragNumber::Handle) as part handle
+                text_input(key: "iy", w: 80px, h: 28px, a11y_label: "Y") @wire(headless::DragNumber::Input) as part input
             }
         }
         drag_number(key: "tz", value <=> z, scrub_group: "pos", relative: true, step: 1) {
             row() {
-                frame(key: "hz", w: 80px, h: 28px, hit: .opaque) as part handle
-                text_input(key: "iz", w: 80px, h: 28px, a11y_label: "Z") as part input
+                frame(key: "hz", w: 80px, h: 28px, hit: .opaque) @wire(headless::DragNumber::Handle) as part handle
+                text_input(key: "iz", w: 80px, h: 28px, a11y_label: "Z") @wire(headless::DragNumber::Input) as part input
             }
         }
     }
@@ -1010,25 +1010,25 @@ export component Main() {
     state open: Bool = false
     col(w: 480px, h: 260px, pad: 16px) {
         menu(key: "root_menu", open <=> open) {
-            button(key: "menu_trig", w: 110px, h: 28px, a11y_label: "File") as part trigger
-            col(key: "menu_panel", w: 150px) as part content {
-                menu_item(key: "item_new", h: 28px, a11y_label: "New") as part entry {
+            button(key: "menu_trig", w: 110px, h: 28px, a11y_label: "File") @wire(headless::Menu::Trigger) as part trigger
+            col(key: "menu_panel", w: 150px) @wire(headless::Menu::Content) as part content {
+                menu_item(key: "item_new", h: 28px, a11y_label: "New") @wire(headless::Menu::Entry) as part entry {
                     text("New")
                 }
-                menu(key: "sub_menu") as part entry {
-                    frame(key: "sub_trig", w: 100%, h: 28px, a11y_label: "Export") as part trigger {
+                menu(key: "sub_menu") @wire(headless::Menu::Entry) as part entry {
+                    frame(key: "sub_trig", w: 100%, h: 28px, a11y_label: "Export") @wire(headless::Menu::Trigger) as part trigger {
                         text("Export")
                     }
-                    col(key: "sub_panel", w: 140px) as part content {
-                        menu_item(key: "sub_png", h: 28px, a11y_label: "PNG") as part entry {
+                    col(key: "sub_panel", w: 140px) @wire(headless::Menu::Content) as part content {
+                        menu_item(key: "sub_png", h: 28px, a11y_label: "PNG") @wire(headless::Menu::Entry) as part entry {
                             text("PNG")
                         }
-                        menu_item(key: "sub_svg", h: 28px, a11y_label: "SVG") as part entry {
+                        menu_item(key: "sub_svg", h: 28px, a11y_label: "SVG") @wire(headless::Menu::Entry) as part entry {
                             text("SVG")
                         }
                     }
                 }
-                menu_item(key: "item_quit", h: 28px, a11y_label: "Quit") as part entry {
+                menu_item(key: "item_quit", h: 28px, a11y_label: "Quit") @wire(headless::Menu::Entry) as part entry {
                     text("Quit")
                 }
             }

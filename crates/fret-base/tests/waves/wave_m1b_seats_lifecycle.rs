@@ -173,8 +173,8 @@ export component Main() {
     col {
         button(key: "primary", w: 70px, h: 24px)
         slider(key: "slider", value <=> position, min: 0, max: 100, step: 1, w: 200px, h: 32px) {
-            row(w: 200px, h: 32px) as export part track {
-                row(key: "thumb", w: 16px, h: 24px) as export part thumb
+            row(w: 200px, h: 32px) @wire(headless::Slider::Track) as export part track {
+                row(key: "thumb", w: 16px, h: 24px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
     }
@@ -214,7 +214,7 @@ action held()
 export component Main() {
     hold_button(hold_ms: 80, decay_rate: 1) {
         on press => emit held()
-        row(key: "trigger", w: 100px, h: 40px) as export part trigger
+        row(key: "trigger", w: 100px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
     }
 }
     "#;
@@ -260,7 +260,7 @@ component SwipeTree() wraps headless::TreeView {
         h: 144px,
     ) {
         scroll_view(w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "content", w: .fill, h: .fit) as part content
+            host_slot(key: "content", w: .fill, h: .fit) @wire(headless::TreeView::Content) as part content
         }
     }
 }
@@ -272,11 +272,11 @@ export component Main() {
         }
     }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: 24px) as export part item {
-        row(key: "toggle", w: 28px, h: 24px) as export part toggle
+    row(w: 200px, h: 24px)  as export part item {
+        row(key: "toggle", w: 28px, h: 24px) @wire(headless::TreeView::Toggle) as export part toggle
     }
 }
     "#;
@@ -378,7 +378,7 @@ action capture_cancelled()
 export component Main() {
     input_capture(key: "capture", value <=> binding) {
         on cancel => emit capture_cancelled()
-        button(key: "trigger", w: 100px, h: 32px) as export part trigger
+        button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
         "#,
@@ -474,7 +474,7 @@ export component Main() {
     slot_transfer(key: "inventory", enabled: enabled) {
         on pickup(key) => emit picked(key)
         on cancel(key) => emit transfer_cancelled(key)
-        row(key: "slot", item_key: "sword", w: 50px, h: 50px) as export part slot
+        row(key: "slot", item_key: "sword", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
     }
 }
         "#,
@@ -527,7 +527,7 @@ action completed()
 export component Main() {
     typewriter(key: "typewriter", text: "Hello", speed: 10, reduced_motion: reduced) {
         on complete => emit completed()
-        text("Hello", key: "text") as export part text
+        text("Hello", key: "text") @wire(headless::Typewriter::Text) as export part text
     }
 }
 "#;

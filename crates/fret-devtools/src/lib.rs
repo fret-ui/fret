@@ -1483,12 +1483,12 @@ export component Row() {
         let source = ACCESSIBLE_PANEL.replace(
             "col as part elements {",
             r#"tabs(w: 1fr, h: 26dp, value <=> view) {
-                row(w: 1fr, h: 26dp) as part strip {
-                    frame &elements_tab(w: 40dp, h: 26dp, item_key: "elements") as part tab
-                    frame &style_tab(w: 40dp, h: 26dp, item_key: "style") as part tab
-                    frame &store_tab(w: 40dp, h: 26dp, item_key: "store") as part tab
-                    frame &events_tab(w: 40dp, h: 26dp, item_key: "events") as part tab
-                    frame &perf_tab(w: 40dp, h: 26dp, item_key: "perf") as part tab
+                row(w: 1fr, h: 26dp) @wire(headless::Tabs::Strip) as part strip {
+                    frame &elements_tab(w: 40dp, h: 26dp, item_key: "elements") @wire(headless::Tabs::Tab) as part tab
+                    frame &style_tab(w: 40dp, h: 26dp, item_key: "style") @wire(headless::Tabs::Tab) as part tab
+                    frame &store_tab(w: 40dp, h: 26dp, item_key: "store") @wire(headless::Tabs::Tab) as part tab
+                    frame &events_tab(w: 40dp, h: 26dp, item_key: "events") @wire(headless::Tabs::Tab) as part tab
+                    frame &perf_tab(w: 40dp, h: 26dp, item_key: "perf") @wire(headless::Tabs::Tab) as part tab
                 }
             }
             col as part elements {"#,

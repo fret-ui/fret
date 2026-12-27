@@ -596,7 +596,24 @@ fn write_parts(
             if let Some(key) = &part.key {
                 let _ = write!(output, "({})", part_key(tag, child_tag, key, occurrence)?);
             }
-            let _ = write!(output, " as part {}", source_key(&part.id));
+            if tag.package == "fret-base" {
+                let controller = fret_compiler::hir::wire_table::CONTROLLERS
+                    .iter()
+                    .find(|c| c.tag == tag.key)
+                    .ok_or_else(|| SkinError::UnsatisfiablePart(part.id.clone()))?;
+                let role = controller
+                    .roles
+                    .iter()
+                    .find(|r| r.name == source_key(&part.id))
+                    .ok_or_else(|| SkinError::UnsatisfiablePart(part.id.clone()))?;
+                let _ = write!(
+                    output,
+                    " @wire(headless::{}::{})",
+                    controller.name, role.nominal
+                );
+            } else {
+                let _ = write!(output, " as part {}", source_key(&part.id));
+            }
             let has_children = occurrence == 0 && children.contains_key(part.id.as_str());
             if has_children {
                 output.push_str(" {\n");

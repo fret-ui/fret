@@ -22,7 +22,7 @@ fn studio_outliner_prefers_its_own_namespaced_row_and_accepts_qualified_override
         "custom_row.fret",
         r#"@fret(1)
 
-export component OutlinerRow() {
+export component OutlinerRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     frame &custom_row(key: "custom_row") as part item {
@@ -50,7 +50,7 @@ export component QualifiedRow() {
     studio::TreeOutliner(selection: selection, row_template: "custom::OutlinerRow")
 }
 
-export component TreeOutlinerRow() {
+export component TreeOutlinerRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     frame &host_row() as part item {

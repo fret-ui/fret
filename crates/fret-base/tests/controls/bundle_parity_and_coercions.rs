@@ -47,13 +47,13 @@ fn verified_bundle_configures_collection_parts_and_selects_options() {
 export component Page() {
     listbox(key: "list", w: 200px, h: 120px) {
         col(w: 200px, h: 120px) {
-            row(key: "alpha", item_key: "alpha", w: 200px, h: 30px) as part option {
+            row(key: "alpha", item_key: "alpha", w: 200px, h: 30px) @wire(headless::Listbox::Option) as part option {
                 text("Alpha")
             }
-            row(key: "beta", item_key: "beta", w: 200px, h: 30px) as part option {
+            row(key: "beta", item_key: "beta", w: 200px, h: 30px) @wire(headless::Listbox::Option) as part option {
                 text("Beta")
             }
-            row(key: "gamma", item_key: "gamma", w: 200px, h: 30px) as part option {
+            row(key: "gamma", item_key: "gamma", w: 200px, h: 30px) @wire(headless::Listbox::Option) as part option {
                 text("Gamma")
             }
         }
@@ -85,19 +85,19 @@ fn verified_bundle_configures_layer_spring_load_and_modal_exit() {
 export component Page() {
     col(w: 300px, h: 200px) {
         popover(key: "pop", spring_load_delay: 120, delay: 250ms, scrim_blur: 10px, scrim_color: #112233) {
-            row(key: "pop-trigger", w: 100px, h: 30px) as part trigger {
+            row(key: "pop-trigger", w: 100px, h: 30px) @wire(headless::Popover::Trigger) as part trigger {
                 text("Pop")
             }
-            col(key: "pop-content", w: 120px, h: 60px) as part content {
+            col(key: "pop-content", w: 120px, h: 60px) @wire(headless::Popover::Content) as part content {
                 text("Body")
             }
         }
         dialog(key: "dlg", delay: 200ms, scrim_blur: 8px, scrim_color: #223344) {
-            row(key: "dlg-trigger", w: 100px, h: 30px) as part trigger {
+            row(key: "dlg-trigger", w: 100px, h: 30px) @wire(headless::Dialog::Trigger) as part trigger {
                 text("Open")
             }
-            col(key: "dlg-content", w: 160px, h: 80px) as part content {
-                row(key: "dlg-close", w: 80px, h: 28px) as part close {
+            col(key: "dlg-content", w: 160px, h: 80px) @wire(headless::Dialog::Content) as part content {
+                row(key: "dlg-close", w: 80px, h: 28px) @wire(headless::Dialog::Close) as part close {
                     text("Close")
                 }
             }
@@ -175,10 +175,10 @@ fn verified_bundle_configures_field_text_port_and_pin_input() {
 export component Page() {
     col(w: 300px, h: 200px) {
         field(key: "fld", default_value: "hello") {
-            text_input(key: "fld-input", w: 200px, h: 32px) as part input
+            text_input(key: "fld-input", w: 200px, h: 32px) @wire(headless::Field::Input) as part input
         }
         pin_input(key: "pin", length: 4, default_value: "1234") {
-            text_input(key: "pin-input", w: 120px, h: 32px) as part input
+            text_input(key: "pin-input", w: 120px, h: 32px) @wire(headless::PinInput::Input) as part input
         }
     }
 }
@@ -221,20 +221,20 @@ fn controller_numeric_and_length_coercions_accept_int_float_and_px() {
 export component Page() {
     col(w: 320px, h: 240px) {
         carousel(key: "car", w: 200px, h: 80px, slides_per_page: 2.0, swipe_threshold: 48) {
-            row(key: "next", w: 32px, h: 20px) as part next { text(">") }
-            row(key: "s1", w: 100px, h: 80px) as part slide { text("1") }
-            row(key: "s2", w: 100px, h: 80px) as part slide { text("2") }
-            row(key: "s3", w: 100px, h: 80px) as part slide { text("3") }
-            row(key: "s4", w: 100px, h: 80px) as part slide { text("4") }
+            row(key: "next", w: 32px, h: 20px) @wire(headless::Carousel::Next) as part next { text(">") }
+            row(key: "s1", w: 100px, h: 80px) @wire(headless::Carousel::Slide) as part slide { text("1") }
+            row(key: "s2", w: 100px, h: 80px) @wire(headless::Carousel::Slide) as part slide { text("2") }
+            row(key: "s3", w: 100px, h: 80px) @wire(headless::Carousel::Slide) as part slide { text("3") }
+            row(key: "s4", w: 100px, h: 80px) @wire(headless::Carousel::Slide) as part slide { text("4") }
         }
         radial_menu(key: "rad", w: 120px, h: 120px, deadzone: 20px, drag_through: true, confirm_radius: 64px) {
-            row(key: "r0", item_key: "north", w: 40px, h: 40px) as part item { text("N") }
-            row(key: "r1", item_key: "south", w: 40px, h: 40px) as part item { text("S") }
+            row(key: "r0", item_key: "north", w: 40px, h: 40px) @wire(headless::RadialMenu::Item) as part item { text("N") }
+            row(key: "r1", item_key: "south", w: 40px, h: 40px) @wire(headless::RadialMenu::Item) as part item { text("S") }
         }
         select(key: "sel", w: 160px, h: 32px, placement_gap: 14) {
-            row(key: "sel-trig", w: 160px, h: 32px) as part trigger { text("Choose") }
-            col(key: "sel-body", w: 160px, h: 64px) as part content {
-                row(key: "opt-a", item_key: "a", w: 160px, h: 28px) as part option { text("A") }
+            row(key: "sel-trig", w: 160px, h: 32px) @wire(headless::Select::Trigger) as part trigger { text("Choose") }
+            col(key: "sel-body", w: 160px, h: 64px) @wire(headless::Select::Content) as part content {
+                row(key: "opt-a", item_key: "a", w: 160px, h: 28px) @wire(headless::Select::Option) as part option { text("A") }
             }
         }
     }

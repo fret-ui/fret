@@ -66,8 +66,9 @@ component MeshSearch(options: List<MeshOption>, ...root: Props<Layout, Paint, A1
             placeholder: "Search meshes…",
             a11y_label: "Search meshes",
             autofocus: true,
-        ) as part input
+        ) @wire(headless::Combobox::Input) as part input
         col(w: clamp(0dp, 240dp, 100vw), bg: $StudioTokens.surface.overlay)
+            @wire(headless::Combobox::Content)
             as export part content: Skin<Paint> {
             for mesh in options key mesh.id {
                 row(
@@ -76,7 +77,7 @@ component MeshSearch(options: List<MeshOption>, ...root: Props<Layout, Paint, A1
                     w: .fill,
                     h: 1.5rem * $view.hud_scale,
                     a11y_label: mesh.label,
-                ) as part option {
+                ) @wire(headless::Combobox::Option) as part option {
                     when .hover && !.selected && !.active { bg: $StudioTokens.surface.hover }
                     when .active {
                         bg: $StudioTokens.accent.primary
@@ -124,6 +125,7 @@ export component PreviewInspector() {
             text("Preview Mesh", w: .split_lead, selectable: false, truncate: true)
             popover(open <=> open, delegate_open: true, delegate_dismiss: true, w: 1fr) {
                 button(key: "preview-mesh", skin: FieldSkin, a11y_label: "Preview Mesh")
+                    @wire(headless::Popover::Trigger)
                     as part trigger {
                     when .hover { border_color: $StudioTokens.border.strong }
                     when .focus_visible {
@@ -162,7 +164,7 @@ export component PreviewInspector() {
                     border: { width: 1dp, color: $StudioTokens.border.control },
                     radius: $StudioTokens.radius.md,
                     a11y_label: "Choose a mesh",
-                ) as part content {
+                ) @wire(headless::Popover::Content) as part content {
                     on dismiss => emit dismiss_picker()
                     col(w: .fill, gap: $StudioTokens.space.xs, pad: $StudioTokens.space.sm) {
                         row(w: .fill, gap: $StudioTokens.space.xs) {

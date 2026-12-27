@@ -51,6 +51,8 @@ export component ConfirmDialog(
                     }
                 }
             }
+        } else {
+            frame(display: .none) @wire(headless::AlertDialog::Content)
         }
     }
 }
@@ -87,6 +89,8 @@ export component AlertDialog(
                     }
                 }
             }
+        } else {
+            frame(display: .none) @wire(headless::AlertDialog::Content)
         }
     }
 }

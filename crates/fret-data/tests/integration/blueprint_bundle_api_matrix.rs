@@ -150,7 +150,7 @@ state shown: Bool = true
 state message: String = "opening"
 export component Main() {
     dialog &dialog(open: shown) {
-        row &panel as export part content {
+        row &panel @wire(headless::Dialog::Content) as export part content {
             text &message(message)
             if shown { frame &detail }
         }
@@ -317,7 +317,7 @@ computed doubled: Int = source * 2
 export component Main() {
     state local_value: String = "first"
     col &page {
-        switch &toggle(value: supplied) { row as export part trigger }
+        switch &toggle(value: supplied) { row @wire(headless::Switch::Trigger) as export part trigger }
         text_input &editor(value <=> local_value)
         text &summary(f"{doubled}")
         col &records {
@@ -492,7 +492,7 @@ export component Spare() { frame }
 export component Main() {
     col @theme(apply: accent) {
         toggle &toggle(value <=> flag, key: "toggle-key") {
-            col &viewport(h: 50px, overflow_y: .scroll) { row as export part trigger }
+            col &viewport(h: 50px, overflow_y: .scroll) { row @wire(headless::Toggle::Trigger) as export part trigger }
         }
         row &status(opacity: (&toggle.value ?? false) ? 1.0 : 0.5)
         button &button { on click => emit clicked() }

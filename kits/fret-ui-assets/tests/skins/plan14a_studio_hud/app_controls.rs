@@ -399,18 +399,18 @@ extern readonly items: List<MenuItem>
 }"#;
     let minimal = r#"
 menu() {
-    button(a11y_label: "Commands", w: 94px, h: 32px) as part trigger
-    col(w: 162px, a11y_label: "Commands") as part content {
-        menu() as part entry {
-            frame(a11y_label: "More", w: 162px, h: 28px) as part trigger
-            col(w: 155px, a11y_label: "More") as part content {
-                menu() as part entry {
-                    frame(a11y_label: "Tools", w: 155px, h: 28px) as part trigger
-                    col(w: 140px, a11y_label: "Tools") as part content {
-                        menu_item(a11y_label: "Blocked", w: 140px, h: 28px, disabled: true) as part entry
-                        menu_item_checkbox(a11y_label: "Snap", w: 140px, h: 28px) as part entry {
+    button(a11y_label: "Commands", w: 94px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+    col(w: 162px, a11y_label: "Commands") @wire(headless::Menu::Content) as part content {
+        menu() @wire(headless::Menu::Entry) as part entry {
+            frame(a11y_label: "More", w: 162px, h: 28px) @wire(headless::Menu::Trigger) as part trigger
+            col(w: 155px, a11y_label: "More") @wire(headless::Menu::Content) as part content {
+                menu() @wire(headless::Menu::Entry) as part entry {
+                    frame(a11y_label: "Tools", w: 155px, h: 28px) @wire(headless::Menu::Trigger) as part trigger
+                    col(w: 140px, a11y_label: "Tools") @wire(headless::Menu::Content) as part content {
+                        menu_item(a11y_label: "Blocked", w: 140px, h: 28px, disabled: true) @wire(headless::Menu::Entry) as part entry
+                        menu_item_checkbox(a11y_label: "Snap", w: 140px, h: 28px) @wire(headless::Menu::Entry) as part entry {
                             on click => emit choose(4u64)
-                            frame(w: 12px, h: 12px) as part indicator
+                            frame(w: 12px, h: 12px) @wire(headless::MenuItemCheckbox::Indicator) as part indicator
                         }
                     }
                 }

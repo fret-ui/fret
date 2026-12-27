@@ -36,11 +36,11 @@ export component App() {
                 set enabled = next
                 emit changed(next)
             }
-            frame &trigger(w: $view.w / 2, h: 40px, bg: #567, opacity: fade) as part trigger
+            frame &trigger(w: $view.w / 2, h: 40px, bg: #567, opacity: fade) @wire(headless::Toggle::Trigger) as part trigger
         }
         if enabled {
             base_button &extra(key: "extra") {
-                frame(w: 40px, h: 30px) as part trigger
+                frame(w: 40px, h: 30px) @wire(headless::Button::Trigger) as part trigger
             }
             frame &meter(w: 40px, h: 20px, bg: #48d)
                 @animation(
@@ -53,7 +53,7 @@ export component App() {
                 )
         }
         toggle &direct_toggle(value <=> direct) {
-            frame(w: 40px, h: 16px) as part trigger
+            frame(w: 40px, h: 16px) @wire(headless::Toggle::Trigger) as part trigger
         }
     }
 }

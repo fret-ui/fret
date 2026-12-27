@@ -209,7 +209,7 @@ fn toggle_space_writes_with_the_secondary_seat() {
 extern enabled: Bool
 export component Main() {
     toggle(key: "toggle", value <=> enabled) {
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
         "#,
@@ -248,7 +248,7 @@ action held()
 export component Main() {
     hold_button(key: "hold", hold_ms: 100, hold_key: "r2") {
         on press => emit held()
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::HoldButton::Trigger) as export part trigger
     }
 }
         "#,
@@ -302,12 +302,12 @@ action select(String?)
 export component Main() {
     tabs(value: selected) {
         on change(value) => emit select(value)
-        row(key: "a") as export part tab
-        row(key: "b") as export part tab
-        row(key: "c") as export part tab
-        row(item_key: "a") as export part panel
-        row(item_key: "b") as export part panel
-        row(item_key: "c") as export part panel
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "c") @wire(headless::Tabs::Tab) as export part tab
+        row(item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(item_key: "b") @wire(headless::Tabs::Panel) as export part panel
+        row(item_key: "c") @wire(headless::Tabs::Panel) as export part panel
     }
 }
             "#,
@@ -371,9 +371,9 @@ export component Main() {
     form {
         on submit => emit save()
         field {
-            text_area(key: "editor", primary_enter_submit: true, value <=> title using .blur, h: 48px) as export part input
+            text_area(key: "editor", primary_enter_submit: true, value <=> title using .blur, h: 48px) @wire(headless::Field::Input) as export part input
         }
-        row(key: "save", h: 32px) as export part trigger
+        row(key: "save", h: 32px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
             "#,
@@ -455,16 +455,16 @@ export component Main() {
         }
         form {
             on submit => emit save()
-            row(key: "save", w: 100px, h: 24px) as export part trigger
+            row(key: "save", w: 100px, h: 24px) @wire(headless::Form::Trigger) as export part trigger
         }
         drag_number(key: "number", default_value: 10.0, min: 0, max: 100, step: 1) {
-            text_input(key: "number-input", w: 100px, h: 24px) as export part input
+            text_input(key: "number-input", w: 100px, h: 24px) @wire(headless::DragNumber::Input) as export part input
         }
         typewriter(text: "Continue") {
             on complete => emit revealed()
             row {
-                text("Continue", selectable: false) as export part text
-                button(key: "advance", w: 100px, h: 24px) as export part advance
+                text("Continue", selectable: false) @wire(headless::Typewriter::Text) as export part text
+                button(key: "advance", w: 100px, h: 24px) @wire(headless::Typewriter::Advance) as export part advance
             }
         }
     }
@@ -544,8 +544,8 @@ fn rtl_slider_increases_with_leftward_keys_and_drag() {
 export component Main() {
     col(direction: .rtl) {
         slider(key: "slider", min: 0, max: 100, step: 5, default_value: 40) {
-            row(w: 240px, h: 32px) as export part track {
-                row(key: "thumb", w: 20px, h: 24px) as export part thumb
+            row(w: 240px, h: 32px) @wire(headless::Slider::Track) as export part track {
+                row(key: "thumb", w: 20px, h: 24px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
     }
@@ -586,9 +586,9 @@ export component Main() {
     col(direction: .rtl) {
         tabs(key: "tabs", default_value: "a") {
             on close(key) => emit close(key)
-            row as export part strip {
-                row(key: "a", w: 48px, h: 24px) as export part tab
-                row(key: "b", w: 48px, h: 24px) as export part tab
+            row @wire(headless::Tabs::Strip) as export part strip {
+                row(key: "a", w: 48px, h: 24px) @wire(headless::Tabs::Tab) as export part tab
+                row(key: "b", w: 48px, h: 24px) @wire(headless::Tabs::Tab) as export part tab
             }
         }
     }
@@ -640,8 +640,8 @@ export component Main() {
         slot_transfer {
             on transfer(from: source, to: destination) => emit moved(from: source, to: destination)
             row {
-                row(key: "first", item_key: "first", w: 48px, h: 32px) as export part slot
-                row(key: "second", item_key: "second", w: 48px, h: 32px) as export part slot
+                row(key: "first", item_key: "first", w: 48px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
+                row(key: "second", item_key: "second", w: 48px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
             }
         }
     }

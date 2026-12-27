@@ -835,7 +835,28 @@ fn every_controller_keyword_decodes_to_its_runtime_property_value() {
         );
         for &keyword in cases {
             let handle = format!("case_{}", expected.len());
-            writeln!(source, "        {tag} &{handle}({prop}: .{keyword})").unwrap();
+            let mut endpoints = String::new();
+            if let Some(controller) = fret_compiler::hir::wire_table::CONTROLLERS
+                .iter()
+                .find(|c| c.tag == tag)
+            {
+                for role in controller.roles {
+                    use fret_compiler::hir::wire_table::Cardinality;
+                    if matches!(role.cardinality, Cardinality::One | Cardinality::OneOrMore) {
+                        writeln!(
+                            endpoints,
+                            "row @wire(headless::{}::{})",
+                            controller.name, role.nominal
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+            writeln!(
+                source,
+                "        {tag} &{handle}({prop}: .{keyword}) {{ {endpoints} }}"
+            )
+            .unwrap();
             expected.push((handle, prop, keyword));
         }
     }
@@ -864,7 +885,7 @@ fn environment_scheme_projects_unit_enum_discriminants_and_null() {
     assert_eq!(field.type_name(), "ColorScheme?");
     let bundle = app(r#"@fret(1)
 export component Main() {
-    menu &probe(arg: $env.color_scheme)
+    menu &probe(arg: $env.color_scheme) { row @wire(headless::Menu::Content) }
 }
 "#);
     let mut scene = Scene::new(
@@ -896,10 +917,10 @@ fn prelude_parameters_project_keywords_and_scaled_controller_lengths() {
     let bundle = app(r#"@fret(1)
 component Panel(edge: AnchorSide, alignment: AnchorAlign, pos: Placement, axis: Orientation, space: Length) {
     col {
-        popover(key: "panel", side: edge, align: alignment, placement_gap: space)
-        menu(key: "actions", placement: pos)
-        tabs(key: "tabs", orientation: axis)
-        split_pane(key: "split", orientation: axis, min_first: 0.5rem, reset_size: 12px)
+        popover(key: "panel", side: edge, align: alignment, placement_gap: space) { row @wire(headless::Popover::Content) }
+        menu(key: "actions", placement: pos) { row @wire(headless::Menu::Content) }
+        tabs(key: "tabs", orientation: axis) { row @wire(headless::Tabs::Tab) }
+        split_pane(key: "split", orientation: axis, min_first: 0.5rem, reset_size: 12px) { row @wire(headless::SplitPane::First); row @wire(headless::SplitPane::Handle); row @wire(headless::SplitPane::Second) }
     }
 }
 export component Main() {

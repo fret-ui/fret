@@ -137,17 +137,17 @@ export component Main() {
     col(w: 480px, h: 360px, gap: 16px, pad: 12px) {
         popover(key: "pop", side: .bottom, align: .start) {
             col(gap: 12px) {
-                button(key: "trig", value: "Toggle", w: 96px, h: 32px) as export part trigger
+                button(key: "trig", value: "Toggle", w: 96px, h: 32px) @wire(headless::Popover::Trigger) as export part trigger
                 scroll_view(key: "scroll", w: 220px, h: 72px) {
                     col(h: 260px) {
                         row(key: "anchor_box", w: 140px, h: 32px, visible: !hide_anchor)
-                            as export part popover_anchor {
+                            @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                             text("Anchor target")
                         }
                     }
                 }
             }
-            col(key: "panel", w: 180px, h: 80px) as export part content {
+            col(key: "panel", w: 180px, h: 80px) @wire(headless::Popover::Content) as export part content {
                 text("Anchored to anchor_box")
                 button(key: "inside", value: "Inside", w: 60px, h: 24px)
             }
@@ -239,12 +239,12 @@ export component Main() {
     row(w: 480px, h: 360px, pad: 120px) {
         popover(key: "pop", default_open: true, side: .start) {
             col(gap: 12px) {
-                button(key: "trig", value: "Open", w: 80px, h: 28px) as export part trigger
+                button(key: "trig", value: "Open", w: 80px, h: 28px) @wire(headless::Popover::Trigger) as export part trigger
                 row(direction: .rtl) {
-                    row(key: "rtl_anchor", w: 100px, h: 32px) as export part popover_anchor
+                    row(key: "rtl_anchor", w: 100px, h: 32px) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor
                 }
             }
-            col(key: "panel", w: 120px, h: 48px) as export part content
+            col(key: "panel", w: 120px, h: 48px) @wire(headless::Popover::Content) as export part content
         }
     }
 }
@@ -271,12 +271,12 @@ extern shown: Bool
 export component Main() {
     col(w: 480px, h: 360px, pad: 24px, gap: 20px) {
         popover(key: "pop", open <=> shown, side: .bottom) {
-            row(key: "anchor_box", w: 160px, h: 36px) as export part popover_anchor {
+            row(key: "anchor_box", w: 160px, h: 36px) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                 text("Search input anchor")
             }
-            col(key: "panel", w: 180px, h: 90px) as export part content {
+            col(key: "panel", w: 180px, h: 90px) @wire(headless::Popover::Content) as export part content {
                 text("Suggestions")
-                button(key: "close_btn", value: "Close", w: 72px, h: 28px) as export part close
+                button(key: "close_btn", value: "Close", w: 72px, h: 28px) @wire(headless::Popover::Close) as export part close
             }
         }
         button(key: "outside", value: "Outside", w: 90px, h: 32px)
@@ -374,7 +374,7 @@ export component Main() {
 export component Main() {
     col(w: 480px, h: 360px) {
         popover(key: "pop", default_open: true) {
-            col(key: "panel", w: 140px, h: 60px) as export part content {
+            col(key: "panel", w: 140px, h: 60px) @wire(headless::Popover::Content) as export part content {
                 text("Orphaned popover")
             }
         }
@@ -397,7 +397,7 @@ fn popover_display_contents_trigger_resolves_anchor_and_supports_all_activations
 action trigger_pressed()
 component TriggerBtn() wraps headless::Button {
     row(key: "inner_btn", w: 120px, h: 36px, a11y_label: "Open popover")
-        as export part trigger {
+        @wire(headless::Button::Trigger) as export part trigger {
         on press => emit trigger_pressed()
         text("Open popover")
     }
@@ -406,10 +406,10 @@ export component Main() {
     col(w: 480px, h: 360px, pad: 24px, gap: 16px) {
         row(key: "drag_source", w: 80px, h: 28px)
         popover(key: "pop", spring_load_delay: 25) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 TriggerBtn()
             }
-            col(key: "panel", w: 200px, h: 90px) as export part content {
+            col(key: "panel", w: 200px, h: 90px) @wire(headless::Popover::Content) as export part content {
                 text("Wrapped popover")
                 button(key: "inside", value: "Inside", w: 72px, h: 28px)
             }
@@ -581,17 +581,17 @@ export component Main() {
     // Part B: Silent wrapped Button (NO on press) still advertises ACTIVATE and toggles Popover.
     let silent_source = r#"@fret(1)
 component SilentTriggerBtn() wraps headless::Button {
-    row(key: "silent_btn", w: 120px, h: 36px, a11y_label: "Silent open") as export part trigger {
+    row(key: "silent_btn", w: 120px, h: 36px, a11y_label: "Silent open") @wire(headless::Button::Trigger) as export part trigger {
         text("Silent open")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 24px) {
         popover(key: "pop") {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 SilentTriggerBtn()
             }
-            col(key: "panel", w: 180px, h: 72px) as export part content {
+            col(key: "panel", w: 180px, h: 72px) @wire(headless::Popover::Content) as export part content {
                 text("Silent trigger popover")
             }
         }
@@ -632,7 +632,7 @@ export component Main() {
         popover(key: "pop", default_open: true) {
             scroll_view(key: "scroll", w: 220px, h: 72px) {
                 col(h: 260px) {
-                    col(key: "anchor_wrap", display: .contents) as export part popover_anchor {
+                    col(key: "anchor_wrap", display: .contents) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                         row(key: "nested_contents", display: .contents) {
                             row(key: "inner_anchor", w: 130px, h: 32px) {
                                 text("Real anchor box")
@@ -641,7 +641,7 @@ export component Main() {
                     }
                 }
             }
-            col(key: "panel", w: 160px, h: 64px) as export part content {
+            col(key: "panel", w: 160px, h: 64px) @wire(headless::Popover::Content) as export part content {
                 text("Anchored through Display::Contents")
             }
         }
@@ -684,32 +684,32 @@ action close_pressed()
 action held_close()
 extern delegate_close: Bool
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close popover") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close popover") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
 }
 component SilentCloseBtn() wraps headless::Button {
-    row(key: "silent_close", w: 96px, h: 32px, a11y_label: "Dismiss") as export part trigger {
+    row(key: "silent_close", w: 96px, h: 32px, a11y_label: "Dismiss") @wire(headless::Button::Trigger) as export part trigger {
         text("Dismiss")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 16px) {
         popover(key: "pop", delegate_close: delegate_close) {
-            button(key: "trig", value: "Open", w: 90px, h: 32px) as export part trigger
-            col(key: "panel", w: 260px, h: 160px, gap: 8px) as export part content {
-                col(key: "close_wrap", display: .contents) as export part close {
+            button(key: "trig", value: "Open", w: 90px, h: 32px) @wire(headless::Popover::Trigger) as export part trigger
+            col(key: "panel", w: 260px, h: 160px, gap: 8px) @wire(headless::Popover::Content) as export part content {
+                col(key: "close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     CloseBtn()
                 }
-                col(key: "silent_close_wrap", display: .contents) as export part close {
+                col(key: "silent_close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     SilentCloseBtn()
                 }
-                col(key: "hold_close_wrap", display: .contents) as export part close {
+                col(key: "hold_close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     hold_button(key: "hold_btn", hold_ms: 100) {
                         on press => emit held_close()
                         row(key: "hold_face", w: 120px, h: 32px, a11y_label: "Hold to close")
-                            as export part trigger {
+                            @wire(headless::HoldButton::Trigger) as export part trigger {
                             text("Hold to close")
                         }
                     }
@@ -924,7 +924,7 @@ export component Main() {
 
 #[test]
 fn popover_and_hover_card_project_overlay_title_and_description_collision_proof_and_reactive() {
-    for tag in ["popover", "hover_card"] {
+    for (tag, controller) in [("popover", "Popover"), ("hover_card", "HoverCard")] {
         let source = format!(
             r#"@fret(1)
 extern show_title_group: Bool
@@ -932,16 +932,16 @@ extern show_desc_group: Bool
 export component Main() {{
     col(w: 480px, h: 360px, pad: 16px) {{
         {tag}(key: "ctrl", default_open: true) {{
-            button(key: "trig", value: "Trigger", w: 90px, h: 32px) as export part trigger
-            col(key: "panel", w: 240px, h: 140px) as export part content {{
+            button(key: "trig", value: "Trigger", w: 90px, h: 32px) @wire(headless::{controller}::Trigger) as export part trigger
+            col(key: "panel", w: 240px, h: 140px) @wire(headless::{controller}::Content) as export part content {{
                 col(key: "title_group", visible: show_title_group) {{
                     col {{
-                        text("Anchored Title", key: "heading") as export part overlay_title
+                        text("Anchored Title", key: "heading") @wire(headless::{controller}::OverlayTitle) as export part overlay_title
                     }}
                 }}
                 col(key: "desc_group", visible: show_desc_group) {{
                     col {{
-                        text("Anchored Description", key: "desc") as export part overlay_description
+                        text("Anchored Description", key: "desc") @wire(headless::{controller}::OverlayDescription) as export part overlay_description
                     }}
                 }}
                 col {{
@@ -1017,19 +1017,19 @@ export component Main() {{
 fn managed_hover_card_with_display_contents_trigger_anchors_keeps_corridor_and_dismisses() {
     let source = r#"@fret(1)
 component ProfileLink() wraps headless::Button {
-    row(key: "link_btn", w: 110px, h: 30px, a11y_label: "@fret") as export part trigger {
+    row(key: "link_btn", w: 110px, h: 30px, a11y_label: "@fret") @wire(headless::Button::Trigger) as export part trigger {
         text("@fret")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {
         hover_card(key: "card", delay_ms: 40, side: .bottom, placement_gap: 24) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::HoverCard::Trigger) as export part trigger {
                 ProfileLink()
             }
-            col(key: "panel", w: 200px, h: 90px) as export part content {
-                text("Fret UI", key: "heading") as export part overlay_title
-                text("Declarative native UI runtime", key: "desc") as export part overlay_description
+            col(key: "panel", w: 200px, h: 90px) @wire(headless::HoverCard::Content) as export part content {
+                text("Fret UI", key: "heading") @wire(headless::HoverCard::OverlayTitle) as export part overlay_title
+                text("Declarative native UI runtime", key: "desc") @wire(headless::HoverCard::OverlayDescription) as export part overlay_description
             }
         }
     }
@@ -1158,7 +1158,7 @@ component TooltipProvider(delay_ms: Int = 500, skip_delay_ms: Number = 300.0) {
     }
 }
 component ActionBtn(key_name: String, label: String) wraps headless::Button {
-    row(key: key_name, w: 96px, h: 32px, a11y_label: label) as export part trigger {
+    row(key: key_name, w: 96px, h: 32px, a11y_label: label) @wire(headless::Button::Trigger) as export part trigger {
         text(label)
     }
 }
@@ -1170,10 +1170,10 @@ component WarmTip(tip_key: String, btn_key: String, panel_key: String, label: St
         delay: 1ms * inherited_delay,
         skip_delay_ms: inherited_skip_delay,
     ) {
-        col(display: .contents) as export part trigger {
+        col(display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
             ActionBtn(key_name: btn_key, label: label)
         }
-        col(key: panel_key, w: 120px, h: 28px) as export part content {
+        col(key: panel_key, w: 120px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
             text(label)
         }
     }
@@ -1251,24 +1251,24 @@ export component Main() {
     // Part B: Sibling compound Popover wrapping the same Button suppresses Tooltip.
     let sibling_source = r#"@fret(1)
 component SharedBtn() wraps headless::Button {
-    row(key: "shared_btn", w: 110px, h: 32px, a11y_label: "Options") as export part trigger {
+    row(key: "shared_btn", w: 110px, h: 32px, a11y_label: "Options") @wire(headless::Button::Trigger) as export part trigger {
         text("Options")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 24px) {
         popover(key: "pop") {
-            col(key: "pop_trig", display: .contents) as export part trigger {
+            col(key: "pop_trig", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 tooltip(key: "tip", delay_ms: 0) {
-                    col(key: "tip_trig", display: .contents) as export part trigger {
+                    col(key: "tip_trig", display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                         SharedBtn()
                     }
-                    col(key: "tip_panel", w: 120px, h: 28px) as export part content {
+                    col(key: "tip_panel", w: 120px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
                         text("Options tip")
                     }
                 }
             }
-            col(key: "pop_panel", w: 180px, h: 80px) as export part content {
+            col(key: "pop_panel", w: 180px, h: 80px) @wire(headless::Popover::Content) as export part content {
                 text("Popover menu")
             }
         }
@@ -1372,17 +1372,17 @@ export component Main() {
 extern wide: Bool
 component TruncBtn(wide: Bool) wraps headless::Button {
     row(key: "trunc_btn", w: wide ? 360px : 66px, h: 36px, a11y_label: "Title")
-        as export part trigger {
+        @wire(headless::Button::Trigger) as export part trigger {
         text("A long, overflowing document title", key: "label", truncate: true)
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 12px) {
         tooltip(key: "tip", only_when_truncated: true, delay_ms: 0) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                 TruncBtn(wide: wide)
             }
-            text("Full document title", key: "help") as export part content
+            text("Full document title", key: "help") @wire(headless::Tooltip::Content) as export part content
         }
     }
 }
@@ -1448,24 +1448,24 @@ fn compound_popover_hover_card_and_tooltip_source_and_fretb_bundle_parity() {
 action trigger_pressed()
 action close_pressed()
 component PopTriggerBtn() wraps headless::Button {
-    row(key: "pop_btn", w: 100px, h: 32px, a11y_label: "Open popover") as export part trigger {
+    row(key: "pop_btn", w: 100px, h: 32px, a11y_label: "Open popover") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit trigger_pressed()
         text("Open popover")
     }
 }
 component PopCloseBtn() wraps headless::Button {
-    row(key: "pop_close", w: 80px, h: 28px, a11y_label: "Close popover") as export part trigger {
+    row(key: "pop_close", w: 80px, h: 28px, a11y_label: "Close popover") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
 }
 component CardTriggerBtn() wraps headless::Button {
-    row(key: "card_btn", w: 100px, h: 32px, a11y_label: "Preview") as export part trigger {
+    row(key: "card_btn", w: 100px, h: 32px, a11y_label: "Preview") @wire(headless::Button::Trigger) as export part trigger {
         text("Preview")
     }
 }
 component TipTriggerBtn() wraps headless::Button {
-    row(key: "tip_btn", w: 100px, h: 32px, a11y_label: "Help") as export part trigger {
+    row(key: "tip_btn", w: 100px, h: 32px, a11y_label: "Help") @wire(headless::Button::Trigger) as export part trigger {
         text("Help")
     }
 }
@@ -1473,37 +1473,37 @@ export component Main() {
     col(w: 480px, h: 360px, pad: 16px, gap: 16px) {
         popover(key: "pop") {
             col(gap: 12px) {
-                col(key: "pop_trig_wrap", display: .contents) as export part trigger {
+                col(key: "pop_trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                     PopTriggerBtn()
                 }
-                col(key: "pop_anchor_wrap", display: .contents) as export part popover_anchor {
+                col(key: "pop_anchor_wrap", display: .contents) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                     row(key: "pop_anchor", w: 140px, h: 28px) {
                         text("Anchor")
                     }
                 }
             }
-            col(key: "pop_panel", w: 200px, h: 100px) as export part content {
-                text("Pop heading", key: "pop_heading") as export part overlay_title
-                text("Pop details", key: "pop_desc") as export part overlay_description
-                col(key: "pop_close_wrap", display: .contents) as export part close {
+            col(key: "pop_panel", w: 200px, h: 100px) @wire(headless::Popover::Content) as export part content {
+                text("Pop heading", key: "pop_heading") @wire(headless::Popover::OverlayTitle) as export part overlay_title
+                text("Pop details", key: "pop_desc") @wire(headless::Popover::OverlayDescription) as export part overlay_description
+                col(key: "pop_close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     PopCloseBtn()
                 }
             }
         }
         hover_card(key: "card", delay_ms: 0) {
-            col(key: "card_trig_wrap", display: .contents) as export part trigger {
+            col(key: "card_trig_wrap", display: .contents) @wire(headless::HoverCard::Trigger) as export part trigger {
                 CardTriggerBtn()
             }
-            col(key: "card_panel", w: 180px, h: 80px) as export part content {
-                text("Card heading", key: "card_heading") as export part overlay_title
-                text("Card details", key: "card_desc") as export part overlay_description
+            col(key: "card_panel", w: 180px, h: 80px) @wire(headless::HoverCard::Content) as export part content {
+                text("Card heading", key: "card_heading") @wire(headless::HoverCard::OverlayTitle) as export part overlay_title
+                text("Card details", key: "card_desc") @wire(headless::HoverCard::OverlayDescription) as export part overlay_description
             }
         }
         tooltip(key: "tip", delay_ms: 0) {
-            col(key: "tip_trig_wrap", display: .contents) as export part trigger {
+            col(key: "tip_trig_wrap", display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                 TipTriggerBtn()
             }
-            col(key: "tip_panel", w: 120px, h: 28px) as export part content {
+            col(key: "tip_panel", w: 120px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
                 text("Tooltip text")
             }
         }
@@ -1772,19 +1772,19 @@ fn wide_display_contents_popover_anchor_trigger_close_allocates_zero_bytes_in_st
     let source = r#"@fret(1)
 extern shown: Bool
 component TargetBtn() wraps headless::Button {
-    row(key: "target_btn", w: 100px, h: 32px, a11y_label: "Open") as export part trigger {
+    row(key: "target_btn", w: 100px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
         text("Open")
     }
 }
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 28px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 28px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         text("Close")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 12px) {
         popover(key: "pop", open: shown) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 text("t0")
                 text("t1")
                 text("t2")
@@ -1800,15 +1800,15 @@ export component Main() {
                 text("t12")
                 TargetBtn()
             }
-            col(key: "anchor_wrap", display: .contents) as export part popover_anchor {
+            col(key: "anchor_wrap", display: .contents) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                 col(display: .contents) {
                     text("a0")
                 }
                 row(key: "anchor_target", w: 120px, h: 28px)
             }
-            col(key: "panel", w: 220px, h: 120px) as export part content {
-                text("Wide anchored popover") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 220px, h: 120px) @wire(headless::Popover::Content) as export part content {
+                text("Wide anchored popover") @wire(headless::Popover::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     text("c0")
                     text("c1")
                     text("c2")
@@ -1961,13 +1961,13 @@ action wrap_close_click()
 action inner_press()
 action close_press()
 component TriggerBtn() wraps headless::Button {
-    row(key: "inner_btn", w: 110px, h: 32px, a11y_label: "Open") as export part trigger {
+    row(key: "inner_btn", w: 110px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit inner_press()
         text("Open")
     }
 }
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 28px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 28px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_press()
         text("Close")
     }
@@ -1975,12 +1975,12 @@ component CloseBtn() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px, pad: 16px) {
         popover(key: "pop", default_open: true) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 on click => emit wrap_trig_click()
                 TriggerBtn()
             }
-            col(key: "panel", w: 200px, h: 100px) as export part content {
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 200px, h: 100px) @wire(headless::Popover::Content) as export part content {
+                col(key: "close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     on click => emit wrap_close_click()
                     CloseBtn()
                 }
@@ -2026,17 +2026,17 @@ component DisplayBadge(badge_key: String, label: String) {
 export component Main() {
     col(w: 480px, h: 360px, pad: 16px, gap: 12px) {
         popover(key: "pop_trig_anchored", default_open: true) {
-            button(key: "real_trig", value: "Trigger", w: 96px, h: 32px) as export part trigger
-            col(key: "panel_a", w: 200px, h: 100px) as export part content {
+            button(key: "real_trig", value: "Trigger", w: 96px, h: 32px) @wire(headless::Popover::Trigger) as export part trigger
+            col(key: "panel_a", w: 200px, h: 100px) @wire(headless::Popover::Content) as export part content {
                 DisplayBadge(badge_key: "badge_a1", label: "One")
                 DisplayBadge(badge_key: "badge_a2", label: "Two")
             }
         }
         popover(key: "pop_explicit_anchored", default_open: true) {
-            row(key: "real_anchor", w: 120px, h: 32px) as export part popover_anchor {
+            row(key: "real_anchor", w: 120px, h: 32px) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                 text("Explicit anchor")
             }
-            col(key: "panel_b", w: 200px, h: 100px) as export part content {
+            col(key: "panel_b", w: 200px, h: 100px) @wire(headless::Popover::Content) as export part content {
                 DisplayBadge(badge_key: "badge_b1", label: "Three")
                 DisplayBadge(badge_key: "badge_b2", label: "Four")
             }
@@ -2132,7 +2132,7 @@ extern make_disabled: Bool
 export component Main() {
     col(w: 480px, h: 360px, pad: 16px) {
         popover(key: "pop", default_open: true) {
-            col(key: "anchor_wrap", display: .contents) as export part popover_anchor {
+            col(key: "anchor_wrap", display: .contents) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                 row(
                     key: "target_child",
                     w: 130px,
@@ -2144,7 +2144,7 @@ export component Main() {
                     text("Anchor")
                 }
             }
-            col(key: "panel", w: 180px, h: 72px) as export part content {
+            col(key: "panel", w: 180px, h: 72px) @wire(headless::Popover::Content) as export part content {
                 text("Body")
             }
         }
@@ -2167,17 +2167,17 @@ component TriggerBtn(vis: Bool, none_disp: Bool, dis: Bool) wraps headless::Butt
         display: none_disp ? .none : .auto,
         disabled: dis,
         a11y_label: "Trigger",
-    ) as export part trigger {
+    ) @wire(headless::Button::Trigger) as export part trigger {
         text("Trigger")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 16px) {
         popover(key: "pop", default_open: true) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 TriggerBtn(vis: !hide_visible, none_disp: hide_display, dis: make_disabled)
             }
-            col(key: "panel", w: 180px, h: 72px) as export part content {
+            col(key: "panel", w: 180px, h: 72px) @wire(headless::Popover::Content) as export part content {
                 text("Body")
             }
         }
@@ -2257,12 +2257,12 @@ fn fixed_popover_anchor_with_swapped_wrapped_trigger_retires_without_reopening()
 extern use_b: Bool
 extern pop_open: Bool
 component BtnA() wraps headless::Button {
-    row(key: "btn_a", w: 100px, h: 32px, a11y_label: "Trigger A") as export part trigger {
+    row(key: "btn_a", w: 100px, h: 32px, a11y_label: "Trigger A") @wire(headless::Button::Trigger) as export part trigger {
         text("Trigger A")
     }
 }
 component BtnB() wraps headless::Button {
-    row(key: "btn_b", w: 100px, h: 32px, a11y_label: "Trigger B") as export part trigger {
+    row(key: "btn_b", w: 100px, h: 32px, a11y_label: "Trigger B") @wire(headless::Button::Trigger) as export part trigger {
         text("Trigger B")
     }
 }
@@ -2270,18 +2270,18 @@ export component Main() {
     col(w: 480px, h: 360px, pad: 16px, gap: 12px) {
         popover(key: "pop", open: pop_open) {
             col(gap: 8px) {
-                col(key: "trig_wrap", display: .contents) as export part trigger {
+                col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                     if use_b {
                         BtnB()
                     } else {
                         BtnA()
                     }
                 }
-                row(key: "fixed_anchor", w: 140px, h: 32px) as export part popover_anchor {
+                row(key: "fixed_anchor", w: 140px, h: 32px) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
                     text("Fixed Anchor")
                 }
             }
-            col(key: "panel", w: 180px, h: 72px) as export part content {
+            col(key: "panel", w: 180px, h: 72px) @wire(headless::Popover::Content) as export part content {
                 text("Body")
             }
         }
@@ -2335,24 +2335,24 @@ fn sibling_popover_and_tooltip_controlled_preservation_programmatic_open_and_cle
 extern pop_open: Bool
 extern tip_open: Bool
 component SharedBtn() wraps headless::Button {
-    row(key: "shared_btn", w: 110px, h: 32px, a11y_label: "Share") as export part trigger {
+    row(key: "shared_btn", w: 110px, h: 32px, a11y_label: "Share") @wire(headless::Button::Trigger) as export part trigger {
         text("Share")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 24px) {
         popover(key: "pop", open: pop_open) {
-            col(display: .contents) as export part trigger {
+            col(display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 tooltip(key: "tip", open: tip_open) {
-                    col(display: .contents) as export part trigger {
+                    col(display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                         SharedBtn()
                     }
-                    col(key: "tip_panel", w: 120px, h: 28px) as export part content {
+                    col(key: "tip_panel", w: 120px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
                         text("Controlled tip")
                     }
                 }
             }
-            col(key: "pop_panel", w: 180px, h: 80px) as export part content {
+            col(key: "pop_panel", w: 180px, h: 80px) @wire(headless::Popover::Content) as export part content {
                 text("Controlled pop")
             }
         }
@@ -2405,24 +2405,24 @@ export component Main() {
     let local_source = r#"@fret(1)
 extern pop_open: Bool
 component SharedBtn() wraps headless::Button {
-    row(key: "shared_btn", w: 110px, h: 32px, a11y_label: "Share") as export part trigger {
+    row(key: "shared_btn", w: 110px, h: 32px, a11y_label: "Share") @wire(headless::Button::Trigger) as export part trigger {
         text("Share")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px, pad: 24px, gap: 24px) {
         popover(key: "pop", open: pop_open) {
-            col(display: .contents) as export part trigger {
+            col(display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 tooltip(key: "tip", delay_ms: 0) {
-                    col(display: .contents) as export part trigger {
+                    col(display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                         SharedBtn()
                     }
-                    col(key: "tip_panel", w: 120px, h: 28px) as export part content {
+                    col(key: "tip_panel", w: 120px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
                         text("Local tip")
                     }
                 }
             }
-            col(key: "pop_panel", w: 180px, h: 80px) as export part content {
+            col(key: "pop_panel", w: 180px, h: 80px) @wire(headless::Popover::Content) as export part content {
                 text("Pop")
             }
         }
@@ -2569,39 +2569,39 @@ export component Main() {
 fn ten_closed_compound_overlays_allocate_zero_bytes_in_steady_state_source_and_bundle() {
     let source = r#"@fret(1)
 component TriggerBtn(btn_key: String, label: String) wraps headless::Button {
-    row(key: btn_key, w: 72px, h: 24px, a11y_label: label) as export part trigger {
+    row(key: btn_key, w: 72px, h: 24px, a11y_label: label) @wire(headless::Button::Trigger) as export part trigger {
         text(label)
     }
 }
 component AttachedPop(pop_key: String, btn_key: String, anc_key: String) {
     popover(key: pop_key) {
-        col(display: .contents) as export part trigger {
+        col(display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
             TriggerBtn(btn_key: btn_key, label: pop_key)
         }
-        col(display: .contents) as export part popover_anchor {
+        col(display: .contents) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor {
             row(key: anc_key, w: 60px, h: 20px)
         }
-        col(w: 120px, h: 48px) as export part content {
+        col(w: 120px, h: 48px) @wire(headless::Popover::Content) as export part content {
             text(pop_key)
         }
     }
 }
 component AttachedCard(card_key: String, btn_key: String) {
     hover_card(key: card_key, delay_ms: 0) {
-        col(display: .contents) as export part trigger {
+        col(display: .contents) @wire(headless::HoverCard::Trigger) as export part trigger {
             TriggerBtn(btn_key: btn_key, label: card_key)
         }
-        col(w: 120px, h: 48px) as export part content {
+        col(w: 120px, h: 48px) @wire(headless::HoverCard::Content) as export part content {
             text(card_key)
         }
     }
 }
 component AttachedTip(tip_key: String, btn_key: String) {
     tooltip(key: tip_key, delay_ms: 0) {
-        col(display: .contents) as export part trigger {
+        col(display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
             TriggerBtn(btn_key: btn_key, label: tip_key)
         }
-        col(w: 100px, h: 24px) as export part content {
+        col(w: 100px, h: 24px) @wire(headless::Tooltip::Content) as export part content {
             text(tip_key)
         }
     }
@@ -2745,12 +2745,12 @@ export component Main() {
     row(w: 480px, h: 360px, pad: 160px) {
         popover(key: "pop", default_open: true, side: .start) {
             col(gap: 12px) {
-                button(key: "trig", value: "Open", w: 80px, h: 28px) as export part trigger
+                button(key: "trig", value: "Open", w: 80px, h: 28px) @wire(headless::Popover::Trigger) as export part trigger
                 row(key: "dir_scope", direction: is_rtl ? .rtl : .ltr) {
-                    row(key: "sep_anchor", w: 100px, h: 32px) as export part popover_anchor
+                    row(key: "sep_anchor", w: 100px, h: 32px) @wire(headless::Popover::PopoverAnchor) as export part popover_anchor
                 }
             }
-            col(key: "panel", w: 80px, h: 48px) as export part content
+            col(key: "panel", w: 80px, h: 48px) @wire(headless::Popover::Content) as export part content
         }
     }
 }
@@ -2806,21 +2806,21 @@ extern delegate_open: Bool
 export component Main() {
     col(w: 480px, h: 360px, pad: 16px, gap: 16px) {
         popover(key: "pop", delegate_open: delegate_open) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 hold_button(key: "open_hold", hold_ms: 100, loading: loading) {
                     on press => emit held_open()
                     row(key: "open_face", w: 130px, h: 32px, disabled: disabled, a11y_label: "Hold to open")
-                        as export part trigger {
+                        @wire(headless::HoldButton::Trigger) as export part trigger {
                         text("Hold to open")
                     }
                 }
             }
-            col(key: "panel", w: 200px, h: 90px) as export part content {
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 200px, h: 90px) @wire(headless::Popover::Content) as export part content {
+                col(key: "close_wrap", display: .contents) @wire(headless::Popover::Close) as export part close {
                     hold_button(key: "close_hold", hold_ms: 100) {
                         on press => emit held_close()
                         row(key: "close_face", w: 130px, h: 32px, a11y_label: "Hold to close")
-                            as export part trigger {
+                            @wire(headless::HoldButton::Trigger) as export part trigger {
                             text("Hold to close")
                         }
                     }
@@ -2828,15 +2828,15 @@ export component Main() {
             }
         }
         popover(key: "silent_pop", delegate_open: delegate_open) {
-            col(key: "silent_trig_wrap", display: .contents) as export part trigger {
+            col(key: "silent_trig_wrap", display: .contents) @wire(headless::Popover::Trigger) as export part trigger {
                 hold_button(key: "silent_hold", hold_ms: 100, loading: loading) {
                     row(key: "silent_face", w: 130px, h: 32px, disabled: disabled, a11y_label: "Silent hold")
-                        as export part trigger {
+                        @wire(headless::HoldButton::Trigger) as export part trigger {
                         text("Silent hold")
                     }
                 }
             }
-            col(key: "silent_panel", w: 180px, h: 72px) as export part content {
+            col(key: "silent_panel", w: 180px, h: 72px) @wire(headless::Popover::Content) as export part content {
                 text("Opened silently")
             }
         }
@@ -3126,7 +3126,7 @@ export component Main() {
     col(w: 480px, h: 360px, pad: 16px) {
         row(w: wide ? 380px : 96px, h: 32px, gap: 6px, align_y: .center) {
             tooltip(key: "tip", only_when_truncated: true, delay_ms: 0) {
-                col(key: "trig_wrap", display: .contents) as export part trigger {
+                col(key: "trig_wrap", display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                     row(key: "prefix_icon", w: 16px, h: 16px)
                     text(
                         "A very long non-focusable sibling text label",
@@ -3136,7 +3136,7 @@ export component Main() {
                         truncate: true,
                     )
                 }
-                text("Full sibling label", key: "help") as export part content
+                text("Full sibling label", key: "help") @wire(headless::Tooltip::Content) as export part content
             }
         }
     }

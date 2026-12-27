@@ -471,9 +471,15 @@ impl Types {
     }
 
     pub(crate) fn prelude_enum(&mut self, name: &str) -> Result<Ty, TypeError> {
-        let &(name, cases) = schema::PRELUDE_ENUMS
+        let (name, cases) = schema::PRELUDE_ENUMS
             .iter()
+            .copied()
             .find(|(n, _)| *n == name)
+            .or_else(|| {
+                super::nodes::CONTROLLER_ENUMS.iter().find_map(|&(_, n)| {
+                    (n == name).then_some((n, super::nodes::controller_cases(n)?))
+                })
+            })
             .ok_or(TypeError::Unknown)?;
         let key = TypeKey::Prelude(name);
         if let Some(&ty) = self.interned.get(&key) {

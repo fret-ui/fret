@@ -9,8 +9,8 @@ use fret_data::UiValue;
 
 fn controlled_bar_source() -> String {
     SOURCE
-        .replace("menu &first(key: \"first\") as export part entry {", "RequestedMenu &first(key: \"first\", open: first_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)")
-        .replace("menu &edit(key: \"edit\") as export part entry {", "RequestedMenu &edit(key: \"edit\", open: edit_open ?? false) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)")
+        .replace("menu &first(key: \"first\") @wire(headless::MenuBar::Entry) as export part entry {", "RequestedMenu &first(key: \"first\", open: first_open) @wire(headless::MenuBar::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)")
+        .replace("menu &edit(key: \"edit\") @wire(headless::MenuBar::Entry) as export part entry {", "RequestedMenu &edit(key: \"edit\", open: edit_open ?? false) @wire(headless::MenuBar::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)")
 }
 
 #[test]
@@ -62,8 +62,8 @@ fn simultaneous_external_menubar_opens_admit_one_interactive_branch() {
 #[test]
 fn readonly_open_menu_leaves_tab_escape_and_the_outside_pointer_available() {
     let source = SOURCE.replace(
-        "menu &first(key: \"first\") as export part entry {",
-        "menu &first(key: \"first\", open: first_open) as export part entry {",
+        "menu &first(key: \"first\") @wire(headless::MenuBar::Entry) as export part entry {",
+        "menu &first(key: \"first\", open: first_open) @wire(headless::MenuBar::Entry) as export part entry {",
     );
     let mut ui = Ui::new(&source);
     let root = ui.root();
@@ -338,12 +338,12 @@ fn blur_cancels_a_pending_pointer_open_receipt() {
 fn rejected_new_menubar_branch_does_not_restore_the_accepted_old_branch() {
     let source = SOURCE
         .replace(
-            "menu &first(key: \"first\") as export part entry {",
-            "RequestedMenu &first(key: \"first\", open: first_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+            "menu &first(key: \"first\") @wire(headless::MenuBar::Entry) as export part entry {",
+            "RequestedMenu &first(key: \"first\", open: first_open) @wire(headless::MenuBar::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
         )
         .replace(
-            "menu &edit(key: \"edit\") as export part entry {",
-            "RequestedMenu &edit(key: \"edit\", open: edit_open ?? false) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+            "menu &edit(key: \"edit\") @wire(headless::MenuBar::Entry) as export part entry {",
+            "RequestedMenu &edit(key: \"edit\", open: edit_open ?? false) @wire(headless::MenuBar::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
         );
     let mut ui = Ui::new(&source);
     ui.set("edit_open", false);
@@ -376,25 +376,25 @@ fn menubar_typeahead_and_tab_repair_follow_nested_trigger_replacement() {
                         a11y_label: "File",
                         w: 88px,
                         h: 32px,
-                    ) as export part trigger"#,
+                    ) @wire(headless::Menu::Trigger) as export part trigger"#,
             r#"
 if replace_trigger ?? false {
-    button &replacement(value: "New File", key: "replacement", w: 88px, h: 32px) as export part trigger
+    button &replacement(value: "New File", key: "replacement", w: 88px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
 }
 else {
-    text &first_trigger("File", hit: .opaque, key: "first_trigger", a11y_label: "File", w: 88px, h: 32px) as export part trigger
+    text &first_trigger("File", hit: .opaque, key: "first_trigger", a11y_label: "File", w: 88px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
 }
 "#,
         )
         .replace(
-            "menu &edit(key: \"edit\") as export part entry {",
+            "menu &edit(key: \"edit\") @wire(headless::MenuBar::Entry) as export part entry {",
             r#"
             row(aria_hidden: true) {
-                row &hidden_item(key: "hidden_item", a11y_label: "Hidden", w: 80px, h: 32px) as export part entry
+                row &hidden_item(key: "hidden_item", a11y_label: "Hidden", w: 80px, h: 32px) @wire(headless::MenuBar::Entry) as export part entry
             }
-            row &bare(key: "bare", a11y_label: "Search", w: 80px, h: 32px) as export part item
-            row &bare_disabled(key: "bare_disabled", a11y_label: "View", disabled: true, w: 80px, h: 32px) as export part entry
-            menu &edit(key: "edit") as export part entry {
+            row &bare(key: "bare", a11y_label: "Search", w: 80px, h: 32px) @wire(headless::MenuBar::Item) as export part item
+            row &bare_disabled(key: "bare_disabled", a11y_label: "View", disabled: true, w: 80px, h: 32px) @wire(headless::MenuBar::Entry) as export part entry
+            menu &edit(key: "edit") @wire(headless::MenuBar::Entry) as export part entry {
     "#,
         );
     let mut ui = Ui::new(&source);
@@ -423,8 +423,8 @@ else {
 #[test]
 fn delayed_menubar_open_cannot_capture_a_finished_press() {
     let source = SOURCE.replace(
-        "menu &first(key: \"first\") as export part entry {",
-        "RequestedMenu &first(key: \"first\", open: first_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+        "menu &first(key: \"first\") @wire(headless::MenuBar::Entry) as export part entry {",
+        "RequestedMenu &first(key: \"first\", open: first_open) @wire(headless::MenuBar::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
     );
     for finish in [0, 1, 2] {
         let mut ui = Ui::new(&source);
@@ -492,7 +492,7 @@ fn menubar_arrows_follow_the_bar_when_the_focused_trigger_is_ltr() {
         .replace(
             "        }\n        button &after",
             r#"
-            menu_item(key: "last_entry", w: 88px, h: 32px) as export part entry
+            menu_item(key: "last_entry", w: 88px, h: 32px) @wire(headless::MenuBar::Entry) as export part entry
         }
         button &after"#,
         );
@@ -510,8 +510,8 @@ fn menubar_arrows_follow_the_bar_when_the_focused_trigger_is_ltr() {
 #[test]
 fn tab_waits_for_menu_close_receipt_and_does_not_override_new_focus() {
     let source = SOURCE.replace(
-        "menu &first(key: \"first\") as export part entry {",
-        "RequestedMenu &first(key: \"first\", open: first_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+        "menu &first(key: \"first\") @wire(headless::MenuBar::Entry) as export part entry {",
+        "RequestedMenu &first(key: \"first\", open: first_open) @wire(headless::MenuBar::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
     ).replace(
         r#"row &disabled(
                             key: "disabled",
@@ -519,7 +519,7 @@ fn tab_waits_for_menu_close_receipt_and_does_not_override_new_focus() {
                             disabled: true,
                             w: 132px,
                             h: 32px,
-                        ) as export part item"#,
+                        ) @wire(headless::Menu::Item) as export part item"#,
         "button &inside_a(value: \"Internal A\", key: \"inside_a\", h: 18px)\n                        button &inside_b(value: \"Internal B\", key: \"inside_b\", h: 18px)",
     );
     for seat in [SeatId::PRIMARY, SeatId(2)] {

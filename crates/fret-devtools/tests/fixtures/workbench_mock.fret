@@ -23,8 +23,8 @@ skin DivisionFallback {
 export component Main() {
     col {
         slider &slider(w: 116px, h: 24px, step: 1.0, value <=> ratio) {
-            stack(w: 116px, h: 24px) as part track {
-                frame &thumb(w: 16px, h: 20px, anchor: .top_start, bg: #ddd) as part thumb
+            stack(w: 116px, h: 24px) @wire(headless::Slider::Track) as part track {
+                frame &thumb(w: 16px, h: 20px, anchor: .top_start, bg: #ddd) @wire(headless::Slider::Thumb) as part thumb
             }
         }
         button &report(w: 80px, h: 24px, a11y_label: "Report") {

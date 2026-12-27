@@ -106,22 +106,22 @@ const NESTED: &str = r#"@fret(1)
 
 export component Main() {
     scroll_area() {
-        scroll_view(w: 480px, h: 320px, axis: .y) as part viewport {
+        scroll_view(w: 480px, h: 320px, axis: .y) @wire(headless::ScrollArea::Viewport) as part viewport {
             OUTER(OUTER_PROPS) {
-                button(key: "opener", a11y_label: "Edit project", w: 140px, h: 32px) as part trigger
-                col(key: "panel", w: 300px, h: 244px, pad: 12px) as part content {
-                    button(key: "close", a11y_label: "Close project", w: 112px, h: 28px, autofocus: true) as part close
+                button(key: "opener", a11y_label: "Edit project", w: 140px, h: 32px) @wire(headless::OUTER_ROLE::Trigger) as part trigger
+                col(key: "panel", w: 300px, h: 244px, pad: 12px) @wire(headless::OUTER_ROLE::Content) as part content {
+                    button(key: "close", a11y_label: "Close project", w: 112px, h: 28px, autofocus: true) @wire(headless::OUTER_ROLE::Close) as part close
                     scroll_area() {
-                        scroll_view(key: "scroll", w: 256px, h: 188px, axis: .y) as part viewport {
+                        scroll_view(key: "scroll", w: 256px, h: 188px, axis: .y) @wire(headless::ScrollArea::Viewport) as part viewport {
                             col() {
                                 frame(h: 130px)
                                 PICKER(w: 132px, h: 28px) {
-                                    button(key: "picker", a11y_label: "Choose region", w: 132px, h: 28px) as part trigger
-                                    col(key: "popup", w: 132px, h: 144px) as part content {
+                                    button(key: "picker", a11y_label: "Choose region", w: 132px, h: 28px) @wire(headless::PICKER_ROLE::Trigger) as part trigger
+                                    col(key: "popup", w: 132px, h: 144px) @wire(headless::PICKER_ROLE::Content) as part content {
                                         QUERY()
-                                        text("Tokyo", key: "tokyo", item_key: "tokyo", h: 28px, hit: .opaque) as part option
-                                        text("Seoul", item_key: "seoul", h: 28px, hit: .opaque) as part option
-                                        text("Beijing", item_key: "beijing", h: 28px, hit: .opaque) as part option
+                                        text("Tokyo", key: "tokyo", item_key: "tokyo", h: 28px, hit: .opaque) @wire(headless::PICKER_ROLE::Option) as part option
+                                        text("Seoul", item_key: "seoul", h: 28px, hit: .opaque) @wire(headless::PICKER_ROLE::Option) as part option
+                                        text("Beijing", item_key: "beijing", h: 28px, hit: .opaque) @wire(headless::PICKER_ROLE::Option) as part option
                                     }
                                 }
                                 frame(h: 260px)
@@ -161,12 +161,14 @@ fn nested_picker(outer: &str, picker: &str) -> FretTester {
                 ""
             },
         )
+        .replace("OUTER_ROLE", if outer == "drawer" { "Drawer" } else { "Dialog" })
+        .replace("PICKER_ROLE", if picker == "combobox" { "Combobox" } else { "Select" })
         .replace("OUTER", outer)
         .replace("PICKER", picker)
         .replace(
             "QUERY()",
             if picker == "combobox" {
-                "text_input(key: \"query\", h: 26px, a11y_label: \"Filter regions\") as part input"
+                "text_input(key: \"query\", h: 26px, a11y_label: \"Filter regions\") @wire(headless::Combobox::Input) as part input"
             } else {
                 ""
             },
@@ -276,8 +278,8 @@ export component Main() {
         button(key: "page", a11y_label: "Projects", w: 96px, h: 24px)
         context_menu(key: "menu", w: 216px, h: 40px) {
             COLLECTION
-            col &menu_panel(key: "menu-panel", w: 112px, h: 28px) as part content {
-                menu_item(key: "rename", w: 112px, h: 28px, hit: .opaque, a11y_label: "Rename") as part entry {
+            col &menu_panel(key: "menu-panel", w: 112px, h: 28px) @wire(headless::ContextMenu::Content) as part content {
+                menu_item(key: "rename", w: 112px, h: 28px, hit: .opaque, a11y_label: "Rename") @wire(headless::ContextMenu::Entry) as part entry {
                     on select => emit rename()
                 }
             }
@@ -285,7 +287,7 @@ export component Main() {
     }
 }
 
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     frame(w: 216px, h: 20px) as part item {
@@ -297,7 +299,7 @@ export component Row() {
 const TREE: &str = r#"
 tree_view(key: "rows", row_template: "Row", row_overscan: 0, row_height: 20, w: 216px, h: 40px) {
     scroll_view(key: "tree-viewport", w: 216px, h: 40px, axis: .y) {
-        host_slot(key: "tree-content") as part content
+        host_slot(key: "tree-content") @wire(headless::TreeView::Content) as part content
     }
 }
 "#;
@@ -583,15 +585,15 @@ const FEEDBACK: &str = r#"@fret(1)
 export component Main() {
     col(w: 480px, h: 320px, gap: 12px, pad: 12px) {
         OVERLAY(key: "overlay", dismiss_on_backdrop: false) {
-            button(key: "open", a11y_label: "Review", w: 94px, h: 32px) as part trigger
-            col(key: "panel", w: 160px, h: 96px, a11y_label: "Review changes") as part content {
-                button(key: "cancel", a11y_label: "Cancel", w: 82px, h: 28px, autofocus: true) as part close
+            button(key: "open", a11y_label: "Review", w: 94px, h: 32px) @wire(headless::LAYER_ROLE::Trigger) as part trigger
+            col(key: "panel", w: 160px, h: 96px, a11y_label: "Review changes") @wire(headless::LAYER_ROLE::Content) as part content {
+                button(key: "cancel", a11y_label: "Cancel", w: 82px, h: 28px, autofocus: true) @wire(headless::LAYER_ROLE::Close) as part close
                 button(key: "review", a11y_label: "Review", w: 82px, h: 28px)
             }
         }
         toast_viewport(key: "deck", w: 145px, h: 38px, offset_x: 12px, offset_y: 16px, anchor: .bottom_start) {
-            frame(key: "toast", w: 145px, h: 38px) as part item {
-                button(key: "toast-dismiss", w: 60px, h: 30px, a11y_label: "Dismiss notification") as part dismiss
+            frame(key: "toast", w: 145px, h: 38px) @wire(headless::ToastViewport::Item) as part item {
+                button(key: "toast-dismiss", w: 60px, h: 30px, a11y_label: "Dismiss notification") @wire(headless::ToastViewport::ToastDismiss) as part dismiss
             }
         }
     }
@@ -606,7 +608,16 @@ fn feedback(tag: &str) -> (FretTester, ControlId) {
         )
     } else {
         FEEDBACK.replace("OVERLAY", tag)
-    };
+    }
+    .replace(
+        "LAYER_ROLE",
+        match tag {
+            "dialog" => "Dialog",
+            "sheet" => "Sheet",
+            "popover" => "Popover",
+            _ => unreachable!("{tag}"),
+        },
+    );
     let mut ui = mount(&source);
     let deck = control(&ui, "deck");
     ui.base
@@ -784,42 +795,42 @@ export component Main() {
     state note: String = "Independent"
     tabs(key: "tabs", value <=> active, keep_lifecycle: .keep, indicator_duration: 0, w: 320px) {
         col(w: 100%) {
-            row() as part strip {
-                frame(key: "a-tab", item_key: "a", a11y_label: "Project", w: 100px, h: 32px, hit: .opaque) as part tab
-                frame(key: "b-tab", item_key: "b", a11y_label: "Notes", w: 100px, h: 32px, hit: .opaque) as part tab
+            row() @wire(headless::Tabs::Strip) as part strip {
+                frame(key: "a-tab", item_key: "a", a11y_label: "Project", w: 100px, h: 32px, hit: .opaque) @wire(headless::Tabs::Tab) as part tab
+                frame(key: "b-tab", item_key: "b", a11y_label: "Notes", w: 100px, h: 32px, hit: .opaque) @wire(headless::Tabs::Tab) as part tab
             }
-            col(key: "a-panel", item_key: "a") as part panel {
+            col(key: "a-panel", item_key: "a") @wire(headless::Tabs::Panel) as part panel {
                 form(key: "a-form") {
                     on submit => emit save(title: title, amount: budget)
                     col() {
                         field(key: "title-field", value <=> title using .enter, required: true) {
                             col() {
-                                text_input(key: "title", w: 190px, h: 30px, a11y_label: "Title") as part input
-                                text("", key: "title-error", h: 20px, role: .alert) as part error
+                                text_input(key: "title", w: 190px, h: 30px, a11y_label: "Title") @wire(headless::Field::Input) as part input
+                                text("", key: "title-error", h: 20px, role: .alert) @wire(headless::Field::Error) as part error
                             }
                         }
                         field(key: "budget-field") {
-                            col() as part input {
+                            col() @wire(headless::Field::Input) as part input {
                                 drag_number(key: "budget", value <=> budget, precision: 2, drag_speed: 1) {
                                     row() {
-                                        frame(key: "scrub", w: 44px, h: 28px, hit: .opaque, a11y_label: "Scrub budget") as part handle
-                                        text_input(key: "amount", w: 120px, h: 28px, a11y_label: "Budget") as part input
+                                        frame(key: "scrub", w: 44px, h: 28px, hit: .opaque, a11y_label: "Scrub budget") @wire(headless::DragNumber::Handle) as part handle
+                                        text_input(key: "amount", w: 120px, h: 28px, a11y_label: "Budget") @wire(headless::DragNumber::Input) as part input
                                     }
                                 }
                             }
                         }
-                        frame(key: "save", w: 120px, h: 28px, hit: .opaque, a11y_label: "Save project") as part trigger
+                        frame(key: "save", w: 120px, h: 28px, hit: .opaque, a11y_label: "Save project") @wire(headless::Form::Trigger) as part trigger
                     }
                 }
             }
-            col(key: "b-panel", item_key: "b") as part panel {
+            col(key: "b-panel", item_key: "b") @wire(headless::Tabs::Panel) as part panel {
                 form(key: "b-form") {
                     on submit => emit other(note)
                     col() {
                         field(key: "note-field", value <=> note using .enter, required: true) {
-                            text_input(key: "note", w: 190px, h: 30px, a11y_label: "Note") as part input
+                            text_input(key: "note", w: 190px, h: 30px, a11y_label: "Note") @wire(headless::Field::Input) as part input
                         }
-                        frame(key: "save-note", w: 120px, h: 28px, hit: .opaque, a11y_label: "Save note") as part trigger
+                        frame(key: "save-note", w: 120px, h: 28px, hit: .opaque, a11y_label: "Save note") @wire(headless::Form::Trigger) as part trigger
                     }
                 }
             }
@@ -1048,12 +1059,12 @@ export component Inspector() {
     col(gap: 8px) {
         drag_number(key: "gain", value <=> gain, drag_speed: 1) {
             row() {
-                frame(key: "gain-handle", w: 120px, h: 32px, hit: .opaque, a11y_label: "Gain") as part handle
-                text_input(key: "gain-editor", w: 100px, h: 24px, a11y_label: "Gain") as part input
+                frame(key: "gain-handle", w: 120px, h: 32px, hit: .opaque, a11y_label: "Gain") @wire(headless::DragNumber::Handle) as part handle
+                text_input(key: "gain-editor", w: 100px, h: 24px, a11y_label: "Gain") @wire(headless::DragNumber::Input) as part input
             }
         }
         toast_viewport(key: "notice", w: 130px, h: 28px) {
-            frame(w: 130px, h: 28px) as part item
+            frame(w: 130px, h: 28px) @wire(headless::ToastViewport::Item) as part item
         }
     }
 }

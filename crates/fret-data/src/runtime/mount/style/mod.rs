@@ -759,7 +759,7 @@ fn canonical_from_packed(mask: u16) -> PseudoState {
     states
 }
 
-/// Freeze A selector ordinals differ from the canonical core flags.
+/// ROM selector ordinals differ from the canonical core flags.
 /// Keep both views at the evaluation site, never on retained tree nodes.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(in crate::runtime::mount) struct PseudoBits {

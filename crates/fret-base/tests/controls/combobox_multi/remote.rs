@@ -20,18 +20,18 @@ component TagInput() {
         row {
             for tag in selected key tag {
                 row {
-                    text(tag, item_key: tag, w: 50px, h: 24px) as export part chip
-                    row(item_key: tag, hit: .opaque, w: 16px, h: 24px) as export part chip_remove
+                    text(tag, item_key: tag, w: 50px, h: 24px) @wire(headless::Combobox::Chip) as export part chip
+                    row(item_key: tag, hit: .opaque, w: 16px, h: 24px) @wire(headless::Combobox::ChipRemove) as export part chip_remove
                 }
             }
-            text_input(key: "search", w: 150px, h: 24px) as export part input
+            text_input(key: "search", w: 150px, h: 24px) @wire(headless::Combobox::Input) as export part input
         }
-        col(key: "options", w: 230px) as export part content {
+        col(key: "options", w: 230px) @wire(headless::Combobox::Content) as export part content {
             for item in page key item.id {
-                text(item.label, item_key: item.id, disabled: item.disabled, selectable: false, hit: .opaque, w: 140px, h: 24px) as export part option
+                text(item.label, item_key: item.id, disabled: item.disabled, selectable: false, hit: .opaque, w: 140px, h: 24px) @wire(headless::Combobox::Option) as export part option
             }
-            text("Empty", key: "empty") as export part empty
-            text("Loading", key: "loading") as export part loading
+            text("Empty", key: "empty") @wire(headless::Combobox::Empty) as export part empty
+            text("Loading", key: "loading") @wire(headless::Combobox::Loading) as export part loading
         }
     }
 }
@@ -39,11 +39,11 @@ export component Main() {
     form {
         on submit => emit submit_form()
         field {
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 TagInput
             }
         }
-        button(w: 24px, h: 24px) as export part trigger
+        button(w: 24px, h: 24px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#;
@@ -315,8 +315,8 @@ fn remote_create_excludes_off_page_chip_keys_and_rechecks_metadata() {
         )
         .replace(
             "for item in page",
-            r#"row(key: "create", w: 140px, h: 24px) as export part create_option {
-                text("") as export part create_label
+            r#"row(key: "create", w: 140px, h: 24px) @wire(headless::Combobox::CreateOption) as export part create_option {
+                text("") @wire(headless::Combobox::CreateLabel) as export part create_label
             }
             for item in page"#,
         );
@@ -629,8 +629,8 @@ fn versioned_virtual_pages_reject_stale_and_invalid_batches_before_mutation() {
         r#"@fret(1)
 export component Main() {
     combobox(key: "combo", local_filter: false) {
-        text_input(key: "search", w: 140px, h: 24px) as export part input
-        col(key: "options", w: 140px, h: 40px) as export part content
+        text_input(key: "search", w: 140px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "options", w: 140px, h: 40px) @wire(headless::Combobox::Content) as export part content
     }
 }"#,
     );
@@ -934,8 +934,8 @@ fn t05_unversioned_open_page_replacement_announces_once_without_a_query() {
         r#"@fret(1)
 export component Main() {
     combobox(key: "combo") {
-        text_input(key: "search", w: 140px, h: 24px) as export part input
-        col(key: "options", w: 140px, h: 40px) as export part content
+        text_input(key: "search", w: 140px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "options", w: 140px, h: 40px) @wire(headless::Combobox::Content) as export part content
     }
 }"#,
     );
@@ -961,8 +961,8 @@ fn autocomplete_exit_rechecks_deferred_page_after_reset() {
         r#"@fret(1)
 export component Main() {
     autocomplete(key: "combo") {
-        text_input(key: "search", w: 140px, h: 24px) as export part input
-        col(key: "options", w: 140px, h: 40px) as export part content
+        text_input(key: "search", w: 140px, h: 24px) @wire(headless::Autocomplete::Input) as export part input
+        col(key: "options", w: 140px, h: 40px) @wire(headless::Autocomplete::Content) as export part content
     }
 }"#,
     );

@@ -32,13 +32,13 @@ extern rtl: Bool
 export component Main() {
     col(w: 100%, h: 100%, pad: 16px, direction: rtl ? .rtl : .ltr)
         @theme(apply: $env.prefers_high_contrast ? high_contrast : AppTokens) {
-        ScrollArea(label: "Player settings", visibility: "always", w: 280px, h: 230px) {
+        ScrollArea(label: "Player settings", visibility: .always, w: 280px, h: 230px) {
             col(h: 520px, pad: 22px) {
                 RangeSlider(
                     value <=> values,
                     step: 5,
                     orientation: vertical ? .Vertical : .Horizontal,
-                    collision: collision,
+                    collision: collision == "push" ? .push : collision == "swap" ? .swap : .none,
                     min_steps_between_values: 1,
                 )
                 text("Further settings")

@@ -148,8 +148,8 @@ fn range_and_scroll_skins_highlight_the_controller_capture_target() {
         "dark",
         "state bounds: List<Number> = [30, 40]",
         r#"
-RangeSlider(value <=> bounds, collision: "swap")
-ScrollArea(visibility: "always", h: 120px) {
+RangeSlider(value <=> bounds, collision: .swap)
+ScrollArea(visibility: .always, h: 120px) {
     frame(h: 360px)
 }
 "#,

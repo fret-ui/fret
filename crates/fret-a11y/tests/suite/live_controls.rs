@@ -180,12 +180,12 @@ fn accessibility_focus_activates_only_automatic_tabs_through_the_widget_route() 
             r#"@fret(1)
 export component Main() {{
     tabs(default_value: "first", activation: .{activation}) {{
-        row as part strip {{
-            text("First", key: "first", item_key: "first") as part tab
-            text("Second", key: "second", item_key: "second") as part tab
+        row @wire(headless::Tabs::Strip) as part strip {{
+            text("First", key: "first", item_key: "first") @wire(headless::Tabs::Tab) as part tab
+            text("Second", key: "second", item_key: "second") @wire(headless::Tabs::Tab) as part tab
         }}
-        text("First panel", item_key: "first") as part panel
-        text("Second panel", item_key: "second") as part panel
+        text("First panel", item_key: "first") @wire(headless::Tabs::Panel) as part panel
+        text("Second panel", item_key: "second") @wire(headless::Tabs::Panel) as part panel
     }}
 }}
 "#
@@ -366,26 +366,26 @@ export component Main() {
 fn multi_combobox_updates_selected_options_while_the_query_keeps_focus() {
     for skin in [
         r#"row {
-    row(item_key: "alpha") as export part chip {
-        row(key: "remove", w: 22px, h: 25px, hit: .opaque, a11y_label: "Remove Alpha") as export part chip_remove
+    row(item_key: "alpha") @wire(headless::Combobox::Chip) as export part chip {
+        row(key: "remove", w: 22px, h: 25px, hit: .opaque, a11y_label: "Remove Alpha") @wire(headless::Combobox::ChipRemove) as export part chip_remove
     }
-    text_input(key: "entry", w: 120px, h: 25px) as export part input
+    text_input(key: "entry", w: 120px, h: 25px) @wire(headless::Combobox::Input) as export part input
 }
-col(key: "results") as export part content {
-    text("Alpha", key: "alpha", item_key: "alpha", h: 22px) as export part option
-    text("Beta", key: "beta", item_key: "beta", h: 22px) as export part option
+col(key: "results") @wire(headless::Combobox::Content) as export part content {
+    text("Alpha", key: "alpha", item_key: "alpha", h: 22px) @wire(headless::Combobox::Option) as export part option
+    text("Beta", key: "beta", item_key: "beta", h: 22px) @wire(headless::Combobox::Option) as export part option
 }"#,
         r#"row {
-    text("×", item_key: "alpha", key: "remove", w: 22px, h: 25px, hit: .opaque, a11y_label: "Remove Alpha") as export part chip_remove
+    text("×", item_key: "alpha", key: "remove", w: 22px, h: 25px, hit: .opaque, a11y_label: "Remove Alpha") @wire(headless::Combobox::ChipRemove) as export part chip_remove
     row {
-        text_input(key: "entry", w: 120px, h: 25px) as export part input
+        text_input(key: "entry", w: 120px, h: 25px) @wire(headless::Combobox::Input) as export part input
     }
 }
-col(key: "results") as export part content {
-    row(key: "alpha", item_key: "alpha", h: 22px) as export part option {
+col(key: "results") @wire(headless::Combobox::Content) as export part content {
+    row(key: "alpha", item_key: "alpha", h: 22px) @wire(headless::Combobox::Option) as export part option {
         text("Alpha")
     }
-    row(key: "beta", item_key: "beta", h: 22px) as export part option {
+    row(key: "beta", item_key: "beta", h: 22px) @wire(headless::Combobox::Option) as export part option {
         text("Beta")
     }
 }"#,
@@ -466,22 +466,22 @@ export component Main() {{
 fn pin_slots_are_decorative_and_masked_editor_updates_keep_one_focus_target() {
     for skin in [
         r#"text &caption("Security code", key: "caption")
-text_input(key: "entry", labelled_by: &caption, w: 140px, h: 30px) as export part input
-text("", key: "first") as export part slot
-text("", key: "second") as export part slot
-text("", key: "third") as export part slot"#,
+text_input(key: "entry", labelled_by: &caption, w: 140px, h: 30px) @wire(headless::PinInput::Input) as export part input
+text("", key: "first") @wire(headless::PinInput::Slot) as export part slot
+text("", key: "second") @wire(headless::PinInput::Slot) as export part slot
+text("", key: "third") @wire(headless::PinInput::Slot) as export part slot"#,
         r#"row {
-    row(key: "first") as export part slot {
+    row(key: "first") @wire(headless::PinInput::Slot) as export part slot {
         text("", key: "digit")
     }
-    text("", key: "second") as export part slot
-    text("", key: "third") as export part slot
+    text("", key: "second") @wire(headless::PinInput::Slot) as export part slot
+    text("", key: "third") @wire(headless::PinInput::Slot) as export part slot
 }
 row {
     text &caption("Security code", key: "caption")
 }
 row {
-    text_input(key: "entry", labelled_by: &caption, w: 140px, h: 30px) as export part input
+    text_input(key: "entry", labelled_by: &caption, w: 140px, h: 30px) @wire(headless::PinInput::Input) as export part input
 }"#,
     ] {
         for mask in [false, true] {
@@ -533,7 +533,7 @@ fn native_pin_replacement_filters_before_the_editor_length_limit() {
         r#"@fret(1)
 export component Main() {
     pin_input(key: "pin", length: 4, pattern: .numeric, default_value: "1234") {
-        text_input(key: "entry", max_length: 4, w: 140px, h: 30px) as export part input
+        text_input(key: "entry", max_length: 4, w: 140px, h: 30px) @wire(headless::PinInput::Input) as export part input
     }
 }
 "#,
@@ -610,7 +610,7 @@ fn native_pin_replacement_normalizes_and_overwrites_full_codes() {
         r#"@fret(1)
 export component Main() {
     pin_input(key: "pin", length: 6, pattern: .numeric, default_value: "123456") {
-        text_input(key: "entry", max_length: 6, w: 140px, h: 30px) as export part input
+        text_input(key: "entry", max_length: 6, w: 140px, h: 30px) @wire(headless::PinInput::Input) as export part input
     }
 }
 "#,
@@ -660,22 +660,22 @@ export component Main() {
     col(align_x: .start) {
         drag_number(scrub_group: "axis", default_value: 10) {
             row {
-                row(w: 80px, h: 30px, hit: .opaque) as export part handle
-                text_input(key: "x", a11y_label: "X", w: 40px, h: 30px) as export part input
+                row(w: 80px, h: 30px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(key: "x", a11y_label: "X", w: 40px, h: 30px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         drag_number(scrub_group: "axis", default_value: 20) {
             row {
-                row(w: 80px, h: 30px, hit: .opaque) as export part handle
-                text_input(key: "y", a11y_label: "Y", w: 40px, h: 30px) as export part input
+                row(w: 80px, h: 30px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(key: "y", a11y_label: "Y", w: 40px, h: 30px) @wire(headless::DragNumber::Input) as export part input
             }
         }
     }
 }
 "#;
     let wrapped = source.replace(
-        "row(w: 80px, h: 30px, hit: .opaque) as export part handle",
-        "row { text(\"Drag\", w: 80px, h: 30px, hit: .opaque) as export part handle }",
+        "row(w: 80px, h: 30px, hit: .opaque) @wire(headless::SplitPane::Handle) as export part handle",
+        "row { text(\"Drag\", w: 80px, h: 30px, hit: .opaque) @wire(headless::SplitPane::Handle) as export part handle }",
     );
     for source in [source, wrapped.as_str()] {
         let mut ui = Ui::new(source);
@@ -712,14 +712,14 @@ action close_tab(String)
 component ClosableTabs() wraps headless::Tabs {
     event close(key: String)
     tabs(default_value: "first", lock_close_width: true) {
-        row(w: 240px, h: 30px) as export part strip {
+        row(w: 240px, h: 30px) @wire(headless::Tabs::Strip) as export part strip {
             if (first) {
-                row(key: "first", item_key: "first", w: 1fr) as export part tab {
-                    row(key: "close-first", w: 30px, h: 30px, hit: .opaque, a11y_label: "Close first") as export part close
+                row(key: "first", item_key: "first", w: 1fr) @wire(headless::Tabs::Tab) as export part tab {
+                    row(key: "close-first", w: 30px, h: 30px, hit: .opaque, a11y_label: "Close first") @wire(headless::Tabs::Close) as export part close
                 }
             }
-            row(key: "second", item_key: "second", a11y_label: "Second", w: 1fr) as export part tab {
-                row(w: 30px, h: 30px, hit: .opaque, a11y_label: "Close second") as export part close
+            row(key: "second", item_key: "second", a11y_label: "Second", w: 1fr) @wire(headless::Tabs::Tab) as export part tab {
+                row(w: 30px, h: 30px, hit: .opaque, a11y_label: "Close second") @wire(headless::Tabs::Close) as export part close
             }
         }
     }
@@ -739,8 +739,8 @@ export component Main() {
             let props =
                 format!(r#"{key}w: 30px, h: 30px, hit: .opaque, a11y_label: "Close {tab}""#);
             source.replace(
-                &format!("row({props}) as export part close"),
-                &format!(r#"row {{ text("×", {props}) as export part close }}"#),
+                &format!("row({props}) @wire(headless::Tabs::Close) as export part close"),
+                &format!(r#"row {{ text("×", {props}) @wire(headless::Tabs::Close) as export part close }}"#),
             )
         });
     for source in [source, wrapped.as_str()] {
@@ -791,13 +791,13 @@ fn dismissed_toast_retires_natively_while_the_next_dismiss_button_stays_put() {
     let source = r#"@fret(1)
 export component Main() wraps headless::ToastViewport {
     col(key: "deck", default_expanded: true, w: 140px, gap: 12px, hit: .passthrough) {
-        row(h: 30px) as export part item {
-            text("") as export part message
-            row(key: "close-first", w: 30px, h: 30px, hit: .opaque, a11y_label: "Dismiss first") as export part toast_dismiss
+        row(h: 30px) @wire(headless::ToastViewport::Item) as export part item {
+            text("") @wire(headless::ToastViewport::Message) as export part message
+            row(key: "close-first", w: 30px, h: 30px, hit: .opaque, a11y_label: "Dismiss first") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
         }
-        row(h: 30px) as export part item {
-            text("") as export part message
-            row(key: "close-second", w: 30px, h: 30px, hit: .opaque, a11y_label: "Dismiss second") as export part toast_dismiss
+        row(h: 30px) @wire(headless::ToastViewport::Item) as export part item {
+            text("") @wire(headless::ToastViewport::Message) as export part message
+            row(key: "close-second", w: 30px, h: 30px, hit: .opaque, a11y_label: "Dismiss second") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
         }
     }
 }
@@ -805,8 +805,8 @@ export component Main() wraps headless::ToastViewport {
     let wrapped = ["first", "second"].into_iter().fold(source.to_owned(), |source, toast| {
         let props = format!(r#"key: "close-{toast}", w: 30px, h: 30px, hit: .opaque, a11y_label: "Dismiss {toast}""#);
         source.replace(
-            &format!("row({props}) as export part toast_dismiss"),
-            &format!(r#"row {{ text("×", {props}) as export part toast_dismiss }}"#),
+            &format!("row({props}) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss"),
+            &format!(r#"row {{ text("×", {props}) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss }}"#),
         )
     });
     for source in [source, wrapped.as_str()] {
@@ -850,10 +850,10 @@ fn tooltip_description_only_enters_the_native_tree_for_truncated_text() {
 extern wide: Bool
 export component Main() {
     tooltip(only_when_truncated: true, delay: 30ms) {
-        row(key: "trigger", w: wide ? 300px : 40px, h: 36px, hit: .opaque, a11y_label: "Title") as export part trigger {
+        row(key: "trigger", w: wide ? 300px : 40px, h: 36px, hit: .opaque, a11y_label: "Title") @wire(headless::Tooltip::Trigger) as export part trigger {
             text("A long, overflowing name", truncate: true, w: 1fr)
         }
-        text("Full document name", key: "help") as export part content
+        text("Full document name", key: "help") @wire(headless::Tooltip::Content) as export part content
     }
 }
 "#;
@@ -869,8 +869,8 @@ export component Main() {
             hit: .opaque,
             truncate: true,
             a11y_label: "Title",
-        ) as export part trigger
-        row(key: "help") as export part content {
+        ) @wire(headless::Tooltip::Trigger) as export part trigger
+        row(key: "help") @wire(headless::Tooltip::Content) as export part content {
             text("Full document name")
         }
     }
@@ -916,8 +916,8 @@ fn radial_confirmation_clears_the_active_native_option_on_move() {
     let source = r#"@fret(1)
 export component Main() {
     radial_menu(key: "radial", w: 180px, h: 180px, drag_through: true, confirm_radius: 45) {
-        row(key: "east", item_key: "east", w: 22px, h: 22px, a11y_label: "East") as export part item
-        row(item_key: "west", w: 22px, h: 22px, a11y_label: "West") as export part item
+        row(key: "east", item_key: "east", w: 22px, h: 22px, a11y_label: "East") @wire(headless::RadialMenu::Item) as export part item
+        row(item_key: "west", w: 22px, h: 22px, a11y_label: "West") @wire(headless::RadialMenu::Item) as export part item
     }
 }
 "#;
@@ -970,26 +970,26 @@ component SwipeTree() wraps headless::TreeView {
     event toggle(key: String, checked: Bool)
     col(key: "outline", row_template: "Row", row_height: 28, swipe_toggle: true, w: 160px, h: 100px) {
         scroll_view(w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "rows", w: .fill, h: .fit) as part content
+            host_slot(key: "rows", w: .fill, h: .fit) @wire(headless::TreeView::Content) as part content
         }
     }
 }
 export component Main() {
     SwipeTree { on toggle(key: row, checked: next) => emit toggled(key: row, checked: next) }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 160px, h: 28px) as export part item {
-        row(key: "toggle", w: 30px, h: 28px, checked: label == "Checked", hit: .opaque, a11y_label: "Visible") as export part toggle
+    row(w: 160px, h: 28px)  as export part item {
+        row(key: "toggle", w: 30px, h: 28px, checked: label == "Checked", hit: .opaque, a11y_label: "Visible") @wire(headless::TreeView::Toggle) as export part toggle
         text(label)
     }
 }
 "#;
     let props = r#"key: "toggle", w: 30px, h: 28px, checked: label == "Checked", hit: .opaque, a11y_label: "Visible""#;
     let wrapped = source.replace(
-        &format!("row({props}) as export part toggle"),
-        &format!(r#"row {{ text("V", {props}) as export part toggle }}"#),
+        &format!("row({props}) @wire(headless::TreeView::Toggle) as export part toggle"),
+        &format!(r#"row {{ text("V", {props}) @wire(headless::TreeView::Toggle) as export part toggle }}"#),
     );
     for source in [source, wrapped.as_str()] {
         let mut ui = Ui::new(source);
@@ -1052,7 +1052,7 @@ fn native_pin_replacement_preserves_extended_graphemes() {
         r#"@fret(1)
 export component Main() {
     pin_input(key: "pin", length: 3, pattern: .any, default_value: "123") {
-        text_input(key: "entry", w: 140px, h: 30px) as export part input
+        text_input(key: "entry", w: 140px, h: 30px) @wire(headless::PinInput::Input) as export part input
     }
 }
 "#,
@@ -1104,10 +1104,10 @@ fn slider_native_steps_match_keyboard_collisions() {
 extern channels: List<Number>
 export component Main() {
     slider(key: "slider", value <=> channels, min: 0, max: 1, step: 0.1, collision: .@mode@, min_steps_between_values: 1, w: 280px, h: 40px) {
-        row(w: 280px,h: 30px) as export part track {
-            row as export part fill
-            row(key: "first",w: 12px,h: 18px,a11y_label: "First") as export part thumb
-            row(key: "second",w: 12px,h: 18px,a11y_label: "Second") as export part thumb
+        row(w: 280px,h: 30px) @wire(headless::Slider::Track) as export part track {
+            row @wire(headless::Slider::Fill) as export part fill
+            row(key: "first",w: 12px,h: 18px,a11y_label: "First") @wire(headless::Slider::Thumb) as export part thumb
+            row(key: "second",w: 12px,h: 18px,a11y_label: "Second") @wire(headless::Slider::Thumb) as export part thumb
         }
     }
 }"#.replace("@mode@",mode);
@@ -1176,7 +1176,7 @@ fn native_pin_replacement_joins_or_overwrites_at_the_published_selection() {
             r#"@fret(1)
 export component Main() {{
     pin_input(key: "pin", length: {length}, pattern: .any, default_value: "{before}") {{
-        text_input(key: "entry", w: 140px, h: 30px) as export part input
+        text_input(key: "entry", w: 140px, h: 30px) @wire(headless::PinInput::Input) as export part input
     }}
 }}
 "#

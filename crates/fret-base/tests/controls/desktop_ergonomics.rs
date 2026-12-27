@@ -175,15 +175,15 @@ action close(String) = "close"
 component ClosableTabs() wraps headless::Tabs {
     event close(key: String)
     tabs(key: "tabs", default_value: "one", lock_close_width: true) {
-        row(key: "strip", w: 310px, h: 30px) as export part strip {
+        row(key: "strip", w: 310px, h: 30px) @wire(headless::Tabs::Strip) as export part strip {
             if first {
-                row(key: "one", item_key: "one", align_x: .end, w: 1fr) as export part tab {
-                    row(key: "close-one", w: 22px, h: 30px, a11y_label: "Close one") as export part close
+                row(key: "one", item_key: "one", align_x: .end, w: 1fr) @wire(headless::Tabs::Tab) as export part tab {
+                    row(key: "close-one", w: 22px, h: 30px, a11y_label: "Close one") @wire(headless::Tabs::Close) as export part close
                 }
             }
             if second {
-                row(key: "two", item_key: "two", align_x: .end, w: 1fr) as export part tab {
-                    row(key: "close-two", w: 22px, h: 30px, a11y_label: "Close two") as export part close
+                row(key: "two", item_key: "two", align_x: .end, w: 1fr) @wire(headless::Tabs::Tab) as export part tab {
+                    row(key: "close-two", w: 22px, h: 30px, a11y_label: "Close two") @wire(headless::Tabs::Close) as export part close
                 }
             }
             row(
@@ -191,11 +191,11 @@ component ClosableTabs() wraps headless::Tabs {
                 item_key: "three",
                 align_x: .end,
                 w: clamp(wider ? 45px : 25px, 1fr, .unbounded),
-            ) as export part tab {
-                row(key: "close-three", w: 22px, h: 30px, a11y_label: "Close three") as export part close
+            ) @wire(headless::Tabs::Tab) as export part tab {
+                row(key: "close-three", w: 22px, h: 30px, a11y_label: "Close three") @wire(headless::Tabs::Close) as export part close
             }
         }
-        row(key: "panel", item_key: "three", h: 20px) as export part panel
+        row(key: "panel", item_key: "three", h: 20px) @wire(headless::Tabs::Panel) as export part panel
     }
 }
 export component Main() {
@@ -360,8 +360,8 @@ fn surface_resize_unlocks_tab_geometry_and_retargets_the_indicator_in_one_frame(
     use fret_data::BlueprintError;
 
     let source = TABS.replace(
-        "as export part strip {",
-        "as export part strip {\n            frame(key: \"marker\", w: 2px, h: 2px, hit: .passthrough) as export part indicator",
+        "@wire(headless::Tabs::Strip) as export part strip {",
+        "@wire(headless::Tabs::Strip) as export part strip {\n            frame(key: \"marker\", w: 2px, h: 2px, hit: .passthrough) @wire(headless::Tabs::Indicator) as export part indicator",
     );
     for independent in [false, true] {
         let mut scene = Scene::new(
@@ -480,17 +480,17 @@ export component Main() {
     col {
         toast_viewport(key: "deck", default_expanded: true, w: 140px, hit: .passthrough) {
             col(w: 140px, gap: 16px, hit: .passthrough) {
-                row(key: "a", h: 30px) as export part item {
-                    row(key: "dismiss-a", w: 32px, h: 30px, a11y_label: "Dismiss") as export part toast_dismiss
-                    text("") as export part message
+                row(key: "a", h: 30px) @wire(headless::ToastViewport::Item) as export part item {
+                    row(key: "dismiss-a", w: 32px, h: 30px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
+                    text("") @wire(headless::ToastViewport::Message) as export part message
                 }
-                row(key: "b", h: 40px) as export part item {
-                    row(key: "dismiss-b", w: 32px, h: 40px, a11y_label: "Dismiss") as export part toast_dismiss
-                    text("") as export part message
+                row(key: "b", h: 40px) @wire(headless::ToastViewport::Item) as export part item {
+                    row(key: "dismiss-b", w: 32px, h: 40px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
+                    text("") @wire(headless::ToastViewport::Message) as export part message
                 }
-                row(key: "c", h: 30px) as export part item {
-                    row(key: "dismiss-c", w: 32px, h: 30px, a11y_label: "Dismiss") as export part toast_dismiss
-                    text("") as export part message
+                row(key: "c", h: 30px) @wire(headless::ToastViewport::Item) as export part item {
+                    row(key: "dismiss-c", w: 32px, h: 30px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
+                    text("") @wire(headless::ToastViewport::Message) as export part message
                 }
             }
         }
@@ -791,10 +791,10 @@ extern wide: Bool = "wide"
 export component Main() {
     col {
         tooltip(key: "tip", only_when_truncated: true, delay: 30ms) {
-            row(key: "trigger", w: wide ? 360px : 66px, h: 36px, a11y_label: "Title") as export part trigger {
+            row(key: "trigger", w: wide ? 360px : 66px, h: 36px, a11y_label: "Title") @wire(headless::Tooltip::Trigger) as export part trigger {
                 text("A long, overflowing name", key: "label", truncate: true)
             }
-            text("Full document name", key: "help") as export part content
+            text("Full document name", key: "help") @wire(headless::Tooltip::Content) as export part content
         }
     }
 }

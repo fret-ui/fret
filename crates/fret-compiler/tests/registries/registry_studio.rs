@@ -222,11 +222,9 @@ export component RegistryStudio() {
                 DockTabBarPanel(value: 1u64)
             }
             InspectorSectionRoot() {
-                InspectorSectionTrigger() {
-                    InspectorSectionTitle()
-                    InspectorSectionTools()
-                }
-                InspectorSectionContent()
+                fill trigger { InspectorSectionTrigger() { InspectorSectionTitle() } }
+                fill tools { InspectorSectionTools() }
+                fill { InspectorSectionContent() }
             }
             MenuBarRoot() {
                 MenuBarMenu() {
@@ -300,15 +298,21 @@ export component RegistryStudio() {
                     }
                 }
             }
+            command_palette {
+                col {
+                    CommandPaletteTrigger()
+                    CommandPaletteContent() {
+                        CommandPaletteInput() @wire(headless::CommandPalette::Input)
+                        CommandPaletteResults()
+                    }
+                }
+            }
             CommandPaletteRoot(open <=> picker_open) {
-                CommandPaletteTrigger()
-                CommandPaletteContent() {
-                    CommandPaletteInput()
-                    CommandPaletteResults() {
-                        CommandPaletteGroup(heading:"Project") {
-                            CommandPaletteOption(command:{id:1u64,label:"Open"}) {
-                                CommandPaletteShortcut(chord:"Ctrl+K Ctrl+O")
-                            }
+                fill trigger { text("Open palette") }
+                fill results {
+                    CommandPaletteGroup(heading:"Project") {
+                        CommandPaletteOption(command:{id:1u64,label:"Open"}) {
+                            CommandPaletteShortcut(chord:"Ctrl+K Ctrl+O")
                         }
                     }
                 }

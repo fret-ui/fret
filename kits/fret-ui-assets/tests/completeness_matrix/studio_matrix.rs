@@ -84,10 +84,15 @@ export component StudioExtras() {
             rows: [{ id: "pos", label: "Position", top: 0dp, height: 24dp }],
         )
         CurveEditor(h: 120dp)
-        CommandGroup(heading: "Tools") {
-            CommandOption(command: { id: 1u64, label: "Snap to grid" })
+        command_palette(open: true) {
+            col @wire(headless::CommandPalette::Content) {
+                text_input @wire(headless::CommandPalette::Input)
+                CommandGroup(heading: "Tools") {
+                    CommandOption(command: { id: 1u64, label: "Snap to grid" })
+                }
+                CommandSeparator()
+            }
         }
-        CommandSeparator()
     }
 }
 "#;

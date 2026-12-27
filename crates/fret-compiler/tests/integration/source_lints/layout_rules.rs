@@ -424,8 +424,8 @@ fn frame_control_lint_reports_direct_unpositioned_siblings() {
     const RULE: &str = "stacked_frame_control_children";
     for node in [
         r#"listbox { button { text("Prev") }; text("Val"); button { text("Next") } }"#,
-        r#"slider { text("Start"); text("End") }"#,
-        r#"switch { text("Label"); row }"#,
+        r#"slider { text("Start") @wire(headless::Slider::Track); text("End"); row @wire(headless::Slider::Thumb) }"#,
+        r#"switch { text("Label") @wire(headless::Switch::Trigger); row }"#,
     ] {
         let output = check(&format!("export component App() {{ {node} }}"), "");
         assert!(output.fretb.is_some(), "{node}: {:#?}", output.diagnostics);
@@ -447,20 +447,20 @@ fn frame_control_lint_respects_explicit_layout_and_positioning() {
     const RULE: &str = "stacked_frame_control_children";
     for node in [
         r#"listbox { row { button { text("Prev") }; text("Val"); button { text("Next") } } }"#,
-        r#"slider { text("Start", offset_x: 4dp); text("End", inset_end: 2dp) }"#,
-        r#"slider { row as part track; row as part fill; row as part thumb }"#,
-        r#"switch { text("Resting"); text("Hidden", display: .none) }"#,
-        r#"switch { if show { text("First") } else { text("Second") } }"#,
+        r#"slider { text("Start", offset_x: 4dp) @wire(headless::Slider::Track); text("End", inset_end: 2dp) @wire(headless::Slider::Thumb) }"#,
+        r#"slider { row @wire(headless::Slider::Track) as part track; row @wire(headless::Slider::Fill) as part fill; row @wire(headless::Slider::Thumb) as part thumb }"#,
+        r#"switch { text("Resting") @wire(headless::Switch::Trigger); text("Hidden", display: .none) }"#,
+        r#"switch { if show { text("First") @wire(headless::Switch::Trigger) } else { text("Second") @wire(headless::Switch::Trigger) } }"#,
         r#"stack { row; row }"#,
         r#"hud_layer { row; row }"#,
         r#"menu_bar { row; row }"#,
-        r#"toast_viewport { row; row }"#,
-        r#"dialog { row; row }"#,
-        r#"popover { row; row }"#,
-        r#"tooltip { row; row }"#,
-        r#"menu { row; row }"#,
-        r#"drawer { row; row }"#,
-        r#"sheet { row; row }"#,
+        r#"toast_viewport { row @wire(headless::ToastViewport::Item); row }"#,
+        r#"dialog { row @wire(headless::Dialog::Content); row }"#,
+        r#"popover { row @wire(headless::Popover::Content); row }"#,
+        r#"tooltip { row @wire(headless::Tooltip::Trigger); row }"#,
+        r#"menu { row @wire(headless::Menu::Content); row }"#,
+        r#"drawer { row @wire(headless::Drawer::Content); row }"#,
+        r#"sheet { row @wire(headless::Sheet::Content); row }"#,
     ] {
         let output = check(
             &format!("export component App(show: Bool = true) {{ {node} }}"),
@@ -482,18 +482,18 @@ fn frame_control_lint_respects_explicit_layout_and_positioning() {
 #[test]
 fn frame_control_lint_accounts_for_controller_managed_parts() {
     let viewport = r#"
-        scroll_view &shelf(key: "shelf", axis: .y, w: 280px, h: 140px) as export part viewport {
+        scroll_view &shelf(key: "shelf", axis: .y, w: 280px, h: 140px) @wire(headless::ScrollBar::Viewport) as export part viewport {
             row &chart(key: "chart", w: 280px, h: 420px)
         }
     "#;
     let track = r#"
-        row &latitude(key: "latitude", w: 12px) as export part track {
-            row(key: "latitude-grip", w: 8px) as export part thumb
+        row &latitude(key: "latitude", w: 12px) @wire(headless::ScrollBar::Track) as export part track {
+            row(key: "latitude-grip", w: 8px) @wire(headless::ScrollBar::Thumb) as export part thumb
         }
     "#;
-    let slides = "row as part slide; col as part slide";
-    let panels = r#"row(item_key: "one") as part panel; col(item_key: "two") as part panel"#;
-    let states = r#"text("Loading") as part loading; text("Empty") as part empty"#;
+    let slides = "row @wire(headless::Carousel::Slide) as part slide; col @wire(headless::Carousel::Slide) as part slide";
+    let panels = r#"row(display: .none) @wire(headless::Tabs::Tab); row(item_key: "one") @wire(headless::Tabs::Panel) as part panel; col(item_key: "two") @wire(headless::Tabs::Panel) as part panel"#;
+    let states = r#"row(display: .none) @wire(headless::Combobox::Input); row(display: .none) @wire(headless::Combobox::Content); text("Loading") @wire(headless::Combobox::Loading) as part loading; text("Empty") @wire(headless::Combobox::Empty) as part empty"#;
     for (node, warns) in [
         (
             format!("scroll_bar(w: 280px, h: 140px) {{ {viewport}{track} }}"),
@@ -508,7 +508,7 @@ fn frame_control_lint_accounts_for_controller_managed_parts() {
         (format!("carousel(slides_per_page: 2) {{ {slides} }}"), true),
         (format!("carousel {{ {slides}; text(\"Label\") }}"), true),
         (
-            "carousel { for i in [1, 2] key i { row as part slide } }".into(),
+            "carousel { for i in [1, 2] key i { row @wire(headless::Carousel::Slide) as part slide } }".into(),
             false,
         ),
         (format!("tabs {{ {panels} }}"), false),
@@ -516,7 +516,7 @@ fn frame_control_lint_accounts_for_controller_managed_parts() {
         (format!("combobox {{ {states} }}"), false),
         (format!("combobox {{ {states}; text(\"Label\") }}"), true),
         (
-            "select(open: true) { row as part trigger; col as part content }".into(),
+            "select(open: true) { row @wire(headless::Select::Trigger) as part trigger; col @wire(headless::Select::Content) as part content }".into(),
             false,
         ),
     ] {

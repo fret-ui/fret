@@ -364,7 +364,8 @@ fn required_inout_keeps_the_exact_numeric_type_and_write_target() {
             r#"@fret(1)
 extern amount: Number = "document.amount"
 component Field(inout! value: Number) {{
-    slider &slider(value <=> value)
+    slider &slider(value <=> value) {{ row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }}
     text(f"{{value}}")
 }}
 component Wrapper(inout! value: Number) {{

@@ -191,7 +191,8 @@ fn raw_shells_exclude_controller_primitives() {
         component SliderWithBypass() wraps headless::Slider {
             event activate()
             row {
-                frame() as part thumb { on click => emit self::activate() }
+                frame() @wire(headless::Slider::Track)
+                frame() @wire(headless::Slider::Thumb) as part thumb { on click => emit self::activate() }
                 button()
                 row { on click => emit self::activate() }
             }

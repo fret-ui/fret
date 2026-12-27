@@ -34,7 +34,7 @@ fn scroll_edge_fades_follow_logical_edges_and_leave_chrome_outside_the_mask() {
 import { ScrollArea, light, high_contrast } from "@fret_ui/app"
 export component Scene() {
     col(size: 100%, pad: 12px, bg: #172039) @theme(apply: PALETTE) {
-        ScrollArea(w: 192px, h: 96px, orientation: .AXIS, visibility: "always") {
+        ScrollArea(w: 192px, h: 96px, orientation: .AXIS, visibility: .always) {
             frame(w: CONTENT_W, h: CONTENT_H, bg: #e6c76a)
         }
     }
@@ -205,7 +205,7 @@ export component Scene() {
     col(size: 100%, pad: 12px) @theme(apply: PALETTE) {
         StudioScrollArea(w: 192px, h: 96px, visibility: .Always) {
             fill viewport {
-                scroll_view(key: "custom_viewport", size: 100%, axis: .y) {
+                scroll_view(key: "custom_viewport", size: 100%, axis: .y) @wire(headless::ScrollArea::Viewport) {
                     frame(w: 100%, h: 240px, bg: #e6c76a)
                 }
             }
@@ -242,7 +242,7 @@ export component Scene() {
 #[test]
 fn two_axis_tracks_reserve_the_logical_end_corner_in_both_registries() {
     for (name, package, visibility) in [
-        ("ScrollArea", "app", "\"always\""),
+        ("ScrollArea", "app", ".always"),
         ("StudioScrollArea", "studio", ".Always"),
     ] {
         let source = format!(
@@ -595,7 +595,7 @@ export component Scene() {
         studio::StudioScrollArea(w: 180px, h: 70px, scroll_bounce: config) { frame(h: 200px) }
         studio::StudioScrollArea(w: override_bounce ? 212px : 180px, h: override_bounce ? 88px : 70px, scroll_bounce: config, visibility: .Always) {
             fill viewport(bounce: settings) {
-                scroll_view(key: "resizing", size: 100%, axis: .y, scroll_bounce: settings) { frame(w: 100%, h: 200px, bg: #445566) }
+                scroll_view(key: "resizing", size: 100%, axis: .y, scroll_bounce: settings) @wire(headless::ScrollArea::Viewport) { frame(w: 100%, h: 200px, bg: #445566) }
             }
         }
         hud::ChatOverlay(messages: [{ id: 1u64, author: "Ada", body: "Ready" }], draft <=> draft, scroll_bounce: chat_config)
@@ -681,7 +681,7 @@ export component Scene() {
         (
             "scroll_area_viewport",
             "scroll_area_focus",
-            r#"ScrollArea(size: 240dp, visibility: "always") { frame(h: 600dp) }"#,
+            r#"ScrollArea(size: 240dp, visibility: .always) { frame(h: 600dp) }"#,
         ),
         (
             "studio_scroll_area_viewport",
@@ -863,9 +863,9 @@ import { Tabs } from "@fret_ui/app"
 export component Scene() {
     Tabs(w: 320dp, orientation: .Vertical, items: [{id: 1u64, label: "Document", closable: true}]) {
         fill tabs {
-            row(key: "custom", w: 130dp, h: 32dp, item_key: 1u64, closable: true, a11y_label: "Document") as part tab {
+            row(key: "custom", w: 130dp, h: 32dp, item_key: 1u64, closable: true, a11y_label: "Document") @wire(headless::Tabs::Tab) as part tab {
                 text("Document", key: "caption", w: 1fr)
-                frame(key: "close", size: 24dp, item_key: 1u64, a11y_label: "Close") as part close
+                frame(key: "close", size: 24dp, item_key: 1u64, a11y_label: "Close") @wire(headless::Tabs::Close) as part close
             }
         }
     }

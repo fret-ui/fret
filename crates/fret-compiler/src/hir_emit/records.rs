@@ -42,7 +42,7 @@ fn portal(b: &BodyHir, st: HirStmt) -> Option<Handle<Attachment>> {
 }
 type StyleArm = (Option<ExprId>, Option<Handle<HirPattern>>, Block);
 
-type NodeContext<'a> = (&'a str, &'a mut BTreeMap<String, u32>, Option<Block>);
+type NodeContext<'a> = (&'a str, &'a mut BTreeMap<String, u32>, Option<Block>, bool);
 type DelayedHandler = (usize, Block, BTreeMap<String, Expr>, usize);
 struct NodeRecord {
     idx: usize,
@@ -50,6 +50,7 @@ struct NodeRecord {
     callee: Option<OwnerId>,
     variant: Option<(usize, u16)>,
     values: BTreeMap<String, u32>,
+    wrapper_root: bool,
     providers: bool,
     instantiated: bool,
 }
@@ -575,14 +576,15 @@ impl Owner<'_, '_> {
             self.rec_mut(idx)?.flags = (u16::from(p.default.is_some()) << 2)
                 | match p.inout {
                     None => 0,
-                    Some(_) if sema::component::controlled(b, p) => 2,
+                    Some(crate::hir::InoutMode::Required) => 2,
                     _ => 1,
                 };
             self.rec_mut(idx)?.payload.push(slot.into());
         }
         for entry in entries {
             let flags = (u8::from(
-                p.default.is_none() && (p.inout.is_none() || sema::component::controlled(b, p)),
+                p.default.is_none()
+                    && (p.inout.is_none() || p.inout == Some(crate::hir::InoutMode::Required)),
             ) * ENTRY_PORT_FLAG_REQUIRED)
                 | (u8::from(p.inout.is_some()) * ENTRY_PORT_FLAG_INOUT);
             self.image.bus.entry_ports.insert(
@@ -652,7 +654,7 @@ impl Owner<'_, '_> {
             self.export_events()?;
         }
         let mut delayed = Vec::new();
-        let native = node.as_ref().is_some_and(|(tag, _, _)| {
+        let native = node.as_ref().is_some_and(|(tag, _, _, _)| {
             Controller::for_node_tag(tag).is_some()
                 || self
                     .body
@@ -746,7 +748,7 @@ impl Owner<'_, '_> {
             HirStmt::Control(Control::On(_), block) => {
                 let ctx = node
                     .as_ref()
-                    .map(|(t, vals, children)| (*t, &**vals, *children));
+                    .map(|(t, vals, children, _)| (*t, &**vals, *children));
                 self.on(block, ctx)
             }
             HirStmt::Control(Control::Set, block) => self.set(block),
@@ -907,7 +909,7 @@ impl Owner<'_, '_> {
         );
         let param = if actual {
             node.as_ref()
-                .and_then(|(tag, _, _)| self.resolver.universe.resolve(self.origin.file, tag))
+                .and_then(|(tag, _, _, _)| self.resolver.universe.resolve(self.origin.file, tag))
                 .and_then(|sym| {
                     let (_, _, callee) = self.resolver.universe.body(sym.owner)?;
                     let ty = callee
@@ -924,9 +926,14 @@ impl Owner<'_, '_> {
         let native = node
             .as_ref()
             .filter(|_| param.is_none())
-            .and_then(|(tag, _, _)| {
+            .and_then(|(tag, _, _, root)| {
                 Controller::for_node_tag(tag)
-                    .or_else(|| Controller::for_tag(self.image.controllers.get(&self.origin)?))?
+                    .or_else(|| {
+                        if !root {
+                            return None;
+                        }
+                        Controller::for_tag(self.image.controllers.get(&self.origin)?)
+                    })?
                     .property(label)
             });
         let keyword = match native {
@@ -950,11 +957,11 @@ impl Owner<'_, '_> {
             } else if key.is_none() && label == "len" {
                 Some(TY_SIZE_SPEC_ID)
             } else if (label == "src" || (key.is_none() && label == "image"))
-                && node.as_ref().is_some_and(|(tag, _, _)| *tag == "image")
+                && node.as_ref().is_some_and(|(tag, _, _, _)| *tag == "image")
             {
                 Some(TY_ASSET_IMAGE_ID)
             } else if label == "icon"
-                || (label == "src" && node.as_ref().is_some_and(|(tag, _, _)| *tag == "icon"))
+                || (label == "src" && node.as_ref().is_some_and(|(tag, _, _, _)| *tag == "icon"))
             {
                 Some(TY_ASSET_ICON_ID)
             } else {
@@ -1040,10 +1047,18 @@ impl Owner<'_, '_> {
             ));
             return Err(INVALID);
         }
-        if let Some((_, cases)) = keyword
-            && Some(expr.ty & !NULLABLE_TYPE_BIT) == expected
-        {
-            expr = crate::model::nodes::native_keyword(expr, cases).ok_or(INVALID)?;
+        if let Some((_, cases)) = keyword {
+            if Some(expr.ty & !NULLABLE_TYPE_BIT) != expected {
+                self.image.diagnostic = Some(CompilerDiagnostic::error(
+                    "E205",
+                    self.resolver.universe.path(self.origin.file),
+                    None,
+                    format!("{label} expects its controller enum"),
+                ));
+                return Err(INVALID);
+            }
+            expr = crate::model::nodes::native_keyword(expr, cases, label == "input_mode")
+                .ok_or(INVALID)?;
         }
         if param.is_none() && matches!(label, "cols" | "rows") && expr.ty == TY_TRACK_SIZE_ID {
             expr = Expr {
@@ -1118,7 +1133,7 @@ impl Owner<'_, '_> {
         let is_param = param.is_some();
         if !is_param
             && expr.ty & !NULLABLE_TYPE_BIT == TY_LENGTH_ID
-            && let Some((tag, _, _)) = node.as_ref()
+            && let Some((tag, _, _, _)) = node.as_ref()
         {
             let controller = Controller::for_node_tag(tag)
                 .or_else(|| Controller::for_tag(self.image.controllers.get(&self.origin)?))
@@ -1167,7 +1182,7 @@ impl Owner<'_, '_> {
                 label,
                 "border" | "border_start" | "border_end" | "border_top" | "border_bottom"
             )
-            && node.as_ref().is_some_and(|(tag, _, _)| {
+            && node.as_ref().is_some_and(|(tag, _, _, _)| {
                 self.resolver
                     .universe
                     .resolve(self.origin.file, tag)
@@ -1288,7 +1303,7 @@ impl Owner<'_, '_> {
         if !actual && let Some(&HirExpr::HandleRef(k)) = e.and_then(|h| b.exprs().get(h)) {
             self.rec_mut(r)?.handle = b.text(k).map(str::to_owned);
         }
-        if let Some((_, values, _)) = node {
+        if let Some((_, values, _, _)) = node {
             values.insert(label.to_string(), dag);
         }
         Ok(())
@@ -1402,7 +1417,7 @@ impl Owner<'_, '_> {
             let mut conditional = BTreeMap::new();
             let child_ctx = node
                 .as_ref()
-                .map(|(n, _, children)| (*n, &mut conditional, *children));
+                .map(|(n, _, children, root)| (*n, &mut conditional, *children, *root));
             self.block(effects, Tag::WhenBlock, child_ctx)?;
             self.style.cascade = parent;
             self.inherit_secret_style(node, conditional);
@@ -1416,7 +1431,7 @@ impl Owner<'_, '_> {
         node: &mut Option<NodeContext<'_>>,
         conditional: BTreeMap<String, u32>,
     ) {
-        if let Some((_, values, _)) = node {
+        if let Some((_, values, _, _)) = node {
             for (key, dag) in conditional {
                 if matches!(key.as_str(), "text" | "content" | "value" | "@secret")
                     && self.image.dags.get(dag as usize).is_some_and(|d| {
@@ -1446,7 +1461,7 @@ impl Owner<'_, '_> {
             let begin = self.records.len();
             let ctx = node
                 .as_ref()
-                .map(|(t, vals, children)| (*t, &**vals, *children));
+                .map(|(t, vals, children, _)| (*t, &**vals, *children));
             self.on(block, ctx)?;
             let len = self.records.len().checked_sub(begin).ok_or(INVALID)?;
             for (i, rec) in self
@@ -1578,6 +1593,10 @@ impl Owner<'_, '_> {
             .resolve(self.origin.file, &tag)
             .filter(|sym| sym.kind == ItemKind::Component)
             .map(|sym| sym.owner);
+        let wrapper_root = self.image.controllers.contains_key(&self.origin)
+            && sema::component::component_body_block(b)
+                .and_then(|block| b.block(block))
+                .is_some_and(|stmts| stmts.contains(&HirStmt::Node(node)));
         if self
             .resolver
             .universe
@@ -1590,9 +1609,7 @@ impl Owner<'_, '_> {
                         .parameters
                         .values()
                         .any(|p| p.taint != crate::model::Taint::Public)
-                    && sema::component::component_body_block(b)
-                        .and_then(|block| b.block(block))
-                        .is_some_and(|stmts| stmts.contains(&HirStmt::Node(node)))
+                    && wrapper_root
             })
         {
             self.rec_mut(idx)?.flags |= ROM_NODE_LOCKED_SECRET_TEXT;
@@ -1622,6 +1639,7 @@ impl Owner<'_, '_> {
             callee,
             variant,
             values: BTreeMap::new(),
+            wrapper_root,
             providers: false,
             instantiated: false,
         })
@@ -1655,7 +1673,12 @@ impl Owner<'_, '_> {
                 self.block(
                     block,
                     Tag::Actuals,
-                    Some((&record.tag, &mut record.values, Some(n.children))),
+                    Some((
+                        &record.tag,
+                        &mut record.values,
+                        Some(n.children),
+                        record.wrapper_root,
+                    )),
                 )?;
                 if let (Some(callee), Some((rank, id))) = (record.callee, record.variant) {
                     record.instantiated = true;
@@ -1669,7 +1692,12 @@ impl Owner<'_, '_> {
                 self.block(
                     block,
                     Tag::NodeBody,
-                    Some((&record.tag, &mut record.values, Some(n.children))),
+                    Some((
+                        &record.tag,
+                        &mut record.values,
+                        Some(n.children),
+                        record.wrapper_root,
+                    )),
                 )?;
                 self.scroll_scope_refs(start)?;
             }
@@ -1728,6 +1756,7 @@ impl Owner<'_, '_> {
             callee,
             variant,
             values,
+            wrapper_root: _,
             providers,
             instantiated,
         } = record;

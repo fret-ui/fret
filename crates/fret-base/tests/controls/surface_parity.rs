@@ -78,7 +78,7 @@ export component Main() { col { if attached { host_slot(key: "child") } } }
     let bundle = FretBundle::compile_single_module(
         r#"@fret(1)
 export component Main() {
-    toggle &toggle @input_seat(.editor) { row &trigger as export part trigger }
+    toggle &toggle @input_seat(.editor) { row &trigger @wire(headless::Toggle::Trigger) as export part trigger }
 }
 "#,
     )
@@ -210,7 +210,7 @@ fn surface_clock_advances_once_and_removed_mounts_deliver_final_deltas() {
 @fret(1)
 export component Root() {
     toggle &toggle(key: "toggle") {
-        row(w: 32px, h: 20px) as export part trigger
+        row(w: 32px, h: 20px) @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
 "#;
@@ -283,7 +283,7 @@ fn attaching_an_undrained_mount_retires_controls_when_its_root_is_removed() {
     let blueprint = parse_blueprint(
         r#"@fret(1)
 export component Root() {
-    toggle &toggle(key: "toggle") { row &trigger(key: "trigger") as export part trigger }
+    toggle &toggle(key: "toggle") { row &trigger(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger }
 }"#,
     )
     .unwrap()
@@ -361,7 +361,7 @@ fn nested_mount_keeps_its_parts_when_the_parent_rebinds_and_removes_a_control() 
     let parent_source = r#"@fret(1)
 export component Root() {
     toggle &toggle(key: "parent") {
-        row &wrapper(key: "wrapper") as export part trigger { host_slot &nested(key: "nested") }
+        row &wrapper(key: "wrapper") @wire(headless::Toggle::Trigger) as export part trigger { host_slot &nested(key: "nested") }
         row &alternate(key: "alternate")
     }
     host_slot &survivor(key: "survivor")
@@ -383,7 +383,7 @@ export component Root() {
                 r#"@fret(1)
 export component Root() {
     toggle &child(key: "child") {
-        row(key: "child-trigger") as export part trigger
+        row(key: "child-trigger") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }"#,
             )
@@ -415,12 +415,12 @@ export component Root() {
             parse_blueprint(
                 &parent_source
                     .replace(
-                        "row &wrapper(key: \"wrapper\") as export part trigger",
+                        "row &wrapper(key: \"wrapper\") @wire(headless::Toggle::Trigger) as export part trigger",
                         "row &wrapper(key: \"wrapper\")",
                     )
                     .replace(
                         "row &alternate(key: \"alternate\")",
-                        "row &alternate(key: \"alternate\") as export part trigger",
+                        "row &alternate(key: \"alternate\") @wire(headless::Toggle::Trigger) as export part trigger",
                     ),
             )
             .unwrap(),
@@ -589,7 +589,7 @@ extern host_value: Number
 extern readonly rows: List<Int>
 state show: Bool = false
 export component Root() {
-    toggle(key: "toggle", value <=> show) { row(key: "trigger") as export part trigger }
+    toggle(key: "toggle", value <=> show) { row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger }
     row(key: "host")
     if show { for row in rows key row { text(f"{row}") } }
 }"#,
@@ -702,7 +702,7 @@ fn reload_rolls_back_when_a_pending_controller_output_fails_admission() {
     let original = r#"@fret(1)
 extern readonly rows: List<Int>
 export component Root() {
-    toggle &toggle(key: "toggle") { row(key: "trigger") as export part trigger }
+    toggle &toggle(key: "toggle") { row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger }
     text &sample(f"{&toggle.value ?? false}", key: "sample")
 }"#;
     let mut mount = mount_with_node_budget(
@@ -807,7 +807,7 @@ fn newly_mounted_controller_outputs_settle_in_one_publication() {
 extern show: Bool
 export component Feature() {
     state enabled: Bool = true
-    toggle &flag(value <=> enabled) { row(key: "trigger") as export part trigger }
+    toggle &flag(value <=> enabled) { row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger }
     if &flag.value { text("Ready", key: "ready") }
 }
 export component Root() {
@@ -831,7 +831,7 @@ fn reload_subscribes_to_an_already_edited_local_controller() {
     let source = r#"@fret(1)
 export component Root() {
     toggle &flag(key: "flag", default_value: false) {
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
 "#;
@@ -895,7 +895,7 @@ state rows: List<Row> = initial_rows
 export component Root() {
     row &rows_source(value <=> rows)
     for row, index in rows key row.id {
-        toggle(key: "toggle", value <=> rows[index].enabled) { row(key: "trigger") as export part trigger }
+        toggle(key: "toggle", value <=> rows[index].enabled) { row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger }
     }
 }"#;
     let mut tree = UiTree::new();
@@ -1004,11 +1004,11 @@ export component Root() {
     state unrelated: Bool = false
     toggle(key: "ok", value: flag) {
         on change(next) => set flag = next
-        row(key: "accept") as export part trigger
+        row(key: "accept") @wire(headless::Toggle::Trigger) as export part trigger
     }
     toggle(key: "bad", value: false) {
         on change(next) => set unrelated = next
-        row(key: "reject") as export part trigger
+        row(key: "reject") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }"#,
             )
@@ -1133,7 +1133,7 @@ action observe(Bool)
 state flag: Bool = false
 export component Root() {
     button(key: "observe") { on click => emit observe(flag) }
-    toggle(key: "toggle", value <=> flag) { row(key: "change") as export part trigger }
+    toggle(key: "toggle", value <=> flag) { row(key: "change") @wire(headless::Toggle::Trigger) as export part trigger }
 }"#,
             )
             .unwrap(),
@@ -1239,7 +1239,7 @@ fn single_mount_reload_cannot_publish_unadmitted_peer_structure() {
 extern readonly rows: List<Int>
 state show: Bool = false
 export component Root() {
-    toggle(key: "toggle", value <=> show) { row(key: "change") as export part trigger }
+    toggle(key: "toggle", value <=> show) { row(key: "change") @wire(headless::Toggle::Trigger) as export part trigger }
     if show { for row in rows key row { text(f"{row}") } }
 }"#,
         &["rows"],
@@ -1362,7 +1362,7 @@ fn kit_admission_failure_preserves_live_bindings_and_source() {
         parse_blueprint(&format!(
             r#"@fret(1)
 export component Root() {{
-    toggle(key: "owner") {{ row(key: "slot", item_key: "{key}") as export part trigger }}
+    toggle(key: "owner") {{ row(key: "slot", item_key: "{key}") @wire(headless::Toggle::Trigger) as export part trigger }}
 }}"#
         ))
         .unwrap()
@@ -1419,7 +1419,7 @@ export component Root() {{
         r#"@fret(1)
 extern readonly slot_key: String
 export component Root() {
-    toggle(key: "owner") { row(key: "slot", item_key: slot_key) as export part trigger }
+    toggle(key: "owner") { row(key: "slot", item_key: slot_key) @wire(headless::Toggle::Trigger) as export part trigger }
 }
 "#,
     )
@@ -1505,7 +1505,7 @@ fn late_resident_write_rechecks_an_earlier_mount_before_publication() {
     let source = r#"@fret(1)
 extern readonly slot_key: String
 export component Root() {
-    toggle(key: "owner") { row(key: "slot", item_key: slot_key) as export part trigger }
+    toggle(key: "owner") { row(key: "slot", item_key: slot_key) @wire(headless::Toggle::Trigger) as export part trigger }
     host_slot(key: "child")
 }
 "#;
@@ -1563,8 +1563,8 @@ keyframes exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 skin Closing { @animation(frames: exit, track: "exit", duration: 100ms, curve: .linear, phase: .exit) }
 export component Root() {
     popover(key: "popup", open: open) {
-        row(w: 60px, h: 30px) as export part trigger
-        row &content(w: 120px, h: 40px, skin: Closing) as export part content {
+        row(w: 60px, h: 30px) @wire(headless::Popover::Trigger) as export part trigger
+        row &content(w: 120px, h: 40px, skin: Closing) @wire(headless::Popover::Content) as export part content {
             host_slot(key: "nested")
         }
     }
@@ -1676,7 +1676,7 @@ action changed(Bool) = "changed"
 component ToggleRequest() wraps headless::Toggle {
     event change(Bool)
     toggle(key: "toggle", value: false) {
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
 export component Root() {

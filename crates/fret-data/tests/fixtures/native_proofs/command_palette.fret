@@ -83,6 +83,10 @@ export component CommandPalette(
                 }
                 slot footer
             }
+        } else {
+            frame(display: .none) @wire(headless::CommandPalette::Content) {
+                text_input @wire(headless::CommandPalette::Input)
+            }
         }
     }
 }

@@ -175,12 +175,12 @@ import { MatrixSurfaceSkin } from "./revision.fret"
 export component Sheet() {
     dialog &controller() {
         col() {
-            button(key: "show-sheet", a11y_label: "Open", w: 100px, h: 34px) as part trigger
+            button(key: "show-sheet", a11y_label: "Open", w: 100px, h: 34px) @wire(headless::Dialog::Trigger) as part trigger
         }
-        vendor_frame(key: "sheet", role: .dialog, a11y_label: "Settings", w: 260px, h: 112px, pad: 12px) as part content {
+        vendor_frame(key: "sheet", role: .dialog, a11y_label: "Settings", w: 260px, h: 112px, pad: 12px) @wire(headless::Dialog::Content) as part content {
             col() {
                 text("Settings")
-                button(key: "leave-sheet", autofocus: true, a11y_label: "Done", w: 80px, h: 32px) as part close
+                button(key: "leave-sheet", autofocus: true, a11y_label: "Done", w: 80px, h: 32px) @wire(headless::Dialog::Close) as part close
             }
         }
     }
@@ -189,15 +189,15 @@ export component Sheet() {
 export component Picker() {
     state picked: String? = "atlas"
     select(value <=> picked) {
-        frame(key: "show-picker", a11y_label: "Project", w: 140px, h: 34px) as part trigger {
+        frame(key: "show-picker", a11y_label: "Project", w: 140px, h: 34px) @wire(headless::Select::Trigger) as part trigger {
             text("Project")
         }
-        vendor_frame(key: "picker-list", w: 140px) as part content {
+        vendor_frame(key: "picker-list", w: 140px) @wire(headless::Select::Content) as part content {
             col() {
-                frame(item_key: "atlas", key: "tile-alpha", a11y_label: "Atlas", h: 34px) as part option {
+                frame(item_key: "atlas", key: "tile-alpha", a11y_label: "Atlas", h: 34px) @wire(headless::Select::Option) as part option {
                     text("Atlas")
                 }
-                frame(item_key: "birch", key: "tile-beta", a11y_label: "Birch", h: 34px) as part option {
+                frame(item_key: "birch", key: "tile-beta", a11y_label: "Birch", h: 34px) @wire(headless::Select::Option) as part option {
                     text("Birch")
                 }
             }
@@ -208,7 +208,7 @@ export component Picker() {
 export component Latch() {
     state pressed: Bool = false
     toggle(value <=> pressed) {
-        vendor_frame(key: "latch", a11y_label: "Grid", w: 88px, h: 34px) as part trigger {
+        vendor_frame(key: "latch", a11y_label: "Grid", w: 88px, h: 34px) @wire(headless::Toggle::Trigger) as part trigger {
             text("Grid")
         }
     }
@@ -351,10 +351,10 @@ export component Dial() {
     drag_number(value <=> amount, min: 0, max: 100, step: 1, drag_speed: 1) {
         col() {
             row() {
-                vendor_frame(key: "dial-face", w: 80px, h: 32px) as part handle {
+                vendor_frame(key: "dial-face", w: 80px, h: 32px) @wire(headless::DragNumber::Handle) as part handle {
                     text("Scrub")
                 }
-                text_input(key: "dial-number", a11y_label: "Amount", w: 100px, h: 32px, caret_blink_ms: 0) as part input
+                text_input(key: "dial-number", a11y_label: "Amount", w: 100px, h: 32px, caret_blink_ms: 0) @wire(headless::DragNumber::Input) as part input
             }
         }
     }
@@ -754,13 +754,13 @@ import { MatrixSurfaceSkin } from "./revision.fret"
 export component VendorMenu() {
     state open: Bool = false
     menu(open <=> open) {
-        button(key: "v-menu-trigger", a11y_label: "Actions", w: 100px, h: 32px) as part trigger
-        vendor_frame(key: "v-menu-panel", w: 160px) as part content {
+        button(key: "v-menu-trigger", a11y_label: "Actions", w: 100px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+        vendor_frame(key: "v-menu-panel", w: 160px) @wire(headless::Menu::Content) as part content {
             col() {
-                menu_item(item_key: "copy", key: "v-menu-first", a11y_label: "Copy", h: 30px) as part entry {
+                menu_item(item_key: "copy", key: "v-menu-first", a11y_label: "Copy", h: 30px) @wire(headless::Menu::Entry) as part entry {
                     text("Copy")
                 }
-                menu_item(item_key: "rename", key: "v-menu-second", a11y_label: "Rename", h: 30px) as part entry {
+                menu_item(item_key: "rename", key: "v-menu-second", a11y_label: "Rename", h: 30px) @wire(headless::Menu::Entry) as part entry {
                     text("Rename")
                 }
             }
@@ -772,8 +772,8 @@ export component VendorTabs() {
     state tab: String? = "general"
     tabs(value <=> tab, indicator_duration: 0) {
         col() {
-            row(gap: 6px) as part strip {
-                vendor_frame(item_key: "general", key: "v-tab-first", a11y_label: "General", w: 90px, h: 30px) as part tab {
+            row(gap: 6px) @wire(headless::Tabs::Strip) as part strip {
+                vendor_frame(item_key: "general", key: "v-tab-first", a11y_label: "General", w: 90px, h: 30px) @wire(headless::Tabs::Tab) as part tab {
                     text("General", selectable: false)
                 }
                 vendor_frame(
@@ -782,14 +782,14 @@ export component VendorTabs() {
                     a11y_label: "Advanced",
                     w: 90px,
                     h: 30px,
-                ) as part tab {
+                ) @wire(headless::Tabs::Tab) as part tab {
                     text("Advanced", selectable: false)
                 }
             }
-            vendor_frame(item_key: "general", key: "v-panel-first") as part panel {
+            vendor_frame(item_key: "general", key: "v-panel-first") @wire(headless::Tabs::Panel) as part panel {
                 text("General pane")
             }
-            vendor_frame(item_key: "advanced", key: "v-panel-second") as part panel {
+            vendor_frame(item_key: "advanced", key: "v-panel-second") @wire(headless::Tabs::Panel) as part panel {
                 text("Advanced pane")
             }
         }
@@ -800,15 +800,15 @@ export component VendorCarousel() {
     state page: Int = 1
     carousel(page <=> page) {
         col(gap: 6px) {
-            vendor_frame(key: "v-slide-first", a11y_label: "Slide one") as part slide {
+            vendor_frame(key: "v-slide-first", a11y_label: "Slide one") @wire(headless::Carousel::Slide) as part slide {
                 text("First")
             }
-            vendor_frame(key: "v-slide-second", a11y_label: "Slide two") as part slide {
+            vendor_frame(key: "v-slide-second", a11y_label: "Slide two") @wire(headless::Carousel::Slide) as part slide {
                 text("Second")
             }
             row(gap: 6px) {
-                button(key: "v-carousel-prev", a11y_label: "Prev", w: 64px, h: 30px) as part previous
-                button(key: "v-carousel-next", a11y_label: "Next", w: 64px, h: 30px) as part next
+                button(key: "v-carousel-prev", a11y_label: "Prev", w: 64px, h: 30px) @wire(headless::Carousel::Previous) as part previous
+                button(key: "v-carousel-next", a11y_label: "Next", w: 64px, h: 30px) @wire(headless::Carousel::Next) as part next
             }
         }
     }
@@ -941,7 +941,7 @@ const VENDOR_TREE: &str = r#"@fret(1)
 
 import { MatrixSurfaceSkin } from "./revision.fret"
 
-export component VendorTreeRow() {
+export component VendorTreeRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     vendor_frame(w: 240px, h: 24px, focus_mode: .accessibility) as part item {
@@ -962,7 +962,7 @@ export component Main() {
             value <=> selected,
         ) {
             scroll_view(w: 240px, h: 140px, focusable: false, axis: .y) {
-                host_slot(key: "v-content", w: 240px) as part content
+                host_slot(key: "v-content", w: 240px) @wire(headless::TreeView::Content) as part content
             }
         }
     }
@@ -1195,10 +1195,10 @@ export component MainTransfer() {
         slot_transfer(key: "v-transfer") {
             on transfer(from: source, to: destination) => emit transferred({ from: source, to: destination })
             row(gap: 8px) {
-                vendor_frame(item_key: 1u64, key: "v-slot-sword", w: 68px, h: 68px) as part slot {
+                vendor_frame(item_key: 1u64, key: "v-slot-sword", w: 68px, h: 68px) @wire(headless::SlotTransfer::Slot) as part slot {
                     text("Sword", hit: .none)
                 }
-                vendor_frame(item_key: 2u64, key: "v-slot-shield", w: 68px, h: 68px) as part slot {
+                vendor_frame(item_key: 2u64, key: "v-slot-shield", w: 68px, h: 68px) @wire(headless::SlotTransfer::Slot) as part slot {
                     text("Shield", hit: .none)
                 }
             }
@@ -1218,7 +1218,7 @@ export component MainCapture() {
     ) {
         input_capture(key: "v-capture", value: "Key(E)") {
             on change(next) => emit rebound(next)
-            vendor_frame(key: "v-capture-trigger", a11y_label: "Interact: Key(E)", w: 110px, h: 34px) as part trigger {
+            vendor_frame(key: "v-capture-trigger", a11y_label: "Interact: Key(E)", w: 110px, h: 34px) @wire(headless::InputCapture::Trigger) as part trigger {
                 text("Key(E)", hit: .none)
             }
         }
@@ -1245,8 +1245,8 @@ export component MainTypewriter() {
             on complete => emit tw_complete()
             on advance => emit tw_advance()
             col(gap: 6px) {
-                text("Systems online. Ready for launch.", key: "v-tw-text") as part text
-                button(key: "v-tw-advance", a11y_label: "Continue", w: 100px, h: 32px) as part advance
+                text("Systems online. Ready for launch.", key: "v-tw-text") @wire(headless::Typewriter::Text) as part text
+                button(key: "v-tw-advance", a11y_label: "Continue", w: 100px, h: 32px) @wire(headless::Typewriter::Advance) as part advance
             }
         }
     }
@@ -1557,8 +1557,8 @@ official::Slider(value <=> level, label: "Brightness", step: 5, w: 240px)
         r#"
 state level: Number = 40
 slider(w: 200px, value <=> level, min: 0, max: 100, step: 5) {
-    frame(w: 200px, h: 24px) as part track {
-        frame(w: 20px, h: 24px, a11y_label: "Brightness") as part thumb
+    frame(w: 200px, h: 24px) @wire(headless::Slider::Track) as part track {
+        frame(w: 20px, h: 24px, a11y_label: "Brightness") @wire(headless::Slider::Thumb) as part thumb
     }
 }
 "#,
@@ -1590,11 +1590,11 @@ official::SplitPanel(min_first: 40, min_second: 40, w: 288px, h: 120px) {
         },
         r#"
 split_pane(w: 280px, h: 120px, min_first: 40, min_second: 40) {
-    col(role: .group, a11y_label: "Outline") as part first {
+    col(role: .group, a11y_label: "Outline") @wire(headless::SplitPane::First) as part first {
         text("Outline")
     }
-    frame(w: 12px, h: 120px, a11y_label: "Resize outline") as part handle
-    col() as part second {
+    frame(w: 12px, h: 120px, a11y_label: "Resize outline") @wire(headless::SplitPane::Handle) as part handle
+    col() @wire(headless::SplitPane::Second) as part second {
         text("Inspector")
     }
 }
@@ -1614,7 +1614,7 @@ fn scroll_area_contract_on_official_and_minimal_skins() {
         "ScrollArea",
         OfficialSkin::app(
             r#"
-official::ScrollArea(visibility: "always", w: 220px, h: 120px) {
+official::ScrollArea(visibility: .always, w: 220px, h: 120px) {
     frame(h: 420px) {
         text("Scrollable log")
     }
@@ -1623,13 +1623,13 @@ official::ScrollArea(visibility: "always", w: 220px, h: 120px) {
         ),
         r#"
 scroll_area(w: 210px, h: 116px, visibility: .always) {
-    scroll_view(w: 100%, h: 100%, axis: .y, focusable: false) as part viewport {
+    scroll_view(w: 100%, h: 100%, axis: .y, focusable: false) @wire(headless::ScrollArea::Viewport) as part viewport {
         frame(h: 420px) {
             text("Scrollable log")
         }
     }
-    frame(w: 12px, h: 100%) as part vertical_track {
-        frame(w: 12px, a11y_label: "Scroll log") as part vertical_thumb
+    frame(w: 12px, h: 100%) @wire(headless::ScrollArea::VerticalTrack) as part vertical_track {
+        frame(w: 12px, a11y_label: "Scroll log") @wire(headless::ScrollArea::VerticalThumb) as part vertical_thumb
     }
 }
 "#,
@@ -1660,13 +1660,13 @@ official::Combobox(value <=> fruit, w: 240px, items: [{ id: 1u64, label: "Apple"
 "#).park_editor("@fret_ui/app/src/components/combobox.fret", "skin: ComboboxSearchSkin,"), r#"
 combobox() {
     col() {
-        frame(w: 180px, h: 34px, a11y_label: "Choose fruit") as part trigger
-        col(w: 180px) as part content {
-            text_input(h: 32px, a11y_label: "Filter fruit", caret_blink_ms: 0) as part input
-            frame(item_key: 1u64, a11y_label: "Apple", w: .fill, h: 32px) as part option {
+        frame(w: 180px, h: 34px, a11y_label: "Choose fruit") @wire(headless::Combobox::Trigger) as part trigger
+        col(w: 180px) @wire(headless::Combobox::Content) as part content {
+            text_input(h: 32px, a11y_label: "Filter fruit", caret_blink_ms: 0) @wire(headless::Combobox::Input) as part input
+            frame(item_key: 1u64, a11y_label: "Apple", w: .fill, h: 32px) @wire(headless::Combobox::Option) as part option {
                 text("Apple", hit: .none)
             }
-            frame(item_key: 2u64, a11y_label: "Pear", w: .fill, h: 32px) as part option {
+            frame(item_key: 2u64, a11y_label: "Pear", w: .fill, h: 32px) @wire(headless::Combobox::Option) as part option {
                 text("Pear", hit: .none)
             }
         }
@@ -1686,12 +1686,12 @@ official::CommandPalette(open <=> open, items: [{ id: 1u64, label: "Apple" }, { 
 state open: Bool = false
 command_palette(open <=> open, authored_results: true) {
     col() {
-        button(w: 140px, h: 34px, a11y_label: "Commands") as part trigger
-        col(w: 220px, a11y_label: "Commands") as part content {
-            text_input(h: 32px, a11y_label: "Filter commands", caret_blink_ms: 0) as part input
-            col(w: .fill) as part results {
-                button(item_key: 1u64, a11y_label: "Apple", w: .fill, h: 32px) as part option
-                button(item_key: 2u64, a11y_label: "Pear", w: .fill, h: 32px) as part option {
+        button(w: 140px, h: 34px, a11y_label: "Commands") @wire(headless::CommandPalette::Trigger) as part trigger
+        col(w: 220px, a11y_label: "Commands") @wire(headless::CommandPalette::Content) as part content {
+            text_input(h: 32px, a11y_label: "Filter commands", caret_blink_ms: 0) @wire(headless::CommandPalette::Input) as part input
+            col(w: .fill) @wire(headless::CommandPalette::Results) as part results {
+                button(item_key: 1u64, a11y_label: "Apple", w: .fill, h: 32px) @wire(headless::CommandPalette::Option) as part option
+                button(item_key: 2u64, a11y_label: "Pear", w: .fill, h: 32px) @wire(headless::CommandPalette::Option) as part option {
                     on click => { set open = false; emit selected(2u64) }
                 }
             }
@@ -1726,12 +1726,12 @@ form(a11y_label: "Registration") {
     col(gap: 8px, align_x: .start) {
         field(required: true, required_message: "Enter your name") {
             col(align_x: .start) {
-                text("Name", selectable: false) as part label
-                text_input(key: "name", w: 164px, h: 32px, value <=> name using .change, caret_blink_ms: 0) as part input
-                text("") as part error
+                text("Name", selectable: false) @wire(headless::Field::Label) as part label
+                text_input(key: "name", w: 164px, h: 32px, value <=> name using .change, caret_blink_ms: 0) @wire(headless::Field::Input) as part input
+                text("") @wire(headless::Field::Error) as part error
             }
         }
-        button(a11y_label: "Submit", w: 120px, h: 32px) as part trigger
+        button(a11y_label: "Submit", w: 120px, h: 32px) @wire(headless::Form::Trigger) as part trigger
     }
 }
 "#,
@@ -1761,16 +1761,16 @@ official::Accordion(expanded <=> expanded, w: 260px, items: [
         r#"
 accordion(w: 220px) {
     col() {
-        frame() as part heading {
-            frame(item_key: 1u64, a11y_label: "Overview", w: 220px, h: 32px) as part trigger
+        frame() @wire(headless::Accordion::Heading) as part heading {
+            frame(item_key: 1u64, a11y_label: "Overview", w: 220px, h: 32px) @wire(headless::Accordion::Trigger) as part trigger
         }
-        col(item_key: 1u64) as part content {
+        col(item_key: 1u64) @wire(headless::Accordion::Content) as part content {
             text("Project details")
         }
-        frame() as part heading {
-            frame(item_key: 2u64, a11y_label: "Notes", w: 220px, h: 32px) as part trigger
+        frame() @wire(headless::Accordion::Heading) as part heading {
+            frame(item_key: 2u64, a11y_label: "Notes", w: 220px, h: 32px) @wire(headless::Accordion::Trigger) as part trigger
         }
-        col(item_key: 2u64) as part content {
+        col(item_key: 2u64) @wire(headless::Accordion::Content) as part content {
             text("Project notes")
         }
     }
@@ -1810,12 +1810,12 @@ official::PinInput(value <=> code, length: 4) { on complete(next) => emit comple
         r#"
 pin_input(length: 4, pattern: .numeric) {
     on complete(next) => emit complete(next)
-    text_input(a11y_label: "PIN", w: 144px, h: 32px, caret_blink_ms: 0) as part input
+    text_input(a11y_label: "PIN", w: 144px, h: 32px, caret_blink_ms: 0) @wire(headless::PinInput::Input) as part input
     row(gap: 4px, hit: .none) {
-        text("", w: 24px, h: 24px, selectable: false) as part slot
-        text("", w: 24px, h: 24px, selectable: false) as part slot
-        text("", w: 24px, h: 24px, selectable: false) as part slot
-        text("", w: 24px, h: 24px, selectable: false) as part slot
+        text("", w: 24px, h: 24px, selectable: false) @wire(headless::PinInput::Slot) as part slot
+        text("", w: 24px, h: 24px, selectable: false) @wire(headless::PinInput::Slot) as part slot
+        text("", w: 24px, h: 24px, selectable: false) @wire(headless::PinInput::Slot) as part slot
+        text("", w: 24px, h: 24px, selectable: false) @wire(headless::PinInput::Slot) as part slot
     }
 }
 "#,
@@ -1840,7 +1840,7 @@ official::Button(label: "Confirm", hold_ms: 64, test_id: "hold-trigger") {
         ),
         r#"
 hold_button(hold_ms: 64) {
-    frame(test_id: "hold-trigger", w: 108px, h: 42px, a11y_label: "Confirm") as part trigger {
+    frame(test_id: "hold-trigger", w: 108px, h: 42px, a11y_label: "Confirm") @wire(headless::HoldButton::Trigger) as part trigger {
         on press => emit held()
     }
 }
@@ -1868,11 +1868,11 @@ official::MenuBar(menus: [{ id: 3u64, label: "File", items: [
         },
         r#"
 menu_bar(a11y_label: "Main menu") {
-    menu() as part entry {
-        frame(a11y_label: "File", w: 100px, h: 36px) as part trigger
-        col(w: 144px) as part content {
-            menu_item(item_key: 1u64, a11y_label: "Open", w: .fill, h: 30px) as part entry
-            menu_item(item_key: 2u64, a11y_label: "Save", w: .fill, h: 30px) as part entry
+    menu() @wire(headless::MenuBar::Entry) as part entry {
+        frame(a11y_label: "File", w: 100px, h: 36px) @wire(headless::Menu::Trigger) as part trigger
+        col(w: 144px) @wire(headless::Menu::Content) as part content {
+            menu_item(item_key: 1u64, a11y_label: "Open", w: .fill, h: 30px) @wire(headless::Menu::Entry) as part entry
+            menu_item(item_key: 2u64, a11y_label: "Save", w: .fill, h: 30px) @wire(headless::Menu::Entry) as part entry
         }
     }
 }
@@ -1901,9 +1901,9 @@ official::ContextMenu(items: [{ id: 2u64, label: "Rename" }]) {
         ),
         r#"
 context_menu() {
-    button(a11y_label: "Actions", w: 112px, h: 34px) as part trigger
-    col(w: 132px) as part content {
-        menu_item(item_key: 2u64, a11y_label: "Rename", w: .fill, h: 34px) as part entry {
+    button(a11y_label: "Actions", w: 112px, h: 34px) @wire(headless::ContextMenu::Trigger) as part trigger
+    col(w: 132px) @wire(headless::ContextMenu::Content) as part content {
+        menu_item(item_key: 2u64, a11y_label: "Rename", w: .fill, h: 34px) @wire(headless::ContextMenu::Entry) as part entry {
             on select => emit selected(2u64)
         }
     }
@@ -1931,11 +1931,11 @@ official::Drawer(open <=> open) { text("Project details") }
         ),
         r#"
 drawer() {
-    frame(a11y_label: "Details", w: 120px, h: 36px) as part trigger
-    col(w: 224px, h: 132px, a11y_label: "Details") as part content {
-        frame(h: 16px) as part handle
+    frame(a11y_label: "Details", w: 120px, h: 36px) @wire(headless::Drawer::Trigger) as part trigger
+    col(w: 224px, h: 132px, a11y_label: "Details") @wire(headless::Drawer::Content) as part content {
+        frame(h: 16px) @wire(headless::Drawer::Handle) as part handle
         text("Project details")
-        frame(a11y_label: "Close", w: 100px, h: 36px) as part close
+        frame(a11y_label: "Close", w: 100px, h: 36px) @wire(headless::Drawer::Close) as part close
     }
 }
 "#,
@@ -1963,10 +1963,10 @@ official::Popover(open <=> open) {
         ),
         r#"
 popover() {
-    frame(a11y_label: "Details", w: 116px, h: 34px) as part trigger
-    col(w: 180px, a11y_label: "Project details") as part content {
+    frame(a11y_label: "Details", w: 116px, h: 34px) @wire(headless::Popover::Trigger) as part trigger
+    col(w: 180px, a11y_label: "Project details") @wire(headless::Popover::Content) as part content {
         text("Project details")
-        frame(a11y_label: "Close", w: 100px, h: 34px) as part close
+        frame(a11y_label: "Close", w: 100px, h: 34px) @wire(headless::Popover::Close) as part close
     }
 }
 "#,
@@ -2003,8 +2003,8 @@ col(gap: 8px, align_x: .start) {
         r#"
 col(gap: 8px, align_x: .start) {
     hover_card(delay: 24ms) {
-        frame(a11y_label: "Preview", w: 120px, h: 34px) as part trigger
-        col(w: 180px, a11y_label: "Project information") as part content {
+        frame(a11y_label: "Preview", w: 120px, h: 34px) @wire(headless::HoverCard::Trigger) as part trigger
+        col(w: 180px, a11y_label: "Project information") @wire(headless::HoverCard::Content) as part content {
             text("Project information")
         }
     }
@@ -2032,8 +2032,8 @@ col(gap: 8px, align_x: .start) {
         r#"
 col(gap: 8px, align_x: .start) {
     tooltip(delay: 24ms) {
-        button(a11y_label: "Help", w: 108px, h: 34px) as part trigger
-        text("Project help") as part content
+        button(a11y_label: "Help", w: 108px, h: 34px) @wire(headless::Tooltip::Trigger) as part trigger
+        text("Project help") @wire(headless::Tooltip::Content) as part content
     }
     button(key: "other", a11y_label: "Other", w: 80px, h: 34px)
 }
@@ -2051,9 +2051,9 @@ fn toast_viewport_contract_on_official_and_minimal_skins() {
         OfficialSkin::app("official::ToastViewport"),
         r#"
 toast_viewport(w: 240px, visible_count: 1, hit: .passthrough) {
-    row(h: 44px, gap: 8px) as part item {
-        text("") as part message
-        button(a11y_label: "Dismiss", w: 96px, h: 36px) as part toast_dismiss
+    row(h: 44px, gap: 8px) @wire(headless::ToastViewport::Item) as part item {
+        text("") @wire(headless::ToastViewport::Message) as part message
+        button(a11y_label: "Dismiss", w: 96px, h: 36px) @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
     }
 }
 "#,
@@ -2088,8 +2088,8 @@ official::RadialWheel(items: [{ id: "east", label: "East" }, { id: "west", label
         r#"
 radial_menu(w: 190px, h: 190px, a11y_label: "Action wheel", deadzone: 20, hit: .opaque, value: null) {
     on change(id) => { if (id != null) { emit radial_selected(id ?? "") } }
-    text("East", item_key: "east", hit: .none, offset_x: 8px, offset_y: 80px, anchor: .top_end) as part item
-    text("West", item_key: "west", hit: .none, offset_x: 8px, offset_y: 80px, anchor: .top_start) as part item
+    text("East", item_key: "east", hit: .none, offset_x: 8px, offset_y: 80px, anchor: .top_end) @wire(headless::RadialMenu::Item) as part item
+    text("West", item_key: "west", hit: .none, offset_x: 8px, offset_y: 80px, anchor: .top_start) @wire(headless::RadialMenu::Item) as part item
 }
 "#,
         &[

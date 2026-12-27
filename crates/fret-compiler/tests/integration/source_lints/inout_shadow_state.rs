@@ -3,11 +3,12 @@ use super::{Severity, check, expect_warnings, lint};
 const RULE: &str = "W_REDUNDANT_INOUT_SHADOW_STATE";
 
 const FORWARDED_FALLBACK: &str = r#"
-component Child(inout active: Bool = false) { row(visible: active) }
-export component App(inout active: Bool = false) {
+component Child(inout active: Bool = state(false)) { row(visible: active) }
+export component App(inout active: Bool = state(false)) {
     state current: Bool = active
     let selected = is_provided(active) ? active : current
-    col(visible: selected) { Child(active <=>? active ?? current) }
+    let fallback = active ?? current
+    col(visible: selected) { Child(active <=>? active) }
 }
 "#;
 
@@ -22,7 +23,7 @@ component ToggleAction() wraps headless::Button {
     event change(next: Bool)
     row { on press => emit self::change(true) }
 }
-export component App(inout active: Bool = false) {
+export component App(inout active: Bool = state(false)) {
     state current: Bool = false
     let controlled = is_provided(active)
     let selected = !controlled ? current : active
@@ -85,7 +86,7 @@ fn diagnoses_the_state_declaration_and_respects_lint_levels() {
 #[test]
 fn leaves_independent_state_and_different_fallbacks_alone() {
     let same_type_and_initializer = r#"
-export component App(inout active: Bool = false) {
+export component App(inout active: Bool = state(false)) {
     state local_active: Bool = false
     row(visible: active || local_active)
 }
@@ -102,17 +103,17 @@ export component App(inout active: Bool = false) {
         HANDLER_FALLBACK.replace("visible: selected", "visible: selected || active");
     let forwarding_only = FORWARDED_FALLBACK
         .replace(
-            "    let selected = is_provided(active) ? active : current\n",
+            "    let selected = is_provided(active) ? active : current\n    let fallback = active ?? current\n",
             "",
         )
         .replace(
-            "col(visible: selected) { Child(active <=>? active ?? current) }",
-            "Child(active <=>? active ?? current)",
+            "col(visible: selected) { Child(active <=>? active) }",
+            "Child(active <=>? active)",
         );
     let different_default =
         HANDLER_FALLBACK.replace("state current: Bool = false", "state current: Bool = true");
     let unbacked = HANDLER_FALLBACK
-        .replace("inout active: Bool = false", "inout active: Bool")
+        .replace("inout active: Bool = state(false)", "inout? active: Bool")
         .replace(
             "!controlled ? current : active",
             "is_provided(active) ? active : current",

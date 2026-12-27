@@ -14,11 +14,11 @@ export component Orrery() {
             w: 310px,
             h: 90px,
         ) {
-            row(key: "bay-west") as export part first {
+            row(key: "bay-west") @wire(headless::SplitPane::First) as export part first {
                 row(key: "wheel-set", w: 70px, h: 22px)
             }
-            row &spindle(key: "spindle", w: 10px, h: .fill, a11y_label: "Resize bays") as export part handle
-            row(key: "bay-east") as export part second {
+            row &spindle(key: "spindle", w: 10px, h: .fill, a11y_label: "Resize bays") @wire(headless::SplitPane::Handle) as export part handle
+            row(key: "bay-east") @wire(headless::SplitPane::Second) as export part second {
                 row &drive(w: 36px, h: 16px)
             }
         }
@@ -105,11 +105,11 @@ fn split_pane_layout_settles_after_resizing_and_restores_the_uncontrolled_axis()
     let source = r#"@fret(1)
 extern readonly vertical: Bool
 export component Orrery() wraps headless::SplitPane {
-    col(orientation: vertical ? "vertical" : "horizontal", w: 100vw, h: 100vh,
+    col(orientation: vertical ? .vertical : .horizontal, w: 100vw, h: 100vh,
         default_value: 0.25, min_first: 40, min_second: 50) {
-        row(key: "first", w: 25px, h: 30px) as part first
-        row(w: 10px, h: 10px) as part handle
-        row(key: "second", w: 55px, h: 60px) as part second
+        row(key: "first", w: 25px, h: 30px) @wire(headless::SplitPane::First) as part first
+        row(w: 10px, h: 10px) @wire(headless::SplitPane::Handle) as part handle
+        row(key: "second", w: 55px, h: 60px) @wire(headless::SplitPane::Second) as part second
     }
 }
 "#;
@@ -177,9 +177,9 @@ export component FlowSplit() wraps headless::SplitPane {
         min_first: 40,
         min_second: 50,
     ) {
-        col(key: "first", w: 1fr, h: 1fr, overflow: .clip) as part first {}
-        frame(key: "handle", w: vertical ? 1fr : 10px, h: vertical ? 10px : 1fr) as part handle {}
-        col(key: "second", w: 1fr, h: 1fr, overflow: .clip) as part second {}
+        col(key: "first", w: 1fr, h: 1fr, overflow: .clip) @wire(headless::SplitPane::First) as part first {}
+        frame(key: "handle", w: vertical ? 1fr : 10px, h: vertical ? 10px : 1fr) @wire(headless::SplitPane::Handle) as part handle {}
+        col(key: "second", w: 1fr, h: 1fr, overflow: .clip) @wire(headless::SplitPane::Second) as part second {}
     }
 }
 "#;
@@ -238,7 +238,7 @@ fn split_pane_handle_publishes_the_physical_resize_cursor() {
                 .replace("min_second: 60", "min_second: 20")
                 .replace(
                     "reset_ratio: 0.6",
-                    "reset_ratio: 0.6, orientation: \"vertical\"",
+                    "reset_ratio: 0.6, orientation: .vertical",
                 )
                 .replace("w: 10px, h: .fill", "w: .fill, h: 10px"),
             CursorIcon::NsResize,
@@ -258,9 +258,9 @@ extern readonly details_open: Bool
 export component Orrery() wraps headless::SplitPane {
     row(key: "split", w: 310px, h: 90px, gap: 5px,
         default_value: 0.4, collapse_when_empty: collapse_empty) {
-        row(key: "first") as part first
-        frame(key: "handle", w: 10px, h: 1fr) as part handle
-        row(key: "collapse-when-empty") as part second {
+        row(key: "first") @wire(headless::SplitPane::First) as part first
+        frame(key: "handle", w: 10px, h: 1fr) @wire(headless::SplitPane::Handle) as part handle
+        row(key: "collapse-when-empty") @wire(headless::SplitPane::Second) as part second {
             if details_open { frame(w: 20px, h: 20px) }
         }
     }
@@ -309,10 +309,10 @@ export component Orrery() wraps headless::SplitPane {
     row(key: "split", w: 320px, h: 90px, gap: 6px, value_unit: .pixels,
         value <=> expanded_width, min_first: collapsed ? 48 : 90,
         max_first: collapsed ? 48 : 180, min_second: 100, reset_size: 120, step: 8) {
-        col(key: "navigation", w: 1fr, h: 1fr) as part first
+        col(key: "navigation", w: 1fr, h: 1fr) @wire(headless::SplitPane::First) as part first
         frame(key: "handle", w: 10px, h: 1fr,
-            display: collapsed ? .none : .auto) as part handle
-        col(key: "content", w: 1fr, h: 1fr) as part second
+            display: collapsed ? .none : .auto) @wire(headless::SplitPane::Handle) as part handle
+        col(key: "content", w: 1fr, h: 1fr) @wire(headless::SplitPane::Second) as part second
     }
 }
 "#;
@@ -374,9 +374,9 @@ export component Orrery() wraps headless::ResizablePanelGroup {
         for panel, index in specs key panel.id {
             if index > 0 {
                 frame(item_key: panel.id, key: f"divider-{panel.id}",
-                    w: 5px, h: 1fr, a11y_label: panel.id) as part handle
+                    w: 5px, h: 1fr, a11y_label: panel.id) @wire(headless::ResizablePanelGroup::Handle) as part handle
             }
-            col(item_key: panel.id, key: panel.id, w: 1fr, h: 1fr) as part panel
+            col(item_key: panel.id, key: panel.id, w: 1fr, h: 1fr) @wire(headless::ResizablePanelGroup::Panel) as part panel
         }
     }
 }

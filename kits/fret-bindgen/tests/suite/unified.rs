@@ -466,7 +466,7 @@ export struct Network { proxy: Bool }
 bus Settings { extern network: Network }
 export component Main() {
     switch(value <=> Settings::network.proxy) {
-        row &toggle(a11y_label: "Proxy") as export part trigger: Skin<Paint> { text("Proxy") }
+        row &toggle(a11y_label: "Proxy") @wire(headless::Switch::Trigger) as export part trigger: Skin<Paint> { text("Proxy") }
     }
 }
 "#;

@@ -229,7 +229,7 @@ drag_number &gain_scrub(
     wheel_adjust: true,
     w: 160px,
 ) {
-    text_input(a11y_label: "Gain value", w: 160px, h: 32px) as part input
+    text_input(a11y_label: "Gain value", w: 160px, h: 32px) @wire(headless::DragNumber::Input) as part input
 }
 "#,
                 &[("gain", UiValue::Null)],

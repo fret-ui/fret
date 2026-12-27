@@ -43,6 +43,17 @@ impl WireRole {
             .filter(|r| r.wire == self)
     }
 }
+/// Static controller attachment failure, preserved when a host compiles source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WireFailure {
+    /// The endpoint occurs fewer times than required.
+    Missing(WireRole, u32),
+    /// The endpoint exceeds its occurrence limit.
+    Duplicate(WireRole, u32),
+    /// The endpoint is outside its required parent.
+    Misplaced(WireRole),
+}
 /// Authored multiplicity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cardinality {

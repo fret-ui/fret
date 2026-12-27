@@ -57,15 +57,23 @@ const SKINS: [Skin; 2] = [
 
 impl Skin {
     fn source(self, kind: &str, properties: &str) -> String {
+        let controller = match kind {
+            "listbox" => "Listbox",
+            "select" => "Select",
+            "combobox" => "Combobox",
+            "autocomplete" => "Autocomplete",
+            "command_palette" => "CommandPalette",
+            _ => unreachable!("{kind}"),
+        };
         let opener = match kind {
             "select" | "command_palette" => format!(
-                r#"row &{0}(key: "{0}", w: 100px, h: 30px, a11y_label: "Open") as export part trigger"#,
+                r#"row &{0}(key: "{0}", w: 100px, h: 30px, a11y_label: "Open") @wire(headless::{controller}::Trigger) as export part trigger"#,
                 self.opener
             ),
             _ => String::new(),
         };
         let editor = format!(
-            r#"text_input &{0}(key: "{0}", h: 36px, w: 130px, a11y_label: "Find") as export part input"#,
+            r#"text_input &{0}(key: "{0}", h: 36px, w: 130px, a11y_label: "Find") @wire(headless::{controller}::Input) as export part input"#,
             self.editor
         );
         let outside = if matches!(kind, "combobox" | "autocomplete") {
@@ -87,10 +95,10 @@ impl Skin {
             let disabled = key == "birch";
             let row = if kind == "command_palette" {
                 format!(
-                    r#"row &{node}(key: "{node}", h: 32px) as export part option {{
-    text as export part option_label
-    text as export part shortcut
-    text as export part disabled_reason
+                    r#"row &{node}(key: "{node}", h: 32px) @wire(headless::{controller}::Option) as export part option {{
+    text @wire(headless::{controller}::OptionLabel) as export part option_label
+    text @wire(headless::{controller}::Shortcut) as export part shortcut
+    text @wire(headless::{controller}::DisabledReason) as export part disabled_reason
 }}"#
                 )
             } else if self.nested {
@@ -102,13 +110,13 @@ impl Skin {
     hit: .opaque,
     w: 150px,
     h: 32px,
-) as export part option {{
-    row {{ text("{label}", selectable: false) as export part option_label }}
+) @wire(headless::{controller}::Option) as export part option {{
+    row {{ text("{label}", selectable: false) @wire(headless::{controller}::OptionLabel) as export part option_label }}
 }}"#
                 )
             } else {
                 format!(
-                    r#"text &{node}("{label}", selectable: false, hit: .opaque, key: "{node}", item_key: "{key}", disabled: {disabled}, w: 150px, h: 32px) as export part option"#
+                    r#"text &{node}("{label}", selectable: false, hit: .opaque, key: "{node}", item_key: "{key}", disabled: {disabled}, w: 150px, h: 32px) @wire(headless::{controller}::Option) as export part option"#
                 )
             };
             rows.push_str(&row);
@@ -117,17 +125,17 @@ impl Skin {
         if kind == "command_palette" {
             rows = format!(
                 r#"{editor}
-col &{0}(key: "{0}") as export part results {{ {rows} }}"#,
+col &{0}(key: "{0}") @wire(headless::{controller}::Results) as export part results {{ {rows} }}"#,
                 self.results
             );
         } else {
             rows = format!(
-                r#"col &{0}(key: "{0}", a11y_label: "Plants") as export part group {{ {rows} }}"#,
+                r#"col &{0}(key: "{0}", a11y_label: "Plants") @wire(headless::{controller}::Group) as export part group {{ {rows} }}"#,
                 self.group
             );
         }
         let content = format!(
-            r#"col &{0}(key: "{0}", w: 150px) as export part content {{ {rows} }}"#,
+            r#"col &{0}(key: "{0}", w: 150px) @wire(headless::{controller}::Content) as export part content {{ {rows} }}"#,
             self.content
         );
         let body = if self.nested {
@@ -708,7 +716,7 @@ fn autocomplete_arrow_accepts_the_only_match_before_form_submit() {
         let collection = source.find("autocomplete &dial(").unwrap();
         source.insert_str(
             collection,
-            "field { row as export part input {\n            ",
+            "field { row @wire(headless::Field::Input) as export part input {\n            ",
         );
         let form_end = source.rfind("    }\n}").unwrap();
         source.insert_str(form_end, "        } } }\n");
@@ -919,20 +927,12 @@ fn palette_close_freezes_rendered_query_and_results_until_reopen() {
 #[test]
 fn missing_content_is_reported_for_the_authored_skin() {
     for skin in SKINS {
-        let source = skin
-            .source("select", "")
-            .replace(" as export part content", "");
-        let mut runtime = BaseRuntime::default();
-        let error = runtime
-            .mount(
-                &mut UiTree::new(),
-                &mut DataStore::new(),
-                parse_blueprint(&source).unwrap(),
-                skin.template,
-                Default::default(),
-            )
-            .unwrap_err()
-            .to_string();
+        let source = skin.source("select", "").replace(
+            " @wire(headless::Select::Content) as export part content",
+            "",
+        );
+        let error = parse_blueprint(&source).unwrap_err().to_string();
+        assert!(error.contains("E205: invalid @wire cardinality for Select::Content"));
         assert!(
             error.contains("select") && error.contains("content"),
             "{error}"
@@ -966,7 +966,7 @@ fn virtual_listbox_reuses_mounts_and_retires_stale_actions_across_ten_thousand_r
     let mut ui = Harness::new(
         r#"@fret(1)
 export component Spool() {
-    listbox &spool(key: "spool") { row as export part content }
+    listbox &spool(key: "spool") { row @wire(headless::Listbox::Content) as export part content }
 }"#,
         "Spool",
     );

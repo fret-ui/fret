@@ -11,8 +11,8 @@ fn accordion_rejects_unmatched_and_duplicate_static_keys() {
 @fret(1)
 export component Main() {
     accordion &fold(key: "fold") {
-        row(item_key: "one") as export part trigger
-        row(item_key: "one") as export part content
+        row(item_key: "one") @wire(headless::Accordion::Trigger) as export part trigger
+        row(item_key: "one") @wire(headless::Accordion::Content) as export part content
     }
 }
 "#;
@@ -31,13 +31,13 @@ export component Main() {
     let root = mount.root();
     for (candidate, expected) in [
         (
-            source.replace("item_key: \"one\") as export part content", "item_key: \"two\") as export part content"),
+            source.replace("item_key: \"one\") @wire(headless::Accordion::Content) as export part content", "item_key: \"two\") @wire(headless::Accordion::Content) as export part content"),
             "unmatched key",
         ),
         (
             source.replace(
-                "row(item_key: \"one\") as export part trigger",
-                "row(item_key: \"one\") as export part trigger\n        row(item_key: \"one\") as export part trigger",
+                "row(item_key: \"one\") @wire(headless::Accordion::Trigger) as export part trigger",
+                "row(item_key: \"one\") @wire(headless::Accordion::Trigger) as export part trigger\n        row(item_key: \"one\") @wire(headless::Accordion::Trigger) as export part trigger",
             ),
             "duplicate key",
         ),
@@ -59,8 +59,8 @@ export component Main() {
             "state dynamic_key: String = \"one\"\nexport component Main()",
         )
         .replace(
-            "item_key: \"one\") as export part content",
-            "item_key: dynamic_key) as export part content",
+            "item_key: \"one\") @wire(headless::Accordion::Content) as export part content",
+            "item_key: dynamic_key) @wire(headless::Accordion::Content) as export part content",
         );
     runtime
         .reload(
@@ -71,10 +71,10 @@ export component Main() {
         )
         .unwrap();
     let conditional = source.replace(
-        "row(item_key: \"one\") as export part content",
-        r#"row(item_key: "two") as export part trigger
-        if true { row(item_key: "one") as export part content }
-        if false { row(item_key: "two") as export part content }"#,
+        "row(item_key: \"one\") @wire(headless::Accordion::Content) as export part content",
+        r#"row(item_key: "two") @wire(headless::Accordion::Trigger) as export part trigger
+        if true { row(item_key: "one") @wire(headless::Accordion::Content) as export part content }
+        if false { row(item_key: "two") @wire(headless::Accordion::Content) as export part content }"#,
     );
     runtime
         .reload(
@@ -124,9 +124,9 @@ export component Solarium() {
                     w: 140px,
                     h: 24px,
                     skin: PaperSkin,
-                ) as export part trigger
+                ) @wire(headless::Collapsible::Trigger) as export part trigger
             }
-            row &ledger_content(key: "ledger_content", h: 36px) as export part content {
+            row &ledger_content(key: "ledger_content", h: 36px) @wire(headless::Collapsible::Content) as export part content {
                 button &ledger_action(key: "ledger_action", value: "Inventory action", w: 140px, h: 26px)
             }
         }
@@ -138,27 +138,27 @@ export component Solarium() {
                     key: "seed_button",
                     item_key: "seed",
                     h: 22px,
-                ) as export part trigger
-                row &seed_details(key: "seed_details", item_key: "seed", h: 20px) as export part content
+                ) @wire(headless::Accordion::Trigger) as export part trigger
+                row &seed_details(key: "seed_details", item_key: "seed", h: 20px) @wire(headless::Accordion::Content) as export part content
                 text &soil_button(
                     "Soil",
                     hit: .opaque,
                     key: "soil_button",
                     item_key: "soil",
                     h: 22px,
-                ) as export part trigger
-                row &soil_details(key: "soil_details", item_key: "soil", h: 20px) as export part content
+                ) @wire(headless::Accordion::Trigger) as export part trigger
+                row &soil_details(key: "soil_details", item_key: "soil", h: 20px) @wire(headless::Accordion::Content) as export part content
             }
         }
         SeasonTabs &seasons {
-            row(w: 320px, h: 36px) as export part strip {
+            row(w: 320px, h: 36px) @wire(headless::Tabs::Strip) as export part strip {
                 text &spring_tab(
                     "Spring",
                     hit: .opaque,
                     key: "spring_tab",
                     item_key: "spring",
                     w: 70px,
-                ) as export part tab
+                ) @wire(headless::Tabs::Tab) as export part tab
                 text &summer_tab(
                     "Summer",
                     hit: .opaque,
@@ -166,72 +166,72 @@ export component Solarium() {
                     item_key: "summer",
                     w: 90px,
                     disabled: hide_summer,
-                ) as export part tab
+                ) @wire(headless::Tabs::Tab) as export part tab
                 text &autumn_tab(
                     "Autumn",
                     hit: .opaque,
                     key: "autumn_tab",
                     item_key: "autumn",
                     w: 80px,
-                ) as export part tab
-                row &marker(key: "marker", h: 2px) as export part indicator
+                ) @wire(headless::Tabs::Tab) as export part tab
+                row &marker(key: "marker", h: 2px) @wire(headless::Tabs::Indicator) as export part indicator
             }
             col {
-                row(item_key: "spring", h: 24px) as export part panel {
+                row(item_key: "spring", h: 24px) @wire(headless::Tabs::Panel) as export part panel {
                     text &buds("Buds", key: "buds")
                 }
-                row(item_key: "summer", h: 24px) as export part panel {
+                row(item_key: "summer", h: 24px) @wire(headless::Tabs::Panel) as export part panel {
                     text &fruit("Fruit", key: "fruit")
                 }
-                row(item_key: "autumn", h: 24px) as export part panel {
+                row(item_key: "autumn", h: 24px) @wire(headless::Tabs::Panel) as export part panel {
                     text &leaves("Leaves", key: "leaves")
                 }
             }
         }
         menu_bar &bench(key: "bench") {
-            menu &tools(key: "tools", w: 90px) as export part entry {
-                text &tools_tab("Tools", key: "tools_tab", w: 90px, h: 26px, hit: .opaque) as export part trigger
-                col &tools_items(key: "tools_items", w: 102px, h: 75px) as export part content {
+            menu &tools(key: "tools", w: 90px) @wire(headless::MenuBar::Entry) as export part entry {
+                text &tools_tab("Tools", key: "tools_tab", w: 90px, h: 26px, hit: .opaque) @wire(headless::Menu::Trigger) as export part trigger
+                col &tools_items(key: "tools_items", w: 102px, h: 75px) @wire(headless::Menu::Content) as export part content {
                     menu_item &restricted(
                         key: "restricted",
                         disabled: true,
                         a11y_label: "Restricted",
                         h: 25px,
-                    ) as export part entry
-                    menu_item_checkbox &wash(key: "wash", a11y_label: "Wash", h: 25px) as export part entry
-                    menu_item &file(key: "file", a11y_label: "File sample", h: 25px) as export part entry {
+                    ) @wire(headless::Menu::Entry) as export part entry
+                    menu_item_checkbox &wash(key: "wash", a11y_label: "Wash", h: 25px) @wire(headless::Menu::Entry) as export part entry
+                    menu_item &file(key: "file", a11y_label: "File sample", h: 25px) @wire(headless::Menu::Entry) as export part entry {
                         on select => emit file_sample()
                     }
                 }
             }
-            menu &plants(key: "plants", w: 100px) as export part entry {
-                text &plants_tab("Plants", key: "plants_tab", w: 100px, h: 26px, hit: .opaque) as export part trigger
-                col &plants_items(key: "plants_items", w: 108px, h: 55px) as export part content {
+            menu &plants(key: "plants", w: 100px) @wire(headless::MenuBar::Entry) as export part entry {
+                text &plants_tab("Plants", key: "plants_tab", w: 100px, h: 26px, hit: .opaque) @wire(headless::Menu::Trigger) as export part trigger
+                col &plants_items(key: "plants_items", w: 108px, h: 55px) @wire(headless::Menu::Content) as export part content {
                     menu_item_radio &tree_choice(
                         key: "tree_choice",
                         group: "species",
                         default_value: true,
                         h: 25px,
-                    ) as export part entry
+                    ) @wire(headless::Menu::Entry) as export part entry
                     menu_item_radio &fern_choice(
                         key: "fern_choice",
                         group: "species",
                         h: 25px,
-                    ) as export part entry
+                    ) @wire(headless::Menu::Entry) as export part entry
                 }
             }
         }
         context_menu &context(key: "context") {
-            row &worktop(key: "worktop", w: 140px, h: 28px) as export part trigger
-            row &context_items(key: "context_items", w: 102px, h: 44px) as export part content {
-                text("Sample", item_key: "sample", h: 26px) as export part item
+            row &worktop(key: "worktop", w: 140px, h: 28px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row &context_items(key: "context_items", w: 102px, h: 44px) @wire(headless::ContextMenu::Content) as export part content {
+                text("Sample", item_key: "sample", h: 26px) @wire(headless::ContextMenu::Item) as export part item
             }
         }
         radial_menu &dial(key: "dial", w: 160px, h: 160px, deadzone: 20) {
-            row &east(key: "east", item_key: "east", w: 32px, h: 26px) as export part item
-            row &south(key: "south", item_key: "south", w: 32px, h: 26px) as export part item
-            row &west(key: "west", item_key: "west", w: 32px, h: 26px) as export part item
-            row &north(key: "north", item_key: "north", w: 32px, h: 26px) as export part item
+            row &east(key: "east", item_key: "east", w: 32px, h: 26px) @wire(headless::RadialMenu::Item) as export part item
+            row &south(key: "south", item_key: "south", w: 32px, h: 26px) @wire(headless::RadialMenu::Item) as export part item
+            row &west(key: "west", item_key: "west", w: 32px, h: 26px) @wire(headless::RadialMenu::Item) as export part item
+            row &north(key: "north", item_key: "north", w: 32px, h: 26px) @wire(headless::RadialMenu::Item) as export part item
         }
     }
 }
@@ -426,11 +426,11 @@ fn grouped_menus() -> String {
     SOURCE
         .replace("menu_bar &bench", "row &bench")
         .replace(
-            r#"menu &tools(key: "tools", w: 90px) as export part entry"#,
+            r#"menu &tools(key: "tools", w: 90px) @wire(headless::MenuBar::Entry) as export part entry"#,
             r#"menu &tools(key: "tools", w: 90px, menu_group: "workbench")"#,
         )
         .replace(
-            r#"menu &plants(key: "plants", w: 100px) as export part entry"#,
+            r#"menu &plants(key: "plants", w: 100px) @wire(headless::MenuBar::Entry) as export part entry"#,
             r#"menu &plants(key: "plants", w: 100px, menu_group: "workbench")"#,
         )
 }
@@ -438,13 +438,13 @@ fn grouped_menus() -> String {
 fn controlled_menus() -> Harness {
     let source = menu_requests(SOURCE)
         .replace(
-            r#"menu &tools(key: "tools", w: 90px) as export part entry {"#,
-            r#"RequestedMenu &tools(key: "tools", menu_width: 90px, shown: tools_open) as export part entry = entry {
+            r#"menu &tools(key: "tools", w: 90px) @wire(headless::MenuBar::Entry) as export part entry {"#,
+            r#"RequestedMenu &tools(key: "tools", menu_width: 90px, shown: tools_open) @wire(headless::MenuBar::Entry) as export part entry = entry {
                 on open_change(open) => emit menu_open(open)"#,
         )
         .replace(
-            r#"menu &plants(key: "plants", w: 100px) as export part entry {"#,
-            r#"RequestedMenu &plants(key: "plants", menu_width: 100px, shown: plants_open) as export part entry = entry {
+            r#"menu &plants(key: "plants", w: 100px) @wire(headless::MenuBar::Entry) as export part entry {"#,
+            r#"RequestedMenu &plants(key: "plants", menu_width: 100px, shown: plants_open) @wire(headless::MenuBar::Entry) as export part entry = entry {
                 on open_change(open) => emit menu_open(open)"#,
         );
     Harness::from_source(&source)
@@ -458,8 +458,8 @@ fn menu_store_close_freezes_payload_before_exit_motion() {
             "key: \"tools\", w: 90px, open: tools_open",
         )
         .replace(
-            "h: 75px) as export part content {",
-            "h: 75px) as export part content {\n                    text &title(caption, key: \"title\")",
+            "h: 75px) @wire(headless::Menu::Content) as export part content {",
+            "h: 75px) @wire(headless::Menu::Content) as export part content {\n                    text &title(caption, key: \"title\")",
         );
     let mut ui = Harness::from_source(&source);
     for (path, value) in [("tools_open", true.into()), ("caption", "Tools".into())] {
@@ -651,12 +651,12 @@ fn menu_bar_arrows_retire_the_previous_panel_without_exit_overlap() {
 #[test]
 fn nested_drag_number_opens_its_context_menu_only_when_idle() {
     let source = SOURCE.replace(
-        r#"row &worktop(key: "worktop", w: 140px, h: 28px) as export part trigger"#,
-        r#"row &worktop(key: "worktop", w: 140px, h: 28px) as export part trigger {
+        r#"row &worktop(key: "worktop", w: 140px, h: 28px) @wire(headless::ContextMenu::Trigger) as export part trigger"#,
+        r#"row &worktop(key: "worktop", w: 140px, h: 28px) @wire(headless::ContextMenu::Trigger) as export part trigger {
                 drag_number &quantity(key: "quantity", default_value: 4) {
                     row {
-                        row &scrub(key: "scrub", w: 56px, h: 26px) as export part handle
-                        text_input &number(key: "number", w: 70px, h: 26px) as export part input
+                        row &scrub(key: "scrub", w: 56px, h: 26px) @wire(headless::DragNumber::Handle) as export part handle
+                        text_input &number(key: "number", w: 70px, h: 26px) @wire(headless::DragNumber::Input) as export part input
                     }
                 }
             }"#,
@@ -792,7 +792,7 @@ fn tabs_keep_bindings_active_release_retained_state_and_destroy_inactive_childre
                 "text &buds(\"Buds\", key: \"buds\")",
                 r#"
 text &buds(caption, key: "buds")
-toggle &tagged(key: "tagged") { row &tag_switch(key: "tag_switch", h: 20px) as export part trigger }
+toggle &tagged(key: "tagged") { row &tag_switch(key: "tag_switch", h: 20px) @wire(headless::Toggle::Trigger) as export part trigger }
 "#,
             );
         let mut ui = Harness::from_source(&source);
@@ -1079,6 +1079,7 @@ fn radial_capture_cannot_outlive_a_reloaded_control() {
         assert_eq!(ui.tree.pointer_capture(id).unwrap().target, ui.node("dial"));
         let removed = SOURCE
             .replace("radial_menu &dial", "row &dial")
+            .replace("@wire(headless::RadialMenu::Item) ", "")
             .replace(", deadzone: 20", "");
         for source in [&removed, SOURCE] {
             ui.runtime
@@ -1107,14 +1108,14 @@ fn radial_capture_cannot_outlive_a_reloaded_control() {
 
 #[test]
 fn invalid_disclosure_skin_keeps_existing_parts_without_fallback() {
-    let mut ui = Harness::new();
+    let ui = Harness::new();
     let root = ui.mount.root();
     let content = ui.node("ledger_content");
     let count = ui.tree.len();
     for (candidate, expected) in [
         (
             SOURCE.replace(
-                "key: \"ledger_content\", h: 36px) as export part content",
+                "key: \"ledger_content\", h: 36px) @wire(headless::Collapsible::Content) as export part content",
                 "key: \"ledger_content\", h: 36px)",
             ),
             ControlAttachErrorKind::Missing {
@@ -1125,7 +1126,7 @@ fn invalid_disclosure_skin_keeps_existing_parts_without_fallback() {
         (
             SOURCE.replace(
                 "row &ledger_content",
-                "row as export part content\n            row &ledger_content",
+                "row @wire(headless::Collapsible::Content) as export part content\n            row &ledger_content",
             ),
             ControlAttachErrorKind::Duplicate {
                 maximum: 1,
@@ -1133,15 +1134,8 @@ fn invalid_disclosure_skin_keeps_existing_parts_without_fallback() {
             },
         ),
     ] {
-        let error = ui
-            .runtime
-            .reload(
-                &mut ui.tree,
-                &mut ui.store,
-                &mut ui.mount,
-                parse_blueprint(&candidate).unwrap(),
-            )
-            .unwrap_err();
+        let error = parse_blueprint(&candidate).unwrap_err();
+        assert!(error.message.starts_with("E205:"), "{error}");
         let details = error.control_attachment().unwrap();
         assert_eq!(details.part, "content");
         assert_eq!(details.kind, expected);
@@ -1161,10 +1155,10 @@ fn dock_tabs_request_close_from_middle_click_and_close_button() {
                     key: "spring_tab",
                     item_key: "spring",
                     w: 70px,
-                ) as export part tab"#,
-            r#"row &spring_tab(key: "spring_tab", item_key: "spring", closable: true, w: 70px) as export part tab {
+                ) @wire(headless::Tabs::Tab) as export part tab"#,
+            r#"row &spring_tab(key: "spring_tab", item_key: "spring", closable: true, w: 70px) @wire(headless::Tabs::Tab) as export part tab {
                     text("Spring", w: 44px, hit: .none)
-                    button &close_spring(key: "close_spring", w: 24px, h: 24px) as export part close
+                    button &close_spring(key: "close_spring", w: 24px, h: 24px) @wire(headless::Tabs::Close) as export part close
                 }"#,
         )
         .replace(r#"key: "autumn_tab","#, r#"key: "autumn_tab", closable: false,"#);
@@ -1348,9 +1342,9 @@ fn controlled_menu_group_uses_the_latest_hover_at_the_close_receipt() {
         )
         .replace("        }\n        context_menu &context", r#"
             menu &seeds(key: "seeds", menu_group: "workbench", w: 90px) {
-                text &seeds_tab("Seeds", key: "seeds_tab", w: 90px, h: 26px, hit: .opaque) as export part trigger
-                col &seeds_items(key: "seeds_items", w: 90px, h: 26px) as export part content {
-                    text("Sow", h: 26px) as export part item
+                text &seeds_tab("Seeds", key: "seeds_tab", w: 90px, h: 26px, hit: .opaque) @wire(headless::Menu::Trigger) as export part trigger
+                col &seeds_items(key: "seeds_items", w: 90px, h: 26px) @wire(headless::Menu::Content) as export part content {
+                    text("Sow", h: 26px) @wire(headless::Menu::Item) as export part item
                 }
             }
         }

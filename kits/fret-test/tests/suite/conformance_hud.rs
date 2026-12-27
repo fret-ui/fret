@@ -311,7 +311,7 @@ export component Scene() {
             button(key: "peer_a", a11y_label: "Move", w: .fill, h: 40px)
             base_button(w: .fill) {
                 on press => emit peer_pressed()
-                button(key: "peer_b", a11y_label: "Jump", w: .fill, h: 40px) as part trigger
+                button(key: "peer_b", a11y_label: "Jump", w: .fill, h: 40px) @wire(headless::Button::Trigger) as part trigger
             }
         }
     }

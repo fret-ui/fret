@@ -1072,14 +1072,12 @@ FRET_SCRIM_TAGS = FRET_SHELL_TAGS | {"stack", "grid", "grid_lanes", "flow"} | FR
 # to an enclosing `wraps headless::*` controller, matching `registry::TRIGGER`,
 # `registry::OPTION`, `sortable::SORTABLE_HANDLE`, and
 # `crates/fret-base/src/controls/layers/mod.rs::is_layer_close_part`.
-FRET_COMPOUND_HEADLESS_PARTS = {"trigger", "close", "safe_action", "authored_close", "sortable_handle"}
+FRET_COMPOUND_HEADLESS_PARTS = {"Trigger", "Close", "SafeAction", "AuthoredClose", "SortableHandle", "Option"}
 
 # Existing collection, timeline, and action surfaces, keyed by registry,
 # component, tag, and part/handle/key/label. Each entry covers a single node
 # across the registry so moving a component between modules preserves the check.
 EXISTING_REGISTRY_SHELLS = {
-    ("fret-ui-app", "CommandOption", "row", "option"),
-    ("fret-ui-studio", "CommandOption", "row", "option"),
     ("fret-ui-studio", "AssetTile", "col", "option"),
     ("fret-ui-app", "Combobox", "button", "retry"),
     ("fret-ui-app", "DataTable", "button", "column"),
@@ -1097,9 +1095,9 @@ EXISTING_REGISTRY_SHELLS = {
 
 def fret_node_header(
     tokens: list[str], groups: dict[int, int], start: int,
-) -> tuple[int, int | None, str, str]:
+) -> tuple[int, int | None, str, str, str]:
     index = start + 1
-    handle = part = ""
+    handle = part = wire = ""
     if tokens[index:index + 1] == ["&"]:
         handle = tokens[index + 1]
         index += 2
@@ -1108,7 +1106,11 @@ def fret_node_header(
         index = groups[args] + 1
     while index < len(tokens):
         if tokens[index] == "@" and index + 2 in groups and tokens[index + 2] == "(":
-            index = groups[index + 2] + 1
+            end = groups[index + 2]
+            if (tokens[index + 1] == "wire" and end == index + 8
+                    and tokens[index + 3:index + 5] == ["headless", "::"] and tokens[index + 6] == "::"):
+                wire = tokens[index + 7]
+            index = end + 1
         elif tokens[index] == "as":
             index += 2 if tokens[index + 1:index + 2] == ["export"] else 1
             if tokens[index:index + 1] != ["part"]:
@@ -1121,7 +1123,7 @@ def fret_node_header(
                 index = rust_decl_end(tokens, groups, index + 3, {">"}) + 1
         else:
             break
-    return index, args, handle, part
+    return index, args, handle, part, wire
 
 
 def fret_scrim_call_end(tokens: list[str], groups: dict[int, int], index: int) -> int | None:
@@ -1186,7 +1188,7 @@ def fret_shell_anchor(tokens: list[str], props: dict[str, tuple[int, int]], hand
 
 def fret_component_issues(
     tokens: list[str], groups: dict[int, int], breaks: set[int], body: int,
-    registry: str, name: str, controller: str, allowances: set[tuple[str, str, str, str]],
+    registry: str, name: str, controller: str, allowances: set[tuple[str, str, str, str]], root_role: str = "",
 ) -> Iterator[tuple[int, str]]:
     studio = registry == "fret-ui-studio"
     primitive = name in {"Button", "IconButton"}
@@ -1218,7 +1220,7 @@ def fret_component_issues(
                     if call_end is not None and (call_end in breaks or tokens[call_end:call_end + 1] in ([";"], ["}"])):
                         scrims.add(binding)
                 if token in node_tags and tokens[index + 1] != "::":
-                    child, args, handle, part = fret_node_header(tokens, groups, index)
+                    child, args, handle, part, wire = fret_node_header(tokens, groups, index)
                     props = {} if args is None else {
                         tokens[left]: (left + 2, right)
                         for left, right in fret_arguments(tokens, groups, args)
@@ -1228,12 +1230,13 @@ def fret_component_issues(
                         token == "button" or fret_has_click(tokens, groups, child)
                     ):
                         wrapped_root = depth == 0 and controller in FRET_ACTIVATION_CONTROLLERS
+                        # The shell check also covers visual faces that receive their wire at
+                        # a call site. Only the compiler determines behavioral ownership.
                         projected_part = (
-                            (bool(controller) and bool(part) and part != "root"
-                             and (part != "option" or controller in {"CommandPalette", "Combobox", "Listbox", "Select"}))
-                            or part in FRET_COMPOUND_HEADLESS_PARTS
-                            or (part == "option" and token == "row" and name == "CommandItem"
-                                and depth == 0 and "item_key" in props)
+                            wire in FRET_COMPOUND_HEADLESS_PARTS
+                            or (depth == 0 and root_role in FRET_COMPOUND_HEADLESS_PARTS)
+                            or (bool(controller) and bool(part) and part not in {"root", "option"})
+                            or part in {"trigger", "close", "safe_action", "authored_close", "sortable_handle"}
                         )
                         if not wrapped_root and not projected_part:
                             anchor = fret_shell_anchor(tokens, props, handle, part)
@@ -1300,7 +1303,7 @@ def check_official_registry_sources(
             if tokens[params:params + 1] == ["("] and params in groups:
                 for left, right in fret_arguments(tokens, groups, params):
                     if tokens[left] == "inout":
-                        left += 2 if tokens[left + 1:left + 2] == ["!"] else 1
+                        left += 2 if tokens[left + 1:left + 2] in (["!"], ["?"]) else 1
                     if (tokens[left:left + 3] == ["high_contrast", ":", "Bool"]
                             and (left + 3 == right or tokens[left + 3] in {"=", "@"})):
                         report(left, f"{name} duplicates high_contrast: Bool. Read the environment or theme contrast token")
@@ -1310,7 +1313,8 @@ def check_official_registry_sources(
                 wraps = tokens[after_params:after_params + 4]
                 controller = wraps[3] if len(wraps) == 4 and wraps[:3] == ["wraps", "headless", "::"] else ""
                 if body in groups:
-                    for site, issue in fret_component_issues(tokens, groups, breaks, body, registry, name, controller, allowances):
+                    role = tokens[after_params + 5] if controller and tokens[after_params + 4:after_params + 5] == ["::"] else ""
+                    for site, issue in fret_component_issues(tokens, groups, breaks, body, registry, name, controller, allowances, role):
                         report(site, issue)
 
     full_scan = (

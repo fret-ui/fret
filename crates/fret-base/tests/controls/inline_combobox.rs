@@ -98,22 +98,22 @@ component TestComboboxRoot(inout value: String? = state(null)) wraps headless::C
 }
 
 component TestComboboxInput(placeholder: String = "Select framework...") {
-    row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) as export part anchor {
-        text_input(key: "combo_input", w: 1fr, h: 32px, placeholder: placeholder) as export part input
-        frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") as export part clear
-        frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Toggle") as export part trigger
+    row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) @wire(headless::Combobox::Anchor) as export part anchor {
+        text_input(key: "combo_input", w: 1fr, h: 32px, placeholder: placeholder) @wire(headless::Combobox::Input) as export part input
+        frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") @wire(headless::Combobox::Clear) as export part clear
+        frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Toggle") @wire(headless::Combobox::Trigger) as export part trigger
     }
 }
 
 component TestComboboxContent() {
-    col(key: "combo_content", w: clamp(128px, .fit, 420px)) as export part content {
+    col(key: "combo_content", w: clamp(128px, .fit, 420px)) @wire(headless::Combobox::Content) as export part content {
         slot
     }
 }
 
 component TestComboboxItem(item_key: String, label: String, key_name: String) {
-    row(key: key_name, item_key: item_key, w: 100%, h: 30px, hit: .opaque, a11y_label: label) as export part option {
-        text(label, selectable: false) as export part option_label
+    row(key: key_name, item_key: item_key, w: 100%, h: 30px, hit: .opaque, a11y_label: label) @wire(headless::Combobox::Option) as export part option {
+        text(label, selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
     }
 }
 
@@ -361,31 +361,31 @@ component TestSelectRoot(inout value: String? = state(null)) wraps headless::Sel
 }
 
 component TestSelectTrigger() {
-    row(key: "sel_trigger", w: 220px, h: 36px, hit: .opaque, placeholder: "Choose...") as export part trigger {
+    row(key: "sel_trigger", w: 220px, h: 36px, hit: .opaque, placeholder: "Choose...") @wire(headless::Select::Trigger) as export part trigger {
         slot
     }
 }
 
 component TestSelectValue() {
-    text("Choose...", key: "sel_value", selectable: false) as export part value_label
+    text("Choose...", key: "sel_value", selectable: false) @wire(headless::Select::ValueLabel) as export part value_label
 }
 
 component TestSelectContent() {
-    col(key: "sel_content", w: clamp(128px, .fit, 420px)) as export part content {
+    col(key: "sel_content", w: clamp(128px, .fit, 420px)) @wire(headless::Select::Content) as export part content {
         slot
     }
 }
 
 component TestSelectGroup(heading: String) {
-    col(key: "sel_group", w: 100%) as export part group {
-        text(heading, selectable: false) as export part group_label
+    col(key: "sel_group", w: 100%) @wire(headless::Select::Group) as export part group {
+        text(heading, selectable: false) @wire(headless::Select::GroupLabel) as export part group_label
         slot
     }
 }
 
 component TestSelectItem(item_key: String, label: String, key_name: String) {
-    row(key: key_name, item_key: item_key, w: 100%, h: 30px, hit: .opaque, a11y_label: label) as export part option {
-        text(label, selectable: false) as export part option_label
+    row(key: key_name, item_key: item_key, w: 100%, h: 30px, hit: .opaque, a11y_label: label) @wire(headless::Select::Option) as export part option {
+        text(label, selectable: false) @wire(headless::Select::OptionLabel) as export part option_label
     }
 }
 
@@ -455,17 +455,17 @@ component TestComboboxRoot(inout value: String? = state(null)) wraps headless::C
 export component Main() {
     col(w: 420px, h: 320px, pad: 16px) {
         TestComboboxRoot(value <=> chosen) {
-            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) as export part anchor {
-                text_input(key: "combo_input", w: 1fr, h: 32px, placeholder: "Choose...") as export part input
-                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") as export part clear
-                frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Options") as export part trigger
+            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) @wire(headless::Combobox::Anchor) as export part anchor {
+                text_input(key: "combo_input", w: 1fr, h: 32px, placeholder: "Choose...") @wire(headless::Combobox::Input) as export part input
+                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") @wire(headless::Combobox::Clear) as export part clear
+                frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Options") @wire(headless::Combobox::Trigger) as export part trigger
             }
-            col(key: "combo_content", w: clamp(128px, .fit, 420px)) as export part content {
-                row(key: "opt_long", item_key: "framework_svelte_kit_production_long_key_0123456789", w: 100%, h: 30px, hit: .opaque, a11y_label: "SvelteKit Long") as export part option {
-                    text("SvelteKit Long", selectable: false) as export part option_label
+            col(key: "combo_content", w: clamp(128px, .fit, 420px)) @wire(headless::Combobox::Content) as export part content {
+                row(key: "opt_long", item_key: "framework_svelte_kit_production_long_key_0123456789", w: 100%, h: 30px, hit: .opaque, a11y_label: "SvelteKit Long") @wire(headless::Combobox::Option) as export part option {
+                    text("SvelteKit Long", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
-                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") as export part option {
-                    text("Next.js", selectable: false) as export part option_label
+                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") @wire(headless::Combobox::Option) as export part option {
+                    text("Next.js", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
             }
         }
@@ -552,16 +552,16 @@ export component Main() {
     ]
     col(w: 420px, h: 320px, pad: 16px) {
         MultiRoot(selected_items: meta, value <=> chosen) {
-            row(key: "combo_anchor", w: 280px, h: 36px, align_y: .center) as export part anchor {
-                row(key: "chip_disabled", item_key: 2u64, disabled: true) as export part chip {
+            row(key: "combo_anchor", w: 280px, h: 36px, align_y: .center) @wire(headless::Combobox::Anchor) as export part anchor {
+                row(key: "chip_disabled", item_key: 2u64, disabled: true) @wire(headless::Combobox::Chip) as export part chip {
                     text("Disabled Chip", selectable: false)
                 }
-                text_input(key: "combo_input", w: 1fr, h: 32px, placeholder: "Filter...") as export part input
-                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") as export part clear
+                text_input(key: "combo_input", w: 1fr, h: 32px, placeholder: "Filter...") @wire(headless::Combobox::Input) as export part input
+                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") @wire(headless::Combobox::Clear) as export part clear
             }
-            col(key: "combo_content", w: 280px) as export part content {
-                row(key: "opt_normal", item_key: 3u64, w: 100%, h: 30px, hit: .opaque, a11y_label: "Normal") as export part option {
-                    text("Normal", selectable: false) as export part option_label
+            col(key: "combo_content", w: 280px) @wire(headless::Combobox::Content) as export part content {
+                row(key: "opt_normal", item_key: 3u64, w: 100%, h: 30px, hit: .opaque, a11y_label: "Normal") @wire(headless::Combobox::Option) as export part option {
+                    text("Normal", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
             }
         }
@@ -646,13 +646,13 @@ component ReadOnlyComboRoot(inout value: String? = state(null)) wraps headless::
 export component Main() {
     col(w: 420px, h: 320px, pad: 16px) {
         ReadOnlyComboRoot(value <=> chosen) {
-            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) as export part anchor {
-                text_input(key: "combo_input", w: 1fr, h: 32px, read_only: true) as export part input
-                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") as export part clear
+            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) @wire(headless::Combobox::Anchor) as export part anchor {
+                text_input(key: "combo_input", w: 1fr, h: 32px, read_only: true) @wire(headless::Combobox::Input) as export part input
+                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") @wire(headless::Combobox::Clear) as export part clear
             }
-            col(key: "combo_content", w: 240px) as export part content {
-                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") as export part option {
-                    text("Next.js", selectable: false) as export part option_label
+            col(key: "combo_content", w: 240px) @wire(headless::Combobox::Content) as export part content {
+                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") @wire(headless::Combobox::Option) as export part option {
+                    text("Next.js", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
             }
         }
@@ -719,18 +719,22 @@ component TopologyComboRoot(inout value: String? = state(null)) wraps headless::
 export component Main() {
     col(w: 420px, h: 320px, pad: 16px) {
         TopologyComboRoot(value <=> chosen) {
-            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) as export part anchor {
-                if !popup_search {
-                    text_input(key: "combo_input", w: 1fr, h: 32px, a11y_label: "Framework") as export part input
+            frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Options") @wire(headless::Combobox::Trigger) as export part trigger
+            if popup_search {
+                col(key: "combo_content", w: 240px) @wire(headless::Combobox::Content) as export part content {
+                    text_input(key: "combo_popup_input", w: 100%, h: 32px, a11y_label: "Search") @wire(headless::Combobox::Input) as export part input
+                    row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") @wire(headless::Combobox::Option) as export part option {
+                        text("Next.js", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
+                    }
                 }
-                frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Options") as export part trigger
-            }
-            col(key: "combo_content", w: 240px) as export part content {
-                if popup_search {
-                    text_input(key: "combo_popup_input", w: 100%, h: 32px, a11y_label: "Search") as export part input
+            } else {
+                row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) @wire(headless::Combobox::Anchor) as export part anchor {
+                    text_input(key: "combo_input", w: 1fr, h: 32px, a11y_label: "Framework") @wire(headless::Combobox::Input) as export part input
                 }
-                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") as export part option {
-                    text("Next.js", selectable: false) as export part option_label
+                col(key: "combo_content", w: 240px) @wire(headless::Combobox::Content) as export part content {
+                    row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") @wire(headless::Combobox::Option) as export part option {
+                        text("Next.js", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
+                    }
                 }
             }
         }
@@ -960,15 +964,15 @@ export component Main() {
     col(w: 420px, h: 320px, pad: 16px) {
         SiblingAnchorRoot(value <=> chosen) {
             if explicit_anchor {
-                frame(key: "anchor_wide", w: 320px, h: 8px) as export part anchor
+                frame(key: "anchor_wide", w: 320px, h: 8px) @wire(headless::Combobox::Anchor) as export part anchor
             }
             row(w: 240px, h: 36px, align_y: .center) {
-                text_input(key: "combo_input", w: 200px, h: 32px) as export part input
-                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") as export part clear
+                text_input(key: "combo_input", w: 200px, h: 32px) @wire(headless::Combobox::Input) as export part input
+                frame(key: "combo_clear", w: 24px, h: 24px, hit: .opaque, a11y_label: "Clear") @wire(headless::Combobox::Clear) as export part clear
             }
-            col(key: "combo_content", w: clamp(128px, .fit, 420px)) as export part content {
-                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") as export part option {
-                    text("Next.js", selectable: false) as export part option_label
+            col(key: "combo_content", w: clamp(128px, .fit, 420px)) @wire(headless::Combobox::Content) as export part content {
+                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") @wire(headless::Combobox::Option) as export part option {
+                    text("Next.js", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
             }
         }
@@ -1031,16 +1035,16 @@ component KeepOpenComboRoot(inout value: String? = state(null)) wraps headless::
 export component Main() {
     col(w: 420px, h: 320px, pad: 16px) {
         KeepOpenComboRoot(value <=> chosen) {
-            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) as export part anchor {
-                text_input(key: "combo_input", w: 1fr, h: 32px) as export part input
-                frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Options") as export part trigger
+            row(key: "combo_anchor", w: 240px, h: 36px, align_y: .center) @wire(headless::Combobox::Anchor) as export part anchor {
+                text_input(key: "combo_input", w: 1fr, h: 32px) @wire(headless::Combobox::Input) as export part input
+                frame(key: "combo_trigger", w: 24px, h: 24px, hit: .opaque, a11y_label: "Options") @wire(headless::Combobox::Trigger) as export part trigger
             }
-            col(key: "combo_content", w: 240px) as export part content {
-                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") as export part option {
-                    text("Next.js", selectable: false) as export part option_label
+            col(key: "combo_content", w: 240px) @wire(headless::Combobox::Content) as export part content {
+                row(key: "opt_next", item_key: "next", w: 100%, h: 30px, hit: .opaque, a11y_label: "Next.js") @wire(headless::Combobox::Option) as export part option {
+                    text("Next.js", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
-                row(key: "opt_svelte", item_key: "svelte", w: 100%, h: 30px, hit: .opaque, a11y_label: "SvelteKit") as export part option {
-                    text("SvelteKit", selectable: false) as export part option_label
+                row(key: "opt_svelte", item_key: "svelte", w: 100%, h: 30px, hit: .opaque, a11y_label: "SvelteKit") @wire(headless::Combobox::Option) as export part option {
+                    text("SvelteKit", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                 }
             }
         }

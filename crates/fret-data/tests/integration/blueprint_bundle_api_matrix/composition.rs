@@ -224,8 +224,8 @@ fn wrapped_self_parts_and_decorator_edges_use_the_live_bundle_topology() {
         &mut tree,
         &mut store,
         r#"@fret(1)
-component Check() wraps headless::Checkbox { row as export part trigger }
-component Choice() wraps headless::RadioGroup { row { text &label("Choice") as export part label } }
+component Check() wraps headless::Checkbox { row @wire(headless::Checkbox::Trigger) as export part trigger }
+component Choice() wraps headless::RadioGroup { row { text &label("Choice") @wire(headless::RadioGroup::Item) as export part label } }
 component Hint() { audit_decorator }
 export component Main() {
     col {

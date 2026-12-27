@@ -12,8 +12,8 @@ const SOURCE: &str = r#"@fret(1)
 component Quantity() wraps headless::DragNumber {
     state quantity: Number = 10.0
     row(key: "number", value <=> quantity, step: 2, wheel_adjust: true, w: 160px, h: 32px) {
-        text_input &editor(key: "editor", a11y_label: "Quantity", w: 96px, h: 32px) as part input
-        frame &handle(key: "handle", w: 48px, h: 32px) as part handle
+        text_input &editor(key: "editor", a11y_label: "Quantity", w: 96px, h: 32px) @wire(headless::DragNumber::Input) as part input
+        frame &handle(key: "handle", w: 48px, h: 32px) @wire(headless::DragNumber::Handle) as part handle
     }
 }
 
@@ -22,7 +22,7 @@ export component Main() {
         col() {
             Quantity()
             toggle &toggle(key: "toggle", w: 60px, h: 32px) {
-                frame(a11y_label: "Enable", w: 60px, h: 32px) as part trigger
+                frame(a11y_label: "Enable", w: 60px, h: 32px) @wire(headless::Toggle::Trigger) as part trigger
             }
             frame(w: 160px, h: 128px)
             host_slot &external(key: "external")
@@ -224,7 +224,7 @@ fn reload_reconciles_controls_before_the_next_frame_and_preserves_mount_changes(
 export component Main() {
     scroll_view &scroll(key: "scroll", axis: .y) {
         checkbox &replacement(key: "replacement", value: true) {
-            frame &check(key: "check", a11y_label: "Enable") as part trigger
+            frame &check(key: "check", a11y_label: "Enable") @wire(headless::Checkbox::Trigger) as part trigger
         }
     }
 }

@@ -29,8 +29,8 @@ fn number_surface() -> (HostedSurface, NodeId, SurfaceCoordinates) {
     export component Surface() {
         drag_number(default_value: 4.0, min: 0, max: 100, drag_speed: 1, w: 60dp, h: 30dp) {
             row {
-                frame &handle(key: "handle", w: 30dp, h: 30dp) as part handle
-                text_input(w: 30dp, h: 30dp) as part input
+                frame &handle(key: "handle", w: 30dp, h: 30dp) @wire(headless::DragNumber::Handle) as part handle
+                text_input(w: 30dp, h: 30dp) @wire(headless::DragNumber::Input) as part input
             }
         }
     }

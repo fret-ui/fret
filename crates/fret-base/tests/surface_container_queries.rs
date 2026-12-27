@@ -356,7 +356,7 @@ export component Main() {
     col {
         typewriter &writer(text: "OK", speed: 2) {
             on complete => emit done()
-            text &body("") as export part text
+            text &body("") @wire(headless::Typewriter::Text) as export part text
         }
         for group in [0] key group {
             for row in rows key row @bounded(max: 1) { frame() }
@@ -799,7 +799,7 @@ export component Main() {
     col {
         typewriter &writer(text: "OK", speed: 2) {
             on complete => emit done()
-            text &body("") as export part text
+            text &body("") @wire(headless::Typewriter::Text) as export part text
         }
         frame &peer(w: 8px, h: 8px)
         for group in [0] key group {
@@ -1028,10 +1028,10 @@ extern readonly duration: Int
 export component Main() {
     col {
         tabs(value: selected, indicator_duration: duration) {
-            row(w: 200px,h: 40px) as export part strip {
-                row(item_key: "a", w: 60px, h: 32px) as export part tab
-                row(item_key: "b", w: 80px, h: 32px) as export part tab
-                frame &marker(w: 3px,h: 2px) as export part indicator
+            row(w: 200px,h: 40px) @wire(headless::Tabs::Strip) as export part strip {
+                row(item_key: "a", w: 60px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
+                row(item_key: "b", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
+                frame &marker(w: 3px,h: 2px) @wire(headless::Tabs::Indicator) as export part indicator
             }
         }
         for group in [0] key group {
@@ -1131,9 +1131,9 @@ fn controller_lengths_follow_frame_root_font_and_viewport_changes() {
         let source = r#"@fret(1)
 component Pair(limit: Length) {
     split_pane(value_unit: .pixels, min_first: limit, min_second: 0px) {
-        frame as part first
-        frame(key: "divider") as part handle
-        frame as part second
+        frame @wire(headless::SplitPane::First) as part first
+        frame(key: "divider") @wire(headless::SplitPane::Handle) as part handle
+        frame @wire(headless::SplitPane::Second) as part second
     }
 }
 export component Main() { Pair(limit: 1rem) }

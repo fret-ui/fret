@@ -41,7 +41,7 @@ export component Main() {
         button &before(key: "before", value: "Before", w: 80px, h: 32px)
         menu_bar &bar(key: "bar", h: 32px) {
             row {
-                menu &first(key: "first") as export part entry {
+                menu &first(key: "first") @wire(headless::MenuBar::Entry) as export part entry {
                     text &first_trigger(
                         "File",
                         hit: .opaque,
@@ -49,28 +49,28 @@ export component Main() {
                         a11y_label: "File",
                         w: 88px,
                         h: 32px,
-                    ) as export part trigger
-                    col &first_panel(key: "first_panel", w: 132px, h: 100px) as export part content {
-                        menu &second(key: "second") as export part entry {
+                    ) @wire(headless::Menu::Trigger) as export part trigger
+                    col &first_panel(key: "first_panel", w: 132px, h: 100px) @wire(headless::Menu::Content) as export part content {
+                        menu &second(key: "second") @wire(headless::Menu::Entry) as export part entry {
                             row &second_trigger(
                                 key: "second_trigger",
                                 a11y_label: "Recent",
                                 w: 132px,
                                 h: 32px,
-                            ) as export part trigger
-                            col &second_panel(key: "second_panel", w: 132px, h: 96px) as export part content {
-                                menu &third(key: "third") as export part entry {
+                            ) @wire(headless::Menu::Trigger) as export part trigger
+                            col &second_panel(key: "second_panel", w: 132px, h: 96px) @wire(headless::Menu::Content) as export part content {
+                                menu &third(key: "third") @wire(headless::Menu::Entry) as export part entry {
                                     row &third_trigger(
                                         key: "third_trigger",
                                         a11y_label: "Projects",
                                         w: 132px,
                                         h: 32px,
-                                    ) as export part trigger
+                                    ) @wire(headless::Menu::Trigger) as export part trigger
                                     col &third_panel(
                                         key: "third_panel",
                                         w: 138px,
                                         h: 76px,
-                                    ) as export part content {
+                                    ) @wire(headless::Menu::Content) as export part content {
                                         scroll_view &scroll(
                                             key: "scroll",
                                             w: 138px,
@@ -83,20 +83,20 @@ export component Main() {
                                                     key: "leaf",
                                                     a11y_label: "Open project",
                                                     h: 28px,
-                                                ) as export part entry {
+                                                ) @wire(headless::Menu::Entry) as export part entry {
                                                     on select => emit select_leaf()
                                                 }
                                                 row &plain(
                                                     key: "plain",
                                                     a11y_label: "Open archive",
                                                     h: 28px,
-                                                ) as export part entry
+                                                ) @wire(headless::Menu::Entry) as export part entry
                                                 row(h: 240px)
                                             }
                                         }
                                     }
                                 }
-                                row &other(key: "other", a11y_label: "Old", h: 32px) as export part item
+                                row &other(key: "other", a11y_label: "Old", h: 32px) @wire(headless::Menu::Item) as export part item
                             }
                         }
                         menu_item_checkbox &check(
@@ -104,17 +104,17 @@ export component Main() {
                             a11y_label: "Remember files",
                             w: 132px,
                             h: 32px,
-                        ) as export part entry
+                        ) @wire(headless::Menu::Entry) as export part entry
                         row &disabled(
                             key: "disabled",
                             a11y_label: "Recent duplicates",
                             disabled: true,
                             w: 132px,
                             h: 32px,
-                        ) as export part item
+                        ) @wire(headless::Menu::Item) as export part item
                     }
                 }
-                menu &edit(key: "edit") as export part entry {
+                menu &edit(key: "edit") @wire(headless::MenuBar::Entry) as export part entry {
                     text &edit_trigger(
                         "Edit",
                         hit: .opaque,
@@ -122,8 +122,8 @@ export component Main() {
                         a11y_label: "Edit",
                         w: 88px,
                         h: 32px,
-                    ) as export part trigger
-                    col &edit_panel(key: "edit_panel", w: 120px, h: 60px) as export part content {
+                    ) @wire(headless::Menu::Trigger) as export part trigger
+                    col &edit_panel(key: "edit_panel", w: 120px, h: 60px) @wire(headless::Menu::Content) as export part content {
                         menu_item_radio &one(
                             key: "one",
                             group: "mode",
@@ -131,7 +131,7 @@ export component Main() {
                             value: one,
                             w: 120px,
                             h: 28px,
-                        ) as export part entry
+                        ) @wire(headless::Menu::Entry) as export part entry
                         if show_two {
                             menu_item_radio &two(
                                 key: "two",
@@ -140,7 +140,7 @@ export component Main() {
                                 value: two,
                                 w: 120px,
                                 h: 28px,
-                            ) as export part entry
+                            ) @wire(headless::Menu::Entry) as export part entry
                         }
                     }
                 }
@@ -153,9 +153,9 @@ export component Main() {
                 w: 240px,
                 h: 50px,
                 a11y_label: "Scene",
-            ) as export part trigger
-            row &context_panel(key: "context_panel", w: 110px, h: 32px) as export part content {
-                row(a11y_label: "Rename", w: 110px, h: 32px) as export part entry
+            ) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row &context_panel(key: "context_panel", w: 110px, h: 32px) @wire(headless::ContextMenu::Content) as export part content {
+                row(a11y_label: "Rename", w: 110px, h: 32px) @wire(headless::ContextMenu::Entry) as export part entry
             }
         }
         if dial_visible {
@@ -168,7 +168,7 @@ export component Main() {
                     offset_y: 62px,
                     w: 36px,
                     h: 26px,
-                ) as export part item
+                ) @wire(headless::RadialMenu::Item) as export part item
                 row &south(
                     key: "south",
                     item_key: "south",
@@ -177,7 +177,7 @@ export component Main() {
                     offset_y: 111px,
                     w: 36px,
                     h: 26px,
-                ) as export part item
+                ) @wire(headless::RadialMenu::Item) as export part item
                 row &west(
                     key: "west",
                     item_key: "west",
@@ -186,7 +186,7 @@ export component Main() {
                     offset_y: 62px,
                     w: 36px,
                     h: 26px,
-                ) as export part item
+                ) @wire(headless::RadialMenu::Item) as export part item
                 row &north(
                     key: "north",
                     item_key: "north",
@@ -195,12 +195,12 @@ export component Main() {
                     offset_y: 13px,
                     w: 36px,
                     h: 26px,
-                ) as export part item
+                ) @wire(headless::RadialMenu::Item) as export part item
             }
         }
         toolbar &toolbar(key: "toolbar", orientation: .vertical, w: 130px, h: 80px) {
-            button &create(key: "create", value: "Create", h: 28px) as export part item
-            button &delete(key: "delete", value: "Delete", h: 28px) as export part item
+            button &create(key: "create", value: "Create", h: 28px) @wire(headless::Toolbar::Item) as export part item
+            button &delete(key: "delete", value: "Delete", h: 28px) @wire(headless::Toolbar::Item) as export part item
         }
     }
 }
@@ -211,7 +211,7 @@ pub(super) const CHECK_ITEM: &str = r#"menu_item_checkbox &check(
                             a11y_label: "Remember files",
                             w: 132px,
                             h: 32px,
-                        ) as export part entry"#;
+                        ) @wire(headless::Menu::Entry) as export part entry"#;
 
 pub(super) struct Ui {
     pub(super) tree: UiTree,

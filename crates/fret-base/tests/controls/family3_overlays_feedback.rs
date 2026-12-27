@@ -154,12 +154,12 @@ action request_parent(Bool) = "request_parent"
 component ControlledDialog() wraps headless::Dialog {
     event open_change(Bool)
     dialog &parent(key: "parent", open: parent_open) {
-        button(value: "Parent") as export part trigger
-        row(key: "parent-panel", w: 210px, h: 130px) as export part content {
-            button(key: "parent-cancel", value: "Cancel", autofocus: true) as export part close
+        button(value: "Parent") @wire(headless::Dialog::Trigger) as export part trigger
+        row(key: "parent-panel", w: 210px, h: 130px) @wire(headless::Dialog::Content) as export part content {
+            button(key: "parent-cancel", value: "Cancel", autofocus: true) @wire(headless::Dialog::Close) as export part close
             dialog &child(key: "child", open <=> child_open) {
-                button(value: "Child") as export part trigger
-                row(key: "child-panel", w: 125px, h: 72px) as export part content {
+                button(value: "Child") @wire(headless::Dialog::Trigger) as export part trigger
+                row(key: "child-panel", w: 125px, h: 72px) @wire(headless::Dialog::Content) as export part content {
                     button(value: "Stay")
                 }
             }
@@ -180,10 +180,10 @@ const DIALOG_WITH_POPOVER: &str = r#"
 export component Main() {
     row(w: 480px, h: 360px) {
         dialog(key: "dialog", default_open: true) {
-            row(w: 240px, h: 160px) as export part content {
+            row(w: 240px, h: 160px) @wire(headless::Dialog::Content) as export part content {
                 popover(key: "popover", dismiss_on_escape: false) {
-                    button(key: "trigger", value: "Options", w: 100px, h: 30px) as export part trigger
-                    row(w: 90px, h: 32px) as export part content
+                    button(key: "trigger", value: "Options", w: 100px, h: 30px) @wire(headless::Popover::Trigger) as export part trigger
+                    row(w: 90px, h: 32px) @wire(headless::Popover::Content) as export part content
                 }
             }
         }
@@ -406,8 +406,8 @@ action done() = "done"
 export component Main() {{
     row(w: 480px, h: 360px) {{
         dialog(key: "dialog", open: shown, dismiss_on_escape: false, dismiss_on_backdrop: false) {{
-            row(w: 200px, h: 100px) as export part content {{
-                button(value: "Close"{close}) as export part close {{
+            row(w: 200px, h: 100px) @wire(headless::Dialog::Content) as export part content {{
+                button(value: "Close"{close}) @wire(headless::Dialog::Close) as export part close {{
                     on click => emit done()
                 }}
             }}
@@ -436,7 +436,7 @@ action dismiss() = "dismiss"
 export component Main() {
     row(w: 480px, h: 360px) {
         dialog(key: "dialog", open: shown, dismiss_on_escape: false, dismiss_on_backdrop: true) {
-            row(key: "panel", w: 200px, h: 100px) as export part content {
+            row(key: "panel", w: 200px, h: 100px) @wire(headless::Dialog::Content) as export part content {
                 on dismiss => emit dismiss()
             }
         }
@@ -492,8 +492,8 @@ component ControlledEdge() wraps headless::{control} {{
     {tag} &edge(key: "edge", open: shown, swipe: true, side: .bottom) {{
         row &panel(key: "panel", w: 200px, h: 130px)
             @animation(frames: fade_panel, track: "fade", duration: 120ms, curve: .linear, phase: .exit)
-            as export part content {{
-            row &handle(key: "handle", w: 180px, h: 30px) as export part handle
+            @wire(headless::{control}::Content) as export part content {{
+            row &handle(key: "handle", w: 180px, h: 30px) @wire(headless::{control}::Handle) as export part handle
         }}
     }}
 }}
@@ -569,8 +569,8 @@ fn drawer_hands_off_touch_scroll_only_at_its_dismiss_edge() {
 export component Main() {
     row(w: 480px, h: 360px) {
         drawer &drawer(key: "drawer", default_open: true, side: .bottom) {
-            row &panel(key: "panel", w: 220px, h: 170px) as export part content {
-                row(w: 180px, h: 20px) as export part handle
+            row &panel(key: "panel", w: 220px, h: 170px) @wire(headless::Drawer::Content) as export part content {
+                row(w: 180px, h: 20px) @wire(headless::Drawer::Handle) as export part handle
                 scroll_view &scroll(key: "scroll", axis: .y, w: 200px, h: 120px) {
                     row(h: 420px, w: 200px)
                 }
@@ -618,15 +618,16 @@ export component Main() {
 fn pointer_up_can_be_the_only_fling_sample() {
     for tag in ["drawer", "sheet", "toast_viewport"] {
         let overlay = tag != "toast_viewport";
+        let control = if tag == "drawer" { "Drawer" } else { "Sheet" };
         let source = if overlay {
             format!(
                 r#"{tag} &owner(key: "owner", default_open: true, side: .bottom, swipe: true) {{
-    row(w: 180px, h: 120px) as export part content {{ row &grab(key: "grab", w: 150px, h: 40px) as export part handle }}
+    row(w: 180px, h: 120px) @wire(headless::{control}::Content) as export part content {{ row &grab(key: "grab", w: 150px, h: 40px) @wire(headless::{control}::Handle) as export part handle }}
 }}"#
             )
         } else {
             String::from(
-                r#"toast_viewport &owner(key: "owner") { row &grab(key: "grab", w: 150px, h: 40px) as export part item }"#,
+                r#"toast_viewport &owner(key: "owner") { row &grab(key: "grab", w: 150px, h: 40px) @wire(headless::ToastViewport::Item) as export part item }"#,
             )
         };
         let mut scene = Scene::new(&format!(
@@ -676,17 +677,17 @@ export component Main() {
         row(key: "stack", display: .contents) {
             base_button &save {
                 on press => emit save()
-                row(key: "save-trigger", w: 90px, h: 32px) as export part trigger
+                row(key: "save-trigger", w: 90px, h: 32px) @wire(headless::Button::Trigger) as export part trigger
             }
             row(key: "sibling", w: 40px, h: 14px)
             tooltip(key: "tip", delay_ms: 20) @attach_to(&save) {
-                text("Save", key: "tip-content") as export part content
+                text("Save", key: "tip-content") @wire(headless::Tooltip::Content) as export part content
             }
             hover_card(key: "card", delay_ms: 20) @attach_to(&save) {
-                row(w: 90px, h: 30px) as export part content
+                row(w: 90px, h: 30px) @wire(headless::HoverCard::Content) as export part content
             }
             popover(key: "context") @attach_to(&save, route: .context) {
-                row(w: 90px, h: 30px) as export part content
+                row(w: 90px, h: 30px) @wire(headless::Popover::Content) as export part content
             }
         }
     }
@@ -781,17 +782,17 @@ fn nearest_tooltip_owns_dwell_and_does_not_warm_a_hover_card() {
 export component Main() {
     col(w: 480px, h: 360px, gap: 60px) {
         tooltip &outer(key: "outer", warm_group: "help", delay_ms: 70) {
-            row(key: "outer-trigger", w: 160px, h: 50px) as export part trigger {
+            row(key: "outer-trigger", w: 160px, h: 50px) @wire(headless::Tooltip::Trigger) as export part trigger {
                 tooltip &inner(key: "inner", warm_group: "help", delay_ms: 70) {
-                    row(key: "inner-trigger", w: 90px, h: 32px) as export part trigger
-                    text("Inner help") as export part content
+                    row(key: "inner-trigger", w: 90px, h: 32px) @wire(headless::Tooltip::Trigger) as export part trigger
+                    text("Inner help") @wire(headless::Tooltip::Content) as export part content
                 }
             }
-            text("Outer help") as export part content
+            text("Outer help") @wire(headless::Tooltip::Content) as export part content
         }
         hover_card &card(key: "card", warm_group: "help", delay_ms: 70) {
-            row(key: "card-trigger", w: 90px, h: 45px) as export part trigger
-            row(w: 160px, h: 80px) as export part content
+            row(key: "card-trigger", w: 90px, h: 45px) @wire(headless::HoverCard::Trigger) as export part trigger
+            row(w: 160px, h: 80px) @wire(headless::HoverCard::Content) as export part content
         }
     }
 }
@@ -817,8 +818,8 @@ action request_open(Bool) = "request_open"
 component ControlledPopover() wraps headless::Popover {
     event open_change(Bool)
     popover &pop(key: "pop", open: shown, w: 100px, h: 30px) {
-        button &anchor(key: "anchor", value: "Launch", w: 90px, h: 28px) as export part trigger
-        row &panel(key: "panel", w: 120px, h: 40px) as export part content {
+        button &anchor(key: "anchor", value: "Launch", w: 90px, h: 28px) @wire(headless::Popover::Trigger) as export part trigger
+        row &panel(key: "panel", w: 120px, h: 40px) @wire(headless::Popover::Content) as export part content {
             button(value: "Internal", autofocus: true)
         }
     }
@@ -844,8 +845,8 @@ action dismiss() = "dismiss"
 export component Main() {
     col(w: 480px, h: 360px) {
         popover(key: "pop", open: shown) {
-            button(key: "trigger", value: "Launch", w: 90px, h: 28px) as export part trigger
-            row(key: "panel", w: 120px, h: 40px) as export part content {
+            button(key: "trigger", value: "Launch", w: 90px, h: 28px) @wire(headless::Popover::Trigger) as export part trigger
+            row(key: "panel", w: 120px, h: 40px) @wire(headless::Popover::Content) as export part content {
                 on dismiss => emit dismiss()
                 button(key: "inside", value: "Inside", autofocus: true)
             }
@@ -863,8 +864,8 @@ export component Main() {
         frame &plane(w: 480px, h: 360px)
             @portal_host(space: .local, clip: .surface, modal: .surface)
         popover(open: true, placement_gap: 11, placement_margin: 18) {
-            button &trigger(key: "trigger", w: 60px, h: 26px) as export part trigger
-            row(key: "panel", w: 104px, h: 36px) as export part content
+            button &trigger(key: "trigger", w: 60px, h: 26px) @wire(headless::Popover::Trigger) as export part trigger
+            row(key: "panel", w: 104px, h: 36px) @wire(headless::Popover::Content) as export part content
                 @portal(to: &plane) @anchor_to(&trigger, placement: .bottom_start, collision: .shift)
         }
     }
@@ -905,8 +906,8 @@ export component Main() {
     stack(w: 480dp, h: 360dp) {
         frame &plane(w: 480dp, h: 360dp) @portal_host(space: .local, clip: .surface, modal: .surface)
         popover(open: true, placement_gap: 11, placement_margin: 18) {
-            button &trigger(key: "trigger", w: 60dp, h: 26dp) as export part trigger
-            row(key: "panel", w: 104dp, h: 36dp) as export part content @portal(to: &plane)
+            button &trigger(key: "trigger", w: 60dp, h: 26dp) @wire(headless::Popover::Trigger) as export part trigger
+            row(key: "panel", w: 104dp, h: 36dp) @wire(headless::Popover::Content) as export part content @portal(to: &plane)
                 @anchor_to(&trigger, placement: .bottom_start, collision: .shift, cross_offset: cross * 1dp)
         }
     }
@@ -1128,8 +1129,8 @@ export component Main() {
     col(w: 100%, h: 100%) {
         row(h: 130px)
         popover &pop(key: "pop", open: true, h: 30px) {
-            button(value: "Launch", w: 80px, h: 28px) as export part trigger
-            row(w: 100px, h: 36px) as export part content {
+            button(value: "Launch", w: 80px, h: 28px) @wire(headless::Popover::Trigger) as export part trigger
+            row(w: 100px, h: 36px) @wire(headless::Popover::Content) as export part content {
                 text("Details")
             }
         }
@@ -1212,8 +1213,8 @@ export component Main() {
     scroll_view(key: "scroll", w: 160px, h: 100px, border_top_width: 40px, border_color: #000000) {
         row(h: 240px) {
             popover(key: "pop", open: true) {
-                button(key: "trigger", value: "Launch", w: 90px, h: 28px) as export part trigger
-                row(key: "panel", w: 120px, h: 40px) as export part content
+                button(key: "trigger", value: "Launch", w: 90px, h: 28px) @wire(headless::Popover::Trigger) as export part trigger
+                row(key: "panel", w: 120px, h: 40px) @wire(headless::Popover::Content) as export part content
             }
         }
     }
@@ -1403,14 +1404,14 @@ action request_hover(Bool) = "request_hover"
 component ControlledHoverCard() wraps headless::HoverCard {
     event open_change(Bool)
     hover_card &hover(key: "hover", open: shown, delay_ms: 0, side: .right) {
-        row &trigger(key: "trigger", w: 80px, h: 35px) as export part trigger
-        row &panel(key: "panel", w: 120px, h: 60px) as export part content {
+        row &trigger(key: "trigger", w: 80px, h: 35px) @wire(headless::HoverCard::Trigger) as export part trigger
+        row &panel(key: "panel", w: 120px, h: 60px) @wire(headless::HoverCard::Content) as export part content {
             hover_card &middle(key: "middle", delay_ms: 0, side: .right) {
-                row(key: "middle-trigger", w: 50px, h: 35px) as export part trigger
-                row(w: 110px, h: 65px) as export part content {
+                row(key: "middle-trigger", w: 50px, h: 35px) @wire(headless::HoverCard::Trigger) as export part trigger
+                row(w: 110px, h: 65px) @wire(headless::HoverCard::Content) as export part content {
                     hover_card &leaf(key: "leaf", delay_ms: 0, side: .right) {
-                        row(key: "leaf-trigger", w: 50px, h: 35px) as export part trigger
-                        row(key: "leaf-panel", w: 100px, h: 70px) as export part content
+                        row(key: "leaf-trigger", w: 50px, h: 35px) @wire(headless::HoverCard::Trigger) as export part trigger
+                        row(key: "leaf-panel", w: 100px, h: 70px) @wire(headless::HoverCard::Content) as export part content
                     }
                 }
             }
@@ -1602,12 +1603,12 @@ keyframes fade_card { from { opacity: 1 } to { opacity: 0 } }
 export component Main() {
     toast_viewport &toast(key: "toast", queue_capacity: 4, expanded: expanded) {
         row @animation(frames: fade_card, track: "fade", duration: 120ms, curve: .linear, phase: .exit)
-            as export part item {
-            text("") as export part message
+            @wire(headless::ToastViewport::Item) as export part item {
+            text("") @wire(headless::ToastViewport::Message) as export part message
         }
         row @animation(frames: fade_card, track: "fade", duration: 120ms, curve: .linear, phase: .exit)
-            as export part item {
-            text("") as export part message
+            @wire(headless::ToastViewport::Item) as export part item {
+            text("") @wire(headless::ToastViewport::Message) as export part message
         }
     }
 }
@@ -1719,7 +1720,7 @@ skin PanelSkin {
 }
 export component Main() {
     dialog &dialog(key: "dialog", open <=> shown) {
-        row &panel(key: "panel", w: 120px, h: 40px, skin: PanelSkin) as export part content {
+        row &panel(key: "panel", w: 120px, h: 40px, skin: PanelSkin) @wire(headless::Dialog::Content) as export part content {
             on animation_end => {
                 emit completed()
             }
@@ -1882,8 +1883,8 @@ fn reducing_capacity_never_evicts_accepted_toasts() {
 extern capacity: Int = "capacity"
 export component Main() {
     toast_viewport &deck(key: "deck", queue_capacity: capacity) {
-        row as export part item {
-            text("") as export part message
+        row @wire(headless::ToastViewport::Item) as export part item {
+            text("") @wire(headless::ToastViewport::Message) as export part message
         }
     }
 }
@@ -1936,8 +1937,8 @@ fn tooltip_duration_drives_hover_dwell() {
         r#"@fret(1)
 export component Main() {
     tooltip(key: "tip", delay: 250ms) {
-        row(key: "trigger", w: 100px, h: 32px) as export part trigger
-        text("Help") as export part content
+        row(key: "trigger", w: 100px, h: 32px) @wire(headless::Tooltip::Trigger) as export part trigger
+        text("Help") @wire(headless::Tooltip::Content) as export part content
     }
 }
 "#,
@@ -1959,8 +1960,8 @@ export component Main() {
     scroll_view(key: "scroll", w: 180px, h: 100px) {
         row(h: 280px) {
             tooltip(key: "tip", delay: 250ms) {
-                row(key: "trigger", w: 100px, h: 32px) as export part trigger
-                text("Help") as export part content
+                row(key: "trigger", w: 100px, h: 32px) @wire(headless::Tooltip::Trigger) as export part trigger
+                text("Help") @wire(headless::Tooltip::Content) as export part content
             }
         }
     }

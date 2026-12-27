@@ -119,8 +119,8 @@ const SUBJECT: &str = r#"
         col {
             col &specimens(w: 100dp, h: 80dp, overflow: .clip) {
                 button &leaf(h: 20dp, margin: 2dp, pad: 2dp, hit: .opaque, skin: Sample) {
-                    when .focus_visible { bg: #0000ff }
-                    when .pressed { opacity: active_opacity }
+                    when .focus_visible && .disabled { bg: #0000ff }
+                    when .pressed && .disabled { opacity: active_opacity }
                     text &readout(f"{count * 2}")
                 }
             }

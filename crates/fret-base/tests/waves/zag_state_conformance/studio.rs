@@ -29,9 +29,9 @@ fn vector_scene(baseline: UiValue, locked: bool, overrides: &[&str]) -> Scene {
                 {properties}
             ) {{
                 col {{
-                    row(key: "{axis}_handle", w: 60px, h: 30px) as export part handle
-                    text_input(key: "{axis}_editor", w: 60px, h: 30px) as export part input
-                    button(key: "{axis}_up", w: 30px, h: 20px) as export part increase
+                    row(key: "{axis}_handle", w: 60px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle
+                    text_input(key: "{axis}_editor", w: 60px, h: 30px) @wire(headless::DragNumber::Input) as export part input
+                    button(key: "{axis}_up", w: 30px, h: 20px) @wire(headless::DragNumber::Increase) as export part increase
                 }}
             }}
         "#

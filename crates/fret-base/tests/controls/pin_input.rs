@@ -3,7 +3,7 @@ use crate::fixture::find_by_key;
 use crate::common::modified_key_down as key_down;
 
 use fret_base::{
-    BaseRuntime, CONTROL_SPECS, CONTROL_TAGS, ControlAttachErrorKind, ControlKind, ControlState,
+    BaseRuntime, CONTROL_SPECS, ControlAttachErrorKind, ControlKind, ControlState,
     UiSurfaceRuntime, WriteOutcome, WriteRejection,
 };
 use fret_core::{
@@ -20,24 +20,24 @@ use fret_data::{
     DataStore, PathPrivacy, UiValue,
     frame::{PublishedBatch, SettlementOutcome, SurfaceFrame},
     parse_blueprint,
-    patch::{MountOptions, MountedBlueprint},
+    patch::MountedBlueprint,
 };
 
 const INLINE_SLOTS: &str = r#"
-text_input &editor(key: "editor", a11y_label: "Verification code", w: 120px, h: 24px) as export part input
-text(key: "first", focusable: true) as export part slot
-text(key: "second") as export part slot
-text(key: "third") as export part slot
+text_input &editor(key: "editor", a11y_label: "Verification code", w: 120px, h: 24px) @wire(headless::PinInput::Input) as export part input
+text(key: "first", focusable: true) @wire(headless::PinInput::Slot) as export part slot
+text(key: "second") @wire(headless::PinInput::Slot) as export part slot
+text(key: "third") @wire(headless::PinInput::Slot) as export part slot
 "#;
 
 const WRAPPED_SLOTS: &str = r#"
 row {
-    row(key: "slot-one", focusable: true) as export part slot { text(key: "first", focusable: true) }
-    row(key: "slot-two") as export part slot { row { text(key: "second") } }
+    row(key: "slot-one", focusable: true) @wire(headless::PinInput::Slot) as export part slot { text(key: "first", focusable: true) }
+    row(key: "slot-two") @wire(headless::PinInput::Slot) as export part slot { row { text(key: "second") } }
 }
 col {
-    row(key: "slot-three") as export part slot { text(key: "third") }
-    text_input &editor(key: "editor", a11y_label: "Verification code", w: 120px, h: 24px) as export part input
+    row(key: "slot-three") @wire(headless::PinInput::Slot) as export part slot { text(key: "third") }
+    text_input &editor(key: "editor", a11y_label: "Verification code", w: 120px, h: 24px) @wire(headless::PinInput::Input) as export part input
 }
 "#;
 
@@ -325,14 +325,14 @@ fn compiled_skins_mount_one_labeled_editor_and_inert_decorations() {
 fn pin_anatomy_requires_exactly_one_input_part() {
     for (skin, expected) in [
         (
-            "text(\"\") as export part slot",
+            "text(\"\") @wire(headless::PinInput::Slot) as export part slot",
             ControlAttachErrorKind::Missing {
                 minimum: 1,
                 actual: 0,
             },
         ),
         (
-            "text_input as export part input; text_input as export part input",
+            "text_input @wire(headless::PinInput::Input) as export part input; text_input @wire(headless::PinInput::Input) as export part input",
             ControlAttachErrorKind::Duplicate {
                 maximum: 1,
                 actual: 2,
@@ -340,18 +340,13 @@ fn pin_anatomy_requires_exactly_one_input_part() {
         ),
     ] {
         let source = source("", "", skin);
-        let result = parse_blueprint(&source)
-            .unwrap()
-            .compile(CONTROL_TAGS)
-            .and_then(|program| {
-                program.mount(
-                    &mut UiTree::new(),
-                    &mut DataStore::new(),
-                    "Main",
-                    MountOptions::default(),
-                )
-            });
-        let error = result.unwrap_err().control_attachment().unwrap();
+        let error = parse_blueprint(&source).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("E205: invalid @wire cardinality for PinInput::Input")
+        );
+        let error = error.control_attachment().unwrap();
         assert_eq!(
             (error.tag, error.part, error.kind),
             ("pin_input", "input", expected)
@@ -673,8 +668,8 @@ fn invalid_ime_commit_restores_the_selected_text() {
 #[test]
 fn invalid_ime_commit_owns_the_entire_confirm_key_press() {
     let skin = INLINE_SLOTS.replace(
-        "as export part input",
-        "as export part input { on submit => emit submit_pin() }",
+        "@wire(headless::PinInput::Input) as export part input",
+        "@wire(headless::PinInput::Input) as export part input { on submit => emit submit_pin() }",
     );
     let source = source(
         r#"action submit_pin() = "pin.submit""#,
@@ -1063,7 +1058,7 @@ fn changing_bounds_normalizes_the_edited_local_pin() {
     assert!(store.set(pattern, "any".into()));
     let source = source(
         "extern pin_length: Int\nextern pin_pattern: String",
-        r#"length: pin_length, pattern: pin_pattern, default_value: "0""#,
+        r#"length: pin_length, pattern: pin_pattern == "any" ? .any : .numeric, default_value: "0""#,
         INLINE_SLOTS,
     );
     let mut ui = PinUi::mount(&source, store);
@@ -1095,7 +1090,7 @@ fn a_constraint_change_retires_an_incompatible_receipt_but_keeps_a_valid_one() {
     assert!(store.set(pattern, "any".into()));
     let source = source(
         "extern pin_code: String\nextern pin_pattern: String",
-        "length: 3, pattern: pin_pattern, value <=> pin_code using .change",
+        "length: 3, pattern: pin_pattern == \"any\" ? .any : (pin_pattern == \"numeric\" ? .numeric : .alphanumeric), value <=> pin_code using .change",
         WRAPPED_SLOTS,
     );
     let mut ui = PinUi::mount(&source, store);

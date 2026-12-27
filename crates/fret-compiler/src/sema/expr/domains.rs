@@ -418,9 +418,7 @@ impl ExprChecker<'_> {
                             || b.text(*name).is_none_or(|n| !choices.contains(&n))
                     }
                     Some(HirExpr::Literal(Literal::Str(n) | Literal::RawStr(n))) => {
-                        if matches!(native, Some(Native::Keyword(_)))
-                            || matches!(key, "role" | "a11y_role")
-                        {
+                        if matches!(key, "role" | "a11y_role") {
                             b.text(*n)
                                 .and_then(crate::sema::decode_literal_string)
                                 .is_none_or(|s| !choices.contains(&s.as_str()))
@@ -450,9 +448,9 @@ impl ExprChecker<'_> {
             }
         }
         let ty = if matches!(native, Some(Native::Keyword(_)))
-            && let Some(ty) = self.controller_dot_type(key, e, env)
+            && let Some(ty) = self.controller_enum_type(key, e, env)
         {
-            ty
+            return ty;
         } else if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
             self.check_expr(e, env, None)
         } else {
@@ -485,18 +483,6 @@ impl ExprChecker<'_> {
                         Some(PrimitiveType::Number | PrimitiveType::Int)
                     )
                 }),
-                Some(Native::Keyword(_)) => {
-                    !matches!(
-                        prim,
-                        Some(
-                            PrimitiveType::Bool
-                                | PrimitiveType::Number
-                                | PrimitiveType::Int
-                                | PrimitiveType::Length
-                        )
-                    ) && (!t.is_enum(base)
-                        || nodes::controller_enum(key) == Some(t.label(base).as_str()))
-                }
                 _ if matches!(
                     key,
                     "w" | "h" | "size" | "len" | "font_size" | "backdrop_blur" | "filter_blur"

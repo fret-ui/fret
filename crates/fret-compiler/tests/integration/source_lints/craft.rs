@@ -165,8 +165,8 @@ component Panel() { col { slot content } }
 component Overlay() { col { slot popup; slot content } }
 component Picker() wraps headless::Popover {
     col {
-        row(w: 120dp) as part trigger
-        frame(w: clamp(184dp, 94%, 288dp)) as export part content: Skin<Paint>
+        row(w: 120dp) @wire(headless::Popover::Trigger) as part trigger
+        frame(w: clamp(184dp, 94%, 288dp)) @wire(headless::Popover::Content) as export part content: Skin<Paint>
     }
 }
 export component App() {
@@ -393,16 +393,28 @@ fn primitive_press_checks_the_event_owner_not_just_the_enclosing_component() {
     for wrapper in ["Button", "HoldButton"] {
         for part in ["part trigger", "export part trigger: Skin<Paint>"] {
             let source = format!(
-                "action choose()\nexport component App() wraps headless::{wrapper} {{ col {{ frame {{ row as {part} {{ on press => emit choose() }} }} }} }}"
+                "action choose()\nexport component App() wraps headless::{wrapper} {{ col {{ frame {{ row @wire(headless::{wrapper}::Trigger) as {part} {{ on press => emit choose() }} }} }} }}"
             );
             check_rule(rule, &source, 0);
-            check_rule(rule, &source.replace("trigger", "caption"), 1);
+            check_rule(
+                rule,
+                &source
+                    .replace(
+                        &format!("@wire(headless::{wrapper}::Trigger) as {part}"),
+                        &format!("as {}", part.replace("trigger", "caption")),
+                    )
+                    .replace(
+                        "col {",
+                        &format!("col {{ row @wire(headless::{wrapper}::Trigger);"),
+                    ),
+                1,
+            );
             check_rule(rule, &source.replace(wrapper, "Toggle"), 1);
         }
         check_rule(
             rule,
             &format!(
-                "action choose()\nexport component App() wraps headless::{wrapper} {{ row {{ on press => emit choose() }} }}"
+                "action choose()\nexport component App() wraps headless::{wrapper} {{ row @wire(headless::{wrapper}::Trigger) {{ on press => emit choose() }} }}"
             ),
             0,
         );
@@ -550,7 +562,7 @@ fn blocked_pointer_hits_preserve_keyboard_pressed_feedback_only_on_the_trigger()
     let source = r#"
 export component App() wraps headless::Button {
     col(hit: .none) {
-        row &target as part trigger { when .pressed { bg: #abc } }
+        row &target @wire(headless::Button::Trigger) as part trigger { when .pressed { bg: #abc } }
         frame @visual_from(&target, .pressed) { when .pressed { bg: #abc } }
     }
 }
@@ -559,7 +571,10 @@ export component App() wraps headless::Button {
     check_rule(rule, &source.replace(".pressed", ".hover"), 2);
     check_rule(
         rule,
-        &source.replace("as part trigger", "as part caption"),
+        &source.replace(
+            "@wire(headless::Button::Trigger) as part trigger",
+            "as part caption",
+        ),
         2,
     );
     for target in [
@@ -570,7 +585,12 @@ export component App() wraps headless::Button {
         check_rule(
             rule,
             &format!(
-                "export component App() {{ col(hit: .none) {{ {target} {{ when .pressed {{ bg: #abc }} }} }} }}"
+                "export component App() {{ col(hit: .none) {{ {target} {{ when .pressed {{ bg: #abc }} {} }} }} }}",
+                if target.starts_with("checkbox") {
+                    "row @wire(headless::Checkbox::Trigger)"
+                } else {
+                    ""
+                }
             ),
             0,
         );

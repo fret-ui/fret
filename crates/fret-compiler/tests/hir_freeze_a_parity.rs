@@ -1560,7 +1560,7 @@ button { on click => { if active { emit self::press() } } } }"#),
 fn forward_channel() {
     parity(
         &app(
-            r#"export component App(inout value: String = "") { event change(String)
+            r#"export component App(inout value: String = state("")) { event change(String)
 text_input(value <=>? value using .change) { on change(next) => emit self::change(next) } }"#,
         ),
         "host",
@@ -2171,8 +2171,8 @@ fn p1_2_set_file_path_invalidation() {
         format!("{APP}\n[lints]\nno_raw_color='warn'\n"),
     );
     let src = "@fret(1)
-export component Toggle(inout checked: Bool = false) wraps headless::Checkbox {
-    row(bg: #112233, value <=>? checked)
+export component Toggle(inout checked: Bool = state(false)) wraps headless::Checkbox {
+    row(bg: #112233, value <=>? checked) @wire(headless::Checkbox::Trigger)
 }
 ";
     fs.insert_text("host/src/main.fret", src);
@@ -2291,15 +2291,19 @@ export component App() {
                 set checked = next
                 set global_count = global_count + 1
             }
+            row @wire(headless::Checkbox::Trigger)
         }
         slider(value: level, min: 0.0, max: 1.0) {
             on change(v) => set level = v
+            row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb)
         }
         switch(value: checked) {
             on change(v) => set checked = v
+            row @wire(headless::Switch::Trigger)
         }
         tabs(value: tab) {
             on change(next_tab) => set tab = next_tab
+            row @wire(headless::Tabs::Tab)
         }
         text(f"{global_count}:{global_name}")
     }
@@ -3009,7 +3013,7 @@ export component Card<T>(
     ...root: Props<Layout, Paint>,
     items: List<T>,
     tags: TagList = [],
-    inout open: Bool = false,
+    inout open: Bool = state(false),
 ) {
     out count: Int = 0
     event selected(index: Int)

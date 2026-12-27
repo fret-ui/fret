@@ -95,7 +95,7 @@ fn hovered_scroll_track_keeps_three_to_one_contrast_with_idle_thumb() {
     let mut ui = mount(
         HC_APP,
         r#"
-ScrollArea(orientation: .Both, visibility: "always", w: 180px, h: 96px) @theme(apply: high_contrast) {
+ScrollArea(orientation: .Both, visibility: .always, w: 180px, h: 96px) @theme(apply: high_contrast) {
     override part viewport { bg: #000000 }
     frame(w: 540px, h: 320px)
 }
@@ -329,8 +329,8 @@ fn studio_virtual_asset_grid_keeps_one_tab_stop_and_moves_its_active_option() {
 AssetGrid(virtualized: true, content_height: 112px) {
     fill virtual_rows {
         row() {
-            AssetTile(asset_key: 1u64, label: "Scene", w: 90px, h: 54px) as part option = option
-            AssetTile(asset_key: 2u64, label: "Texture", w: 90px, h: 54px) as part option = option
+            AssetTile(asset_key: 1u64, label: "Scene", w: 90px, h: 54px) @wire(headless::Listbox::Option) as part option = option
+            AssetTile(asset_key: 2u64, label: "Texture", w: 90px, h: 54px) @wire(headless::Listbox::Option) as part option = option
         }
     }
 }

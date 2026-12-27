@@ -129,10 +129,10 @@ extern readonly busy: Bool
 extern readonly failed: Bool
 export component Main() {
     combobox(key: "combo", local_filter: false, results_revision: rev, loading: busy, error: failed) {
-        text_input(key: "search", w: 160px, h: 24px) as export part input
-        col(key: "options", w: 200px) as export part content {
-            text("Loading") as export part loading
-            text("Failed") as export part failure
+        text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "options", w: 200px) @wire(headless::Combobox::Content) as export part content {
+            text("Loading") @wire(headless::Combobox::Loading) as export part loading
+            text("Failed") @wire(headless::Combobox::Failure) as export part failure
         }
     }
 }

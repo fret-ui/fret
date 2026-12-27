@@ -322,9 +322,9 @@ mod tests {
         let module = parse_blueprint(r#"@fret(1)
 component Pair(axis: Orientation, limit: Length) {
     split_pane(key: "pair", orientation: axis, value_unit: .pixels, min_first: 0.5rem, min_second: 8dp, reset_size: limit) {
-        frame as part first
-        frame(key: "divider") as part handle
-        frame as part second
+        frame @wire(headless::SplitPane::First) as part first
+        frame(key: "divider") @wire(headless::SplitPane::Handle) as part handle
+        frame @wire(headless::SplitPane::Second) as part second
     }
 }
 export component Main() { Pair(axis: .vertical, limit: 12px) }
@@ -380,13 +380,13 @@ export component Main() { Pair(axis: .vertical, limit: 12px) }
             export component Main() {
                 state enabled: Bool = false
                 state rows: List<Row> = seed
-                toggle &local_slot { frame as export part trigger }
-                toggle &local(value <=> enabled) { frame as export part trigger }
-                toggle &host(value <=> remote) { frame as export part trigger }
-                toggle &read(value: remote) { frame as export part trigger }
+                toggle &local_slot { frame @wire(headless::Toggle::Trigger) as export part trigger }
+                toggle &local(value <=> enabled) { frame @wire(headless::Toggle::Trigger) as export part trigger }
+                toggle &host(value <=> remote) { frame @wire(headless::Toggle::Trigger) as export part trigger }
+                toggle &read(value: remote) { frame @wire(headless::Toggle::Trigger) as export part trigger }
                 row &rows_source(value <=> rows)
                 for item, index in rows key item.id {
-                    toggle(key: "projected", value <=> rows[index].checked) { frame as export part trigger }
+                    toggle(key: "projected", value <=> rows[index].checked) { frame @wire(headless::Toggle::Trigger) as export part trigger }
                 }
             }
         "#,

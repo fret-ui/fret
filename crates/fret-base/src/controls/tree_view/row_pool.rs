@@ -97,7 +97,9 @@ impl RowParts {
         template: RowTemplateCandidate<'_>,
     ) -> Result<(), TreeViewError> {
         let part = |role: PartId| {
-            let mut nodes = template.parts().filter(|node| node.name() == role.0);
+            let mut nodes = template
+                .wire_parts(TREE_VIEW.to_custom_tag_spec())
+                .filter(|node| node.name() == role.0);
             let node = nodes.next();
             if nodes.next().is_some() {
                 return Err(TreeViewError::RowPart {
@@ -132,9 +134,12 @@ impl RowParts {
 
     fn read(tree: &UiTree, mount: &MountedBlueprint) -> Result<Self, TreeViewError> {
         let part = |role: PartId| {
-            let mut nodes = mount
-                .live_nodes()
-                .filter(|&node| mount.controller_part(node) == Some(role.0));
+            let mut nodes = mount.live_nodes().filter(|&node| {
+                mount
+                    .wire_attachment(node)
+                    .and_then(|wire| TREE_VIEW.to_custom_tag_spec().wire_role(wire))
+                    == Some(role.0)
+            });
             let node = nodes.next();
             if nodes.next().is_some() {
                 return Err(TreeViewError::RowPart {

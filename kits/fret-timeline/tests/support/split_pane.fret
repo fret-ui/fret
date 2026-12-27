@@ -64,16 +64,16 @@ component CurveEditorSurface() wraps headless::TimelineCurveEditor {
     render_slot(w: 1fr, h: .fill, bg: #141822, a11y_label: "Value curves")
 }
 
-component TimelinePanesSkin(inout value: Number = 0.4) wraps headless::SplitPane {
+component TimelinePanesSkin(inout value: Number = state(0.4)) wraps headless::SplitPane {
     col(
         w: .fill,
         h: 354px,
-        orientation: "vertical",
+        orientation: .vertical,
         value <=>? value,
         min_first: 80,
         min_second: 110,
     ) {
-        row(w: .fill) as part first {
+        row(w: .fill) @wire(headless::SplitPane::First) as part first {
             stack(skin: RailSkin, h: .fill, overflow: .clip) {
                 for track in timeline_rows key track.id {
                     row(
@@ -99,9 +99,9 @@ component TimelinePanesSkin(inout value: Number = 0.4) wraps headless::SplitPane
             cursor: .row_resize,
             a11y_label: "Resize timeline panes",
             bg: #303a4a,
-        ) as part handle
+        ) @wire(headless::SplitPane::Handle) as part handle
 
-        row(w: .fill) as part second {
+        row(w: .fill) @wire(headless::SplitPane::Second) as part second {
             col(skin: RailSkin, h: .fill, pad: 10px, gap: 4px) {
                 text("Curve Editor", skin: HeadingSkin, selectable: false)
                 text("Value", skin: MutedSkin, selectable: false)

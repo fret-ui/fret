@@ -126,7 +126,7 @@ export component Scene() {
         button(key: "peer", a11y_label: "Background", w: 120px, h: 30px)
         dialog(key: "control", open <=> shown) {
             if (with_opener) {
-                button(key: "opener", a11y_label: "Open", w: 100px, h: 30px) as part trigger
+                button(key: "opener", a11y_label: "Open", w: 100px, h: 30px) @wire(headless::Dialog::Trigger) as part trigger
             }
             col(
                 key: "panel",
@@ -136,7 +136,7 @@ export component Scene() {
                 pad: 12px,
                 border_color: $env.prefers_high_contrast ? #000000 : #888888,
                 skin: PanelSkin,
-            ) as part content {
+            ) @wire(headless::Dialog::Content) as part content {
                 if (with_description) {
                     text &description(
                         "Adjust the preferences",
@@ -146,7 +146,7 @@ export component Scene() {
                 }
                 text &fallback("Window settings", key: "fallback")
                 button(key: "first", a11y_label: "Apply", h: 32px, autofocus: true)
-                button(key: "close", a11y_label: "Close", h: 32px) as part close
+                button(key: "close", a11y_label: "Close", h: 32px) @wire(headless::Dialog::Close) as part close
             }
         }
     }
@@ -241,7 +241,7 @@ fn dialog_receipts_survive_focus_data_and_preferences_then_reopen_during_exit() 
             "        dialog(key: \"control\", open <=> shown) {",
             "        dialog &pane(key: \"control\", open <=> shown, w: .fill, h: 280px) @portal_host(space: .local, clip: .panel, modal: .local) {",
         )
-        .replace(") as part content {", ") @portal(to: &pane) as part content {");
+        .replace(") @wire(headless::Dialog::Content) as part content {", ") @portal(to: &pane) @wire(headless::Dialog::Content) as part content {");
     let mut ui = mount(&local, overlay_store());
     let root = ui.root();
     let shown = ui.store.path("shown");
@@ -362,9 +362,9 @@ fn dialog_receipts_survive_focus_data_and_preferences_then_reopen_during_exit() 
 fn dialog_and_popover_publish_only_live_description_targets_after_opener_removal() {
     for tag in ["dialog", "popover"] {
         let source = if tag == "popover" {
-            OVERLAY.replace("        dialog(", "        popover(").replace(
+            OVERLAY.replace("        dialog(", "        popover(").replace("Dialog::", "Popover::").replace(
                 "            }\n            col(",
-                "            } else {\n                button(key: \"replacement\", a11y_label: \"New opener\", w: 100px, h: 30px) as part trigger\n            }\n            col(",
+                "            } else {\n                button(key: \"replacement\", a11y_label: \"New opener\", w: 100px, h: 30px) @wire(headless::Popover::Trigger) as part trigger\n            }\n            col(",
             )
         } else {
             OVERLAY.to_owned()
@@ -460,8 +460,8 @@ extern shown: Bool
 export component Scene() {
     col(w: 100%, h: 100%) {
         drawer(key: "control", open <=> shown, side: .bottom, swipe: true) {
-            col(key: "panel", w: 240px, a11y_label: "Filters", h: clamp(0px, 220px, 100vh)) as part content {
-                frame(key: "grip", h: 28px) as part handle
+            col(key: "panel", w: 240px, a11y_label: "Filters", h: clamp(0px, 220px, 100vh)) @wire(headless::Drawer::Content) as part content {
+                frame(key: "grip", h: 28px) @wire(headless::Drawer::Handle) as part handle
                 scroll_view(key: "scroll", axis: .y, w: .fill, h: 1fr) {
                     for i in ([0, 1, 2, 3, 4, 5, 6, 7]) key (i) {
                         button(key: f"item-{i}", a11y_label: f"Filter {i}", w: .fill, h: 40px)

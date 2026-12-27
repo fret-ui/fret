@@ -46,7 +46,7 @@ mod tests {
             .spawn(|| {
                 let depth = 30;
                 let mut source = String::from(
-                    "@fret(1)\ncomponent Leaf(key: String) {\n    menu(key: key) { frame as export part trigger; col as export part content }\n}\n",
+                    "@fret(1)\ncomponent Leaf(key: String) {\n    menu(key: key) { frame @wire(headless::Menu::Trigger) as export part trigger; col @wire(headless::Menu::Content) as export part content }\n}\n",
                 );
                 // Group several levels in each component to stay within syntax and expansion limits.
                 for first in (0..depth).step_by(10) {
@@ -59,7 +59,7 @@ mod tests {
                     for index in first..end {
                         writeln!(
                             source,
-                            "menu(key: \"menu_{index}\") {{ frame as export part trigger; col as export part content"
+                            "menu(key: \"menu_{index}\") {{ frame @wire(headless::Menu::Trigger) as export part trigger; col @wire(headless::Menu::Content) as export part content"
                         )
                         .unwrap();
                         if index == 0 {

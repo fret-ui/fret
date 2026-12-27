@@ -16,14 +16,14 @@ export component Main() {
         button(key: "before", value: "Before", w: 80px, h: 32px)
         if show_two { menu_item }
         menu(key: "menu", open <=> second_open) {
-            row(key: "invoker", w: 100px, h: 32px) as export part trigger
-            col(key: "panel", w: 130px, h: 64px) as export part content {
+            row(key: "invoker", w: 100px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "panel", w: 130px, h: 64px) @wire(headless::Menu::Content) as export part content {
                 if third_open {
-                    menu(key: "child", open: first_open) as export part entry {
-                        row(key: "submenu_trigger", w: 130px, h: 32px) as export part trigger
-                        col(key: "submenu", w: 100px, h: 32px) as export part content {
+                    menu(key: "child", open: first_open) @wire(headless::Menu::Entry) as export part entry {
+                        row(key: "submenu_trigger", w: 130px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+                        col(key: "submenu", w: 100px, h: 32px) @wire(headless::Menu::Content) as export part content {
                             on dismiss => emit dismiss()
-                            menu_item(key: "inside", h: 32px) as export part entry
+                            menu_item(key: "inside", h: 32px) @wire(headless::Menu::Entry) as export part entry
                         }
                     }
                 }
@@ -42,10 +42,10 @@ extern readonly second_open: Bool
 action dismiss()
 export component Main() {
     menu(open: second_open) {
-        row(w: 100px, h: 32px) as export part trigger
-        col(key: "panel", w: 130px) as export part content {
+        row(w: 100px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+        col(key: "panel", w: 130px) @wire(headless::Menu::Content) as export part content {
             on dismiss => emit dismiss()
-            menu_item(key: "entry", h: 32px) as export part entry
+            menu_item(key: "entry", h: 32px) @wire(headless::Menu::Entry) as export part entry
         }
     }
 }"#,
@@ -83,10 +83,10 @@ extern readonly show_two: Bool
 action dismiss()
 export component Main() {{
     {tag}(key: "control", open <=> second_open, read_only: show_two{options}) {{
-        row(w: 100px, h: 32px) as export part trigger
-        col(key: "panel", w: 130px, h: 64px) as export part content {{
+        row(w: 100px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+        col(key: "panel", w: 130px, h: 64px) @wire(headless::Menu::Content) as export part content {{
             on dismiss => emit dismiss()
-            menu_item(key: "entry", h: 32px) as export part entry
+            menu_item(key: "entry", h: 32px) @wire(headless::Menu::Entry) as export part entry
         }}
     }}
 }}"#,
@@ -95,9 +95,9 @@ export component Main() {{
             source
         } else {
             source.replace(
-                "menu_item(key: \"entry\", h: 32px) as export part entry",
+                "menu_item(key: \"entry\", h: 32px) @wire(headless::Menu::Entry) as export part entry",
                 "button(key: \"entry\", h: 32px)",
-            )
+            ).replace("Menu::", "Popover::")
         };
         let mut ui = Ui::new(&source);
         ui.set("second_open", true);

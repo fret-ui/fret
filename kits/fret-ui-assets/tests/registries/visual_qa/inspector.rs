@@ -423,7 +423,7 @@ export component Fixture() {{
                     }}
                     if property.kind == "bool" {{
                         checkbox(value: property.bool_value) {{
-                            frame(a11y_label: property.label, w: 24px, h: 24px) as part trigger {{
+                            frame(a11y_label: property.label, w: 24px, h: 24px) @wire(headless::Checkbox::Trigger) as part trigger {{
                                 icon(
                                     key: "legacy-checked-mark",
                                     path: "M5 13l4 4L19 7",

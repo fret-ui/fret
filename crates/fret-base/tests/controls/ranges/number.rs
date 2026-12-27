@@ -25,8 +25,8 @@ export component Orrery() {
                         w: 100px,
                         h: 40px,
                         a11y_label: "Caliper reading",
-                    ) as export part input
-                    row &knurl(key: "knurl", w: 72px, h: 40px) as export part handle {
+                    ) @wire(headless::DragNumber::Input) as export part input
+                    row &knurl(key: "knurl", w: 72px, h: 40px) @wire(headless::DragNumber::Handle) as export part handle {
                         on context_menu => emit inspect_scale()
                     }
                 }
@@ -450,7 +450,7 @@ fn window_blur_cancels_an_attached_numeric_scrub_before_release() {
 fn rotated_number_uses_local_scrub_travel_and_holds_semantic_ownership() {
     let source = number_source("default_value: 20", BOUNDS).replace(
         "row &knurl(",
-        "row(key: \"more\", w: 24px, h: 40px) as export part increase\n                    row &knurl(",
+        "row(key: \"more\", w: 24px, h: 40px) @wire(headless::DragNumber::Increase) as export part increase\n                    row &knurl(",
     );
     let mut ui = Surface::new(&source, &[]);
     let handle = ui.node("knurl");
@@ -497,8 +497,8 @@ fn number_navigation_steps_and_another_seats_blur_keeps_the_primary_draft() {
 
     let source = number_source("value <=> reading", BOUNDS)
         .replace(
-            "as export part input",
-            "as export part input @focus(right: &peer)",
+            "@wire(headless::DragNumber::Input) as export part input",
+            "@wire(headless::DragNumber::Input) as export part input @focus(right: &peer)",
         )
         .replace(
             "row &knurl(",

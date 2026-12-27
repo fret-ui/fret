@@ -372,18 +372,63 @@ export component OutlinerInlineRows(
     }
 }
 
+export(package) component StudioSwipePoolRow() wraps headless::TreeView::Item {
+    state row_key: String = ""
+    state label: String = ""
+    state label_stem: String = ""
+    state label_suffix: String = ""
+    state drop_zone: String = ""
+    state variable_row_height: Bool = false
+    state projection: WorkbenchOutlinerRowProjection? = null
+    let current = projection?.key == row_key ? projection : null
+    let actions: OutlinerActions = current?.actions ?? {}
+    OutlinerPoolRow(
+        row_key: row_key,
+        label: label,
+        label_stem: label_stem,
+        label_suffix: label_suffix,
+        drop_zone: drop_zone,
+        variable_row_height: variable_row_height,
+    ) as export part item = item: Skin<Paint> {
+        export part indent = indent: Skin<Paint>
+        export part trigger = trigger: Skin<Paint>
+        export part input = input: Skin<Paint, Typography>
+        fill accessories {
+            row(
+                w: 24dp,
+                h: 24dp,
+                align_x: .center,
+                align_y: .center,
+                checked: actions.visible,
+                disabled: !actions.can_toggle_visibility || (current?.disabled ?? false),
+                a11y_label: label,
+            ) @wire(headless::TreeView::Toggle) as export part toggle: Skin<Paint> {
+                when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+                when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+                icon(
+                    actions.visible ? $Icons.eye : $Icons.eye_off,
+                    size: 16dp,
+                    color: $StudioTokens.text.secondary,
+                    hit: .none,
+                    a11y: .decorative,
+                )
+            }
+        }
+    }
+}
+
 export(package) component OutlinerTree(
     label: String,
     width: Size = 1fr,
     view_height: Size,
-    inout selection: List<RowKey>,
-    row_template: String,
+    inout? selection: List<RowKey>,
+    swipe_toggle: Bool,
+    row_template: String = swipe_toggle ? "StudioSwipePoolRow" : "TreeOutlinerPoolRow",
     row_capacity: Int,
     variable_row_height: Bool,
     drag_kind: Int?,
     external_drop_kind: Int?,
     activate_on_click: Bool,
-    swipe_toggle: Bool,
     suspended: Bool = false,
 ) wraps headless::TreeView {
     event change(keys: List<RowKey>)

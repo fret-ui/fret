@@ -9,7 +9,7 @@ use fret_data::UiValue;
 
 #[test]
 fn context_target_preserves_child_tab_stop_and_ignores_primary_activation() {
-    let source = SOURCE.replace("a11y_label: \"Scene\",\n            ) as export part trigger", "a11y_label: \"Scene\",\n            ) as export part trigger {\n                button &child(key: \"child\", value: \"Child\", w: 100px, h: 45px)\n            }");
+    let source = SOURCE.replace("a11y_label: \"Scene\",\n            ) @wire(headless::ContextMenu::Trigger) as export part trigger", "a11y_label: \"Scene\",\n            ) @wire(headless::ContextMenu::Trigger) as export part trigger {\n                button &child(key: \"child\", value: \"Child\", w: 100px, h: 45px)\n            }");
     let mut ui = Ui::new(&source);
     assert!(ui.tree.set_focus_in(ui.root(), ui.node("after")));
     ui.key(KeyCode::Tab);
@@ -88,8 +88,8 @@ fn anchor_only_context_menu_dismisses_without_activating_the_occluded_anchor() {
             "action anchor_click() = \"anchor_click\"\naction select_leaf()",
         )
         .replace(
-            "a11y_label: \"Scene\",\n            ) as export part trigger",
-            "a11y_label: \"Scene\",\n            ) as export part trigger { on click => emit anchor_click() }",
+            "a11y_label: \"Scene\",\n            ) @wire(headless::ContextMenu::Trigger) as export part trigger",
+            "a11y_label: \"Scene\",\n            ) @wire(headless::ContextMenu::Trigger) as export part trigger { on click => emit anchor_click() }",
         );
     let mut ui = Ui::new(&source);
     let anchor = ui.node("context_trigger");
@@ -154,8 +154,8 @@ fn read_only_context_menu_delegates_tab_and_shift_tab() {
         )
         .replace("context_menu &context(key: \"context\",", "context_menu &context(key: \"context\", open: first_open,")
         .replace(
-            "key: \"context_panel\", w: 110px, h: 32px) as export part content {\n                row(a11y_label: \"Rename\", w: 110px, h: 32px) as export part entry\n            }",
-            "key: \"context_panel\", w: 110px, h: 32px) as export part content {\n                on dismiss => emit dismiss_context()\n                row(a11y_label: \"Rename\", w: 110px, h: 32px) as export part entry\n            }",
+            "key: \"context_panel\", w: 110px, h: 32px) @wire(headless::ContextMenu::Content) as export part content {\n                row(a11y_label: \"Rename\", w: 110px, h: 32px) @wire(headless::ContextMenu::Entry) as export part entry\n            }",
+            "key: \"context_panel\", w: 110px, h: 32px) @wire(headless::ContextMenu::Content) as export part content {\n                on dismiss => emit dismiss_context()\n                row(a11y_label: \"Rename\", w: 110px, h: 32px) @wire(headless::ContextMenu::Entry) as export part entry\n            }",
         );
     for shift in [false, true] {
         let mut ui = Ui::new(&source);
@@ -197,12 +197,12 @@ action dismiss() = "dismiss"
 export component Main() {
     row(w: 760px, h: 510px) {
         context_menu(open: first_open) {
-            row(w: 100px, h: 30px) as export part trigger
-            row(key: "context_panel", w: 130px, h: 30px) as export part content {
+            row(w: 100px, h: 30px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row(key: "context_panel", w: 130px, h: 30px) @wire(headless::ContextMenu::Content) as export part content {
                 on dismiss => emit dismiss()
-                menu as export part entry {
-                    row(key: "child_trigger", w: 130px, h: 30px) as export part trigger
-                    row(key: "child_panel", w: 100px, h: 30px) as export part content
+                menu @wire(headless::ContextMenu::Entry) as export part entry {
+                    row(key: "child_trigger", w: 130px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "child_panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content
                 }
             }
         }
@@ -268,8 +268,8 @@ export component Main() {
     col(w: 760px, h: 510px) {
         button(key: "before", value: "Before", w: 80px, h: 32px)
         context_menu(open: first_open) {
-            row(key: "invoker", focusable: true, w: 100px, h: 32px) as export part trigger
-            col(key: "panel", w: 130px, h: 80px) as export part content {
+            row(key: "invoker", focusable: true, w: 100px, h: 32px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            col(key: "panel", w: 130px, h: 80px) @wire(headless::ContextMenu::Content) as export part content {
                 on dismiss => emit dismiss()
                 button(key: "inside_a", value: "One", h: 32px)
                 button(key: "inside_b", value: "Two", h: 32px)
@@ -329,12 +329,12 @@ fn right_click_replaces_an_in_flight_context_switch_and_dismisses_on_blank_space
     let source = SOURCE.replace("context_menu &context(key: \"context\", w: 240px, h: 50px) {", "RequestedContext &context(open: first_open) {\n            on open_change(open) => emit open_changed(open)")
         .replace("if dial_visible {", r#"
             context_menu(h: 50px) {
-                row(key: "b_zone", w: 200px, h: 50px) as export part trigger
-                row(key: "b_popup", w: 80px, h: 30px) as export part content
+                row(key: "b_zone", w: 200px, h: 50px) @wire(headless::ContextMenu::Trigger) as export part trigger
+                row(key: "b_popup", w: 80px, h: 30px) @wire(headless::ContextMenu::Content) as export part content
             }
             context_menu(h: 50px) {
-                row(key: "c_zone", w: 200px, h: 50px) as export part trigger
-                row(key: "c_popup", w: 80px, h: 30px) as export part content
+                row(key: "c_zone", w: 200px, h: 50px) @wire(headless::ContextMenu::Trigger) as export part trigger
+                row(key: "c_popup", w: 80px, h: 30px) @wire(headless::ContextMenu::Content) as export part content
             }
             if dial_visible {"#);
     let mut ui = Ui::new(&source);
@@ -409,8 +409,8 @@ export component Main() {
                 row(h: 75px)
                 context_menu {
                     row(key: "trigger", w: 80px, h: 40px, focusable: true, direction: .rtl)
-                        as export part trigger
-                    row(key: "panel", w: 70px, h: 24px) as export part content
+                        @wire(headless::ContextMenu::Trigger) as export part trigger
+                    row(key: "panel", w: 70px, h: 24px) @wire(headless::ContextMenu::Content) as export part content
                 }
             }
         }
@@ -473,13 +473,13 @@ fn window_blur_dismisses_a_context_submenu_chain_inside_a_dialog() {
 export component Main() {
     row {
         dialog(default_open: true) {
-            row(key: "modal", w: 360px, h: 240px) as export part content {
+            row(key: "modal", w: 360px, h: 240px) @wire(headless::Dialog::Content) as export part content {
                 context_menu {
-                    row(key: "context_trigger", w: 100px, h: 30px) as export part trigger
-                    row(key: "context_panel", w: 130px, h: 30px) as export part content {
-                        menu as export part entry {
-                            row(key: "child_trigger", w: 130px, h: 30px) as export part trigger
-                            row(key: "child_panel", w: 100px, h: 30px) as export part content
+                    row(key: "context_trigger", w: 100px, h: 30px) @wire(headless::ContextMenu::Trigger) as export part trigger
+                    row(key: "context_panel", w: 130px, h: 30px) @wire(headless::ContextMenu::Content) as export part content {
+                        menu @wire(headless::ContextMenu::Entry) as export part entry {
+                            row(key: "child_trigger", w: 130px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                            row(key: "child_panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content
                         }
                     }
                 }
@@ -515,9 +515,9 @@ export component Main() {
     col(w: 100%, h: 100%) {
         row(h: 130px)
         context_menu(key: "context", h: 30px) {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 100px, h: 30px) as export part content {
-                row(h: 30px, a11y_label: "Item") as export part item
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row(key: "panel", w: 100px, h: 30px) @wire(headless::ContextMenu::Content) as export part content {
+                row(h: 30px, a11y_label: "Item") @wire(headless::ContextMenu::Item) as export part item
             }
         }
     }
@@ -557,9 +557,9 @@ fn right_click_switches_context_menus_across_zones() {
     let source = SOURCE.replace(
         "if dial_visible {",
         r#"context_menu(w: 240px, h: 50px) {
-            row(key: "other_trigger", w: 240px, h: 50px) as export part trigger
-            row(key: "other_panel", w: 110px, h: 32px) as export part content {
-                row(a11y_label: "Inspect", w: 110px, h: 32px) as export part entry
+            row(key: "other_trigger", w: 240px, h: 50px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row(key: "other_panel", w: 110px, h: 32px) @wire(headless::ContextMenu::Content) as export part content {
+                row(a11y_label: "Inspect", w: 110px, h: 32px) @wire(headless::ContextMenu::Entry) as export part entry
             }
         }
         if dial_visible {"#,
@@ -639,14 +639,20 @@ fn popup_scene(kind: &str, controlled: bool) -> Ui {
         ""
     };
     let trigger = if kind == "combobox" {
-        r#"text_input(key: "trigger", w:100px, h:32px) as part input"#
+        r#"text_input(key: "trigger", w:100px, h:32px) @wire(headless::Combobox::Input) as part input"#
     } else {
-        r#"row(key: "trigger", w:100px, h:32px, a11y_label:"Open") as part trigger"#
+        r#"row(key: "trigger", w:100px, h:32px, a11y_label:"Open") @wire(headless::POPUP_TYPE::Trigger) as part trigger"#
     };
     let child = match kind {
-        "menu" => r#"row(w:100px, h:30px, a11y_label:"Action") as part entry"#,
-        "select" | "combobox" => r#"text("Option", item_key:"one", h:30px) as part option"#,
-        "popover" => r#"frame(key:"arrow", w:8px,h:8px) as part arrow"#,
+        "menu" => {
+            r#"row(w:100px, h:30px, a11y_label:"Action") @wire(headless::Menu::Entry) as part entry"#
+        }
+        "select" | "combobox" => {
+            r#"text("Option", item_key:"one", h:30px) @wire(headless::POPUP_TYPE::Option) as part option"#
+        }
+        "popover" => {
+            r#"frame(key:"arrow", w:8px,h:8px) @wire(headless::Popover::Arrow) as part arrow"#
+        }
         _ => "",
     };
     let mut ui = Ui::new(&format!(
@@ -656,18 +662,18 @@ export component Main() {{
     row(w:760px,h:510px) {{
         {kind}(key:"control", w:120px, h:32px{binding}) {{
             {trigger}
-            col(key:"popup", w:130px,h:80px) as part content {{ {child} }}
+            col(key:"popup", w:130px,h:80px) @wire(headless::POPUP_TYPE::Content) as part content {{ {child} }}
         }}
         button(key:"other",value:"Other",w:280px,h:32px)
         context_menu(w:140px,h:40px) {{
-            row(key:"zone", w:140px,h:40px,hit:.opaque) as part trigger
-            col(key:"context", w:110px,h:32px) as part content {{
-                row(a11y_label:"Inspect",w:110px,h:32px) as part entry
+            row(key:"zone", w:140px,h:40px,hit:.opaque) @wire(headless::ContextMenu::Trigger) as part trigger
+            col(key:"context", w:110px,h:32px) @wire(headless::ContextMenu::Content) as part content {{
+                row(a11y_label:"Inspect",w:110px,h:32px) @wire(headless::ContextMenu::Entry) as part entry
             }}
         }}
     }}
 }}"#
-    ));
+    ).replace("POPUP_TYPE", match kind {"menu"=>"Menu", "select"=>"Select", "combobox"=>"Combobox", "popover"=>"Popover", "dialog"=>"Dialog", "hover_card"=>"HoverCard", _=>unreachable!("{kind}")}));
     if controlled {
         ui.set("first_open", true);
     } else {

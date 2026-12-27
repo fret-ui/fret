@@ -47,12 +47,12 @@ export component Main() {
             Input(label: "Title", description: "Public title", error: issue, value <=> title, required: true) {
                 fill prefix {
                     toggle &prefix_toggle(value: true, disabled: true) {
-                        frame(w: 18px, h: 18px) as part trigger
+                        frame(w: 18px, h: 18px) @wire(headless::Toggle::Trigger) as part trigger
                     }
                 }
             }
         }
-        ScrollArea(orientation: .Both, visibility: "always", w: 220px, h: 95px) {
+        ScrollArea(orientation: .Both, visibility: .always, w: 220px, h: 95px) {
             frame(w: 460px, h: 280px)
         }
         studio::SplitPanel(key: "split_panel", label: "Primary pane", value <=> split_ratio, reset_ratio: 0, w: 220px, h: 50px) {
@@ -79,32 +79,32 @@ export component Main() {
     col(w: 350px, h: 380px, gap: 10px) {
         form &form(key: "form") {
             on submit => emit save()
-            text &heading("Project settings", key: "heading", h: 20px) as part label
+            text &heading("Project settings", key: "heading", h: 20px) @wire(headless::Form::Label) as part label
             field &field(key: "field", error: issue, required: true) {
-                text("Title", h: 20px) as part label
-                frame(h: 30px) as part input {
+                text("Title", h: 20px) @wire(headless::Field::Label) as part label
+                frame(h: 30px) @wire(headless::Field::Input) as part input {
                     text_input &input(key: "input", value <=> title, described_by: &help, w: 180px, h: 30px)
                 }
                 text &help("Public title", key: "help", h: 20px)
-                text &field_error("", key: "field_error", h: 20px) as part error
+                text &field_error("", key: "field_error", h: 20px) @wire(headless::Field::Error) as part error
             }
-            button &form_submit(a11y_label: "Submit", w: 130px, h: 28px) as part trigger
+            button &form_submit(a11y_label: "Submit", w: 130px, h: 28px) @wire(headless::Form::Trigger) as part trigger
         }
         scroll_area &scroll_area(key: "scroll_area", w: 220px, h: 95px) {
-            scroll_view(w: 220px, h: 95px, axis: .both) as part viewport {
+            scroll_view(w: 220px, h: 95px, axis: .both) @wire(headless::ScrollArea::Viewport) as part viewport {
                 frame(w: 460px, h: 280px)
             }
-            frame &scroll_area_track(key: "scroll_area_track", w: 10px) as part vertical_track {
-                frame(w: 10px) as part vertical_thumb
+            frame &scroll_area_track(key: "scroll_area_track", w: 10px) @wire(headless::ScrollArea::VerticalTrack) as part vertical_track {
+                frame(w: 10px) @wire(headless::ScrollArea::VerticalThumb) as part vertical_thumb
             }
-            frame &scroll_area_horizontal_track(key: "scroll_area_horizontal_track", h: 10px) as part horizontal_track {
-                frame(h: 10px) as part horizontal_thumb
+            frame &scroll_area_horizontal_track(key: "scroll_area_horizontal_track", h: 10px) @wire(headless::ScrollArea::HorizontalTrack) as part horizontal_track {
+                frame(h: 10px) @wire(headless::ScrollArea::HorizontalThumb) as part horizontal_thumb
             }
         }
         split_pane &split_panel(key: "split_panel", w: 220px, h: 50px, default_value: 0.65) {
-            frame() as part first
-            frame &divider(key: "divider", w: 4px, a11y_label: "Primary pane") as part handle
-            frame() as part second
+            frame() @wire(headless::SplitPane::First) as part first
+            frame &divider(key: "divider", w: 4px, a11y_label: "Primary pane") @wire(headless::SplitPane::Handle) as part handle
+            frame() @wire(headless::SplitPane::Second) as part second
         }
     }
 }

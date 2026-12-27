@@ -12,7 +12,7 @@ impl MountedBlueprint {
         self.is_live_node(node).then_some(())?;
         self.mounted_bundle()?.wire_owner(node)
     }
-    /// Behavioral role after structural binding and controller-local fallback.
+    /// Live behavioral role from a nominal wire or a custom tag part.
     pub fn controller_part(&self, node: NodeId) -> Option<&str> {
         self.mounted_bundle()?.live_part(node)
     }

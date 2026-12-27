@@ -20,7 +20,7 @@ use fret_tooling::{
 };
 
 const URI: &str = "project/main.fret";
-const LOCAL_WRITER: &str = "@fret(1)\r\n// résumé 🦊\r\nexport component Main() {\r\n    state enabled: Bool = false\r\n    toggle &control(value: enabled) { frame as export part trigger }\r\n}\r\n";
+const LOCAL_WRITER: &str = "@fret(1)\r\n// résumé 🦊\r\nexport component Main() {\r\n    state enabled: Bool = false\r\n    toggle &control(value: enabled) { frame @wire(headless::Toggle::Trigger) as export part trigger }\r\n}\r\n";
 const INOUT: &str = "machine.read-only-inout";
 const VISUAL: &str = "machine.datastore-visual-noise";
 
@@ -215,8 +215,8 @@ fn native_control_edit_adds_only_the_local_writer() {
     assert_eq!(before_actions, after_actions);
 
     let controlled = source.replace(
-        "frame as export part trigger",
-        "on change(next) => set enabled = next; frame as export part trigger",
+        "frame @wire(headless::Toggle::Trigger) as export part trigger",
+        "on change(next) => set enabled = next; frame @wire(headless::Toggle::Trigger) as export part trigger",
     );
     let explicit = source.replace("value: enabled", "value: enabled, disabled: true");
     for clean in [controlled, explicit] {
@@ -235,7 +235,7 @@ export component Widget(inout active: Bool = state(false)) {
     event activate()
     toggle(value <=>? active) {
         on change(next) => emit self::change(next)
-        frame as part trigger
+        frame @wire(headless::Toggle::Trigger) as part trigger
     }
 }
 "#;
@@ -246,7 +246,7 @@ fn wrapper_change_handler_suppresses_automatic_forwarding() {
 export component Wrapper(inout active: Bool = state(false)) {
     toggle(value: active) {
         on change(next) => set active = next
-        frame as part trigger
+        frame @wire(headless::Toggle::Trigger) as part trigger
     }
 }
 "#;

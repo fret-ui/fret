@@ -569,7 +569,7 @@ export component App() { col { if shown { frame &item(w: 20px, h: 12px) } } }
 
         let bundle = FretBundle::compile_single_module(
             r#"@fret(1)
-export component App(inout query: String = "default") { text &output(query) }
+export component App(inout query: String = state("default")) { text &output(query) }
 "#,
         )
         .unwrap();
@@ -622,9 +622,9 @@ export component App(inout query: String = "default") { text &output(query) }
 
         let bundle = FretBundle::compile_single_module(
             r#"@fret(1)
-export component App(inout checked: Bool = false) {
+export component App(inout checked: Bool = state(false)) {
     toggle &control(value <=>? checked) {
-        text &trigger("Toggle") as export part trigger
+        text &trigger("Toggle") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
 "#,

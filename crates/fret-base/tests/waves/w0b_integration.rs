@@ -25,9 +25,9 @@ export component Main() {
     row &host(w: 200px, h: 180px) @portal_host(space: .local, clip: .panel, modal: .local)
     row @portal(to: &host) {
         listbox(key: "list", w: 140px, h: 120px) {
-            scroll_view(w: 140px, h: 120px) as export part content {
+            scroll_view(w: 140px, h: 120px) @wire(headless::Listbox::Content) as export part content {
                 for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
-                    row(item_key: item, w: 120px, h: 32px) as export part option
+                    row(item_key: item, w: 120px, h: 32px) @wire(headless::Listbox::Option) as export part option
                 }
             }
         }
@@ -125,11 +125,11 @@ export component Main() {
         for _item in @virtual(rows, extent: 40px, capacity: 1, overscan: 0) {
             row(w: 280px, h: 80px) {
                 drag_number(key: "number", default_value: 7.0, min: 0, max: 100) {
-                    text_input(w: 100px, h: 40px) as export part input
+                    text_input(w: 100px, h: 40px) @wire(headless::DragNumber::Input) as export part input
                 }
                 hold_button(key: "hold", hold_duration: 25ms) {
                     on press => emit held()
-                    row(key: "trigger", w: 80px, h: 40px) as export part trigger
+                    row(key: "trigger", w: 80px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
                 }
             }
         }
@@ -279,7 +279,7 @@ fn collection_boundary_continues_after_layout() {
 export component Main() {
     col(w: 120px, h: 120px) {
         listbox(key: "list", w: 100px, h: 40px) {
-            row(item_key: "only", w: 100px, h: 30px) as export part option
+            row(item_key: "only", w: 100px, h: 30px) @wire(headless::Listbox::Option) as export part option
         }
         button(key: "next", focus_mode: .all, w: 100px, h: 40px)
     }
@@ -330,8 +330,8 @@ export component Main() {
     col(w: 120px, h: 120px) {
         row(key: "source", w: 100px, h: 30px)
         popover(spring_load_delay: 25) {
-            row(key: "target", w: 100px, h: 40px) as export part trigger
-            row(key: "popup", w: 100px, h: 40px) as export part content
+            row(key: "target", w: 100px, h: 40px) @wire(headless::Popover::Trigger) as export part trigger
+            row(key: "popup", w: 100px, h: 40px) @wire(headless::Popover::Content) as export part content
         }
     }
 }
@@ -396,9 +396,9 @@ fn authored_virtual_recycled_row_restores_visibility_and_settles_pending_reveal(
 extern readonly rows: VirtualAdapter<u64>
 export component Main() {
     listbox(key: "list", w: 140px, h: 120px) {
-        scroll_view(w: 140px, h: 120px) as export part content {
+        scroll_view(w: 140px, h: 120px) @wire(headless::Listbox::Content) as export part content {
             for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
-                row(item_key: item, w: 120px, h: 32px) as export part option
+                row(item_key: item, w: 120px, h: 32px) @wire(headless::Listbox::Option) as export part option
             }
         }
     }

@@ -163,7 +163,7 @@ fn rejected_draft_does_not_survive_seat_retirement_and_id_reuse() {
 extern reading: Number
 export component Main() {
     drag_number(key: "num", value <=> reading, min: 0, max: 100, step: 1) {
-        text_input(key: "editor", w: 100px, h: 28px) as export part input
+        text_input(key: "editor", w: 100px, h: 28px) @wire(headless::DragNumber::Input) as export part input
     }
 }
         "#,
@@ -249,7 +249,7 @@ action capture_cancelled()
 export component Main() {
     input_capture(key: "capture", value <=> binding) {
         on cancel => emit capture_cancelled()
-        button(key: "trigger", w: 100px, h: 32px) as export part trigger
+        button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
         "#,
@@ -323,8 +323,8 @@ export component Main() {
         on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
         on cancel(key) => emit transfer_cancelled(key)
         row {
-            row(key: "s1", item_key: "sword", w: 60px, h: 60px) as export part slot
-            row(key: "s2", item_key: "shield", w: 60px, h: 60px) as export part slot
+            row(key: "s1", item_key: "sword", w: 60px, h: 60px) @wire(headless::SlotTransfer::Slot) as export part slot
+            row(key: "s2", item_key: "shield", w: 60px, h: 60px) @wire(headless::SlotTransfer::Slot) as export part slot
         }
     }
 }
@@ -429,7 +429,7 @@ fn number_wheel_attributes_commit_to_secondary_mouse_seat() {
 extern amount: Number
 export component Main() {
     drag_number(key: "num", value <=> amount, wheel_adjust: true, min: 0, max: 100, step: 1) {
-        text_input(key: "editor", w: 100px, h: 28px) as export part input
+        text_input(key: "editor", w: 100px, h: 28px) @wire(headless::DragNumber::Input) as export part input
     }
 }
         "#,
@@ -475,7 +475,7 @@ fn binding_capture_ignores_modifier_lock_and_unidentified_keys_until_chord() {
 extern binding: String
 export component Main() {{
     input_capture(key: "capture", value <=> binding, allow_modifiers: {allow}) {{
-        button(key: "trigger", w: 80px, h: 25px) as export part trigger
+        button(key: "trigger", w: 80px, h: 25px) @wire(headless::InputCapture::Trigger) as export part trigger
     }}
 }}
         "#
@@ -528,10 +528,10 @@ fn first_frame_after_seat_retirement_clears_capture_and_pick_projections() {
 export component Main() {
     col {
         slot_transfer {
-            row(key: "slot", item_key: "item", w: 80px, h: 25px) as export part slot
+            row(key: "slot", item_key: "item", w: 80px, h: 25px) @wire(headless::SlotTransfer::Slot) as export part slot
         }
         input_capture {
-            button(key: "trigger", w: 80px, h: 25px) as export part trigger
+            button(key: "trigger", w: 80px, h: 25px) @wire(headless::InputCapture::Trigger) as export part trigger
         }
     }
 }
@@ -567,7 +567,7 @@ fn input_capture_binds_secondary_gamepad_button_isolated_from_primary() {
 extern binding: String
 export component Main() {
     input_capture(key: "capture", value <=> binding) {
-        button(key: "trigger", w: 100px, h: 32px) as export part trigger
+        button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
         "#,

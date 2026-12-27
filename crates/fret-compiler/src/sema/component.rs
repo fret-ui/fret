@@ -107,85 +107,6 @@ pub struct ParamSummary {
     pub default_fingerprint: Option<String>,
 }
 
-// Freeze A wrappers can still explicitly test port presence until migration.
-// A forwarding binding does not change the ownership of its operands.
-pub(crate) fn controlled(b: &BodyHir, p: &crate::hir::HirParam) -> bool {
-    if p.inout == Some(InoutMode::Required) {
-        return true;
-    }
-    if p.inout_kind != Some(crate::hir::InoutKind::Controlled) {
-        return false;
-    }
-    let refers = |e| matches!(b.exprs().get(unwrap_group(b,e)), Some(HirExpr::Ident(n)) if b.text(*n) == b.text(p.name));
-    let contains_place = |block| {
-        b.block(block)
-            .unwrap_or_default()
-            .iter()
-            .any(|s| matches!(*s, HirStmt::Expr(e) if refers(e)))
-    };
-    let mut forwarded = BTreeSet::new();
-    for attr in b.attrs().values() {
-        if let HirAttr::Binding(_, crate::hir::BindOp::Forward, block) = *attr {
-            let mut operands: Vec<_> = b
-                .block(block)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|stmt| match *stmt {
-                    HirStmt::Expr(e) => Some(e),
-                    _ => None,
-                })
-                .collect();
-            while let Some(e) = operands.pop() {
-                let e = unwrap_group(b, e);
-                if let Some(HirExpr::Binary {
-                    op: crate::hir::BinaryOp::Coalesce,
-                    lhs,
-                    rhs,
-                }) = b.exprs().get(e)
-                {
-                    forwarded.insert(e);
-                    operands.extend([*lhs, *rhs]);
-                }
-            }
-        }
-    }
-    let optional_read = b.exprs().iter().any(|(id, x)| match *x {
-        HirExpr::Binary {
-            op: crate::hir::BinaryOp::Coalesce,
-            lhs,
-            ..
-        } => {
-            !forwarded.contains(&id)
-                && refers(lhs)
-                && !matches!(
-                    p.ty.and_then(|ty| b.types().get(ty)),
-                    Some(crate::hir::HirType::Named { nullable: true, .. })
-                )
-        }
-        HirExpr::Call { callee, args } => {
-            body_path_string(b, callee).as_deref() == Some("is_provided")
-                && matches!(args.get(b.args()), Some([HirArg::Value(e)]) if refers(*e))
-        }
-        _ => false,
-    });
-    let fallback = b.stmts().iter().any(|s| {
-        let HirStmt::Control(Control::Targets, chain) = *s else {
-            return false;
-        };
-        let mut targets = b
-            .block(chain)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|s| match *s {
-                HirStmt::Control(Control::Place, place) => Some(place),
-                _ => None,
-            });
-        targets.next_back();
-        targets.any(contains_place)
-    });
-    !(optional_read || fallback)
-}
-
 impl ParamSummary {
     /// True if callers must supply this parameter or writable channel.
     pub fn required(&self) -> bool {
@@ -420,6 +341,9 @@ pub struct ComponentContract {
     pub taint_surface: ComponentTaintSummary,
 }
 
+/// Lower and upper occurrence bounds keyed by controller and role IDs.
+pub type WireCounts = BTreeMap<(u8, u8), (u32, u32)>;
+
 /// Name-only state scope and cross-component controller wire effects.
 /// Body-local handles stay in the full summary.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -433,12 +357,14 @@ pub struct ScopeContract {
     pub at_slots: BTreeMap<String, BTreeSet<String>>,
     /// Slots that can be rendered under a portal.
     pub portal_slots: BTreeSet<String>,
+    /// Fixed roles owned by this controller, excluding replaceable slot fallbacks.
+    pub controller_roles: WireCounts,
     /// Unconsumed `@wire(headless::<Controller>::<Role>)` `(lo, hi)` counts exported to an
     /// enclosing controller root (`(controller_id, role_id) -> (lo, hi)`).
-    pub wire_roles: BTreeMap<(u8, u8), (u32, u32)>,
+    pub wire_roles: WireCounts,
     /// Unconsumed `@wire` counts inside named slot fallback bodies (applied only when a caller
     /// does not explicitly `fill` that slot).
-    pub slot_wire_roles: BTreeMap<String, BTreeMap<(u8, u8), (u32, u32)>>,
+    pub slot_wire_roles: BTreeMap<String, WireCounts>,
     /// True if an unconsumed `slot` is exposed to caller-supplied `@wire` roles.
     pub has_wire_slot: bool,
     /// Enclosing nested controller IDs that own a slot across branches inside this
@@ -716,13 +642,12 @@ pub fn compute_component_summary(
             );
         }
         let direction = match param.inout {
-            _ if controlled(body, &param) => ParameterDirection::RequiredInout,
             Some(InoutMode::Required) => ParameterDirection::RequiredInout,
             Some(InoutMode::PureRelay | InoutMode::LocalState(_)) => ParameterDirection::Inout,
             None => ParameterDirection::In,
         };
         if direction == ParameterDirection::RequiredInout && param.default.is_some() {
-            resolver.error_at(owner, pid, "E414", "inout! cannot declare a default");
+            resolver.error_at(owner, pid, "E414", "bare inout default is invalid; use = state(...) for explicit local state or inout? for a zero-slot relay");
         }
         let (ty, non_percent) = match param.ty {
             Some(t) => {

@@ -205,7 +205,7 @@ fn tree_drop_veto_precedes_core_authored_events_and_cues() {
             .replace("@fret(1)", "@fret(1)\nextern selection: List<String>\naction row_dropped()")
             .replace(
                 "row_height: 20",
-                "row_height: 20, row_template: \"HerbariumSlip\", row_capacity: 5, row_overscan: 0, drag_kind: 7, selection_mode: \"multiple\", value <=> selection",
+                "row_height: 20, row_template: \"HerbariumSlip\", row_capacity: 5, row_overscan: 0, drag_kind: 7, selection_mode: .multiple, value <=> selection",
             )
             + &row_template_body().replace(
                 "as export part item {",

@@ -669,12 +669,12 @@ fn native_and_browser_share_live_layer_exposure_and_focus_actions() {
             r#"@fret(1)
 export component Main() {{
     tabs(default_value: "first", activation: .{activation}) {{
-        row as part strip {{
-            text &first("First", item_key: "first") as part tab
-            text &second("Second", item_key: "second") as part tab
+        row @wire(headless::Tabs::Strip) as part strip {{
+            text &first("First", item_key: "first") @wire(headless::Tabs::Tab) as part tab
+            text &second("Second", item_key: "second") @wire(headless::Tabs::Tab) as part tab
         }}
-        row(item_key: "first") as part panel
-        row(item_key: "second") as part panel
+        row(item_key: "first") @wire(headless::Tabs::Panel) as part panel
+        row(item_key: "second") @wire(headless::Tabs::Panel) as part panel
     }}
 }}
 "#
@@ -1166,7 +1166,7 @@ fn native_clipboard_with_controls_filters_pin_and_drains_cues() {
 extern code: String = "code"
 export component Main() {
     pin_input &pin(length: 4, pattern: .numeric, value <=> code) {
-        text_input &editor(w: 160px, h: 32px) as part input
+        text_input &editor(w: 160px, h: 32px) @wire(headless::PinInput::Input) as part input
     }
 }
 "#,

@@ -348,23 +348,23 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
                 errors = self.diagnostics(registry, '''\
                     @fret(1)
                     export component DialogTrigger() {
-                        row() as export part trigger: Skin<Paint> {
+                        row() @wire(headless::Dialog::Trigger) as export part trigger: Skin<Paint> {
                             on click => emit open()
                         }
                     }
                     export component DialogClose() {
-                        button() as export part close: Skin<Paint> {}
+                        button() @wire(headless::Dialog::Close) as export part close: Skin<Paint> {}
                     }
                     export component AlertDialogCancel() {
-                        row() as export part safe_action: Skin<Paint> {
+                        row() @wire(headless::AlertDialog::SafeAction) as export part safe_action: Skin<Paint> {
                             on click => emit cancel()
                         }
                     }
                     export component AuthoredClose() {
-                        button() as export part authored_close: Skin<Paint> {}
+                        button() @wire(headless::Dialog::AuthoredClose) as export part authored_close: Skin<Paint> {}
                     }
                     export component CommandItem() {
-                        row(item_key: "run") as export part option: Skin<Paint> {
+                        row(item_key: "run") @wire(headless::CommandPalette::Option) as export part option: Skin<Paint> {
                             on click => emit select()
                         }
                     }

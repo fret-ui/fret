@@ -264,26 +264,26 @@ export component Main() {
     col(w: 600px, h: 400px) {
         tabs(key: "tabs_root", value <=> active) {
             col(w: 600px, h: 400px, gap: 8px) {
-                row(key: "strip", h: 32px, gap: 8px) as export part strip {
-                    frame(key: "tab_overview", item_key: "overview", w: 80px, h: 32px, hit: .opaque) as export part tab
-                    frame(key: "tab_billing", item_key: "billing", w: 80px, h: 32px, hit: .opaque) as export part tab
+                row(key: "strip", h: 32px, gap: 8px) @wire(headless::Tabs::Strip) as export part strip {
+                    frame(key: "tab_overview", item_key: "overview", w: 80px, h: 32px, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab
+                    frame(key: "tab_billing", item_key: "billing", w: 80px, h: 32px, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab
                 }
-                col(key: "sibling_frame_panel", w: 200px, h: 24px) as export part panel {
+                col(key: "sibling_frame_panel", w: 200px, h: 24px) @wire(headless::Tabs::Panel) as export part panel {
                     text("Sibling unkeyed FramePanel")
                 }
-                col(key: "panel_overview", item_key: "overview", w: 400px, h: 160px) as export part panel {
-                    col(w: 360px, h: 40px) as export part panel {
+                col(key: "panel_overview", item_key: "overview", w: 400px, h: 160px) @wire(headless::Tabs::Panel) as export part panel {
+                    col(w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {
                         text("Unkeyed nested FramePanel", key: "nested_unkeyed_text")
                     }
-                    col(key: "nested_keyed_frame", w: 360px, h: 40px) as export part panel {
+                    col(key: "nested_keyed_frame", w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {
                         text("Keyed nested FramePanel")
                     }
-                    col(key: "nested_same_key_frame", item_key: "overview", w: 360px, h: 40px) as export part panel {
+                    col(key: "nested_same_key_frame", item_key: "overview", w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {
                         text("Same-key nested FramePanel")
                     }
                 }
-                col(key: "panel_billing", item_key: "billing", w: 400px, h: 160px) as export part panel {
-                    col(key: "billing_inner_frame", w: 360px, h: 40px) as export part panel {
+                col(key: "panel_billing", item_key: "billing", w: 400px, h: 160px) @wire(headless::Tabs::Panel) as export part panel {
+                    col(key: "billing_inner_frame", w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {
                         text("Billing nested FramePanel")
                     }
                 }
@@ -367,27 +367,27 @@ export component Main() {
         tabs(key: "tabs", value <=> active, orientation: .vertical, indicator_duration: 120) {
             on close(key: k) => emit closed(k)
             row(w: 500px, h: 200px, gap: 16px) {
-                stack(key: "strip", w: 140px, h: 160px) as export part strip {
+                stack(key: "strip", w: 140px, h: 160px) @wire(headless::Tabs::Strip) as export part strip {
                     col(w: 140px, h: 160px) {
-                        row(key: "tab_a", item_key: "a", w: 140px, h: 36px, closable: true, hit: .opaque) as export part tab {
+                        row(key: "tab_a", item_key: "a", w: 140px, h: 36px, closable: true, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab {
                             text("Alpha")
-                            frame(key: "close_a", w: 16px, h: 16px, hit: .opaque) as export part close
+                            frame(key: "close_a", w: 16px, h: 16px, hit: .opaque) @wire(headless::Tabs::Close) as export part close
                         }
-                        row(key: "tab_b", item_key: "b", w: 140px, h: 36px, disabled: true, hit: .opaque) as export part tab {
+                        row(key: "tab_b", item_key: "b", w: 140px, h: 36px, disabled: true, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab {
                             text("Disabled")
                         }
-                        row(key: "tab_c", item_key: "c", w: 140px, h: 36px, closable: true, hit: .opaque) as export part tab {
+                        row(key: "tab_c", item_key: "c", w: 140px, h: 36px, closable: true, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab {
                             text("Gamma")
-                            frame(key: "close_c", w: 16px, h: 16px, hit: .opaque) as export part close
+                            frame(key: "close_c", w: 16px, h: 16px, hit: .opaque) @wire(headless::Tabs::Close) as export part close
                         }
                     }
-                    frame(key: "indicator", w: 2px, h: 0px, bg: #2563EB, hit: .none) as export part indicator
+                    frame(key: "indicator", w: 2px, h: 0px, bg: #2563EB, hit: .none) @wire(headless::Tabs::Indicator) as export part indicator
                 }
                 col(w: 300px, h: 160px) {
-                    col(key: "panel_a", item_key: "a", w: 300px, h: 160px) as export part panel {
+                    col(key: "panel_a", item_key: "a", w: 300px, h: 160px) @wire(headless::Tabs::Panel) as export part panel {
                         text("Panel A")
                     }
-                    col(key: "panel_c", item_key: "c", w: 300px, h: 160px) as export part panel {
+                    col(key: "panel_c", item_key: "c", w: 300px, h: 160px) @wire(headless::Tabs::Panel) as export part panel {
                         text("Panel C")
                     }
                 }
@@ -459,24 +459,24 @@ export component Main() {
     col(w: 500px, h: 320px, gap: 12px) {
         collapsible(key: "col_raw", open <=> open, disabled: lock_root, reveal_duration: 0) {
             col(w: 300px, gap: 4px) {
-                row(key: "raw_wrap", display: .contents) as export part trigger {
+                row(key: "raw_wrap", display: .contents) @wire(headless::Collapsible::Trigger) as export part trigger {
                     frame(key: "raw_focusable", focusable: true, w: 120px, h: 32px, hit: .opaque) {
                         text("Raw trigger")
                     }
                 }
-                col(key: "raw_content", w: 280px, h: 48px, overflow: .clip) as export part content {
+                col(key: "raw_content", w: 280px, h: 48px, overflow: .clip) @wire(headless::Collapsible::Content) as export part content {
                     text("Disclosed")
                 }
             }
         }
         toggle_group(key: "tg_raw", value <=> choice, disabled: lock_root) {
             row(gap: 4px) {
-                row(key: "tg_a_wrap", item_key: "a", display: .contents) as export part item {
+                row(key: "tg_a_wrap", item_key: "a", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     frame(key: "tg_a_raw", focusable: true, w: 72px, h: 32px, hit: .opaque) {
                         text("A")
                     }
                 }
-                row(key: "tg_b_wrap", item_key: "b", display: .contents) as export part item {
+                row(key: "tg_b_wrap", item_key: "b", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     frame(key: "tg_b_raw", focusable: true, w: 72px, h: 32px, hit: .opaque) {
                         text("B")
                     }
@@ -583,15 +583,15 @@ export component Main() {
     col(w: 400px, h: 120px) {
         radio_group(key: "rg_manual", value <=> mode, orientation: .horizontal, activation: .manual, enter_activates: true) {
             row(gap: 8px) {
-                row(key: "m_fast", item_key: "fast", w: 100px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_fast", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_fast", size: 8px) as export part radio_dot
+                row(key: "m_fast", item_key: "fast", w: 100px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_fast", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_fast", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                     text("Fast")
                 }
-                row(key: "m_safe", item_key: "safe", w: 100px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_safe", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_safe", size: 8px) as export part radio_dot
+                row(key: "m_safe", item_key: "safe", w: 100px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_safe", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_safe", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                     text("Safe")
                 }
@@ -647,30 +647,30 @@ export component Main() {
     state open_hold: Bool = false
     col(w: 600px, h: 420px, gap: 16px) {
         collapsible(key: "col_btn", open <=> open_btn, reveal_duration: 120) {
-            row(key: "btn_wrap", display: hide_wrap ? .auto : .contents) as export part trigger {
+            row(key: "btn_wrap", display: hide_wrap ? .auto : .contents) @wire(headless::Collapsible::Trigger) as export part trigger {
                 base_button(key: "btn_ctrl") {
-                    frame(key: "btn_inner", w: 140px, h: 36px) as export part trigger {
+                    frame(key: "btn_inner", w: 140px, h: 36px) @wire(headless::Button::Trigger) as export part trigger {
                         text("Toggle details")
                     }
                 }
             }
-            col(key: "btn_content", w: 300px, h: 80px, overflow: .clip) as export part content {
+            col(key: "btn_content", w: 300px, h: 80px, overflow: .clip) @wire(headless::Collapsible::Content) as export part content {
                 base_button(key: "inside_btn") {
-                    frame(key: "inside_trigger", w: 100px, h: 28px) as export part trigger {
+                    frame(key: "inside_trigger", w: 100px, h: 28px) @wire(headless::Button::Trigger) as export part trigger {
                         text("Inside")
                     }
                 }
             }
         }
         collapsible(key: "col_hold", open <=> open_hold, reveal_duration: 0) {
-            row(key: "hold_wrap", display: .contents) as export part trigger {
+            row(key: "hold_wrap", display: .contents) @wire(headless::Collapsible::Trigger) as export part trigger {
                 hold_button(key: "hold_ctrl", hold_ms: 150) {
-                    frame(key: "hold_inner", w: 140px, h: 36px) as export part trigger {
+                    frame(key: "hold_inner", w: 140px, h: 36px) @wire(headless::HoldButton::Trigger) as export part trigger {
                         text("Hold to open")
                     }
                 }
             }
-            col(key: "hold_content", w: 300px, h: 60px, overflow: .clip) as export part content {
+            col(key: "hold_content", w: 300px, h: 60px, overflow: .clip) @wire(headless::Collapsible::Content) as export part content {
                 text("Revealed by HoldButton")
             }
         }
@@ -863,36 +863,36 @@ export component Main() {
         accordion(key: "acc_single", value <=> single_open, collapsible: true, reveal_duration: 0) {
             col(w: 320px, gap: 4px) {
                 col {
-                    frame(role: .heading) as export part heading {
-                        row(key: "trig_a_wrap", item_key: "a", display: .contents) as export part trigger {
+                    frame(role: .heading) @wire(headless::Accordion::Heading) as export part heading {
+                        row(key: "trig_a_wrap", item_key: "a", display: .contents) @wire(headless::Accordion::Trigger) as export part trigger {
                             base_button(key: "btn_a") {
-                                frame(key: "btn_a_inner", w: 200px, h: 32px, hit: .opaque) as export part trigger {
+                                frame(key: "btn_a_inner", w: 200px, h: 32px, hit: .opaque) @wire(headless::Button::Trigger) as export part trigger {
                                     text("Section A")
                                 }
                             }
                         }
                     }
-                    col(key: "content_a", item_key: "a", w: 300px, h: 48px, overflow: .clip) as export part content {
+                    col(key: "content_a", item_key: "a", w: 300px, h: 48px, overflow: .clip) @wire(headless::Accordion::Content) as export part content {
                         text("Body A")
                     }
                 }
                 col {
-                    frame(role: .heading) as export part heading {
-                        row(key: "trig_b", item_key: "b", disabled: true, w: 200px, h: 32px, hit: .opaque) as export part trigger {
+                    frame(role: .heading) @wire(headless::Accordion::Heading) as export part heading {
+                        row(key: "trig_b", item_key: "b", disabled: true, w: 200px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger {
                             text("Disabled B")
                         }
                     }
-                    col(key: "content_b", item_key: "b", w: 300px, h: 48px, overflow: .clip) as export part content {
+                    col(key: "content_b", item_key: "b", w: 300px, h: 48px, overflow: .clip) @wire(headless::Accordion::Content) as export part content {
                         text("Body B")
                     }
                 }
                 col {
-                    frame(role: .heading) as export part heading {
-                        row(key: "trig_c", item_key: "c", w: 200px, h: 32px, hit: .opaque) as export part trigger {
+                    frame(role: .heading) @wire(headless::Accordion::Heading) as export part heading {
+                        row(key: "trig_c", item_key: "c", w: 200px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger {
                             text("Section C")
                         }
                     }
-                    col(key: "content_c", item_key: "c", w: 300px, h: 48px, overflow: .clip) as export part content {
+                    col(key: "content_c", item_key: "c", w: 300px, h: 48px, overflow: .clip) @wire(headless::Accordion::Content) as export part content {
                         text("Body C")
                     }
                 }
@@ -900,10 +900,10 @@ export component Main() {
         }
         accordion(key: "acc_multi", value <=> multi_open, multiple: true, reveal_duration: 0) {
             col(w: 320px, gap: 4px) {
-                row(key: "trig_x", item_key: "x", w: 200px, h: 32px, hit: .opaque) as export part trigger
-                col(key: "content_x", item_key: "x", w: 300px, h: 40px, overflow: .clip) as export part content
-                row(key: "trig_y", item_key: "y", w: 200px, h: 32px, hit: .opaque) as export part trigger
-                col(key: "content_y", item_key: "y", w: 300px, h: 40px, overflow: .clip) as export part content
+                row(key: "trig_x", item_key: "x", w: 200px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(key: "content_x", item_key: "x", w: 300px, h: 40px, overflow: .clip) @wire(headless::Accordion::Content) as export part content
+                row(key: "trig_y", item_key: "y", w: 200px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(key: "content_y", item_key: "y", w: 300px, h: 40px, overflow: .clip) @wire(headless::Accordion::Content) as export part content
             }
         }
     }
@@ -996,25 +996,25 @@ export component Main() {
     col(w: 600px, h: 300px, gap: 16px) {
         toggle_group(key: "tg_single", value <=> single, allow_empty: false, orientation: .horizontal) {
             row(gap: 4px) {
-                row(key: "tg_left_wrap", item_key: "left", display: .contents) as export part item {
+                row(key: "tg_left_wrap", item_key: "left", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     base_button(key: "tg_left_btn") {
-                        frame(key: "tg_left_inner", w: 64px, h: 32px, hit: .opaque) as export part trigger {
+                        frame(key: "tg_left_inner", w: 64px, h: 32px, hit: .opaque) @wire(headless::Button::Trigger) as export part trigger {
                             text("Left")
                         }
                     }
                 }
-                frame(key: "tg_mid", item_key: "mid", disabled: true, w: 64px, h: 32px, hit: .opaque) as export part item {
+                frame(key: "tg_mid", item_key: "mid", disabled: true, w: 64px, h: 32px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item {
                     text("Mid")
                 }
-                frame(key: "tg_right", item_key: "right", w: 64px, h: 32px, hit: .opaque) as export part item {
+                frame(key: "tg_right", item_key: "right", w: 64px, h: 32px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item {
                     text("Right")
                 }
             }
         }
         toggle_group(key: "tg_multi", value <=> multi, multiple: true) {
             row(gap: 4px) {
-                frame(key: "tg_bold", item_key: "bold", w: 64px, h: 32px, hit: .opaque) as export part item
-                frame(key: "tg_italic", item_key: "italic", w: 64px, h: 32px, hit: .opaque) as export part item
+                frame(key: "tg_bold", item_key: "bold", w: 64px, h: 32px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item
+                frame(key: "tg_italic", item_key: "italic", w: 64px, h: 32px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item
             }
         }
     }
@@ -1137,21 +1137,21 @@ export component Main() {
     col(w: 600px, h: 420px, gap: 16px) {
         radio_group(key: "rg_ctrl", value <=> plan, aria_invalid: group_invalid) {
             col(w: 220px, gap: 4px) {
-                row(key: "opt_starter", item_key: "starter", w: 200px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_starter", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_starter", size: 8px) as export part radio_dot
+                row(key: "opt_starter", item_key: "starter", w: 200px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_starter", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_starter", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                     text("Starter")
                 }
-                row(key: "opt_pro", item_key: "pro", w: 200px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_pro", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_pro", size: 8px) as export part radio_dot
+                row(key: "opt_pro", item_key: "pro", w: 200px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_pro", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_pro", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                     text("Pro")
                 }
-                row(key: "opt_ent", item_key: "ent", disabled: true, w: 200px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_ent", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_ent", size: 8px) as export part radio_dot
+                row(key: "opt_ent", item_key: "ent", disabled: true, w: 200px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_ent", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_ent", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                     text("Enterprise")
                 }
@@ -1159,14 +1159,14 @@ export component Main() {
         }
         radio_group(key: "rg_uncontrolled", default_value: 20) {
             col(w: 220px, gap: 4px) {
-                row(key: "opt_10", item_key: 10, w: 120px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_10", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_10", size: 8px) as export part radio_dot
+                row(key: "opt_10", item_key: 10, w: 120px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_10", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_10", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                 }
-                row(key: "opt_20", item_key: 20, w: 120px, h: 28px, hit: .opaque) as export part item {
-                    frame(key: "ind_20", size: 16px) as export part radio_indicator {
-                        frame(key: "dot_20", size: 8px) as export part radio_dot
+                row(key: "opt_20", item_key: 20, w: 120px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(key: "ind_20", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                        frame(key: "dot_20", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                     }
                 }
             }
@@ -1278,47 +1278,47 @@ export component Main() {
     state tier: String? = "pro"
     col(w: 640px, h: 480px, gap: 8px) {
         tabs(key: "tabs", value <=> tab, indicator_duration: 0) {
-            stack(key: "tabs_strip", w: 240px, h: 32px) as export part strip {
+            stack(key: "tabs_strip", w: 240px, h: 32px) @wire(headless::Tabs::Strip) as export part strip {
                 row(w: 240px, h: 32px) {
-                    frame(key: "tab_a", item_key: "a", w: 80px, h: 32px) as export part tab
-                    frame(key: "tab_b", item_key: "b", w: 80px, h: 32px) as export part tab
+                    frame(key: "tab_a", item_key: "a", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
+                    frame(key: "tab_b", item_key: "b", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
                 }
-                frame(key: "tab_ind", w: 0px, h: 2px, bg: #2563EB, hit: .none) as export part indicator
+                frame(key: "tab_ind", w: 0px, h: 2px, bg: #2563EB, hit: .none) @wire(headless::Tabs::Indicator) as export part indicator
             }
-            col(key: "panel_a", item_key: "a", w: 240px, h: 48px) as export part panel {
-                col(key: "nested_fp", w: 200px, h: 24px) as export part panel
+            col(key: "panel_a", item_key: "a", w: 240px, h: 48px) @wire(headless::Tabs::Panel) as export part panel {
+                col(key: "nested_fp", w: 200px, h: 24px) @wire(headless::Tabs::Panel) as export part panel
             }
-            col(key: "panel_b", item_key: "b", w: 240px, h: 48px) as export part panel
+            col(key: "panel_b", item_key: "b", w: 240px, h: 48px) @wire(headless::Tabs::Panel) as export part panel
         }
         accordion(key: "acc", value <=> acc, reveal_duration: 0) {
-            row(key: "acc_t1", item_key: "s1", display: .contents) as export part trigger {
+            row(key: "acc_t1", item_key: "s1", display: .contents) @wire(headless::Accordion::Trigger) as export part trigger {
                 base_button(key: "acc_b1") {
-                    frame(key: "acc_b1_trig", w: 120px, h: 28px) as export part trigger
+                    frame(key: "acc_b1_trig", w: 120px, h: 28px) @wire(headless::Button::Trigger) as export part trigger
                 }
             }
-            col(key: "acc_c1", item_key: "s1", w: 240px, h: 32px, overflow: .clip) as export part content
+            col(key: "acc_c1", item_key: "s1", w: 240px, h: 32px, overflow: .clip) @wire(headless::Accordion::Content) as export part content
         }
         collapsible(key: "col", open <=> open, reveal_duration: 0) {
-            row(key: "col_wrap", display: .contents) as export part trigger {
+            row(key: "col_wrap", display: .contents) @wire(headless::Collapsible::Trigger) as export part trigger {
                 base_button(key: "col_btn") {
-                    frame(key: "col_btn_trig", w: 120px, h: 28px) as export part trigger
+                    frame(key: "col_btn_trig", w: 120px, h: 28px) @wire(headless::Button::Trigger) as export part trigger
                 }
             }
-            col(key: "col_body", w: 240px, h: 32px, overflow: .clip) as export part content
+            col(key: "col_body", w: 240px, h: 32px, overflow: .clip) @wire(headless::Collapsible::Content) as export part content
         }
         toggle_group(key: "tg", value <=> align) {
-            frame(key: "tg_l", item_key: "left", w: 60px, h: 28px) as export part item
-            frame(key: "tg_r", item_key: "right", w: 60px, h: 28px) as export part item
+            frame(key: "tg_l", item_key: "left", w: 60px, h: 28px) @wire(headless::ToggleGroup::Item) as export part item
+            frame(key: "tg_r", item_key: "right", w: 60px, h: 28px) @wire(headless::ToggleGroup::Item) as export part item
         }
         radio_group(key: "rg", value <=> tier) {
-            row(key: "rg_free", item_key: "free", w: 120px, h: 24px) as export part item {
-                frame(key: "rg_ind_free", size: 16px) as export part radio_indicator {
-                    frame(key: "rg_dot_free", size: 8px) as export part radio_dot
+            row(key: "rg_free", item_key: "free", w: 120px, h: 24px) @wire(headless::RadioGroup::Item) as export part item {
+                frame(key: "rg_ind_free", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                    frame(key: "rg_dot_free", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                 }
             }
-            row(key: "rg_pro", item_key: "pro", w: 120px, h: 24px) as export part item {
-                frame(key: "rg_ind_pro", size: 16px) as export part radio_indicator {
-                    frame(key: "rg_dot_pro", size: 8px) as export part radio_dot
+            row(key: "rg_pro", item_key: "pro", w: 120px, h: 24px) @wire(headless::RadioGroup::Item) as export part item {
+                frame(key: "rg_ind_pro", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                    frame(key: "rg_dot_pro", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                 }
             }
         }
@@ -1425,23 +1425,23 @@ export component Main() {{
     col(w: 600px, h: 400px) {{
         tabs(key: "tabs_root", value <=> active, keep_lifecycle: .{lifecycle}) {{
             col(w: 600px, h: 400px, gap: 8px) {{
-                row(key: "strip", h: 32px, gap: 8px) as export part strip {{
-                    frame(key: "tab_overview", item_key: "overview", w: 80px, h: 32px, hit: .opaque) as export part tab
-                    frame(key: "tab_billing", item_key: "billing", w: 80px, h: 32px, hit: .opaque) as export part tab
+                row(key: "strip", h: 32px, gap: 8px) @wire(headless::Tabs::Strip) as export part strip {{
+                    frame(key: "tab_overview", item_key: "overview", w: 80px, h: 32px, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab
+                    frame(key: "tab_billing", item_key: "billing", w: 80px, h: 32px, hit: .opaque) @wire(headless::Tabs::Tab) as export part tab
                 }}
-                col(key: "panel_overview", item_key: "overview", w: 400px, h: 180px) as export part panel {{
-                    col(w: 360px, h: 40px) as export part panel {{
+                col(key: "panel_overview", item_key: "overview", w: 400px, h: 180px) @wire(headless::Tabs::Panel) as export part panel {{
+                    col(w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {{
                         text(f"keyless:{{counter}}", key: "ov_keyless_txt")
                     }}
-                    col(key: "ov_same_key", item_key: "overview", w: 360px, h: 40px) as export part panel {{
+                    col(key: "ov_same_key", item_key: "overview", w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {{
                         text(f"same:{{counter}}", key: "ov_same_txt")
                     }}
                 }}
-                col(key: "panel_billing", item_key: "billing", w: 400px, h: 180px) as export part panel {{
-                    col(w: 360px, h: 40px) as export part panel {{
+                col(key: "panel_billing", item_key: "billing", w: 400px, h: 180px) @wire(headless::Tabs::Panel) as export part panel {{
+                    col(w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {{
                         text(f"bill-keyless:{{counter}}", key: "bill_keyless_txt")
                     }}
-                    col(key: "bill_same_key", item_key: "billing", w: 360px, h: 40px) as export part panel {{
+                    col(key: "bill_same_key", item_key: "billing", w: 360px, h: 40px) @wire(headless::Tabs::Panel) as export part panel {{
                         text(f"bill-same:{{counter}}", key: "bill_same_txt")
                     }}
                 }}
@@ -2087,24 +2087,24 @@ export component Main() {
     state choice: String? = "a"
     col(w: 600px, h: 420px, gap: 12px) {
         collapsible(key: "col_root", open <=> open, reveal_duration: 0) {
-            row(key: "col_wrap", display: .contents) as export part trigger {
+            row(key: "col_wrap", display: .contents) @wire(headless::Collapsible::Trigger) as export part trigger {
                 if !use_alt {
                     base_button(key: "btn_a", disabled: child_disabled, display: child_hidden ? .none : .auto) {
-                        frame(key: "btn_a_trig", w: 100px, h: 32px) as export part trigger { text("A") }
+                        frame(key: "btn_a_trig", w: 100px, h: 32px) @wire(headless::Button::Trigger) as export part trigger { text("A") }
                     }
                 } else {
                     base_button(key: "btn_b") {
-                        frame(key: "btn_b_trig", w: 100px, h: 32px) as export part trigger { text("B") }
+                        frame(key: "btn_b_trig", w: 100px, h: 32px) @wire(headless::Button::Trigger) as export part trigger { text("B") }
                     }
                 }
             }
-            col(key: "col_content", w: 200px, h: 40px, overflow: .clip) as export part content {
+            col(key: "col_content", w: 200px, h: 40px, overflow: .clip) @wire(headless::Collapsible::Content) as export part content {
                 text("Body")
             }
         }
         toggle_group(key: "tg_root", value <=> choice) {
             row(gap: 4px) {
-                row(key: "tg_a_wrap", item_key: "a", display: .contents) as export part item {
+                row(key: "tg_a_wrap", item_key: "a", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     if !use_alt {
                         frame(
                             key: "tg_raw_1",
@@ -2121,7 +2121,7 @@ export component Main() {
                         }
                     }
                 }
-                frame(key: "tg_b", item_key: "b", w: 72px, h: 32px, hit: .opaque) as export part item {
+                frame(key: "tg_b", item_key: "b", w: 72px, h: 32px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item {
                     text("B")
                 }
             }
@@ -2218,17 +2218,17 @@ export component Main() {
     col(w: 500px, h: 200px) {
         toggle_group(key: "tg", value <=> choice, allow_empty: true) {
             row(gap: 8px) {
-                row(key: "wrap_a", item_key: "a", display: .contents) as export part item {
+                row(key: "wrap_a", item_key: "a", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     hold_button(key: "hb_a", hold_ms: 100) {
-                        frame(key: "hb_a_trig", w: 120px, h: 32px, a11y_label: "Alpha") as export part trigger {
-                            text("Confirm again", key: "hb_a_ready", a11y: .decorative) as export part hold_ready
+                        frame(key: "hb_a_trig", w: 120px, h: 32px, a11y_label: "Alpha") @wire(headless::HoldButton::Trigger) as export part trigger {
+                            text("Confirm again", key: "hb_a_ready", a11y: .decorative) @wire(headless::HoldButton::HoldReady) as export part hold_ready
                         }
                     }
                 }
-                row(key: "wrap_b", item_key: "b", display: .contents) as export part item {
+                row(key: "wrap_b", item_key: "b", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     hold_button(key: "hb_b", hold_ms: 100) {
-                        frame(key: "hb_b_trig", w: 120px, h: 32px, a11y_label: "Beta") as export part trigger {
-                            text("Confirm again", key: "hb_b_ready", a11y: .decorative) as export part hold_ready
+                        frame(key: "hb_b_trig", w: 120px, h: 32px, a11y_label: "Beta") @wire(headless::HoldButton::Trigger) as export part trigger {
+                            text("Confirm again", key: "hb_b_ready", a11y: .decorative) @wire(headless::HoldButton::HoldReady) as export part hold_ready
                         }
                     }
                 }
@@ -2389,28 +2389,28 @@ export component Main() {
     col(w: 600px, h: 360px, gap: 12px) {
         toggle_group(key: "tg", value <=> choice) {
             row(gap: 8px) {
-                row(key: "tg_w1", item_key: key_slot, display: .contents) as export part item {
+                row(key: "tg_w1", item_key: key_slot, display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     base_button(key: "tg_b1") {
-                        frame(key: "tg_b1_trig", w: 80px, h: 32px) as export part trigger { text("One") }
+                        frame(key: "tg_b1_trig", w: 80px, h: 32px) @wire(headless::Button::Trigger) as export part trigger { text("One") }
                     }
                 }
-                row(key: "tg_w2", item_key: "other", display: .contents) as export part item {
+                row(key: "tg_w2", item_key: "other", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     base_button(key: "tg_b2") {
-                        frame(key: "tg_b2_trig", w: 80px, h: 32px) as export part trigger { text("Other") }
+                        frame(key: "tg_b2_trig", w: 80px, h: 32px) @wire(headless::Button::Trigger) as export part trigger { text("Other") }
                     }
                 }
             }
         }
         accordion(key: "acc", value <=> acc, reveal_duration: 0) {
             col {
-                row(key: "acc_w1", item_key: key_slot, display: .contents) as export part trigger {
+                row(key: "acc_w1", item_key: key_slot, display: .contents) @wire(headless::Accordion::Trigger) as export part trigger {
                     hold_button(key: "acc_hb", hold_ms: 100) {
-                        frame(key: "acc_hb_trig", w: 120px, h: 32px) as export part trigger { text("Sec") }
+                        frame(key: "acc_hb_trig", w: 120px, h: 32px) @wire(headless::HoldButton::Trigger) as export part trigger { text("Sec") }
                     }
                 }
-                row(key: "acc_t2", item_key: "b", w: 120px, h: 32px, hit: .opaque) as export part trigger { text("Two") }
-                col(key: "acc_c1", item_key: "a", w: 200px, h: 40px) as export part content
-                col(key: "acc_c2", item_key: "b", w: 200px, h: 40px) as export part content
+                row(key: "acc_t2", item_key: "b", w: 120px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger { text("Two") }
+                col(key: "acc_c1", item_key: "a", w: 200px, h: 40px) @wire(headless::Accordion::Content) as export part content
+                col(key: "acc_c2", item_key: "b", w: 200px, h: 40px) @wire(headless::Accordion::Content) as export part content
             }
         }
     }
@@ -2536,16 +2536,16 @@ export component Main() {
     state choice: String? = "a"
     col(w: 500px, h: 240px, gap: 8px) {
         collapsible(key: "col", open <=> open, reveal_duration: 0) {
-            row(key: "wrap", display: wrapped ? .contents : .auto) as export part trigger {
+            row(key: "wrap", display: wrapped ? .contents : .auto) @wire(headless::Collapsible::Trigger) as export part trigger {
                 frame(key: "raw_click", focus_mode: .click, w: 100px, h: 32px, hit: .opaque) {
                     text("Click only")
                 }
             }
-            col(key: "content", w: 200px, h: 40px) as export part content
+            col(key: "content", w: 200px, h: 40px) @wire(headless::Collapsible::Content) as export part content
         }
         if show_toggle {
             toggle_group(key: "tg", value <=> choice) {
-                row(key: "tg_wrap", item_key: "a", display: .contents) as export part item {
+                row(key: "tg_wrap", item_key: "a", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     frame(key: "tg_raw", focus_mode: .click, w: 80px, h: 32px, hit: .opaque)
                 }
             }
@@ -2592,30 +2592,30 @@ export component Main() {
     col(w: 500px, h: 360px) {
         accordion(key: "acc", value <=> open, collapsible: true, reveal_duration: 0) {
             col(w: 400px, gap: 4px) {
-                row(key: "outer_t_a", item_key: "a", w: 240px, h: 32px, hit: .opaque) as export part trigger {
+                row(key: "outer_t_a", item_key: "a", w: 240px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger {
                     text("Outer A")
                 }
-                col(key: "outer_c_a", item_key: "a", w: 380px, h: 120px) as export part content {
-                    row(key: "foreign_direct", item_key: foreign_key_1, focusable: true, w: 120px, h: 28px, hit: .opaque) as export part trigger {
+                col(key: "outer_c_a", item_key: "a", w: 380px, h: 120px) @wire(headless::Accordion::Content) as export part content {
+                    row(key: "foreign_direct", item_key: foreign_key_1, focusable: true, w: 120px, h: 28px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger {
                         text("Foreign direct")
                     }
-                    col(item_key: "nested_1", w: 20px, h: 4px) as export part content
-                    row(key: "foreign_wrap", item_key: foreign_key_2, display: .contents) as export part trigger {
+                    col(item_key: "nested_1", w: 20px, h: 4px) @wire(headless::Accordion::Content) as export part content
+                    row(key: "foreign_wrap", item_key: foreign_key_2, display: .contents) @wire(headless::Accordion::Trigger) as export part trigger {
                         base_button(key: "foreign_btn") {
-                            frame(key: "foreign_btn_trig", w: 120px, h: 28px, hit: .opaque) as export part trigger {
+                            frame(key: "foreign_btn_trig", w: 120px, h: 28px, hit: .opaque) @wire(headless::Button::Trigger) as export part trigger {
                                 text("Foreign wrapped")
                             }
                         }
                     }
-                    col(item_key: "nested_2", w: 20px, h: 4px) as export part content
+                    col(item_key: "nested_2", w: 20px, h: 4px) @wire(headless::Accordion::Content) as export part content
                     frame(key: "inner_below", focusable: true, w: 120px, h: 24px) {
                         text("Inner below")
                     }
                 }
-                row(key: "outer_t_b", item_key: "b", w: 240px, h: 32px, hit: .opaque) as export part trigger {
+                row(key: "outer_t_b", item_key: "b", w: 240px, h: 32px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger {
                     text("Outer B")
                 }
-                col(key: "outer_c_b", item_key: "b", w: 380px, h: 60px) as export part content
+                col(key: "outer_c_b", item_key: "b", w: 380px, h: 60px) @wire(headless::Accordion::Content) as export part content
             }
         }
     }
@@ -2696,9 +2696,9 @@ export component Main() {
     state plan: String? = "pro"
     col(w: 400px, h: 200px, disabled: container_disabled) {
         radio_group(key: "rg", value <=> plan) {
-            row(key: "opt_pro", item_key: "pro", w: 160px, h: 28px, hit: .opaque) as export part item {
-                frame(key: "ind_pro", size: 16px) as export part radio_indicator {
-                    frame(key: "dot_pro", size: 8px) as export part radio_dot
+            row(key: "opt_pro", item_key: "pro", w: 160px, h: 28px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                frame(key: "ind_pro", size: 16px) @wire(headless::RadioGroup::RadioIndicator) as export part radio_indicator {
+                    frame(key: "dot_pro", size: 8px) @wire(headless::RadioGroup::RadioDot) as export part radio_dot
                 }
                 text("Pro")
             }
@@ -2741,14 +2741,14 @@ export component Main() {
         toggle_group(key: "tg", value: choice, aria_invalid: ext_invalid) {
             on change(key: next) => emit req(next)
             row(gap: 8px) {
-                row(key: "w_a", item_key: "a", display: .contents) as export part item {
+                row(key: "w_a", item_key: "a", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     base_button(key: "b_a") {
-                        frame(key: "b_a_trig", w: 60px, h: 32px) as export part trigger { text("A") }
+                        frame(key: "b_a_trig", w: 60px, h: 32px) @wire(headless::Button::Trigger) as export part trigger { text("A") }
                     }
                 }
-                row(key: "w_b", item_key: "b", display: .contents) as export part item {
+                row(key: "w_b", item_key: "b", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     base_button(key: "b_b") {
-                        frame(key: "b_b_trig", w: 60px, h: 32px) as export part trigger { text("B") }
+                        frame(key: "b_b_trig", w: 60px, h: 32px) @wire(headless::Button::Trigger) as export part trigger { text("B") }
                     }
                 }
             }
@@ -2889,33 +2889,33 @@ export component Main() {
     col(w: 600px, h: 480px, gap: 12px) {
         radio_group(key: "outer_rg", value <=> outer_rg) {
             col(gap: 4px) {
-                row(key: "rg_a", item_key: "a", w: 300px, h: 64px, hit: .opaque) as export part item {
-                    frame(w: 20px, h: 16px) as export part item { text("keyless", key: "rg_nested_keyless_txt") }
-                    frame(key: "rg_nested_badge", w: 20px, h: 16px) as export part item
-                    frame(key: "rg_nested_same", item_key: "a", w: 20px, h: 16px) as export part item
+                row(key: "rg_a", item_key: "a", w: 300px, h: 64px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item {
+                    frame(w: 20px, h: 16px) @wire(headless::RadioGroup::Item) as export part item { text("keyless", key: "rg_nested_keyless_txt") }
+                    frame(key: "rg_nested_badge", w: 20px, h: 16px) @wire(headless::RadioGroup::Item) as export part item
+                    frame(key: "rg_nested_same", item_key: "a", w: 20px, h: 16px) @wire(headless::RadioGroup::Item) as export part item
                     radio_group(key: "inner_rg", value <=> inner_rg) {
                         row(gap: 4px) {
-                            frame(key: "irg_x", item_key: "x", w: 40px, h: 20px, hit: .opaque) as export part item
-                            frame(key: "irg_y", item_key: "y", w: 40px, h: 20px, hit: .opaque) as export part item
+                            frame(key: "irg_x", item_key: "x", w: 40px, h: 20px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item
+                            frame(key: "irg_y", item_key: "y", w: 40px, h: 20px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item
                         }
                     }
                 }
-                row(key: "rg_b", item_key: "b", w: 300px, h: 32px, hit: .opaque) as export part item
+                row(key: "rg_b", item_key: "b", w: 300px, h: 32px, hit: .opaque) @wire(headless::RadioGroup::Item) as export part item
             }
         }
         toggle_group(key: "outer_tg", value <=> outer_tg) {
             row(gap: 8px) {
-                row(key: "tg_one", item_key: "one", w: 240px, h: 64px, hit: .opaque) as export part item {
-                    frame(key: "tg_nested_badge", w: 20px, h: 16px) as export part item
-                    frame(key: "tg_nested_same", item_key: "one", w: 20px, h: 16px) as export part item
+                row(key: "tg_one", item_key: "one", w: 240px, h: 64px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item {
+                    frame(key: "tg_nested_badge", w: 20px, h: 16px) @wire(headless::ToggleGroup::Item) as export part item
+                    frame(key: "tg_nested_same", item_key: "one", w: 20px, h: 16px) @wire(headless::ToggleGroup::Item) as export part item
                     toggle_group(key: "inner_tg", value <=> inner_tg) {
                         row(gap: 4px) {
-                            frame(key: "itg_1", item_key: "i1", w: 40px, h: 20px, hit: .opaque) as export part item
-                            frame(key: "itg_2", item_key: "i2", w: 40px, h: 20px, hit: .opaque) as export part item
+                            frame(key: "itg_1", item_key: "i1", w: 40px, h: 20px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item
+                            frame(key: "itg_2", item_key: "i2", w: 40px, h: 20px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item
                         }
                     }
                 }
-                row(key: "tg_two", item_key: "two", w: 120px, h: 32px, hit: .opaque) as export part item
+                row(key: "tg_two", item_key: "two", w: 120px, h: 32px, hit: .opaque) @wire(headless::ToggleGroup::Item) as export part item
             }
         }
     }
@@ -3001,28 +3001,28 @@ export component Main() {
     col(w: 500px, h: 420px) {
         tabs(key: "tabs", value <=> active, keep_lifecycle: .keep) {
             col {
-                row(key: "strip", h: 32px) as export part strip {
-                    frame(key: "tab_a", item_key: "a", w: 80px, h: 32px) as export part tab
-                    frame(key: "tab_b", item_key: "b", w: 80px, h: 32px) as export part tab
+                row(key: "strip", h: 32px) @wire(headless::Tabs::Strip) as export part strip {
+                    frame(key: "tab_a", item_key: "a", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
+                    frame(key: "tab_b", item_key: "b", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
                 }
-                col(key: "panel_a", item_key: "a", w: 300px, h: 80px) as export part panel {
+                col(key: "panel_a", item_key: "a", w: 300px, h: 80px) @wire(headless::Tabs::Panel) as export part panel {
                     text("A")
                 }
-                col(item_key: key_b, w: 300px, h: 80px) as export part panel {
+                col(item_key: key_b, w: 300px, h: 80px) @wire(headless::Tabs::Panel) as export part panel {
                     text("Panel B body", key: "panel_b_txt")
                 }
             }
         }
         tabs(key: "tabs_rel", value <=> active_rel, keep_lifecycle: .release) {
             col {
-                row(key: "strip_rel", h: 32px) as export part strip {
-                    frame(key: "tab_r1", item_key: "r1", w: 80px, h: 32px) as export part tab
-                    frame(key: "tab_r2", item_key: "r2", w: 80px, h: 32px) as export part tab
+                row(key: "strip_rel", h: 32px) @wire(headless::Tabs::Strip) as export part strip {
+                    frame(key: "tab_r1", item_key: "r1", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
+                    frame(key: "tab_r2", item_key: "r2", w: 80px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
                 }
-                col(item_key: key_rel, w: 300px, h: 60px) as export part panel {
+                col(item_key: key_rel, w: 300px, h: 60px) @wire(headless::Tabs::Panel) as export part panel {
                     text(f"rel:{counter}", key: "panel_r1_txt")
                 }
-                col(key: "panel_r2", item_key: "r2", w: 300px, h: 60px) as export part panel {
+                col(key: "panel_r2", item_key: "r2", w: 300px, h: 60px) @wire(headless::Tabs::Panel) as export part panel {
                     text("R2")
                 }
             }
@@ -3103,50 +3103,50 @@ export component Main() {
         text(f"tick:{ticker}", key: "ticker_txt")
         toggle_group(key: "tg_large", value <=> choice) {
             row(gap: 2px) {
-                row(key: "w1", item_key: "i1", display: .contents) as export part item {
+                row(key: "w1", item_key: "i1", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
                     hold_button(key: "hb1", hold_ms: 400) {
-                        frame(key: "hb1_trig", w: 40px, h: 24px) as export part trigger
+                        frame(key: "hb1_trig", w: 40px, h: 24px) @wire(headless::HoldButton::Trigger) as export part trigger
                     }
                 }
-                row(key: "w2", item_key: "i2", display: .contents) as export part item {
-                    base_button(key: "b2") { frame(key: "b2_trig", w: 40px, h: 24px) as export part trigger }
+                row(key: "w2", item_key: "i2", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
+                    base_button(key: "b2") { frame(key: "b2_trig", w: 40px, h: 24px) @wire(headless::Button::Trigger) as export part trigger }
                 }
-                row(key: "w3", item_key: "i3", display: .contents) as export part item {
-                    base_button(key: "b3") { frame(key: "b3_trig", w: 40px, h: 24px) as export part trigger }
+                row(key: "w3", item_key: "i3", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
+                    base_button(key: "b3") { frame(key: "b3_trig", w: 40px, h: 24px) @wire(headless::Button::Trigger) as export part trigger }
                 }
-                row(key: "w4", item_key: "i4", display: .contents) as export part item {
-                    base_button(key: "b4") { frame(key: "b4_trig", w: 40px, h: 24px) as export part trigger }
+                row(key: "w4", item_key: "i4", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
+                    base_button(key: "b4") { frame(key: "b4_trig", w: 40px, h: 24px) @wire(headless::Button::Trigger) as export part trigger }
                 }
-                row(key: "w5", item_key: "i5", display: .contents) as export part item {
-                    base_button(key: "b5") { frame(key: "b5_trig", w: 40px, h: 24px) as export part trigger }
+                row(key: "w5", item_key: "i5", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
+                    base_button(key: "b5") { frame(key: "b5_trig", w: 40px, h: 24px) @wire(headless::Button::Trigger) as export part trigger }
                 }
-                row(key: "w6", item_key: "i6", display: .contents) as export part item {
-                    base_button(key: "b6") { frame(key: "b6_trig", w: 40px, h: 24px) as export part trigger }
+                row(key: "w6", item_key: "i6", display: .contents) @wire(headless::ToggleGroup::Item) as export part item {
+                    base_button(key: "b6") { frame(key: "b6_trig", w: 40px, h: 24px) @wire(headless::Button::Trigger) as export part trigger }
                 }
             }
         }
         accordion(key: "acc_large", value <=> acc, reveal_duration: 0) {
             col {
-                row(key: "a1", item_key: "s1", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s1", w: 200px, h: 16px) as export part content
-                row(key: "a2", item_key: "s2", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s2", w: 200px, h: 16px) as export part content
-                row(key: "a3", item_key: "s3", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s3", w: 200px, h: 16px) as export part content
-                row(key: "a4", item_key: "s4", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s4", w: 200px, h: 16px) as export part content
-                row(key: "a5", item_key: "s5", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s5", w: 200px, h: 16px) as export part content
-                row(key: "a6", item_key: "s6", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s6", w: 200px, h: 16px) as export part content
-                row(key: "a7", item_key: "s7", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s7", w: 200px, h: 16px) as export part content
-                row(key: "a8", item_key: "s8", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s8", w: 200px, h: 16px) as export part content
-                row(key: "a9", item_key: "s9", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s9", w: 200px, h: 16px) as export part content
-                row(key: "a10", item_key: "s10", w: 200px, h: 20px, hit: .opaque) as export part trigger
-                col(item_key: "s10", w: 200px, h: 16px) as export part content
+                row(key: "a1", item_key: "s1", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s1", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a2", item_key: "s2", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s2", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a3", item_key: "s3", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s3", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a4", item_key: "s4", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s4", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a5", item_key: "s5", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s5", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a6", item_key: "s6", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s6", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a7", item_key: "s7", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s7", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a8", item_key: "s8", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s8", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a9", item_key: "s9", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s9", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
+                row(key: "a10", item_key: "s10", w: 200px, h: 20px, hit: .opaque) @wire(headless::Accordion::Trigger) as export part trigger
+                col(item_key: "s10", w: 200px, h: 16px) @wire(headless::Accordion::Content) as export part content
             }
         }
     }

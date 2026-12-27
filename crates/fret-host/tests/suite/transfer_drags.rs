@@ -89,12 +89,12 @@ extern amount: Number
 
 export component Main() {
     row(w: .fill, h: .fill, gap: 8dp) {
-        toggle(key: "a") { frame(w: 45dp, h: 30dp) as part trigger }
-        toggle(key: "b") { frame(w: 45dp, h: 30dp) as part trigger }
+        toggle(key: "a") { frame(w: 45dp, h: 30dp) @wire(headless::Toggle::Trigger) as part trigger }
+        toggle(key: "b") { frame(w: 45dp, h: 30dp) @wire(headless::Toggle::Trigger) as part trigger }
         drag_number(key: "edit", value <=> amount, relative: true) {
             row {
-                frame(key: "edit-handle", w: 48dp, h: 30dp) as part handle
-                text_input(w: 48dp, h: 30dp) as part input
+                frame(key: "edit-handle", w: 48dp, h: 30dp) @wire(headless::DragNumber::Handle) as part handle
+                text_input(w: 48dp, h: 30dp) @wire(headless::DragNumber::Input) as part input
             }
         }
         frame(key: "source-a", w: 30dp, h: 30dp)

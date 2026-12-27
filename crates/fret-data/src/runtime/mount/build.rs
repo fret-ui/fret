@@ -2061,7 +2061,9 @@ impl<'a> Build<'a> {
             .filter(|(name, _)| {
                 controller
                     .and_then(|tag| crate::schema::registered_tag(&self.mount.tags, tag))
-                    .is_some_and(|spec| spec.parts().iter().any(|part| part.name == *name))
+                    .is_some_and(|spec| {
+                        spec.wire_id() == 0 && spec.parts().iter().any(|part| part.name == *name)
+                    })
             })
             .map(|(name, _)| SmolStr::new(name));
         let mut writebacks = SmallVec::new();

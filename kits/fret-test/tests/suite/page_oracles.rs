@@ -243,10 +243,10 @@ export component Main() {
         frame(key: "motion", w: 200px, h: 40px, bg: #590a4070, hit: .opaque, skin: MotionSkin)
         text("一 二 三 四 五 六 七 八 九 十 🦀 🐎 🐹 😀", h: 24px)
         dialog() {
-            button(w: 140px, h: 32px, a11y_label: "Inspect") as part trigger
-            col(w: 200px, h: 110px, role: .dialog, a11y_label: "Inspector") as part content {
+            button(w: 140px, h: 32px, a11y_label: "Inspect") @wire(headless::Dialog::Trigger) as part trigger
+            col(w: 200px, h: 110px, role: .dialog, a11y_label: "Inspector") @wire(headless::Dialog::Content) as part content {
                 button(w: 140px, h: 32px, a11y_label: "Apply", autofocus: true)
-                button(w: 140px, h: 32px, a11y_label: "Close") as part close
+                button(w: 140px, h: 32px, a11y_label: "Close") @wire(headless::Dialog::Close) as part close
             }
         }
     }

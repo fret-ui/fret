@@ -3315,7 +3315,7 @@ export component Main() {
     col {
         rating &rating(value <=> score, count: 20, allow_half: half) {
             for i in [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20] key i {
-                row(size: 10px) as part item
+                row(size: 10px) @wire(headless::Rating::Item) as part item
             }
         }
         text &sample(f"{&rating.value}")
@@ -3380,7 +3380,7 @@ export component Main() {
     col {
         if visible {
             toggle &toggle(value: false) {
-                frame &trigger(w: 20px, h: 20px) as export part trigger
+                frame &trigger(w: 20px, h: 20px) @wire(headless::Toggle::Trigger) as export part trigger
             }
             base_button &temporary
         }
@@ -3445,13 +3445,13 @@ export component Main() {
             r#"@fret(1)
 extern readonly vertical: Bool
 export component Main() wraps headless::Tabs {
-    tabs &tabs(default_value: "a", orientation: vertical ? "vertical" : "horizontal") {
-        row as export part strip {
-            text &a("A", item_key: "a") as export part tab
-            text &b("B", item_key: "b") as export part tab
+    tabs &tabs(default_value: "a", orientation: vertical ? .vertical : .horizontal) {
+        row @wire(headless::Tabs::Strip) as export part strip {
+            text &a("A", item_key: "a") @wire(headless::Tabs::Tab) as export part tab
+            text &b("B", item_key: "b") @wire(headless::Tabs::Tab) as export part tab
         }
-        frame &panel_a(item_key: "a") as export part panel
-        frame &panel_b(item_key: "b") as export part panel
+        frame &panel_a(item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        frame &panel_b(item_key: "b") @wire(headless::Tabs::Panel) as export part panel
     }
 }
 "#,
@@ -3535,11 +3535,11 @@ export component Main() wraps headless::Tabs {
         let bundle = FretBundle::compile_single_module(
             r#"@fret(1)
 export component Main() {
-    tabs &tabs(default_value: "a", keep_lifecycle: "destroy") {
-        row &a(item_key: "a") as export part tab
-        row &b(item_key: "b") as export part tab
-        row &panel_a(item_key: "a") as export part panel { text &body_a("A") }
-        row &panel_b(item_key: "b") as export part panel { text &body_b("B") }
+    tabs &tabs(default_value: "a", keep_lifecycle: .destroy) {
+        row &a(item_key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row &b(item_key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row &panel_a(item_key: "a") @wire(headless::Tabs::Panel) as export part panel { text &body_a("A") }
+        row &panel_b(item_key: "b") @wire(headless::Tabs::Panel) as export part panel { text &body_b("B") }
     }
 }
 "#,
@@ -3612,8 +3612,8 @@ export component Main() {
 extern readonly panel_key: String
 export component Main() wraps headless::Accordion {
     accordion {
-        text("Section", item_key: "section") as export part trigger
-        frame(item_key: panel_key) as export part content
+        text("Section", item_key: "section") @wire(headless::Accordion::Trigger) as export part trigger
+        frame(item_key: panel_key) @wire(headless::Accordion::Content) as export part content
     }
 }
 "#,

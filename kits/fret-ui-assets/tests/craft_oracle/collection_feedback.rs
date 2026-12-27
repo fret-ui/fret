@@ -183,9 +183,9 @@ export component Scene() {
     col(size: 100%) { if mounted {
     listbox(key: "collection", w: 212px, h: 96px, value <=> selected, a11y_label: "Reorderable rows") @theme(apply: studio_dark) {
         scroll_view &scroller(key: "adapter_viewport", size: 100%, axis: .y, focusable: false, ensure_visible_key: reveal)
-            as export part content @portal_host(space: .local, clip: .panel, modal: .local) {
+            @wire(headless::Listbox::Content) as export part content @portal_host(space: .local, clip: .panel, modal: .local) {
             for row in @virtual(rows, extent: 24px, capacity: 8, overscan: 1) {
-                row(w: 100%, h: 24px, item_key: row.id, a11y_label: row.label) as export part option {
+                row(w: 100%, h: 24px, item_key: row.id, a11y_label: row.label) @wire(headless::Listbox::Option) as export part option {
                     when .selected { bg: $StudioTokens.accent.subtle }
                     when .active { outline: { width: 2px, offset: -2px, color: $StudioTokens.border.focus } }
                     text(row.label, selectable: false)
@@ -193,9 +193,9 @@ export component Scene() {
             }
         }
         stack(size: 100%, hit: .passthrough) @portal(to: &scroller) {
-            scroll_bar(w: 8px, h: 100%, anchor: .top_end, orientation: "vertical", visibility: "always") {
-                frame(key: "adapter_track", size: 100%, skin: StudioScrollTrackSkin) as part track {
-                    frame(key: "adapter_thumb", w: 6px, h: 18px, skin: StudioScrollThumbSkin) as part thumb
+            scroll_bar(w: 8px, h: 100%, anchor: .top_end, orientation: .vertical, visibility: .always) {
+                frame(key: "adapter_track", size: 100%, skin: StudioScrollTrackSkin) @wire(headless::ScrollBar::Track) as part track {
+                    frame(key: "adapter_thumb", w: 6px, h: 18px, skin: StudioScrollThumbSkin) @wire(headless::ScrollBar::Thumb) as part thumb
                 }
             }
         }

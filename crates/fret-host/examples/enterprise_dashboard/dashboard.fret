@@ -156,7 +156,7 @@ component Nav(label: String, glyph: AssetRef<Icon>) wraps headless::Button {
         skin: Link(active: page == label),
         a11y_label: label,
         aria_pressed: page == label,
-    ) as part trigger {
+    ) @wire(headless::Button::Trigger) as part trigger {
         on click => emit navigate(label)
         Icon(
             glyph: glyph,
@@ -170,6 +170,7 @@ component Nav(label: String, glyph: AssetRef<Icon>) wraps headless::Button {
 
 component TeamLink(id: RowKey, label: String, ink: Color) wraps headless::Button {
     row(key: label, skin: Link(active: page == "Tasks" && team == id), a11y_label: label)
+        @wire(headless::Button::Trigger)
         as part trigger {
         on click => emit filter_team(id)
         row(w: 16dp, align_x: .center) {
@@ -494,7 +495,7 @@ component TaskRow(task: Task) wraps headless::Button {
         aria_pressed: selected == task.id,
         a11y_label: task.title,
         border_bottom: { width: 1px, color: $AppTokens.border.subtle },
-    ) as part trigger {
+    ) @wire(headless::Button::Trigger) as part trigger {
         on click => emit pick(task.id)
         when .hover { bg: $AppTokens.surface.hover }
         when selected == task.id {

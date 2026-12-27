@@ -1,4 +1,4 @@
-//! Freeze A projection from typed declarations into the v1 section encoders.
+//! Projection from typed declarations into the v1 section encoders.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,

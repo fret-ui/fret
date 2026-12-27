@@ -33,9 +33,9 @@ fn measured_rows_keep_the_reading_anchor_through_prepend_and_resize() {
 
 fn with_viewport_header() -> String {
     SCENE.replace(
-        r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content"#,
+        r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#,
         r#"row(key: "header", h: 20px)
-            host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content"#,
+            host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#,
     )
 }
 

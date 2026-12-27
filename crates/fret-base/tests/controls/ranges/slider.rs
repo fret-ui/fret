@@ -494,12 +494,14 @@ fn slider_keyboard_semantics_and_cancel_share_the_authored_thumbs() {
 fn slider_requires_an_authored_thumb() {
     let source = r#"@fret(1)
 export component Orrery() {
-    slider { row as export part track }
+    slider { row @wire(headless::Slider::Track) as export part track }
 }"#;
-    let error = parse_blueprint(source)
-        .unwrap()
-        .compile(CONTROL_TAGS)
-        .unwrap_err();
+    let error = parse_blueprint(source).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("E205: invalid @wire cardinality for Slider::Thumb")
+    );
     let error = error.control_attachment().unwrap();
     assert_eq!(error.part, "thumb");
     assert!(matches!(
@@ -537,7 +539,7 @@ fn slider_home_and_end_use_off_grid_sibling_limits_without_changing_the_sibling(
         .replace("max: 100", "max: 10")
         .replace("min_steps_between_values: 2", "min_steps_between_values: 0")
         .replace(
-            r#"row(key: "peg-c", w: 12px, h: 18px, a11y_label: "Third collar") as export part thumb"#,
+            r#"row(key: "peg-c", w: 12px, h: 18px, a11y_label: "Third collar") @wire(headless::Slider::Thumb) as export part thumb"#,
             "",
         );
     for (thumb, key, initial, expected) in [
@@ -618,7 +620,7 @@ fn slider_large_key_adjustments_advance_at_least_one_step() {
         (
             values(&[11.0, 70.0]),
             "List<Number>",
-            r#"row(key: "upper") as export part thumb"#,
+            r#"row(key: "upper") @wire(headless::Slider::Thumb) as export part thumb"#,
         ),
     ] {
         let source = format!(
@@ -626,8 +628,8 @@ fn slider_large_key_adjustments_advance_at_least_one_step() {
 extern level: {value_type}
 export component Orrery() {{
     slider(key: "level", value <=> level, min: 0, max: 100, step: 5, large_step: 1) {{
-        row as export part track {{
-            row(key: "lower") as export part thumb
+        row @wire(headless::Slider::Track) as export part track {{
+            row(key: "lower") @wire(headless::Slider::Thumb) as export part thumb
             {upper}
         }}
     }}
@@ -688,8 +690,8 @@ action request(Number) = "request"
 component Dial() wraps headless::Slider {
     event change(Number)
     slider(key: "beam", value: reading, min: 0, max: 100, step: 5) {
-        row(w: 240px, h: 24px) as export part track {
-            row(key: "peg", w: 12px, h: 18px) as export part thumb
+        row(w: 240px, h: 24px) @wire(headless::Slider::Track) as export part track {
+            row(key: "peg", w: 12px, h: 18px) @wire(headless::Slider::Thumb) as export part thumb
         }
     }
 }

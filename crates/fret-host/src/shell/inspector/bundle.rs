@@ -721,7 +721,7 @@ export component App() {
                 r#"@fret(1)
 export component App() {
     toggle &toggle(value: false) {
-        frame &sample(w: 40px, h: 20px, opacity: 0.75) as part trigger
+        frame &sample(w: 40px, h: 20px, opacity: 0.75) @wire(headless::Toggle::Trigger) as part trigger
     }
 }
 "#,

@@ -119,11 +119,11 @@ export component Scene() {
                         drag_handle: 1,
                         w: 100px,
                         h: 80px,
-                    ) as part option = option
+                    ) @wire(headless::Listbox::Option) as part option = option
                     AssetTile(label: "River", asset_key: 2u64, drop_rejected: rejected, w: 100px, h: 80px)
-                        as part option = option
+                        @wire(headless::Listbox::Option) as part option = option
                     AssetTile(label: "Forest", asset_key: 3u64, w: 100px, h: 80px)
-                        as part option = option
+                        @wire(headless::Listbox::Option) as part option = option
                 }
             }
         }

@@ -824,7 +824,7 @@ export component Main() { Wrapper &editor(value <=> target using .enter) }
 fn required_inout_needs_a_route_after_supply_resolution() {
     let prelude = r#"@fret(1)
 extern target: Number?
-component Receiver(inout! value: Number?) { slider(value <=> value) }
+component Receiver(inout! value: Number?) { slider(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
 "#;
     for (invalid, code) in [
         (
@@ -838,12 +838,12 @@ component Receiver(inout! value: Number?) { slider(value <=> value) }
         ),
         (
             prelude.to_owned()
-                + "component Wrapper(inout input: Number? = state(null)) { Receiver(value <=>? input) }\nexport component Main() { Wrapper() }",
+                + "component Wrapper(inout? input: Number?) { Receiver(value <=>? input) }\nexport component Main() { Wrapper() }",
             "E407",
         ),
         (
             prelude.to_owned()
-                + "component Wrapper(inout input: Number? = state(null)) { Receiver(value <=>? input ?? null) }\nexport component Main() { Wrapper() }",
+                + "component Wrapper(inout? input: Number?) { Receiver(value <=>? input ?? null) }\nexport component Main() { Wrapper() }",
             "E407",
         ),
     ] {

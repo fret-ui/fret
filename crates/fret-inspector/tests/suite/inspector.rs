@@ -816,8 +816,8 @@ fn flat_mixed_row_scrub_preserves_target_offsets_and_undo() {
 component FlatNumber(inout! value: Number?, row_id: String) wraps headless::DragNumber {
     drag_number(value <=> value using .change, allow_empty: true, drag_speed: 1.0, inspector_row: row_id) {
         row {
-            frame(w: 120dp, h: 24dp, hit: .opaque) as part handle
-            text_input(w: 100dp, h: 24dp) as part input
+            frame(w: 120dp, h: 24dp, hit: .opaque) @wire(headless::DragNumber::Handle) as part handle
+            text_input(w: 100dp, h: 24dp) @wire(headless::DragNumber::Input) as part input
         }
     }
 }"#
@@ -1520,8 +1520,8 @@ fn mixed_channel_steps_and_scrubs_preserve_offsets_and_absolute_entry_replaces_t
             event change(Number?)
             drag_number(value: initial, allow_empty: true, drag_speed: 1.0, wheel_adjust: true) {
                 row {
-                    frame(test_id: f"{name}/scrub", w: 60dp, h: 20dp, hit: .opaque) as part handle
-                    text_input(test_id: f"{name}/entry", w: 60dp, h: 20dp) as part input
+                    frame(test_id: f"{name}/scrub", w: 60dp, h: 20dp, hit: .opaque) @wire(headless::DragNumber::Handle) as part handle
+                    text_input(test_id: f"{name}/entry", w: 60dp, h: 20dp) @wire(headless::DragNumber::Input) as part input
                 }
             }
         }

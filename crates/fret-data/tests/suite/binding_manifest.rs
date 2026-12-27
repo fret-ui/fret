@@ -454,14 +454,17 @@ extern position: Position = "model.position"
 extern scalar_x: Number = "model.position.x"
 component Field(inout! target: Position) {
     col {
-        slider(value <=> target.x)
-        slider(value <=> target.y)
+        slider(value <=> target.x) { row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }
+        slider(value <=> target.y) { row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }
         text(f"{target.z}")
     }
 }
 export component Main() {
     Field &fields(target <=> position)
-    slider &independent(value <=> scalar_x)
+    slider &independent(value <=> scalar_x) { row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }
 }
 "#,
     );

@@ -369,7 +369,7 @@ fn native_hold_click_wakes_an_idle_surface_and_confirms_once_after_a_tick() {
         r#"
         hold_button(hold_duration: 250ms) {
             on press => emit seal()
-            frame &trigger(key: "trigger", w: 100dp, h: 34dp, a11y_label: "Seal") as part trigger
+            frame &trigger(key: "trigger", w: 100dp, h: 34dp, a11y_label: "Seal") @wire(headless::HoldButton::Trigger) as part trigger
         }
         "#,
     );
@@ -424,14 +424,14 @@ fn native_hold_click_wakes_an_idle_surface_and_confirms_once_after_a_tick() {
 
 #[test]
 fn native_edits_open_and_refilter_editable_collections_in_the_published_tree() {
-    for kind in ["combobox", "autocomplete"] {
+    for (kind, controller) in [("combobox", "Combobox"), ("autocomplete", "Autocomplete")] {
         let mut surface = HostedAccessibility::new(&format!(
             r#"
             {kind} {{
-                text_input &editor(key: "editor", w: 160dp, h: 24dp, a11y_label: "Tree species") as part input
-                col &popup(key: "popup", w: 160dp) as part content {{
-                    text &cedar("Cedar", key: "cedar", item_key: "cedar", h: 24dp) as part option
-                    text &maple("Maple", key: "maple", item_key: "maple", h: 24dp) as part option
+                text_input &editor(key: "editor", w: 160dp, h: 24dp, a11y_label: "Tree species") @wire(headless::{controller}::Input) as part input
+                col &popup(key: "popup", w: 160dp) @wire(headless::{controller}::Content) as part content {{
+                    text &cedar("Cedar", key: "cedar", item_key: "cedar", h: 24dp) @wire(headless::{controller}::Option) as part option
+                    text &maple("Maple", key: "maple", item_key: "maple", h: 24dp) @wire(headless::{controller}::Option) as part option
                 }}
             }}
             "#,
@@ -535,7 +535,7 @@ fn native_text_replacements_commit_and_invalidate_field_feedback() {
             "extern title: String",
             r#"
             field &title(key: "title", value <=> title using .enter) {
-                text_input &editor(key: "editor", w: 160dp, h: 28dp) as part input
+                text_input &editor(key: "editor", w: 160dp, h: 28dp) @wire(headless::Field::Input) as part input
             }
             "#,
             store,
@@ -581,9 +581,9 @@ fn native_number_field_set_value_commits_text_and_numeric_requests_as_edits() {
         let mut surface = HostedAccessibility::new(
             r#"
             field &field(key: "field") {
-                frame as part input {
+                frame @wire(headless::Field::Input) as part input {
                     drag_number &number(key: "number", default_value: 1, min: 0, max: 10) {
-                        text_input &editor(key: "editor", w: 160dp, h: 28dp) as part input
+                        text_input &editor(key: "editor", w: 160dp, h: 28dp) @wire(headless::DragNumber::Input) as part input
                     }
                 }
             }
@@ -665,12 +665,12 @@ fn native_select_click_delivers_the_closing_trigger_and_option_actions_once() {
         "action toggle_options()\naction pick_two()",
         r#"
         select &select(key: "select", default_value: "one") {
-            button &trigger(key: "trigger", a11y_label: "Options", w: 100dp, h: 24dp) as part trigger {
+            button &trigger(key: "trigger", a11y_label: "Options", w: 100dp, h: 24dp) @wire(headless::Select::Trigger) as part trigger {
                 on click => emit toggle_options()
             }
-            col(w: 100dp) as part content {
-                button(a11y_label: "One", item_key: "one", h: 24dp) as part option
-                button &two(key: "two", a11y_label: "Two", item_key: "two", h: 24dp) as part option {
+            col(w: 100dp) @wire(headless::Select::Content) as part content {
+                button(a11y_label: "One", item_key: "one", h: 24dp) @wire(headless::Select::Option) as part option
+                button &two(key: "two", a11y_label: "Two", item_key: "two", h: 24dp) @wire(headless::Select::Option) as part option {
                     on click => emit pick_two()
                 }
             }
@@ -735,9 +735,9 @@ fn native_listbox_option_click_selects_and_delivers_the_authored_action_once() {
         "action pick_two()",
         r#"
         listbox &list(default_value: "one") {
-            col(w: 100dp) as part content {
-                button(a11y_label: "One", item_key: "one", h: 24dp) as part option
-                button &two(key: "two", a11y_label: "Two", item_key: "two", h: 24dp) as part option {
+            col(w: 100dp) @wire(headless::Listbox::Content) as part content {
+                button(a11y_label: "One", item_key: "one", h: 24dp) @wire(headless::Listbox::Option) as part option
+                button &two(key: "two", a11y_label: "Two", item_key: "two", h: 24dp) @wire(headless::Listbox::Option) as part option {
                     on click => emit pick_two()
                 }
             }
@@ -761,11 +761,11 @@ fn native_custom_palette_option_click_delivers_the_authored_action_once() {
         "action pick_command(RowKey)",
         r#"
         command_palette &palette(authored_results: true) {
-            button &trigger(key: "trigger", a11y_label: "Commands", w: 100dp, h: 24dp) as part trigger
-            col(w: 160dp) as part content {
-                text_input(w: 160dp, h: 24dp) as part input
-                col as part results {
-                    button &run(key: "run", a11y_label: "Run", item_key: 1u64, h: 24dp) as part option {
+            button &trigger(key: "trigger", a11y_label: "Commands", w: 100dp, h: 24dp) @wire(headless::CommandPalette::Trigger) as part trigger
+            col(w: 160dp) @wire(headless::CommandPalette::Content) as part content {
+                text_input(w: 160dp, h: 24dp) @wire(headless::CommandPalette::Input) as part input
+                col @wire(headless::CommandPalette::Results) as part results {
+                    button &run(key: "run", a11y_label: "Run", item_key: 1u64, h: 24dp) @wire(headless::CommandPalette::Option) as part option {
                         on click => emit pick_command(1u64)
                     }
                 }
@@ -805,9 +805,9 @@ fn native_show_context_menu_opens_and_relocates_the_same_menu() {
         r#"
         frame(h: 1dp * spacer_height)
         context_menu(w: 180dp, h: 40dp) {
-            frame &trigger(key: "trigger", w: 180dp, h: 40dp, a11y_label: "Scene") as part trigger
-            frame &menu(key: "menu", w: 110dp, h: 32dp) as part content {
-                frame(a11y_label: "Rename", w: 110dp, h: 32dp) as part entry
+            frame &trigger(key: "trigger", w: 180dp, h: 40dp, a11y_label: "Scene") @wire(headless::ContextMenu::Trigger) as part trigger
+            frame &menu(key: "menu", w: 110dp, h: 32dp) @wire(headless::ContextMenu::Content) as part content {
+                frame(a11y_label: "Rename", w: 110dp, h: 32dp) @wire(headless::ContextMenu::Entry) as part entry
             }
         }
         "#,
@@ -1107,10 +1107,10 @@ fn accessibility_can_close_an_open_select_via_only_its_trigger() {
     export component Surface() {
         col(w: 200dp, h: 140dp) {
             select(default_value: "One") {
-                button &trigger(key: "trigger", a11y_label: "Options", w: 80dp, h: 24dp) as part trigger
-                col as part content {
-                    button(a11y_label: "One", item_key: "One") as part option
-                    button(a11y_label: "Two", item_key: "Two") as part option
+                button &trigger(key: "trigger", a11y_label: "Options", w: 80dp, h: 24dp) @wire(headless::Select::Trigger) as part trigger
+                col @wire(headless::Select::Content) as part content {
+                    button(a11y_label: "One", item_key: "One") @wire(headless::Select::Option) as part option
+                    button(a11y_label: "Two", item_key: "Two") @wire(headless::Select::Option) as part option
                 }
             }
             button &peer(key: "peer", a11y_label: "Peer", w: 80dp, h: 24dp) {

@@ -29,8 +29,8 @@ const HOVER_CARD: &str = r#"@fret(1)
 export component Scene() {
     col(w: 480px, h: 320px, pad_start: 80px, pad_top: 60px) {
         hover_card(delay_ms: 32, side: .bottom, placement_gap: 40) {
-            frame(key: "anchor", w: 100px, h: 30px) as part trigger
-            frame(key: "panel", w: 120px, h: 70px) as part content
+            frame(key: "anchor", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger) as part trigger
+            frame(key: "panel", w: 120px, h: 70px) @wire(headless::HoverCard::Content) as part content
         }
     }
 }
@@ -41,8 +41,8 @@ const TOOLTIP: &str = r#"@fret(1)
 export component Scene() {
     col(w: 480px, h: 320px, pad_start: 80px, pad_top: 60px, gap: 60px) {
         tooltip(delay_ms: 32, warm_group: "help") {
-            frame(key: "anchor", w: 100px, h: 30px) as part trigger
-            frame(key: "tip", w: 100px, h: 24px) as part content
+            frame(key: "anchor", w: 100px, h: 30px) @wire(headless::Tooltip::Trigger) as part trigger
+            frame(key: "tip", w: 100px, h: 24px) @wire(headless::Tooltip::Content) as part content
         }
         button(key: "next", w: 100px, h: 30px)
     }
@@ -66,12 +66,12 @@ export component Scene() {
                 swipe_threshold: 48,
                 swipe_motion: true,
             ) {
-                row(key: "slot-a", w: 140px, h: 40px) as part item {
+                row(key: "slot-a", w: 140px, h: 40px) @wire(headless::ToastViewport::Item) as part item {
                     frame(key: "body-a", w: 100px, h: 40px)
-                    button(key: "dismiss-a", w: 40px, h: 40px) as part toast_dismiss
+                    button(key: "dismiss-a", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
                 }
-                row(key: "slot-b", w: 140px, h: 40px) as part item {
-                    button(key: "dismiss-b", w: 40px, h: 40px) as part toast_dismiss
+                row(key: "slot-b", w: 140px, h: 40px) @wire(headless::ToastViewport::Item) as part item {
+                    button(key: "dismiss-b", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
                 }
             }
         }

@@ -298,8 +298,8 @@ fn on_demand_redraw_keeps_toast_timers_running_until_expiration() {
 
         export component Main() {
             toast_viewport &toasts(key: "toasts") {
-                frame(w: 100dp, h: 20dp) as part item {
-                    text("") as part message
+                frame(w: 100dp, h: 20dp) @wire(headless::ToastViewport::Item) as part item {
+                    text("") @wire(headless::ToastViewport::Message) as part message
                 }
             }
         }
@@ -567,11 +567,11 @@ fn embedded_default_frame_paints_the_retained_scrollbar_and_the_host_overlay() {
 
         export component Main() {
             scroll_bar &area(w: 120dp, h: 100dp, visibility: .always, min_thumb_length: 48) {
-                scroll_view(w: 120dp, h: 100dp, focusable: false) as part viewport {
+                scroll_view(w: 120dp, h: 100dp, focusable: false) @wire(headless::ScrollBar::Viewport) as part viewport {
                     frame(w: 120dp, h: 400dp)
                 }
-                frame(w: 7dp, h: 100dp) as part track {
-                    frame(w: 7dp, bg: #ffffff) as part thumb
+                frame(w: 7dp, h: 100dp) @wire(headless::ScrollBar::Track) as part track {
+                    frame(w: 7dp, bg: #ffffff) @wire(headless::ScrollBar::Thumb) as part thumb
                 }
             }
         }

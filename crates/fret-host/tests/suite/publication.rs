@@ -459,7 +459,7 @@ fn native_publisher_keeps_a_transactional_row_projection_as_a_host_intent() {
                 col {
                     for row, index in rows key row.id {
                         toggle(key: "toggle", value <=> rows[index].checked) {
-                            frame(key: "trigger") as part trigger
+                            frame(key: "trigger") @wire(headless::Toggle::Trigger) as part trigger
                         }
                     }
                 }
@@ -572,8 +572,8 @@ fn host_veto_leaves_modal_open_and_acceptance_settles_its_base_port() {
                 state shown: Bool = true
 
                 dialog &dialog(key: "dialog", open <=> shown) {
-                    button &trigger(a11y_label: "Open") as part trigger
-                    frame &panel(key: "panel", w: 180dp, h: 100dp) as part content {
+                    button &trigger(a11y_label: "Open") @wire(headless::Dialog::Trigger) as part trigger
+                    frame &panel(key: "panel", w: 180dp, h: 100dp) @wire(headless::Dialog::Content) as part content {
                         text_input &editor(key: "editor", w: 120dp, h: 30dp, autofocus: true)
                     }
                 }

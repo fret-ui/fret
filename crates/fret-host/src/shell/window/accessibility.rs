@@ -276,11 +276,11 @@ fn scrollbar_gesture_is_scroll_motion_while_it_holds_the_viewport_lease() {
                 @fret(1)
                 export component Main() {
                     scroll_bar(w: 120dp, h: 80dp, orientation: .vertical, visibility: .always) {
-                        scroll_view(key: "viewport", w: 100dp, h: 80dp) as part viewport {
+                        scroll_view(key: "viewport", w: 100dp, h: 80dp) @wire(headless::ScrollBar::Viewport) as part viewport {
                             frame(w: 100dp, h: 300dp)
                         }
-                        frame(w: 12dp, h: 80dp) as part track {
-                            frame(key: "thumb", w: 12dp, h: 12dp) as part thumb
+                        frame(w: 12dp, h: 80dp) @wire(headless::ScrollBar::Track) as part track {
+                            frame(key: "thumb", w: 12dp, h: 12dp) @wire(headless::ScrollBar::Thumb) as part thumb
                         }
                     }
                 }

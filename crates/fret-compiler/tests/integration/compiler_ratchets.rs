@@ -168,7 +168,7 @@ export component App() {
     let source = r#"
 component HostNode(...root: Props<Layout>) { meter(...root) }
 component Relay(...root: Props<Layout>) { HostNode(...root) }
-component NativeNode(...root: Props<Layout>) { slider(...root) }
+component NativeNode(...root: Props<Layout>) { slider(...root) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
 export component App() { col { meter(unit: "kg"); Relay(unit: "kg", width: "host"); NativeNode() } }
 "#;
     clean(&package("app", source));
@@ -407,9 +407,9 @@ fn grid_constant_analysis_reuses_each_immutable_initializer() {
 #[test]
 fn native_properties_use_the_descriptor_value_domains() {
     let source = r#"
-component NumberRoot(...root: Props<Layout>) { row(...root) }
+component NumberRoot(...root: Props<Layout>) { row(...root) { row @wire(headless::DragNumber::Input) } }
 component Editor() wraps headless::DragNumber { NumberRoot(precision: 3, drag_speed: 2.0, wheel_adjust: true, unit: "kg") }
-export component App() { col { Editor(); slider(collision: .swap, orientation: "vertical", large_step: 2) } }
+export component App() { col { Editor(); slider(collision: .swap, orientation: .vertical, large_step: 2) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } } }
 "#;
     clean(&package("app", source));
     for (valid, invalid) in [
@@ -419,7 +419,7 @@ export component App() { col { Editor(); slider(collision: .swap, orientation: "
         ("wheel_adjust: true", "wheel_adjust: 1"),
         ("unit: \"kg\"", "unit: false"),
         ("collision: .swap", "collision: .bounce"),
-        ("orientation: \"vertical\"", "orientation: \"diagonal\""),
+        ("orientation: .vertical", "orientation: \"diagonal\""),
     ] {
         rejects(&package("app", &source.replace(valid, invalid)), "E205", "");
     }
@@ -461,7 +461,7 @@ export component App(inout! score: Number) wraps headless::Rating {
     event changed(Number)
     row(value <=> score, count: 5, allow_half: true, allow_clear: false) {
         on change(next) => emit self::changed(next)
-        frame as part item
+        frame @wire(headless::Rating::Item) as part item
     }
 }
 "#;
@@ -481,10 +481,16 @@ export component App(inout! score: Number) wraps headless::Rating {
 
 #[test]
 fn numeric_controller_bounds_use_the_controller_context() {
-    for controller in ["Slider", "DragNumber"] {
+    for (controller, roles) in [
+        (
+            "Slider",
+            "row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb)",
+        ),
+        ("DragNumber", "row @wire(headless::DragNumber::Input)"),
+    ] {
         let source = format!(
             "export component App(lo: Number, hi: Number?, by: Int) wraps headless::{controller} {{\n\
-                row(min: lo, max: hi, step: by) {{ when .disabled {{ min: null; max: 5 }} }}\n\
+                row(min: lo, max: hi, step: by) {{ when .disabled {{ min: null; max: 5 }}; {roles} }}\n\
             }}"
         );
         clean(&package("app", &source));
@@ -496,11 +502,21 @@ fn numeric_controller_bounds_use_the_controller_context() {
     }
     clean(&package(
         "app",
-        "export component App() { slider(min: 0, max: 100.0, step: 0.5) }",
+        "export component App() { slider(min: 0, max: 100.0, step: 0.5) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }",
     ));
-    for controller in ["ScrollBar", "ScrollArea", "SplitPane"] {
+    for (controller, roles) in [
+        (
+            "ScrollBar",
+            "row @wire(headless::ScrollBar::Track); row @wire(headless::ScrollBar::Thumb)",
+        ),
+        ("ScrollArea", "row @wire(headless::ScrollArea::Viewport)"),
+        (
+            "SplitPane",
+            "row @wire(headless::SplitPane::First); row @wire(headless::SplitPane::Handle); row @wire(headless::SplitPane::Second)",
+        ),
+    ] {
         let source = format!(
-            "export component App(by: Number?) wraps headless::{controller} {{ row(step: by) }}"
+            "export component App(by: Number?) wraps headless::{controller} {{ row(step: by) {{ {roles} }} }}"
         );
         clean(&package("app", &source));
         rejects(
@@ -529,8 +545,7 @@ fn numeric_controller_bounds_use_the_controller_context() {
             prop,
         );
     }
-    let toast =
-        "export component App() wraps headless::ToastViewport { row(default_expanded: false) }";
+    let toast = "export component App() wraps headless::ToastViewport { row(default_expanded: false) { row @wire(headless::ToastViewport::Item) } }";
     clean(&package("app", toast));
     rejects(
         &package("app", &toast.replace(": false", ": 1")),
@@ -540,7 +555,7 @@ fn numeric_controller_bounds_use_the_controller_context() {
     clean(&package(
         "app",
         r#"
-component SliderRoot(lo: Number) { row(min: lo) { row(min: 8dp) } }
+component SliderRoot(lo: Number) { row(min: lo) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb); row(min: 8dp) } }
 export component App(lo: Number) wraps headless::Slider { SliderRoot(lo: lo) }
 "#,
     ));
@@ -558,12 +573,12 @@ export component App(lo: Number) wraps headless::Slider { SliderRoot(lo: lo) }
 #[test]
 fn a_delegated_root_is_checked_in_each_instance_context() {
     let source = r#"
-component Surface(...root: Props<Layout>) { row(...root) }
-component Relay(...root: Props<Layout>) { Surface(...root) }
+component Surface(...root: Props<Layout>) { row(...root) { slot } }
+component Relay(...root: Props<Layout>) { Surface(...root) { slot } }
 component Volume(lo: Number, hi: Number?) wraps headless::Slider {
-    Relay(min: lo, max: hi, step: 0.5)
+    Relay(min: lo, max: hi, step: 0.5) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
 }
-component Scroll(by: Number) wraps headless::ScrollArea { Relay(step: by) }
+component Scroll(by: Number) wraps headless::ScrollArea { Relay(step: by) { row @wire(headless::ScrollArea::Viewport) } }
 export component App() { col { Surface(min: 8dp); Volume(lo: 0, hi: 1); Scroll(by: 1) } }
 "#;
     clean(&package("app", source));
@@ -585,6 +600,7 @@ component DockTabBar(active: RowKey?) wraps headless::Tabs {
     row(value: active) {
         on close(tab) => emit self::closed(tab)
         on change(next) => emit self::changed(next)
+        row @wire(headless::Tabs::Tab)
     }
 }
 component Outline() wraps headless::TreeView {
@@ -595,6 +611,7 @@ component Outline() wraps headless::TreeView {
         on rename(label: new_name, key: item) => emit self::renamed(item, new_name)
         on select(rows) => emit self::selected(rows)
         on activate(row_key) => emit self::activated(row_key)
+        row @wire(headless::TreeView::Content)
     }
 }
 component Transfer() wraps headless::SlotTransfer {
@@ -604,7 +621,7 @@ component Transfer() wraps headless::SlotTransfer {
         on pickup(source) => emit self::picked(source)
         on transfer(source, destination) => emit self::moved(source, destination)
         on cancel(source) => emit self::picked(source)
-        row(item_key: 1u64) as part slot
+        row(item_key: 1u64) @wire(headless::SlotTransfer::Slot) as part slot
     }
 }
 export component App() {
@@ -623,9 +640,10 @@ export component App() {
                 emit self::changed_range(inferred)
                 emit self::changed_slider(next * 0.5)
             }
+            row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb)
         }
-        slider(value: [0, 1]) { on change(next) => emit self::changed_range(next) }
-        drag_number(value: 1.0, allow_empty: true) { on change(next) => emit self::changed_number(next) }
+        slider(value: [0, 1]) { on change(next) => emit self::changed_range(next); row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
+        drag_number(value: 1.0, allow_empty: true) { on change(next) => emit self::changed_number(next); row @wire(headless::DragNumber::Input) }
     }
 }
 "#;
@@ -660,7 +678,7 @@ export component App() {
         r#"
 component Child() wraps headless::Tabs {
     event close(reason: String)
-    row
+    row { row @wire(headless::Tabs::Tab) }
 }
 export component App() {
     event dismissed(String)
@@ -696,32 +714,38 @@ export component App(can_clear: Bool, current: Number?) {
                 let inferred = [amount]
                 emit self::resized(inferred)
             }
+            row @wire(headless::DragNumber::Input)
         }
         drag_number(value: current) {
             on change(amount) => {
                 let inferred = [amount]
                 emit self::resized(inferred)
             }
+            row @wire(headless::DragNumber::Input)
         }
         drag_number(default_value: null) {
             on change(amount) => {
                 let inferred = [amount]
                 emit self::resized(inferred)
             }
+            row @wire(headless::DragNumber::Input)
         }
-        drag_number(integer: whole) { on change(amount) => emit self::integral(amount) }
+        drag_number(integer: whole) { on change(amount) => emit self::integral(amount); row @wire(headless::DragNumber::Input) }
         tree_view(value: -1, selection_mode: .single) {
             on drop(sources, target, zone) => emit self::moved(sources: sources, target: target, zone: zone)
+            row @wire(headless::TreeView::Content)
         }
         tree_view(value: "target", selection_mode: .single) {
             on drop(external: from_host, kind: tag, handles: ids, text: message, target: row_id, zone: drop_zone) =>
                 emit self::received(external: from_host, kind: tag, handles: ids, text: message, target: row_id, zone: drop_zone)
+            row @wire(headless::TreeView::Content)
         }
         tree_view(default_value: "target") {
             on drop(target: row_id, ...) => emit self::closed(row_id)
+            row @wire(headless::TreeView::Content)
         }
-        tabs(value: "main") { on close(key) => emit self::closed(key) }
-        toast_viewport { on expanded_change(open) => emit self::expanded(open) }
+        tabs(value: "main") { on close(key) => emit self::closed(key); row @wire(headless::Tabs::Tab) }
+        toast_viewport { on expanded_change(open) => emit self::expanded(open); row @wire(headless::ToastViewport::Item) }
         form { on submit => emit self::submitted() }
     }
 }
@@ -756,8 +780,13 @@ export component App(can_clear: Bool, current: Number?) {
         ),
         ("listbox", "multiple: false", "when mode { multiple: true }"),
     ] {
+        let roles = match control {
+            "drag_number" => "row @wire(headless::DragNumber::Input)",
+            "tree_view" => "row @wire(headless::TreeView::Content)",
+            _ => "",
+        };
         let dynamic = format!(
-            "export component App(mode: Bool) {{ event changed(); {control}({actuals}) {{ {style} on change(next) => emit self::changed() }} }}"
+            "export component App(mode: Bool) {{ event changed(); {control}({actuals}) {{ {style} on change(next) => emit self::changed(); {roles} }} }}"
         );
         rejects(&package("app", &dynamic), "E205", "dynamic");
         clean(&package("app", &dynamic.replace("change(next)", "change")));
@@ -776,6 +805,7 @@ export component App(can_clear: Bool) {{
             let inferred = [key]
             emit self::changed(inferred)
         }}
+        row @wire(headless::ToggleGroup::Item)
     }}
 }}
 "#
@@ -789,6 +819,7 @@ export component App() {
     event changed(String)
     toggle_group(value: "current", allow_empty: false) {
         on change(key) => emit self::changed(key)
+        row @wire(headless::ToggleGroup::Item)
     }
 }
 "#,
@@ -800,7 +831,7 @@ fn slider_change_uses_forwarded_values_or_resolved_thumb_parts() {
     let source = r#"
 component Range(...root: Props<Layout>) wraps headless::Slider {
     event changed(List<Number>)
-    row(...root) { on change(next) => emit self::changed(next) }
+    row(...root) { on change(next) => emit self::changed(next); row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
 }
 component Relay(...root: Props<Layout>) { Range(...root) }
 component Grip() { row as export part grip: Skin<Paint> }
@@ -810,9 +841,9 @@ export component App() {
         Relay(default_value: [0, 1])
         slider {
             on change(next) => emit self::changed(next)
-            row as part track
-            Grip() as part thumb = grip
-            row as part thumb
+            row @wire(headless::Slider::Track) as part track
+            Grip() @wire(headless::Slider::Thumb) as part thumb = grip
+            row @wire(headless::Slider::Thumb) as part thumb
         }
     }
 }
@@ -820,19 +851,23 @@ export component App() {
     clean(&package("app", source));
     rejects(&package("app", &source.replace("[0, 1]", "0")), "E205", "");
     rejects(
-        &package("app", &source.replace("row as part thumb", "row")),
+        &package(
+            "app",
+            &source.replace("row @wire(headless::Slider::Thumb) as part thumb", "row"),
+        ),
         "E205",
         "",
     );
-    let dynamic = source
-        .replace("App()", "App(more: Bool)")
-        .replace("row as part thumb", "if more { row as part thumb }");
+    let dynamic = source.replace("App()", "App(more: Bool)").replace(
+        "row @wire(headless::Slider::Thumb) as part thumb",
+        "if more { row @wire(headless::Slider::Thumb) as part thumb }",
+    );
     rejects(&package("app", &dynamic), "E205", "Slider value shape");
     clean(&package(
         "app",
         &dynamic.replace(
-            "on change(next) => emit self::changed(next)\n            row as part track",
-            "on change => { let ignored = 0 }\n            row as part track",
+            "on change(next) => emit self::changed(next)\n            row @wire(headless::Slider::Track) as part track",
+            "on change => { let ignored = 0 }\n            row @wire(headless::Slider::Track) as part track",
         ),
     ));
 }
@@ -847,8 +882,8 @@ component Choices(...root: Props<Layout>) wraps headless::Listbox {
     event picked(List<String>)
     col(multiple: false, ...root) {
         on select(keys) => emit self::picked(keys)
-        OptionRow(id: "one") as part option = choice
-        row(item_key: "two") as part option
+        OptionRow(id: "one") @wire(headless::Listbox::Option) as part option = choice
+        row(item_key: "two") @wire(headless::Listbox::Option) as part option
     }
 }
 export component App(multiple: Bool) { Choices(multiple: true) }
@@ -887,7 +922,7 @@ export component App(key_id: Int?) {
     event changed(List<Int>)
     listbox(multiple: true) {
         on select(keys) => emit self::changed(keys)
-        row(item_key: key_id) as part option
+        row(item_key: key_id) @wire(headless::Listbox::Option) as part option
     }
 }
 "#;
@@ -907,7 +942,7 @@ fn drag_number_uses_effective_integer_and_nullable_modes() {
     let source = r#"
 component Editor(...root: Props<Layout>) wraps headless::DragNumber {
     event edited(Int?)
-    row(integer: false, ...root) { on change(amount) => emit self::edited(amount) }
+    row(integer: false, ...root) { on change(amount) => emit self::edited(amount); row @wire(headless::DragNumber::Input) }
 }
 export component App(integer: Bool, clear: Bool) { Editor(integer: true, allow_empty: clear) }
 "#;
@@ -1430,7 +1465,7 @@ export component Main() wraps headless::ToastViewport {
     out tones: List<String>? = &deck.slot_tones
     col &deck {
         for i in [0, 1, 2] key i {
-            frame(bg: (&deck.slot_tones?.[i] ?? "neutral") == "danger" ? $toast.danger : $toast.neutral) as export part item
+            frame(bg: (&deck.slot_tones?.[i] ?? "neutral") == "danger" ? $toast.danger : $toast.neutral) @wire(headless::ToastViewport::Item) as export part item
         }
     }
 }
@@ -1550,11 +1585,11 @@ export component App() {
             emit reordered({ key: k, from_c: fc, to_c: tc })
         on cancel(key: k, container: c, index: i) => emit cancelled({ key: k, container: c })
         row {
-            col(item_key: "todo") as part sortable_list {
-                frame(item_key: 1) as part sortable_item
-                frame(item_key: 2) as part sortable_item
+            col(item_key: "todo") @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(item_key: 1) @wire(headless::Sortable::SortableItem) as part sortable_item
+                frame(item_key: 2) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
-            col(item_key: "done") as part sortable_list
+            col(item_key: "done") @wire(headless::Sortable::SortableList) as part sortable_list
         }
     }
 }
@@ -1569,10 +1604,10 @@ export component App() {
     sortable(preview_target: "done") {
         on drag_start(key: k, container: c, index: i) => emit started(k)
         row {
-            col(item_key: "todo") as part sortable_list {
-                frame(item_key: 1) as part sortable_item
+            col(item_key: "todo") @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(item_key: 1) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
-            col(item_key: "done") as part sortable_list
+            col(item_key: "done") @wire(headless::Sortable::SortableList) as part sortable_list
         }
     }
 }

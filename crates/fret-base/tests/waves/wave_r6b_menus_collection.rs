@@ -103,14 +103,14 @@ const SCROLLING_MENU: &str = r#"@fret(1)
 export component Main() {
     row {
         menu {
-            row(key: "trigger", w: 120px, h: 32px) as export part trigger
-            row(w: 120px, h: 65px) as export part content {
+            row(key: "trigger", w: 120px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+            row(w: 120px, h: 65px) @wire(headless::Menu::Content) as export part content {
                 scroll_view(key: "scroll", w: 120px, h: 65px, axis: .y) {
                     col(w: 120px, h: 128px) {
-                        menu_item(key: "one", w: 120px, h: 32px) as export part entry
-                        menu_item(key: "two", w: 120px, h: 32px) as export part entry
-                        menu_item(key: "three", w: 120px, h: 32px) as export part entry
-                        menu_item(w: 120px, h: 32px) as export part entry
+                        menu_item(key: "one", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item(key: "two", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item(key: "three", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item(w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
                     }
                 }
             }
@@ -185,10 +185,10 @@ const MENU_BAR: &str = r#"@fret(1)
 export component Main() {
     row {
         menu_bar {
-            menu(key: "control") as export part entry {
-                row(key: "trigger", w: 100px, h: 30px) as export part trigger
-                row(key: "panel", w: 100px, h: 30px) as export part content {
-                    menu_item(w: 100px, h: 30px) as export part entry
+            menu(key: "control") @wire(headless::MenuBar::Entry) as export part entry {
+                row(key: "trigger", w: 100px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                row(key: "panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content {
+                    menu_item(w: 100px, h: 30px) @wire(headless::Menu::Entry) as export part entry
                 }
             }
         }
@@ -199,9 +199,9 @@ const SELECT: &str = r#"@fret(1)
 export component Main() {
     row {
         select(key: "control") {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 100px, h: 30px) as export part content {
-                row(key: "first", w: 100px, h: 30px) as export part option
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::Select::Trigger) as export part trigger
+            row(key: "panel", w: 100px, h: 30px) @wire(headless::Select::Content) as export part content {
+                row(key: "first", w: 100px, h: 30px) @wire(headless::Select::Option) as export part option
             }
         }
     }
@@ -211,9 +211,9 @@ const CONTEXT_MENU: &str = r#"@fret(1)
 export component Main() {
     row {
         context_menu {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 100px, h: 30px) as export part content {
-                menu_item(w: 100px, h: 30px) as export part entry
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row(key: "panel", w: 100px, h: 30px) @wire(headless::ContextMenu::Content) as export part content {
+                menu_item(w: 100px, h: 30px) @wire(headless::ContextMenu::Entry) as export part entry
             }
         }
     }
@@ -388,8 +388,8 @@ fn a_retired_seat_cannot_deliver_a_controlled_menu_open_receipt() {
             "@fret(1)\nextern readonly shown: Bool\naction change(Bool)",
         )
         .replace(
-            "menu(key: \"control\") as export part entry {",
-            "menu(key: \"control\", open: shown) as export part entry {\n                on open_change(open) => emit change(open)",
+            "menu(key: \"control\") @wire(headless::MenuBar::Entry) as export part entry {",
+            "menu(key: \"control\", open: shown) @wire(headless::MenuBar::Entry) as export part entry {\n                on open_change(open) => emit change(open)",
         );
     let mount = scene.mount(&source);
     let surface = mount.root();
@@ -432,7 +432,7 @@ export component Main() {
             button(key: "modal", w: 100px, h: 60px)
         }
         listbox(key: "list") {
-            row(w: 160px, h: 100px) as export part content
+            row(w: 160px, h: 100px) @wire(headless::Listbox::Content) as export part content
         }
     }
 }"#,

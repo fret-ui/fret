@@ -115,13 +115,13 @@ action close(CloseKey) = "close"
 component MixedTabs() wraps headless::Tabs {
     event close(key: CloseKey)
     col(key: "tabs") {
-        row(key: "signed", item_key: signed) as export part tab
-        row(key: "unsigned", item_key: unsigned) as export part tab
-        row(key: "string", item_key: "1") as export part tab
-        row(key: "fallback") as export part tab
-        row(key: "signed-panel", item_key: signed) as export part panel
-        row(key: "unsigned-panel", item_key: unsigned) as export part panel
-        row(key: "string-panel", item_key: "1") as export part panel
+        row(key: "signed", item_key: signed) @wire(headless::Tabs::Tab) as export part tab
+        row(key: "unsigned", item_key: unsigned) @wire(headless::Tabs::Tab) as export part tab
+        row(key: "string", item_key: "1") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "fallback") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "signed-panel", item_key: signed) @wire(headless::Tabs::Panel) as export part panel
+        row(key: "unsigned-panel", item_key: unsigned) @wire(headless::Tabs::Panel) as export part panel
+        row(key: "string-panel", item_key: "1") @wire(headless::Tabs::Panel) as export part panel
     }
 }
 export component Main() {
@@ -204,10 +204,10 @@ action select(u64)
 export component Main() {
     tabs(key: "tabs", value: active) {
         on change(key) => emit select(key)
-        row(key: "first", item_key: 7u64) as part tab
-        row(key: "last", item_key: 18446744073709551615u64) as part tab
-        row(key: "first-panel", item_key: 7u64) as part panel
-        row(key: "last-panel", item_key: 18446744073709551615u64) as part panel
+        row(key: "first", item_key: 7u64) @wire(headless::Tabs::Tab) as part tab
+        row(key: "last", item_key: 18446744073709551615u64) @wire(headless::Tabs::Tab) as part tab
+        row(key: "first-panel", item_key: 7u64) @wire(headless::Tabs::Panel) as part panel
+        row(key: "last-panel", item_key: 18446744073709551615u64) @wire(headless::Tabs::Panel) as part panel
     }
 }
 "#;
@@ -254,10 +254,10 @@ export component Main() {
         button(key: "outside")
         tabs(key: "tabs", value: selected, activation: .manual) {
             on change(key) => emit select(key)
-            row(key: "first", skin: Tab) as part tab
-            row(key: "second", skin: Tab) as part tab
-            row(key: "first-panel", item_key: "first") as part panel
-            row(key: "second-panel", item_key: "second") as part panel
+            row(key: "first", skin: Tab) @wire(headless::Tabs::Tab) as part tab
+            row(key: "second", skin: Tab) @wire(headless::Tabs::Tab) as part tab
+            row(key: "first-panel", item_key: "first") @wire(headless::Tabs::Panel) as part panel
+            row(key: "second-panel", item_key: "second") @wire(headless::Tabs::Panel) as part panel
         }
     }
 }
@@ -351,9 +351,9 @@ action select(Key)
 component NumericTabs() wraps headless::Tabs {
     event change(Key)
     tabs(key: "tabs", value: other_key) {
-        row(key: "numeric", item_key: chosen_key) as part tab
-        row(key: "other", item_key: other_key) as part tab
-        row(key: "string", item_key: "a") as part tab
+        row(key: "numeric", item_key: chosen_key) @wire(headless::Tabs::Tab) as part tab
+        row(key: "other", item_key: other_key) @wire(headless::Tabs::Tab) as part tab
+        row(key: "string", item_key: "a") @wire(headless::Tabs::Tab) as part tab
     }
 }
 export component Main() {
@@ -440,9 +440,9 @@ export component TabStrip(inout? selected: String?, present: Bool) {
     tabs &tabs(key: "tabs", value <=>? selected) {
         on change(value) => emit select(value)
         if (present) {
-            row(key: "a") as export part tab
+            row(key: "a") @wire(headless::Tabs::Tab) as export part tab
         }
-        row(key: "disabled", disabled: true) as export part tab
+        row(key: "disabled", disabled: true) @wire(headless::Tabs::Tab) as export part tab
     }
 }
 export component Main() {
@@ -501,9 +501,9 @@ export component Main() {
     col {
         button(key: "before", value: "Before")
         tabs &tabs(key: "tabs", activation: .manual, default_value: "a") {
-            row(key: "a") as export part tab
-            row(key: "b") as export part tab
-            row(key: "panel", item_key: "a") as export part panel {
+            row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+            row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+            row(key: "panel", item_key: "a") @wire(headless::Tabs::Panel) as export part panel {
                 text("Static panel")
             }
         }
@@ -557,10 +557,10 @@ fn disabled_tabs_keep_their_selection_and_destroy_policy_panel_occupant() {
 state disabled: Bool = false
 export component Main() {
     tabs &tabs(key: "tabs", disabled: disabled, default_value: "b", keep_lifecycle: .destroy) {
-        row(key: "a") as export part tab
-        row(key: "b") as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel
-        row(key: "panel-b", item_key: "b") as export part panel {
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
             button(key: "inside", value: "Inside")
         }
     }
@@ -584,11 +584,11 @@ const DORMANT_PANEL: &str = r#"
 @fret(1)
 export component Main() {
     tabs &tabs(key: "tabs", default_value: "a", keep_lifecycle: .destroy) {
-        row(key: "a") as export part tab
-        row(key: "b") as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
         row &wrapper(key: "wrapper") {
-            row &body(key: "body", item_key: "b") as export part panel {
+            row &body(key: "body", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
                 text("Now ordinary content", key: "body-text")
             }
         }
@@ -615,12 +615,21 @@ fn assert_dormant_panel_children_remount(next: &str) {
 
 #[test]
 fn unbinding_a_destroyed_panel_remounts_the_surviving_nodes_children() {
-    assert_dormant_panel_children_remount(&DORMANT_PANEL.replace(" as export part panel {", " {"));
+    assert_dormant_panel_children_remount(
+        &DORMANT_PANEL.replace(" @wire(headless::Tabs::Panel) as export part panel {", " {"),
+    );
 }
 
 #[test]
 fn retagging_a_wrapper_releases_its_descendants_panel_dormancy() {
-    assert_dormant_panel_children_remount(&DORMANT_PANEL.replace("row &wrapper", "form &wrapper"));
+    assert_dormant_panel_children_remount(
+        &DORMANT_PANEL
+            .replace("row &wrapper", "form &wrapper")
+            .replace(
+                "@wire(headless::Tabs::Panel) as export part panel {",
+                "as export part panel {",
+            ),
+    );
 }
 
 #[test]
@@ -629,10 +638,11 @@ fn deleting_a_destroyed_panel_does_not_leave_its_identity_dormant() {
     let previous = ui.tree.occupant_id(ui.node("body")).unwrap();
     assert!(ui.tree.children(previous.node).is_empty());
     let deleted = DORMANT_PANEL.replace(
-        "row &body(key: \"body\", item_key: \"b\") as export part panel {\n                text(\"Now ordinary content\", key: \"body-text\")\n            }",
+        "row &body(key: \"body\", item_key: \"b\") @wire(headless::Tabs::Panel) as export part panel {\n                text(\"Now ordinary content\", key: \"body-text\")\n            }",
         "",
     );
-    let ordinary = DORMANT_PANEL.replace(" as export part panel {", " {");
+    let ordinary =
+        DORMANT_PANEL.replace(" @wire(headless::Tabs::Panel) as export part panel {", " {");
     for source in [&deleted, &ordinary] {
         ui.base
             .reload(
@@ -655,17 +665,17 @@ fn reload_readmits_only_final_destroy_panels_and_prepares_nested_tabs() {
 extern readonly selected: String
 export component Main() {
     tabs(key: "outer", value: selected, keep_lifecycle: .destroy) {
-        row(key: "a") as export part tab
-        row(key: "b") as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel
-        row(key: "panel-b", item_key: "b") as export part panel {
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
             tabs(key: "inner", default_value: "x", keep_lifecycle: .destroy) {
-                row(key: "x") as export part tab
-                row(key: "y") as export part tab
-                row(key: "panel-x", item_key: "x") as export part panel {
+                row(key: "x") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "y") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "panel-x", item_key: "x") @wire(headless::Tabs::Panel) as export part panel {
                     text("Live", key: "nested-live")
                 }
-                row(key: "panel-y", item_key: "y") as export part panel
+                row(key: "panel-y", item_key: "y") @wire(headless::Tabs::Panel) as export part panel
             }
         }
     }
@@ -698,8 +708,8 @@ export component Main() {
     base.flush(&mut tree, &mut store, &mut mount).unwrap();
     assert!(tree.find_by_key(mount.root(), "inner").is_none());
     let next = source.replace(
-        "row(key: \"panel-y\", item_key: \"y\") as export part panel",
-        r#"row(key: "panel-y", item_key: "y") as export part panel {
+        "row(key: \"panel-y\", item_key: \"y\") @wire(headless::Tabs::Panel) as export part panel",
+        r#"row(key: "panel-y", item_key: "y") @wire(headless::Tabs::Panel) as export part panel {
             for id in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] key id {
                 text("Dormant", key: "must-not-mount")
             }
@@ -732,7 +742,7 @@ fn retagging_publishes_the_replacement_controllers_default() {
 @fret(1)
 export component Main() {
     toggle &picker(key: "picker", default_value: false) {
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
     }
     if &picker.value {
         text("Active", key: "selected")
@@ -755,7 +765,9 @@ export component Main() {
     );
     assert!(ui.tree.find_by_key(root, "selected").is_some());
 
-    let replacement = source.replace("toggle &picker", "switch &picker");
+    let replacement = source
+        .replace("toggle &picker", "switch &picker")
+        .replace("Toggle::", "Switch::");
     ui.base
         .reload(
             &mut ui.tree,
@@ -781,16 +793,16 @@ fn removed_active_tab_swaps_destroy_policy_panels_in_one_flush() {
 state show_b: Bool = true
 export component Main() {
     tabs(key: "tabs", default_value: "b", keep_lifecycle: .destroy) {
-        row(key: "a") as export part tab
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
         if (show_b) {
-            row(key: "b") as export part tab
+            row(key: "b") @wire(headless::Tabs::Tab) as export part tab
         }
-        row(key: "c") as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel
-        row(key: "panel-b", item_key: "b") as export part panel {
+        row(key: "c") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
             text("B", key: "body-b")
         }
-        row(key: "panel-c", item_key: "c") as export part panel {
+        row(key: "panel-c", item_key: "c") @wire(headless::Tabs::Panel) as export part panel {
             text("C", key: "body-c")
         }
     }
@@ -812,12 +824,12 @@ fn reenabling_a_tab_preserves_the_local_fallbacks_destroy_policy_panel() {
 state disabled: Bool = false
 export component Main() {
     tabs(key: "tabs", default_value: "b", keep_lifecycle: .destroy) {
-        row(key: "a") as export part tab
-        row(key: "b", disabled: disabled) as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel {
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b", disabled: disabled) @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel {
             text("A", key: "body-a")
         }
-        row(key: "panel-b", item_key: "b") as export part panel {
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
             text("B", key: "body-b")
         }
     }
@@ -842,13 +854,13 @@ state show: Bool = false
 state selected: String = "a"
 export component Main() {
     tabs(key: "tabs", value <=> selected, keep_lifecycle: .destroy) {
-        row(key: "a") as export part tab
-        row(key: "b") as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel {
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel {
             text("A", key: "body-a")
         }
         if (show) {
-            row(key: "panel-b", item_key: "b") as export part panel {
+            row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
                 text("B", key: "body-b")
             }
         }
@@ -873,9 +885,9 @@ fn hiding_the_focused_close_button_restores_its_own_header() {
 state closable: Bool = true
 export component Main() {
     tabs &tabs(key: "tabs", default_value: "a") {
-        row(key: "a") as export part tab
-        row(key: "b", closable: closable) as export part tab
-        row(key: "close-b", item_key: "b") as export part close
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b", closable: closable) @wire(headless::Tabs::Tab) as export part tab
+        row(key: "close-b", item_key: "b") @wire(headless::Tabs::Close) as export part close
     }
 }
 "#;
@@ -898,17 +910,17 @@ state dirty: Bool = false
 export component Main() {
     col {
         tabs(key: "tabs", default_value: "a") {
-            row(key: "a", dirty: dirty) as export part tab
+            row(key: "a", dirty: dirty) @wire(headless::Tabs::Tab) as export part tab
             if (show_tab) {
-                row(key: "b", closable: true) as export part tab
+                row(key: "b", closable: true) @wire(headless::Tabs::Tab) as export part tab
                 if (old_close) {
-                    row(key: "old-close", item_key: "b") as export part close
+                    row(key: "old-close", item_key: "b") @wire(headless::Tabs::Close) as export part close
                 }
                 else {
-                    row(key: "new-close", item_key: "b") as export part close
+                    row(key: "new-close", item_key: "b") @wire(headless::Tabs::Close) as export part close
                 }
             }
-            row(key: "c") as export part tab
+            row(key: "c") @wire(headless::Tabs::Tab) as export part tab
         }
     }
 }
@@ -980,12 +992,12 @@ action close(String) = "close"
 export component Main() {
     tabs &tabs(key: "tabs", value: selected) {
         on close(key) => emit close(key)
-        row(key: "a", closable: true) as export part tab
-        row(key: "b", closable: false) as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel {
+        row(key: "a", closable: true) @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b", closable: false) @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel {
             text("Static panel")
         }
-        row(item_key: "b") as export part panel {
+        row(item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
             button(key: "inside-b", value: "Inside B")
         }
     }
@@ -1084,14 +1096,17 @@ fn primary_w_yields_tab_close_to_bound_shortcuts_and_chord_prefixes() {
 #[test]
 fn reentry_uses_selected_header_with_or_without_a_strip_and_visits_static_panel() {
     let with_strip = ROVING.replace(
-        r#"row(key: "a") as export part tab
-            row(key: "b") as export part tab"#,
-        r#"row as export part strip {
-    row(key: "a") as export part tab
-    row(key: "b") as export part tab
+        r#"row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+            row(key: "b") @wire(headless::Tabs::Tab) as export part tab"#,
+        r#"row @wire(headless::Tabs::Strip) as export part strip {
+    row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+    row(key: "b") @wire(headless::Tabs::Tab) as export part tab
 }"#,
     );
-    assert!(with_strip != ROVING && with_strip.contains("as export part strip"));
+    assert!(
+        with_strip != ROVING
+            && with_strip.contains("@wire(headless::Tabs::Strip) as export part strip")
+    );
     for source in [ROVING, &with_strip] {
         let mut ui = TestUi::new(source);
         assert_eq!(ui.tree.focus_mode(ui.node("panel")), FocusMode::All);
@@ -1118,12 +1133,12 @@ action select(String?) = "select"
 export component Main() {
     tabs &tabs(key: "tabs", value: selected) {
         on change(value) => emit select(value)
-        row(key: "a") as export part tab
-        row(key: "b") as export part tab
-        row(key: "c") as export part tab
-        row(key: "panel-a", item_key: "a") as export part panel
-        row(key: "panel-b", item_key: "b") as export part panel
-        row(key: "panel-c", item_key: "c") as export part panel
+        row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "b") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "c") @wire(headless::Tabs::Tab) as export part tab
+        row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel
+        row(key: "panel-c", item_key: "c") @wire(headless::Tabs::Panel) as export part panel
     }
 }
 "#;
@@ -1298,13 +1313,13 @@ state opened: String? = "fold"
 state dirty: Bool = false
 export component Main() {
     accordion &accordion(value: opened, collapsible: true, reveal_duration: 0) {
-        row(item_key: "fold") as export part trigger
-        row(item_key: "fold") as export part content {
+        row(item_key: "fold") @wire(headless::Accordion::Trigger) as export part trigger
+        row(item_key: "fold") @wire(headless::Accordion::Content) as export part content {
             tabs &tabs(key: "tabs", default_value: "b") {
-                row(key: "a") as export part tab
-                row(key: "b", dirty: dirty) as export part tab
-                row(key: "panel-a", item_key: "a") as export part panel
-                row(key: "panel-b", item_key: "b") as export part panel
+                row(key: "a") @wire(headless::Tabs::Tab) as export part tab
+                row(key: "b", dirty: dirty) @wire(headless::Tabs::Tab) as export part tab
+                row(key: "panel-a", item_key: "a") @wire(headless::Tabs::Panel) as export part panel
+                row(key: "panel-b", item_key: "b") @wire(headless::Tabs::Panel) as export part panel
             }
         }
     }
@@ -1329,14 +1344,14 @@ state old: Bool = true
 export component Main() {
     tabs &tabs(key: "tabs", default_value: "old") {
         if (old) {
-            row(key: "old") as export part tab
-            row(key: "old-panel", item_key: "old") as export part panel {
+            row(key: "old") @wire(headless::Tabs::Tab) as export part tab
+            row(key: "old-panel", item_key: "old") @wire(headless::Tabs::Panel) as export part panel {
                 button(key: "inside", value: "Inside old panel")
             }
         }
         else {
-            row(key: "new") as export part tab
-            row(key: "new-panel", item_key: "new") as export part panel
+            row(key: "new") @wire(headless::Tabs::Tab) as export part tab
+            row(key: "new-panel", item_key: "new") @wire(headless::Tabs::Panel) as export part panel
         }
     }
 }
@@ -1357,14 +1372,14 @@ fn manual_tab_rejection_releases_the_removed_selection_fallback_once() {
             "state selected: String = \"a\"",
             "state selected: String = \"a\"\nstate has_a: Bool = true",
         )
-        .replace("key: \"tabs\"", "key: \"tabs\", activation: \"manual\"")
+        .replace("key: \"tabs\"", "key: \"tabs\", activation: .manual")
         .replace(
-            "row(key: \"a\") as export part tab",
-            "if (has_a) { row(key: \"a\") as export part tab }",
+            "row(key: \"a\") @wire(headless::Tabs::Tab) as export part tab",
+            "if (has_a) { row(key: \"a\") @wire(headless::Tabs::Tab) as export part tab }",
         )
         .replace(
-            "row(key: \"b\") as export part tab\n        row(key: \"c\") as export part tab",
-            "row(key: \"c\") as export part tab\n        row(key: \"b\") as export part tab",
+            "row(key: \"b\") @wire(headless::Tabs::Tab) as export part tab\n        row(key: \"c\") @wire(headless::Tabs::Tab) as export part tab",
+            "row(key: \"c\") @wire(headless::Tabs::Tab) as export part tab\n        row(key: \"b\") @wire(headless::Tabs::Tab) as export part tab",
         );
     let mut ui = TestUi::new(&source);
     ui.focus("b");

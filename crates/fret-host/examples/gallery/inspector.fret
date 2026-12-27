@@ -44,7 +44,7 @@ export component StoryInspectorBar(
     title: String,
     story_id: String,
     viewport_label: String,
-    inout tab: RowKey? = 1,
+    inout tab: RowKey? = state(1),
 ) {
     flow(
         key: "story_inspector_bar",

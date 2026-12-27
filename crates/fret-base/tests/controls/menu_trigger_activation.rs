@@ -26,7 +26,7 @@ import { Menu } from "@fret_ui/app/core"
 action selected(RowKey)
 action inner_activated()
 component TestTrigger() wraps headless::Button {
-    row(w: 128px, h: 32px, a11y_label: "Custom opener") as part trigger {
+    row(w: 128px, h: 32px, a11y_label: "Custom opener") @wire(headless::Button::Trigger) as part trigger {
         on press => emit inner_activated()
         text("Custom opener", selectable: false)
     }

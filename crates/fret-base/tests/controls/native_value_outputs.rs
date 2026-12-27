@@ -18,7 +18,7 @@ export component Main() wraps headless::ToastViewport {
         for (index, key) in keys.iter().enumerate() {
             writeln!(
                 source,
-                r#"        row &{key}(key: "{key}") as export part item {{
+                r#"        row &{key}(key: "{key}") @wire(headless::ToastViewport::Item) as export part item {{
                 text(&deck.slot_tones?.[{index}] ?? "missing")
             }}"#
             )
@@ -97,14 +97,14 @@ skin CardSkin {
 component ToastCard(tone: String) {
     let accent: Color = tone == "success" ? $toast.success :
         (tone == "danger" ? $toast.danger : (tone == "info" ? $toast.info : $toast.ink))
-    row(skin: CardSkin, bg: tone == "neutral" ? $toast.neutral : accent, border_color: accent) as export part item {
+    row(skin: CardSkin, bg: tone == "neutral" ? $toast.neutral : accent, border_color: accent) @wire(headless::ToastViewport::Item) as export part item {
         text(tone == "success" ? "✓" : "!", color: accent, selectable: false)
     }
 }
 export component Main() wraps headless::ToastViewport {
     col &deck(key: "deck", visible_count: 2) {
         for i in [0, 1] key i {
-            ToastCard(tone: &deck.slot_tones?.[i] ?? "neutral") as export part item = item
+            ToastCard(tone: &deck.slot_tones?.[i] ?? "neutral") @wire(headless::ToastViewport::Item) as export part item = item
         }
     }
 }
@@ -209,12 +209,12 @@ fn native_outputs_follow_controller_defaults_and_local_commits() {
 export component Selection() {
     out checked: Bool = &inner.value
     switch &inner(default_value: true) {
-        row(key: "authored-trigger") as export part trigger
+        row(key: "authored-trigger") @wire(headless::Switch::Trigger) as export part trigger
     }
 }
 export component Main() {
     switch &implicit {
-        row(key: "implicit-trigger") as export part trigger
+        row(key: "implicit-trigger") @wire(headless::Switch::Trigger) as export part trigger
     }
     Selection &authored
     row(key: "implicit-view", disabled: &implicit.value)
@@ -308,7 +308,7 @@ fn native_output_uses_accepted_receipts_and_external_values() {
 extern enabled: Bool
 export component Main() {
     switch &control(value <=> enabled) {
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::Switch::Trigger) as export part trigger
     }
     row(key: "mirror", disabled: &control.value)
 }
@@ -397,10 +397,10 @@ fn toast_slot_tones_survive_unrelated_branch_reload_and_update_when_changed() {
 extern readonly panel: Bool
 component Deck() wraps headless::ToastViewport {
     col &deck(key: "deck", visible_count: 2) {
-        row &slot0(key: "slot0") as export part item {
+        row &slot0(key: "slot0") @wire(headless::ToastViewport::Item) as export part item {
             text(&deck.slot_tones?.[0] ?? "neutral")
         }
-        row &slot1(key: "slot1") as export part item {
+        row &slot1(key: "slot1") @wire(headless::ToastViewport::Item) as export part item {
             text(&deck.slot_tones?.[1] ?? "neutral")
         }
     }

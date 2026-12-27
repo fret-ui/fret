@@ -113,7 +113,7 @@ impl MountedParts {
         mount.wire_attachment(node)
     }
 
-    /// Enumerate nominal endpoints without treating Freeze A names as wires.
+    /// Enumerate nominal endpoints for this controller instance.
     pub fn wire_nodes<'a>(
         &'a self,
         mount: &'a MountedBlueprint,
@@ -343,17 +343,13 @@ pub(crate) fn mounted_spec(mount: &MountedBlueprint, node: NodeId) -> Option<&'s
 }
 
 pub(crate) fn boundary(tree: &UiTree, mount: &MountedBlueprint, node: NodeId) -> Option<NodeId> {
-    if let Some(root) = mount.wire_owner(node).filter(|&id| id != node) {
-        return Some(root);
+    if mount.wire_attachment(node).is_some() {
+        return mount.wire_owner(node).filter(|&id| id != node);
     }
     std::iter::successors(tree.parent(node), |&parent| tree.parent(parent))
         .take_while(|&parent| mount.is_live_node(parent))
-        .find(|&parent| {
-            mount.wire_attachment(node).map_or_else(
-                || is_any_boundary(mount, parent),
-                |wire| is_boundary_for(mount, parent, wire.controller_id()),
-            )
-        })
+        .find(|&parent| is_any_boundary(mount, parent))
+        .filter(|&parent| is_boundary_for(mount, parent, 0))
 }
 
 fn is_boundary_for(mount: &MountedBlueprint, node: NodeId, controller_id: u8) -> bool {

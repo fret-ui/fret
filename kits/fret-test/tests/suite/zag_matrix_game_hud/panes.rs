@@ -243,7 +243,7 @@ export component Scene() {
             col(key: "left-modal", w: 160px, h: 60px) {
                 base_button(w: .fill) {
                     on press => emit selected("Pilot")
-                    button(key: "pilot-action", w: .fill, h: 30px) as part trigger
+                    button(key: "pilot-action", w: .fill, h: 30px) @wire(headless::Button::Trigger) as part trigger
                 }
             }
         }
@@ -252,7 +252,7 @@ export component Scene() {
             col(key: "right-modal", w: 160px, h: 60px) {
                 base_button(w: .fill) {
                     on press => emit selected("Navigator")
-                    button(key: "navigator-action", w: .fill, h: 30px) as part trigger
+                    button(key: "navigator-action", w: .fill, h: 30px) @wire(headless::Button::Trigger) as part trigger
                 }
             }
         }
@@ -417,7 +417,7 @@ export component Scene() {
                     for page in (pages) key (page) {
                         base_button(w: .fill) {
                             on press => emit selected(page)
-                            button(key: page, a11y_label: page, w: .fill, font_size: 1rem, h: clamp(2rem, .fit, .unbounded)) as part trigger
+                            button(key: page, a11y_label: page, w: .fill, font_size: 1rem, h: clamp(2rem, .fit, .unbounded)) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
@@ -428,7 +428,7 @@ export component Scene() {
                 fill content {
                     base_button(w: .fill) {
                         on press => emit selected("Map")
-                        button(key: "navigator", a11y_label: "Map", w: .fill, h: 40px) as part trigger
+                        button(key: "navigator", a11y_label: "Map", w: .fill, h: 40px) @wire(headless::Button::Trigger) as part trigger
                     }
                 }
                 fill modal {
@@ -436,7 +436,7 @@ export component Scene() {
                         button(a11y_label: "Tune radio", key: "radio", h: 40px, w: 200px)
                         base_button() {
                             on press => emit selected("Unpause navigator")
-                            button(key: "resume-right", a11y_label: "Unpause navigator", h: 40px, w: 200px) as part trigger
+                            button(key: "resume-right", a11y_label: "Unpause navigator", h: 40px, w: 200px) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }

@@ -14,11 +14,11 @@ export component Main() {
         button(key: "editor", w: 130px, h: 24px)
         button(key: "outside", w: 130px, h: 24px)
         command_palette(key: "palette", open <=> shown) {
-            button(key: "launcher", w: 130px, h: 24px) as export part trigger
-            col(key: "panel", w: 160px, h: 70px) as export part content {
-                text_input(key: "search", w: 160px, h: 24px) as export part input
-                col as export part results {
-                    text(key: "result", w: 160px, h: 24px) as export part option
+            button(key: "launcher", w: 130px, h: 24px) @wire(headless::CommandPalette::Trigger) as export part trigger
+            col(key: "panel", w: 160px, h: 70px) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "search", w: 160px, h: 24px) @wire(headless::CommandPalette::Input) as export part input
+                col @wire(headless::CommandPalette::Results) as export part results {
+                    text(key: "result", w: 160px, h: 24px) @wire(headless::CommandPalette::Option) as export part option
                 }
             }
         }
@@ -276,27 +276,27 @@ export component Main() {
             item_metadata: meta,
         ) {
             on back => emit go_back()
-            button(key: "launcher", w: 130px, h: 24px) as export part trigger
-            col(key: "panel", w: 320px, h: 240px) as export part content {
-                text_input(key: "search", w: 300px, h: 24px) as export part input
-                col(key: "results") as export part results {
-                    text("No matches", key: "empty") as export part empty
-                    col(key: "grp_nav") as export part group {
-                        text("Navigation", key: "grp_nav_lbl") as export part group_label
-                        row(key: "opt_tasks", item_key: 1u64, w: 300px, h: 24px) as export part option {
-                            text("Go to Tasks", key: "lbl_tasks") as export part option_label
+            button(key: "launcher", w: 130px, h: 24px) @wire(headless::CommandPalette::Trigger) as export part trigger
+            col(key: "panel", w: 320px, h: 240px) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "search", w: 300px, h: 24px) @wire(headless::CommandPalette::Input) as export part input
+                col(key: "results") @wire(headless::CommandPalette::Results) as export part results {
+                    text("No matches", key: "empty") @wire(headless::CommandPalette::Empty) as export part empty
+                    col(key: "grp_nav") @wire(headless::CommandPalette::Group) as export part group {
+                        text("Navigation", key: "grp_nav_lbl") @wire(headless::CommandPalette::GroupLabel) as export part group_label
+                        row(key: "opt_tasks", item_key: 1u64, w: 300px, h: 24px) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Go to Tasks", key: "lbl_tasks") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
-                        row(key: "opt_analytics", item_key: 2u64, w: 300px, h: 24px) as export part option {
-                            text("Open Analytics", key: "lbl_analytics") as export part option_label
+                        row(key: "opt_analytics", item_key: 2u64, w: 300px, h: 24px) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Open Analytics", key: "lbl_analytics") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
                     }
-                    col(key: "grp_pref") as export part group {
-                        text("Preferences", key: "grp_pref_lbl") as export part group_label
-                        row(key: "opt_theme", item_key: 3u64, w: 300px, h: 24px) as export part option {
-                            text("切换深色主题", key: "lbl_theme") as export part option_label
+                    col(key: "grp_pref") @wire(headless::CommandPalette::Group) as export part group {
+                        text("Preferences", key: "grp_pref_lbl") @wire(headless::CommandPalette::GroupLabel) as export part group_label
+                        row(key: "opt_theme", item_key: 3u64, w: 300px, h: 24px) @wire(headless::CommandPalette::Option) as export part option {
+                            text("切换深色主题", key: "lbl_theme") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
-                        row(key: "opt_fallback", item_key: 4u64, w: 300px, h: 24px) as export part option {
-                            text("Search workspace", key: "lbl_fallback") as export part option_label
+                        row(key: "opt_fallback", item_key: 4u64, w: 300px, h: 24px) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Search workspace", key: "lbl_fallback") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
                     }
                 }

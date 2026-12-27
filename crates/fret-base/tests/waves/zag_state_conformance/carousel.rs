@@ -14,9 +14,9 @@ action page_request(Int)
 component AutoplayCarousel(page: Int) wraps headless::Carousel {
     event change(Int)
     col(key: "carousel", w: 150px, wrap: true, autoplay: 100, page: page) {
-        button(key: "autoplay", w: 80px, h: 24px) as part autoplay_toggle
-        row(w: 150px, h: 60px) as part slide
-        row(w: 150px, h: 60px) as part slide
+        button(key: "autoplay", w: 80px, h: 24px) @wire(headless::Carousel::AutoplayToggle) as part autoplay_toggle
+        row(w: 150px, h: 60px) @wire(headless::Carousel::Slide) as part slide
+        row(w: 150px, h: 60px) @wire(headless::Carousel::Slide) as part slide
     }
 }
 export component Main() {
@@ -215,8 +215,8 @@ fn carousel_clickable_card_taps_and_horizontal_drags_are_exclusive() {
     let source = SOURCE
         .replace("@fret(1)", "@fret(1)\naction activated()")
         .replace(
-            "row(w: 150px, h: 60px) as part slide",
-            r#"row(w: 150px, h: 60px) as part slide {
+            "row(w: 150px, h: 60px) @wire(headless::Carousel::Slide) as part slide",
+            r#"row(w: 150px, h: 60px) @wire(headless::Carousel::Slide) as part slide {
                 button(key: "card", w: 150px, h: 60px) {
                     on click => emit activated()
                 }
@@ -242,16 +242,16 @@ fn overlapping_snaps_cover_the_tail_and_page_keys_follow_the_stride() {
     let source = r#"@fret(1)
 export component Main() {
     carousel(key: "carousel", slides_per_page: 3 STEP) {
-        row(key: "a") as part slide
-        row(key: "b") as part slide
-        row(key: "c") as part slide
-        row(key: "d") as part slide
-        row(key: "e") as part slide
-        row(key: "f") as part slide
-        button(key: "first", item_key: "a") as part dot
-        button(key: "second", item_key: "target") as part dot
-        button(key: "third") as part dot
-        button(key: "fourth") as part dot
+        row(key: "a") @wire(headless::Carousel::Slide) as part slide
+        row(key: "b") @wire(headless::Carousel::Slide) as part slide
+        row(key: "c") @wire(headless::Carousel::Slide) as part slide
+        row(key: "d") @wire(headless::Carousel::Slide) as part slide
+        row(key: "e") @wire(headless::Carousel::Slide) as part slide
+        row(key: "f") @wire(headless::Carousel::Slide) as part slide
+        button(key: "first", item_key: "a") @wire(headless::Carousel::Dot) as part dot
+        button(key: "second", item_key: "target") @wire(headless::Carousel::Dot) as part dot
+        button(key: "third") @wire(headless::Carousel::Dot) as part dot
+        button(key: "fourth") @wire(headless::Carousel::Dot) as part dot
     }
 }"#;
     let active = |scene: &Scene| {
@@ -299,7 +299,7 @@ fn hover_resumes_remaining_time_and_overrides_authored_polite_during_rotation() 
     use fret_core::semantics::LiveRegion;
     let source = SOURCE.replace(
         "button(key: \"autoplay\"",
-        r#"text("Page", key: "status", aria_live: .polite) as part status
+        r#"text("Page", key: "status", aria_live: .polite) @wire(headless::Carousel::Status) as part status
         button(key: "autoplay""#,
     );
     let mut scene = Scene::new(&source, &[("current", 1.into())]);
@@ -369,8 +369,8 @@ fn claimed_swipes_use_distance_or_recent_directional_velocity() {
                 r#"@fret(1)
 export component Main() {{
     carousel(key: "carousel", w: 100px{threshold}) {{
-        row(key: "first", w: 100px, h: 40px, hit: .opaque) as part slide
-        row(w: 100px, h: 40px) as part slide
+        row(key: "first", w: 100px, h: 40px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+        row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
     }}
 }}"#
             ),
@@ -414,10 +414,10 @@ export component Main() {
     scroll_view(key: "outer", w: 220px, h: 120px, axis: .y) {
         row(w: 100px, h: 200px)
         carousel(key: "carousel", slides_per_page: COUNT, slides_per_move: 1, autoplay: 5000) {
-            row(key: "a") as part slide
-            row(key: "b") as part slide
-            row(key: "c") as part slide
-            button(key: "toggle", w: 100px, h: 24px) as part autoplay_toggle
+            row(key: "a") @wire(headless::Carousel::Slide) as part slide
+            row(key: "b") @wire(headless::Carousel::Slide) as part slide
+            row(key: "c") @wire(headless::Carousel::Slide) as part slide
+            button(key: "toggle", w: 100px, h: 24px) @wire(headless::Carousel::AutoplayToggle) as part autoplay_toggle
         }
         row(w: 100px, h: 300px)
     }
@@ -453,10 +453,10 @@ export component Main() {
 #[test]
 fn drag_uses_the_slide_viewport_and_preserves_unspent_autoplay_time() {
     let source = SOURCE.replace(
-        "row(w: 150px, h: 60px) as part slide\n        row(w: 150px, h: 60px) as part slide",
-        r#"row(w: 100px, h: 60px) as part viewport {
-            row(key: "card", w: 100px, h: 60px, hit: .opaque) as part slide
-            row(w: 100px, h: 60px) as part slide
+        "row(w: 150px, h: 60px) @wire(headless::Carousel::Slide) as part slide\n        row(w: 150px, h: 60px) @wire(headless::Carousel::Slide) as part slide",
+        r#"row(w: 100px, h: 60px) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "card", w: 100px, h: 60px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 60px) @wire(headless::Carousel::Slide) as part slide
         }"#,
     );
     for distance in [16.0, 21.0] {
@@ -498,7 +498,7 @@ fn pending_rotation_after_manual_navigation_stays_silent() {
     use fret_core::semantics::LiveRegion;
     let source = SOURCE.replace(
         "button(key: \"autoplay\"",
-        r#"text("Page", key: "status", aria_live: .polite) as part status
+        r#"text("Page", key: "status", aria_live: .polite) @wire(headless::Carousel::Status) as part status
         button(key: "autoplay""#,
     );
     let mut scene = Scene::new(&source, &[("current", 1.into())]);

@@ -27,8 +27,8 @@ export component Oracle() {
     state selection: String? = null
     col &surface(key: "surface", w: 100%, h: 100%) {
         drag_number &number(key: "number", value <=> amount, min: 0, max: 100, step: 1) {
-            text_input &editor(key: "editor", w: 100px, h: 24px, a11y_label: "Amount") as part input
-            frame &grip(key: "grip", w: 48px, h: 24px) as part handle
+            text_input &editor(key: "editor", w: 100px, h: 24px, a11y_label: "Amount") @wire(headless::DragNumber::Input) as part input
+            frame &grip(key: "grip", w: 48px, h: 24px) @wire(headless::DragNumber::Handle) as part handle
         }
         tree_view &outline(
             key: "outline", value <=> selection, row_height: 20, w: 164px, h: 60px,
@@ -36,7 +36,7 @@ export component Oracle() {
         ) {
             on rename(key: key, label: label) => emit rename({ key: key, label: label })
             scroll_view &outline_scroll(key: "outline_scroll", w: 164px, h: 60px, axis: .y) {
-                host_slot &outline_content(key: "outline_content", w: 164px) as part content
+                host_slot &outline_content(key: "outline_content", w: 164px) @wire(headless::TreeView::Content) as part content
             }
         }
         scroll_view &list(key: "list", w: 164px, h: 55px, axis: .y) {
@@ -50,12 +50,12 @@ export component Oracle() {
     }
 }
 
-export component TreeLine() {
+export component TreeLine() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row &tree_item(key: "tree_item", w: 164px, h: 20px) as part item {
         text(label, key: "tree_label", w: 90px, font_size: 12px)
-        text_input &tree_editor(w: 70px, h: 20px, font_size: 12px) as part input
+        text_input &tree_editor(w: 70px, h: 20px, font_size: 12px) @wire(headless::TreeView::Input) as part input
     }
 }
 "#;

@@ -230,10 +230,11 @@ fn replay_panels(ops: &[PanelOp]) -> Result<(), &'static str> {
     let source = names.iter().fold(
         SOURCE.replace("col &surface(key: \"surface\"", "col &surface(key: \"surface\", direction: .rtl"),
         |source, name| {
+            let controller = if *name == "first" { "MenuBar" } else { "Menu" };
             source.replace(
-                &format!("menu &{name}(key: \"{name}\") as export part entry {{"),
+                &format!("menu &{name}(key: \"{name}\") @wire(headless::{controller}::Entry) as export part entry {{"),
                 &format!(
-                    "RequestedMenu &{name}(key: \"{name}\", open: {name}_open) as part entry = entry {{\n                    on open_change(open) => emit open_changed(open)"
+                    "RequestedMenu &{name}(key: \"{name}\", open: {name}_open) @wire(headless::{controller}::Entry) as part entry = entry {{\n                    on open_change(open) => emit open_changed(open)"
                 ),
             )
         },

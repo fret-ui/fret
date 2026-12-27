@@ -141,14 +141,14 @@ component AssetSearch(
             bg: $StudioTokens.surface.input,
             color: $StudioTokens.text.primary,
             a11y_label: "Search assets",
-        ) as part input
+        ) @wire(headless::Combobox::Input) as part input
         col(
             key: "asset_search_content",
             w: 240dp,
             bg: $StudioTokens.surface.overlay,
-        ) as export part content {
+        ) @wire(headless::Combobox::Content) as export part content {
             for asset in options key asset.id {
-                row(item_key: asset.id, w: .fill, h: 24dp, a11y_label: asset.label) as part option {
+                row(item_key: asset.id, w: .fill, h: 24dp, a11y_label: asset.label) @wire(headless::Combobox::Option) as part option {
                     text(asset.name, w: 1fr, selectable: false)
                 }
             }
@@ -171,7 +171,7 @@ export component Main() {
         text &tags(summary)
         popover(open <=> picker_open, delegate_open: true, delegate_dismiss: true, w: 280dp) {
             button(key: "picker_trigger", w: 280dp, h: 28dp, a11y_label: "Choose Asset")
-                as part trigger {
+                @wire(headless::Popover::Trigger) as part trigger {
                 text(inventory.status == "empty" ? "Choose mesh..." : inventory.label, selectable: false)
             }
             asset_picker(
@@ -181,7 +181,7 @@ export component Main() {
                 bg: $StudioTokens.surface.overlay,
                 a11y_label: "Choose a mesh",
             )
-                as part content
+                @wire(headless::Popover::Content) as part content
                 @animation(
                     frames: picker_enter,
                     duration: 120ms,

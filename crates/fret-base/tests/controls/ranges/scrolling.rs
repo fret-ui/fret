@@ -5,14 +5,14 @@ const SCROLL: &str = r#"
 export component Orrery() {
     col &case(key: "case", w: 320px, h: 220px) {
         scroll_area &porthole(key: "porthole", w: 280px, h: 140px, min_thumb_length: 20) {
-            scroll_view &shelf(key: "shelf", axis: .both, w: 280px, h: 140px) as export part viewport {
+            scroll_view &shelf(key: "shelf", axis: .both, w: 280px, h: 140px) @wire(headless::ScrollArea::Viewport) as export part viewport {
                 row &chart(key: "chart", w: 560px, h: 420px)
             }
-            row &longitude(key: "longitude", h: 12px) as export part horizontal_track {
-                row(key: "longitude-grip", h: 8px, a11y_label: "Longitude") as export part horizontal_thumb
+            row &longitude(key: "longitude", h: 12px) @wire(headless::ScrollArea::HorizontalTrack) as export part horizontal_track {
+                row(key: "longitude-grip", h: 8px, a11y_label: "Longitude") @wire(headless::ScrollArea::HorizontalThumb) as export part horizontal_thumb
             }
-            row &latitude(key: "latitude", w: 12px) as export part vertical_track {
-                row(key: "latitude-grip", w: 8px, a11y_label: "Latitude") as export part vertical_thumb
+            row &latitude(key: "latitude", w: 12px) @wire(headless::ScrollArea::VerticalTrack) as export part vertical_track {
+                row(key: "latitude-grip", w: 8px, a11y_label: "Latitude") @wire(headless::ScrollArea::VerticalThumb) as export part vertical_thumb
             }
         }
         scroll_bar &strip(
@@ -24,8 +24,8 @@ export component Orrery() {
             w: 250px,
             h: 24px,
         ) {
-            row &rail(key: "rail", w: 250px, h: 16px) as export part track {
-                row &carriage(key: "carriage", h: 12px, a11y_label: "Virtual offset") as export part thumb
+            row &rail(key: "rail", w: 250px, h: 16px) @wire(headless::ScrollBar::Track) as export part track {
+                row &carriage(key: "carriage", h: 12px, a11y_label: "Virtual offset") @wire(headless::ScrollBar::Thumb) as export part thumb
             }
         }
     }
@@ -82,7 +82,7 @@ fn scroll_area_overlay_visibility_preserves_native_scrolling_and_fades() {
     for visibility in ["always", "hover", "scrolling"] {
         let source = SCROLL.replace(
             "min_thumb_length: 20",
-            &format!("min_thumb_length: 20, visibility: \"{visibility}\""),
+            &format!("min_thumb_length: 20, visibility: .{visibility}"),
         );
         let mut ui = Surface::new(&source, &[]);
         let track = ui.node("latitude");
@@ -124,7 +124,7 @@ fn scroll_area_overlay_visibility_preserves_native_scrolling_and_fades() {
 fn scrolling_scroll_area_restores_opacity_on_track_or_thumb_hover_and_restarts_idle() {
     let source = SCROLL.replace(
         "min_thumb_length: 20",
-        "min_thumb_length: 20, visibility: \"scrolling\"",
+        "min_thumb_length: 20, visibility: .scrolling",
     );
     for hover_thumb in [false, true] {
         let mut ui = Surface::new(&source, &[]);
@@ -216,11 +216,11 @@ fn viewport_scrollbar_overlays_the_viewport_and_shares_visibility_behavior() {
 export component Orrery() {{
     row(w: 320px, h: 220px) {{
         scroll_bar(visibility: .{visibility}, w: 280px, h: 140px) {{
-            scroll_view &shelf(key: "shelf", axis: .y, w: 280px, h: 140px) as export part viewport {{
+            scroll_view &shelf(key: "shelf", axis: .y, w: 280px, h: 140px) @wire(headless::ScrollBar::Viewport) as export part viewport {{
                 row &chart(key: "chart", w: 280px, h: 420px)
             }}
-            row &latitude(key: "latitude", w: 12px) as export part track {{
-                row(key: "latitude-grip", w: 8px) as export part thumb
+            row &latitude(key: "latitude", w: 12px) @wire(headless::ScrollBar::Track) as export part track {{
+                row(key: "latitude-grip", w: 8px) @wire(headless::ScrollBar::Thumb) as export part thumb
             }}
         }}
     }}
@@ -374,7 +374,7 @@ export component Orrery() {
     col {
         button(key: "before", value: "Before")
         scroll_area &area(w: 160px, h: 80px) {
-            scroll_view(key: "viewport", axis: .both, w: 160px, h: 80px) as export part viewport {
+            scroll_view(key: "viewport", axis: .both, w: 160px, h: 80px) @wire(headless::ScrollArea::Viewport) as export part viewport {
                 row(key: "content", w: 80px, h: 40px)
             }
         }
@@ -439,7 +439,7 @@ fn scroll_area_without_authored_bars_retains_its_core_scrolling() {
 @fret(1)
 export component Orrery() {
     scroll_area &porthole(key: "porthole", w: 160px, h: 80px) {
-        scroll_view &shelf(key: "shelf", axis: .y, w: 160px, h: 80px) as export part viewport {
+        scroll_view &shelf(key: "shelf", axis: .y, w: 160px, h: 80px) @wire(headless::ScrollArea::Viewport) as export part viewport {
             row &chart(key: "chart", w: 160px, h: 200px)
         }
     }

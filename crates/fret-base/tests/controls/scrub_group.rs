@@ -17,27 +17,27 @@ export component Main() {
     col(align_x: .start) {
         drag_number(key: "x", value <=> position.x, scrub_group: "position") {
             row {
-                row(w: 96px, h: 30px) as export part handle
-                text_input(w: 48px, h: 30px) as export part input
+                row(w: 96px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(w: 48px, h: 30px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         drag_number(key: "y", value <=> position.y, scrub_group: "position", relative: false) {
             row {
-                row { row(w: 96px, h: 30px) as export part handle }
-                text_input(w: 48px, h: 30px) as export part input
+                row { row(w: 96px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle }
+                text_input(w: 48px, h: 30px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         drag_number(key: "z", value <=> position.z, scrub_group: "position") {
             row {
-                row(w: 96px, h: 30px) as export part handle
-                text_input(w: 48px, h: 30px) as export part input
+                row(w: 96px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(w: 48px, h: 30px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         row {
             drag_number(key: "w", value <=> position.w, scrub_group: "position") {
                 row {
-                    row(w: 96px, h: 30px) as export part handle
-                    text_input(w: 48px, h: 30px) as export part input
+                    row(w: 96px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle
+                    text_input(w: 48px, h: 30px) @wire(headless::DragNumber::Input) as export part input
                 }
             }
         }

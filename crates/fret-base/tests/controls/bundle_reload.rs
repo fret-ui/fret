@@ -629,8 +629,8 @@ action request(Number) = "request"
 component Dial() wraps headless::Slider {{
     event change(Number)
     slider(key: "dial", {port}, min: 0, max: 100, step: 5) {{
-        row(w: 240px, h: 24px) as export part track {{
-            row(key: "peg", w: 12px, h: 18px) as export part thumb
+        row(w: 240px, h: 24px) @wire(headless::Slider::Track) as export part track {{
+            row(key: "peg", w: 12px, h: 18px) @wire(headless::Slider::Thumb) as export part thumb
         }}
     }}
 }}

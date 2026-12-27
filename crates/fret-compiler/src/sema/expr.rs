@@ -229,7 +229,6 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
 struct LocalBinding {
     controller_payload: bool,
     relay: bool,
-    raw_default: bool,
     ty: TypeId,
     writable: bool,
     is_param: bool,
@@ -313,7 +312,6 @@ struct LocalEnv {
 impl LocalEnv {
     fn requires_forwarding(&self, name: &str) -> bool {
         self.optional_channel.contains(name)
-            || self.locals.get(name).is_some_and(|local| local.raw_default)
     }
 
     fn bind(
@@ -333,7 +331,6 @@ impl LocalEnv {
                 LocalBinding {
                     controller_payload: false,
                     relay: false,
-                    raw_default: false,
                     ty,
                     writable,
                     is_param,
@@ -658,23 +655,13 @@ impl<'a> ExprChecker<'a> {
                     );
                 }
             }
-            let controlled = super::component::controlled(self.body, &param);
-            let writable = param.inout.is_some();
-            let is_channel = param.inout.is_some();
-            env.bind(pname.clone(), ty, writable, is_channel, true);
-            if !controlled && matches!(param.inout, Some(crate::hir::InoutMode::PureRelay)) {
+            let channel = param.inout.is_some();
+            env.bind(pname.clone(), ty, channel, channel, true);
+            if matches!(param.inout, Some(crate::hir::InoutMode::PureRelay)) {
                 env.optional_channel.insert(pname.clone());
-            }
-            if !controlled
-                && matches!(param.inout, Some(crate::hir::InoutMode::PureRelay))
-                && let Some(local) = env.locals.get_mut(&pname)
-            {
-                local.relay = true;
-            }
-            if param.inout_kind == Some(crate::hir::InoutKind::RawDefault)
-                && let Some(local) = env.locals.get_mut(&pname)
-            {
-                local.raw_default = true;
+                if let Some(local) = env.locals.get_mut(&pname) {
+                    local.relay = true;
+                }
             }
         }
 
@@ -1276,14 +1263,10 @@ impl<'a> ExprChecker<'a> {
                 }
                 let key = c_body.text(p.name).unwrap_or_default();
                 let actual = supplied.get(key).copied();
-                if super::component::controlled(c_body, &p)
+                if p.inout == Some(crate::hir::InoutMode::Required)
                     && !match actual {
                         Some((BindOp::Writable, _)) => true,
-                        Some((BindOp::Forward, Some(block)))
-                            if p.inout != Some(crate::hir::InoutMode::Required) =>
-                        {
-                            self.forward_has_writer(block, env)
-                        }
+                        Some((BindOp::Forward, Some(block))) => self.forward_has_writer(block, env),
                         _ => false,
                     }
                 {
@@ -1516,7 +1499,10 @@ impl<'a> ExprChecker<'a> {
                 let (catalogs, index) = self.universe.catalogs?.get(pkg)?;
                 catalogs.resolve_wrapper(index, path)
             });
-        if let Some(control) = control.or(wrapped) {
+        if let Some(control) = control
+            .or(wrapped)
+            .filter(|control| control.package != "fret-base")
+        {
             let tag = &control.key;
             let mut counts = BTreeMap::new();
             let mut deferred = false;

@@ -284,7 +284,7 @@ fn style_trace_follows_visual_projection_mods_and_runtime_redaction() {
         r#"@fret(1)
 extern readonly alpha: Number = "alpha"
 extern readonly rows: List<Number> = "rows"
-component Probe(inout level: Number = alpha) {
+component Probe(inout level: Number = state(0.0)) {
     out result: Number = level
     frame &backed(opacity: level)
 }
@@ -295,7 +295,7 @@ skin Fade {
 export component App() {
     col &content {
         button &trigger(w: 60dp, h: 20dp)
-        Probe &probe()
+        Probe &probe(level: alpha)
         frame &via_port(opacity: &probe.result)
         for item, index in rows key index {
             frame(opacity: item, z_index: index)

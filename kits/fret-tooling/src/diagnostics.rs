@@ -376,7 +376,10 @@ fn inspect_projection(
             .map(|token| token.text().to_owned())
             .collect::<Vec<_>>()
             .join("::");
-        if !name.starts_with("headless::") || !matches!(scope.resolve(catalog, &name), Ok(None)) {
+        if !name.starts_with("headless::")
+            || super::parts::builtin_role(&name).is_some()
+            || !matches!(scope.resolve(catalog, &name), Ok(None))
+        {
             return None;
         }
         Some(SourceDiagnostic::new(
@@ -387,12 +390,53 @@ fn inspect_projection(
         ))
     }));
     diagnostics.extend(index.parse().root().descendants().filter_map(|node| {
-        let part = PartSpec::cast(node)?;
-        let (name, property) = super::parts::missing_part_key(&part, catalog, scope)?;
+        let path = fret_syntax::ast::DirectiveAttachment::cast(node)?.wire_path()?;
+        let mut segments = path.segments();
+        if segments.next()?.text() != "headless" {
+            return None;
+        }
+        let owner = segments.next()?;
+        let role = segments.next()?;
+        let control = fret_compiler::hir::wire_table::CONTROLLERS
+            .iter()
+            .find(|c| c.name == owner.text())?;
+        if segments.next().is_some() || control.roles.iter().any(|r| r.nominal == role.text()) {
+            return None;
+        }
+        let span = index.span(role.range())?;
+        let mut diagnostic = SourceDiagnostic::new(
+            index,
+            SourceDiagnosticCode::UnknownPart,
+            span,
+            format!("unknown wire role {}::{}", control.name, role.text()),
+        );
+        if let Some(replacement) = unique_typo(role.text(), control.roles.iter().map(|r| r.nominal))
+        {
+            diagnostic.suggest_edit(
+                format!("Use {replacement}"),
+                TextEdit {
+                    start: span.bytes.start,
+                    end: span.bytes.end,
+                    replacement: replacement.to_owned(),
+                },
+            );
+        }
+        Some(diagnostic)
+    }));
+    diagnostics.extend(index.parse().root().descendants().filter_map(|node| {
+        let range = if let Some(part) = PartSpec::cast(node.clone()) {
+            part.name()?.syntax().range()
+        } else {
+            fret_syntax::ast::DirectiveAttachment::cast(node.clone())?
+                .wire_path()?
+                .syntax()
+                .range()
+        };
+        let (name, property) = super::parts::missing_part_key(&node, catalog, scope)?;
         Some(SourceDiagnostic::new(
             index,
             SourceDiagnosticCode::MissingPartKey,
-            index.span(part.name()?.syntax().range())?,
+            index.span(range)?,
             format!("part `{name}` requires `{property}` or an explicit `key`"),
         ))
     }));

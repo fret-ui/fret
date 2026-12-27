@@ -107,7 +107,7 @@ export component Main() {
         frame &metric(w: 30px, h: 12px, opacity: $view.w / 400px)
         frame &meter(w: 30px, h: 12px, opacity: container.w / 400px)
         toggle &toggle(value <=> enabled) {
-            frame &trigger(w: 30px, h: 20px) as part trigger
+            frame &trigger(w: 30px, h: 20px) @wire(headless::Toggle::Trigger) as part trigger
         }
         frame &write(w: 20px, h: 12px) {
             on click => {
@@ -727,8 +727,8 @@ export component Main() {
     state page: Int = 1
     col {
         carousel &slides(w: 180px, wrap: true, autoplay: 100, page <=> page) {
-            frame(w: 180px, h: 60px) as export part slide
-            frame(w: 180px, h: 60px) as export part slide
+            frame(w: 180px, h: 60px) @wire(headless::Carousel::Slide) as export part slide
+            frame(w: 180px, h: 60px) @wire(headless::Carousel::Slide) as export part slide
         }
     }
 }

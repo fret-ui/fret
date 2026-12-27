@@ -27,10 +27,10 @@ const COMBO: &str = r#"@fret(1)
 export component Main() {
     col(gap: 96px) {
         combobox(key: "combo", multiple: true, w: 500px) {
-            text_input(key: "query", w: 500px, h: 32px) as export part input
-            col(key: "options", w: 500px) as export part content {
-                text("🦀한글", hit: .opaque, selectable: false, key: "hangul", item_key: "ko", h: 24px) as export part option
-                text("🦀かな", hit: .opaque, selectable: false, key: "kana", item_key: "ja", h: 24px) as export part option
+            text_input(key: "query", w: 500px, h: 32px) @wire(headless::Combobox::Input) as export part input
+            col(key: "options", w: 500px) @wire(headless::Combobox::Content) as export part content {
+                text("🦀한글", hit: .opaque, selectable: false, key: "hangul", item_key: "ko", h: 24px) @wire(headless::Combobox::Option) as export part option
+                text("🦀かな", hit: .opaque, selectable: false, key: "kana", item_key: "ja", h: 24px) @wire(headless::Combobox::Option) as export part option
             }
         }
         button(key: "next", w: 100px, h: 32px)
@@ -43,18 +43,18 @@ action completed(String) = "pin.complete"
 component CompletingPin() wraps headless::PinInput {
     event complete(String)
     pin_input(key: "pin", @PROPS@) {
-        text_input(key: "pin-editor", w: 500px, h: 32px) as export part input
+        text_input(key: "pin-editor", w: 500px, h: 32px) @wire(headless::PinInput::Input) as export part input
         row {
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
-            text("") as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
+            text("") @wire(headless::PinInput::Slot) as export part slot
         }
     }
 }
@@ -71,8 +71,8 @@ export component Main() {
 const NUMBER: &str = r#"@fret(1)
 export component Main() {
     drag_number(key: "number", default_value: 12.0) {
-        text_input(key: "number-editor", w: 140px, h: 32px) as export part input
-        row(key: "handle", w: 40px, h: 24px) as export part handle
+        text_input(key: "number-editor", w: 140px, h: 32px) @wire(headless::DragNumber::Input) as export part input
+        row(key: "handle", w: 40px, h: 24px) @wire(headless::DragNumber::Handle) as export part handle
     }
 }
 "#;
@@ -83,7 +83,7 @@ component RenameTree() wraps headless::TreeView {
     event rename(key: String, label: String)
     col(key: "tree", row_height: 32, w: 500px, h: 96px, row_template: "RenameRow", row_capacity: 3, row_overscan: 0) {
         scroll_view(w: 500px, h: 96px, axis: .y) {
-            host_slot(key: "rows") as export part content
+            host_slot(key: "rows") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
@@ -95,13 +95,13 @@ export component Main() {
         text_input(key: "next", value: "Other", w: 160px, h: 32px)
     }
 }
-export component RenameRow() {
+export component RenameRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(w: 500px, h: 32px) as export part item {
-        row(w: 16px, h: 32px) as export part trigger
+        row(w: 16px, h: 32px) @wire(headless::TreeView::Trigger) as export part trigger
         text(label, w: 100px)
-        text("", w: 480px, h: 32px) as export part input
+        text("", w: 480px, h: 32px) @wire(headless::TreeView::Input) as export part input
     }
 }
 "#;
@@ -113,10 +113,10 @@ export component Main() {
         on submit => emit saved()
         col {
             field(key: "field", required: true) {
-                text_input(key: "field-editor", value: "Original", h: 32px) as export part input
-                text("", key: "error", h: 24px) as export part error
+                text_input(key: "field-editor", value: "Original", h: 32px) @wire(headless::Field::Input) as export part input
+                text("", key: "error", h: 24px) @wire(headless::Field::Error) as export part error
             }
-            row(key: "save", a11y_label: "Save", w: 100px, h: 32px) as export part trigger
+            row(key: "save", a11y_label: "Save", w: 100px, h: 32px) @wire(headless::Form::Trigger) as export part trigger
         }
     }
 }
@@ -1159,7 +1159,7 @@ fn pasted_unicode_invalidates_the_old_field_receipt_and_validation_gates_form_su
 fn localized_number_uses_one_unit_and_precision_for_paste_ime_and_step() {
     use fret_base::{NumberFormatOptions, NumberSyntax};
     let source=NUMBER.replace("default_value: 12.0",r#"default_value: 12.0, precision: 2, unit: "kg""#)
-        .replace("as export part handle","as export part handle\n        button(key: \"more\", w: 24px, h: 32px) as export part increase");
+        .replace("as export part handle","as export part handle\n        button(key: \"more\", w: 24px, h: 32px) @wire(headless::DragNumber::Increase) as export part increase");
     let mut ui = Ui::new(&source);
     let number = ui.control("number");
     let editor = ui.node("number-editor");

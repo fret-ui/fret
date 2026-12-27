@@ -22,11 +22,11 @@ export component Main() {
     col(w: 220px, h: 220px) {
         hold_button(hold_duration: 80ms) {
             on press => emit held()
-            row(key: "first", w: 90px, h: 30px) as export part trigger
+            row(key: "first", w: 90px, h: 30px) @wire(headless::HoldButton::Trigger) as export part trigger
         }
         hold_button(hold_duration: 80ms) {
             on press => emit held()
-            row(key: "second", w: 90px, h: 30px) as export part trigger
+            row(key: "second", w: 90px, h: 30px) @wire(headless::HoldButton::Trigger) as export part trigger
         }
     }
 }
@@ -39,10 +39,10 @@ extern second_open: Bool
 export component Main() {
     col(w: 220px, h: 220px, hit: .passthrough) {
         dialog(key: "first", open <=> first_open, dismiss_on_backdrop: true) {
-            row(w: 75px, h: 55px, key: "first-panel") as export part content
+            row(w: 75px, h: 55px, key: "first-panel") @wire(headless::Dialog::Content) as export part content
         }
         dialog(key: "second", open <=> second_open) {
-            row(w: 75px, h: 55px, key: "second-panel") as export part content
+            row(w: 75px, h: 55px, key: "second-panel") @wire(headless::Dialog::Content) as export part content
         }
     }
 }

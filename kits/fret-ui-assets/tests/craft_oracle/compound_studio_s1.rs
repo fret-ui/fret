@@ -117,7 +117,7 @@ export component Scene() {{
             let mut ui = SceneBuilder::new(&source, [401, 301])
                 .high_contrast(theme == "studio_high_contrast")
                 .mount();
-            let handle = part(&ui, "handle");
+            let handle = crate::package_fixtures::endpoint(&ui, "handle");
             let bounds = required_bounds(&ui, handle);
             let point = [
                 bounds.x + bounds.width / 2.0,
@@ -239,7 +239,7 @@ export component Scene() {{ col(w:100vw,h:100vh,bg:$s::StudioTokens.surface.pane
                 let mut renderer = CpuGoldenRenderer::default();
                 let rest = renderer.capture(&ui).unwrap().image;
                 let handles: Vec<_> =
-                    crate::package_fixtures::parts(&ui, "sortable_handle").collect();
+                    crate::package_fixtures::endpoints(&ui, "sortable_handle").collect();
                 assert_eq!(handles.len(), 4);
                 let strip = required_bounds(&ui, part(&ui, "strip"));
                 for &id in &handles {
@@ -313,7 +313,7 @@ export component Scene() {col(w:100vw,h:100vh,bg:$s::StudioTokens.surface.frame)
                 .to_string()
         };
         assert!(label(&ui).contains("Sketch") && label(&ui) != "Sketch");
-        let dot = part(&ui, "dirty_indicator");
+        let dot = crate::package_fixtures::endpoint(&ui, "dirty_indicator");
         let b = required_bounds(&ui, dot);
         let close = part(&ui, "close");
         assert_ne!(
@@ -367,8 +367,11 @@ fn pool_label_inherits_local_direction_and_suffix_stays_ltr() {
             r#"@fret(1)
 import "@fret_ui/studio" as s
 export component Scene() {{col(w:100vw,h:100vh,direction:.{name}){{
- s::TreeOutlinerViewport(label:"Layer")
- s::TreeOutlinerViewport(label:"Mesh.obj",label_stem:"Mesh",label_suffix:".obj")
+ tree_view {{
+    host_slot @wire(headless::TreeView::Content)
+    s::TreeOutlinerViewport(label:"Layer")
+    s::TreeOutlinerViewport(label:"Mesh.obj",label_stem:"Mesh",label_suffix:".obj")
+ }}
 }}}}"#
         );
         let ui = SceneBuilder::new(&src, [400, 160])

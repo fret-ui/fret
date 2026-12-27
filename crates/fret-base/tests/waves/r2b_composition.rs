@@ -63,7 +63,7 @@ export component Main() {
     row {
         Pass &child(input: &control.value)
         switch &control(value: &child.value) {
-            row as export part trigger
+            row @wire(headless::Switch::Trigger) as export part trigger
         }
     }
 }
@@ -85,24 +85,24 @@ export component HoldButton(...root: Props<Layout, Paint, A11y>) {
     event press()
     hold_button(...root, key: "hold", hold_duration: 400ms) {
         on press => emit self::press()
-        row(key: "trigger", w: 60px, h: 22px) as export part trigger {
+        row(key: "trigger", w: 60px, h: 22px) @wire(headless::HoldButton::Trigger) as export part trigger {
             text("Hold", key: "caption") as export part caption: Skin<Paint, Typography>
         }
     }
 }
 export component MenuBar(...root: Props<Layout, Paint, A11y>) {
     menu_bar(...root, key: "menu") {
-        menu as export part entry {
-            row(w: 60px, h: 22px) as export part trigger
-            row(w: 110px, h: 50px) as export part content
+        menu @wire(headless::MenuBar::Entry) as export part entry {
+            row(w: 60px, h: 22px) @wire(headless::Menu::Trigger) as export part trigger
+            row(w: 110px, h: 50px) @wire(headless::Menu::Content) as export part content
         }
     }
 }
 export component SplitPanel(...root: Props<Layout, Paint, A11y>) {
     split_pane(...root, key: "split", default_value: 0.5) {
-        row as export part first
-        row(w: 6px) as export part handle
-        row as export part second
+        row @wire(headless::SplitPane::First) as export part first
+        row(w: 6px) @wire(headless::SplitPane::Handle) as export part handle
+        row @wire(headless::SplitPane::Second) as export part second
     }
 }
 export component Main() {
@@ -159,7 +159,7 @@ state alternate: Bool? = false
 export component Editor(inout? value: Bool?) {
     toggle(key: "editor", value <=>? (value ?? alternate)) {
         on change(next) => emit changed(next)
-        row(key: "trigger") as export part trigger
+        row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
 export component Main() {
@@ -241,7 +241,7 @@ action request(Bool)
 export component Main() {
     toggle(key: "toggle", value: false) {
         @HANDLER@
-        row &trigger(key: "trigger", w: 40px, h: 24px) as export part trigger
+        row &trigger(key: "trigger", w: 40px, h: 24px) @wire(headless::Toggle::Trigger) as export part trigger
     }
 }
 "#;
@@ -330,14 +330,14 @@ fn attachments_resolve_template_primaries_and_revoke_the_retired_generation() {
     let source = r#"@fret(1)
 extern visible: Bool
 export component PrimaryButton() wraps headless::Button {
-    row(key: "target") as export part trigger
+    row(key: "target") @wire(headless::Button::Trigger) as export part trigger
 }
 export component Main() {
     if (visible) {
         PrimaryButton &primary
     }
     tooltip(key: "tip") @attach_to(&primary) {
-        text("description") as export part content
+        text("description") @wire(headless::Tooltip::Content) as export part content
     }
 }
 "#;
@@ -380,12 +380,12 @@ export component Main() {
     base_button &button
     if (first) {
         popover @attach_to(&button, route: .context) {
-            row as export part content
+            row @wire(headless::Popover::Content) as export part content
         }
     }
     if (second) {
         popover @attach_to(&button, route: .context) {
-            row as export part content
+            row @wire(headless::Popover::Content) as export part content
         }
     }
 }

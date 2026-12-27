@@ -1066,21 +1066,21 @@ const burn: g::DamageShare = { id: 1u64, label: "Burn", share: 0.7 }
 
 const frost: g::DamageShare = { id: 2u64, label: "Frost", share: 0.3 }
 
-component RecapSwitch(inout checked: Bool = false) wraps headless::Switch {
+component RecapSwitch(inout checked: Bool = state(false)) wraps headless::Switch {
     col(key: "switch", w: 320dp, value <=>? checked, a11y_label: "Damage")
-        as export part trigger: Skin<Paint> {
-        row(key: "track", w: 40dp, h: 20dp) as export part track: Skin<Paint> {
-            frame(key: "thumb", size: 16dp) as export part thumb: Skin<Paint>
+        @wire(headless::Switch::Trigger) as export part trigger: Skin<Paint> {
+        row(key: "track", w: 40dp, h: 20dp) @wire(headless::Switch::Track) as export part track: Skin<Paint> {
+            frame(key: "thumb", size: 16dp) @wire(headless::Switch::Thumb) as export part thumb: Skin<Paint>
         }
         g::DeathRecapBreakdown(damage: extra ? [burn, frost] : [burn])
     }
 }
 
-component LegendCheckbox(inout checked: Bool? = false) wraps headless::Checkbox {
+component LegendCheckbox(inout checked: Bool? = state(false)) wraps headless::Checkbox {
     col(key: "check", w: 320dp, value <=>? checked, a11y_label: "Hints")
-        as export part trigger: Skin<Paint> {
-        row(size: 20dp) as export part indicator: Skin<Paint> {
-            frame(key: "mark", size: 12dp) as export part glyph: Skin<Paint>
+        @wire(headless::Checkbox::Trigger) as export part trigger: Skin<Paint> {
+        row(size: 20dp) @wire(headless::Checkbox::Indicator) as export part indicator: Skin<Paint> {
+            frame(key: "mark", size: 12dp) @wire(headless::Checkbox::Glyph) as export part glyph: Skin<Paint>
         }
         g::PromptLegendRoot(prompts: [{ id: 1u64, keyboard: "E", action_label: "Deploy" }])
     }

@@ -32,19 +32,19 @@ export component Scene() {
             on transfer(from, to) => emit moved(from: from, to: to)
             on cancel(key) => emit pickup_cancelled(key)
             row() {
-                frame(key: "sword", item_key: "sword", w: 60px, h: 40px) as part slot
-                frame(key: "shield", item_key: "shield", w: 60px, h: 40px) as part slot
+                frame(key: "sword", item_key: "sword", w: 60px, h: 40px) @wire(headless::SlotTransfer::Slot) as part slot
+                frame(key: "shield", item_key: "shield", w: 60px, h: 40px) @wire(headless::SlotTransfer::Slot) as part slot
             }
         }
         radial_menu(key: "wheel", w: 160px, h: 160px, deadzone: 20, value <=> choice) {
-            frame(key: "east", item_key: "east", w: 24px, h: 24px) as part item
-            frame(key: "south", item_key: "south", w: 24px, h: 24px) as part item
-            frame(key: "west", item_key: "west", w: 24px, h: 24px) as part item
-            frame(key: "north", item_key: "north", w: 24px, h: 24px) as part item
+            frame(key: "east", item_key: "east", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
+            frame(key: "south", item_key: "south", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
+            frame(key: "west", item_key: "west", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
+            frame(key: "north", item_key: "north", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
         }
         input_capture(key: "capture", value <=> binding) {
             on cancel => emit capture_cancelled()
-            button(key: "arm", w: 96px, h: 30px) as part trigger
+            button(key: "arm", w: 96px, h: 30px) @wire(headless::InputCapture::Trigger) as part trigger
         }
     }
 }

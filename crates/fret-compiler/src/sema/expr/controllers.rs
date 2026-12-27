@@ -22,23 +22,23 @@ fn property(b: &BodyHir, stmt: HirStmt) -> Option<&str> {
 }
 
 impl ExprChecker<'_> {
-    pub(super) fn controller_dot_type(
+    pub(super) fn controller_enum_type(
         &mut self,
         key: &str,
         e: ExprId,
         env: &LocalEnv,
     ) -> Option<TypeId> {
-        let member = dot_member_name(self.body, e)?;
         let name = crate::model::nodes::controller_enum(key)?;
         let ty = self.resolver.types.prelude_enum(name)?;
-        if self.resolver.types.variant(ty, member).is_none()
-            || matches!(
-                self.body.exprs().get(unwrap_group(self.body, e)),
-                Some(HirExpr::DotMember {
-                    has_argument_list: true,
-                    ..
-                })
-            )
+        if let Some(member) = dot_member_name(self.body, e)
+            && (self.resolver.types.variant(ty, member).is_none()
+                || matches!(
+                    self.body.exprs().get(unwrap_group(self.body, e)),
+                    Some(HirExpr::DotMember {
+                        has_argument_list: true,
+                        ..
+                    })
+                ))
         {
             self.push_error(
                 self.expr_span(e),
@@ -46,7 +46,11 @@ impl ExprChecker<'_> {
                 format!("invalid {name} variant .{member}"),
             );
         }
-        Some(self.check_expr(e, env, Some(ty)))
+        let actual = self.check_expr(e, env, Some(ty));
+        if self.resolver.types.strip_option(actual) != ty {
+            self.push_error(self.expr_span(e), "E205", format!("{key} expects {name}"));
+        }
+        Some(actual)
     }
     pub(super) fn catalog_property(
         &mut self,
@@ -70,7 +74,7 @@ impl ExprChecker<'_> {
         if matches!(
             Controller::for_tag(&control.key).and_then(|c| c.property(key)),
             Some(crate::model::nodes::NativeProperty::Keyword(_))
-        ) && let Some(ty) = self.controller_dot_type(key, e, env)
+        ) && let Some(ty) = self.controller_enum_type(key, e, env)
         {
             return ty;
         }

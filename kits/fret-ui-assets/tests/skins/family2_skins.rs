@@ -122,39 +122,57 @@ export component Main() {{
 "#
             );
         }
-        let rows = r#"
-        text("Aster", key: "first", item_key: "first", h: 24px) as part option
-        text("Birch", key: "blocked", item_key: "blocked", disabled: true, h: 24px) as part option
-        text("Cedar", key: "last", item_key: "last", h: 24px) as part option
-        "#;
-        let input =
-            r#"text_input(key: "search", a11y_label: "Search", h: 24px, w: 140px) as part input"#;
-        let trigger = r#"frame(key: "launcher", a11y_label: "Open choices", h: 24px, w: 140px) as part trigger"#;
+        let controller = match self {
+            Self::Listbox => "Listbox",
+            Self::Select => "Select",
+            Self::Combobox => "Combobox",
+            Self::Autocomplete => "Autocomplete",
+            Self::Palette | Self::StudioPalette => "CommandPalette",
+        };
+        let rows = format!(
+            r#"
+        text("Aster", key: "first", item_key: "first", h: 24px) @wire(headless::{controller}::Option) as part option
+        text("Birch", key: "blocked", item_key: "blocked", disabled: true, h: 24px) @wire(headless::{controller}::Option) as part option
+        text("Cedar", key: "last", item_key: "last", h: 24px) @wire(headless::{controller}::Option) as part option
+        "#
+        );
+        let input = format!(
+            r#"text_input(key: "search", a11y_label: "Search", h: 24px, w: 140px) @wire(headless::{controller}::Input) as part input"#
+        );
+        let trigger = format!(
+            r#"frame(key: "launcher", a11y_label: "Open choices", h: 24px, w: 140px) @wire(headless::{controller}::Trigger) as part trigger"#
+        );
         let control = match self {
             Self::Listbox if official => format!(
-                "listbox(key: \"custom_list\", a11y_label: \"Choices\") {{ col() as part content {{ {rows} }} }}"
+                "listbox(key: \"custom_list\", a11y_label: \"Choices\") {{ col() @wire(headless::{controller}::Content) as part content {{ {rows} }} }}"
             ),
             Self::Listbox => {
                 format!("listbox(key: \"custom_list\", a11y_label: \"Choices\") {{ {rows} }}")
             }
             Self::Select => {
-                format!("select() {{ {trigger}\n col() as part content {{ {rows} }} }}")
+                format!(
+                    "select() {{ {trigger}\n col() @wire(headless::{controller}::Content) as part content {{ {rows} }} }}"
+                )
             }
             Self::Combobox => {
-                format!("combobox() {{ {input}\n col() as part content {{ {rows} }} }}")
+                format!(
+                    "combobox() {{ {input}\n col() @wire(headless::{controller}::Content) as part content {{ {rows} }} }}"
+                )
             }
             Self::Autocomplete => {
-                format!("autocomplete() {{ {input}\n col() as part content {{ {rows} }} }}")
+                format!(
+                    "autocomplete() {{ {input}\n col() @wire(headless::{controller}::Content) as part content {{ {rows} }} }}"
+                )
             }
             Self::Palette | Self::StudioPalette => format!(
                 r#"command_palette() {{
         {trigger}
-        col() as part content {{
+        col() @wire(headless::CommandPalette::Content) as part content {{
             {input}
-            col() as part results {{
-                text("", h: 24px) as part option
-                text("", h: 24px) as part option
-                text("", h: 24px) as part option
+            col() @wire(headless::CommandPalette::Results) as part results {{
+                text("", h: 24px) @wire(headless::CommandPalette::Option) as part option
+                text("", h: 24px) @wire(headless::CommandPalette::Option) as part option
+                text("", h: 24px) @wire(headless::CommandPalette::Option) as part option
             }}
         }}
     }}"#,

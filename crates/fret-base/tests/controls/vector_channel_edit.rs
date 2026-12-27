@@ -30,9 +30,9 @@ struct Vec2 { x: Number; y: Number }
 extern initial_point: Vec2
 state point: Vec2 = initial_point
 export component Main() {
-    drag_number(key: "x", value <=> point.x) { text_input(key: "first") as export part input }
-    drag_number(key: "alias", value <=> point.x) { text_input(key: "second") as export part input }
-    drag_number(key: "y", value <=> point.y) { text_input(key: "third") as export part input }
+    drag_number(key: "x", value <=> point.x) { text_input(key: "first") @wire(headless::DragNumber::Input) as export part input }
+    drag_number(key: "alias", value <=> point.x) { text_input(key: "second") @wire(headless::DragNumber::Input) as export part input }
+    drag_number(key: "y", value <=> point.y) { text_input(key: "third") @wire(headless::DragNumber::Input) as export part input }
 }
 "#,
             )
@@ -126,8 +126,8 @@ struct Vec3 { x: Number; y: Number; z: Number }
 extern model_position: Vec3 = "model.position"
 export component Main() {
     slider &y(key: "y", value <=> model_position.y, min: 0, max: 100, step: 1, w: 116px, h: 24px) {
-        row(w: 116px, h: 24px) as export part track {
-            row(w: 16px, h: 20px) as export part thumb
+        row(w: 116px, h: 24px) @wire(headless::Slider::Track) as export part track {
+            row(w: 16px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
         }
     }
 }
@@ -303,8 +303,8 @@ extern visible: Bool
 export component Main() {
     if visible {
         slider &y(key: "y", value <=> model_position.y, min: 0, max: 100, step: 1, w: 116px, h: 24px) {
-            row(w: 116px, h: 24px) as export part track {
-                row(w: 16px, h: 20px) as export part thumb
+            row(w: 116px, h: 24px) @wire(headless::Slider::Track) as export part track {
+                row(w: 16px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
     }

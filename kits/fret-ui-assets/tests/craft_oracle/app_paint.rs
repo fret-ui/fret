@@ -207,7 +207,7 @@ skin Feedback {
 }
 component Target() wraps headless::Button {
     row(key: "target", w: 128dp, h: 40dp, skin: Feedback,
-        align_x: .center, align_y: .center, a11y_label: "Press") as part trigger {
+        align_x: .center, align_y: .center, a11y_label: "Press") @wire(headless::Button::Trigger) as part trigger {
         text("Press", selectable: false)
     }
 }

@@ -16,7 +16,7 @@ fn base_retires_a_removed_mount_through_its_delta_after_the_removal_journal_lags
         let blueprint = parse_blueprint(
             r#"@fret(1)
 export component Main() {
-    toggle { row as export part trigger }
+    toggle { row @wire(headless::Toggle::Trigger) as export part trigger }
 }"#,
         )
         .unwrap();
@@ -64,7 +64,7 @@ fn recycled_control_rejects_a_receipt_before_its_mount_delta_is_delivered() {
         r#"@fret(1)
 extern selected: Bool
 export component Row() {
-    toggle &control(key: "control", value <=> selected) { row &target(key: "target") as export part trigger }
+    toggle &control(key: "control", value <=> selected) { row &target(key: "target") @wire(headless::Toggle::Trigger) as export part trigger }
 }"#,
     )
     .unwrap()
@@ -147,7 +147,7 @@ extern selected: Bool
 action notify()
 export component Main() {
     toggle &control(key: "control", value <=> selected) {
-        row &target(key: "target") as export part trigger
+        row &target(key: "target") @wire(headless::Toggle::Trigger) as export part trigger
     }
     button &notice(key: "notice") {
         on click => emit notify()

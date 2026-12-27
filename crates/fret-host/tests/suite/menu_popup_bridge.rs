@@ -805,16 +805,16 @@ fn sync_from_live_menu_bar_detects_open_menu_layer_and_promotes_trigger() {
 export component Main() {
     menu_bar(w: 320px, h: 38px) {
         row(w: 320px, h: 38px) {
-            menu(key: "file") as export part entry {
-                row(key: "file-trigger", w: 70px, h: 38px) as export part trigger
-                col(key: "file-panel", w: 120px, h: 80px) as export part content {
-                    row(w: 100px, h: 28px) as export part item
+            menu(key: "file") @wire(headless::MenuBar::Entry) as export part entry {
+                row(key: "file-trigger", w: 70px, h: 38px) @wire(headless::Menu::Trigger) as export part trigger
+                col(key: "file-panel", w: 120px, h: 80px) @wire(headless::Menu::Content) as export part content {
+                    row(w: 100px, h: 28px) @wire(headless::Menu::Item) as export part item
                 }
             }
-            menu(key: "edit") as export part entry {
-                row(key: "edit-trigger", w: 70px, h: 38px) as export part trigger
-                col(key: "edit-panel", w: 120px, h: 80px) as export part content {
-                    row(w: 100px, h: 28px) as export part item
+            menu(key: "edit") @wire(headless::MenuBar::Entry) as export part entry {
+                row(key: "edit-trigger", w: 70px, h: 38px) @wire(headless::Menu::Trigger) as export part trigger
+                col(key: "edit-panel", w: 120px, h: 80px) @wire(headless::Menu::Content) as export part content {
+                    row(w: 100px, h: 28px) @wire(headless::Menu::Item) as export part item
                 }
             }
         }
@@ -1215,10 +1215,10 @@ extern file_open: Bool = "file_open"
 export component Main() {
     menu_bar(w: 320px, h: 38px) {
         row(w: 320px, h: 38px) {
-            menu(key: "file", open <=> file_open) as export part entry {
-                row(key: "file-trigger", w: 70px, h: 38px) as export part trigger
-                col(key: "file-panel", w: 120px, h: 80px) as export part content {
-                    row(w: 100px, h: 28px) as export part item
+            menu(key: "file", open <=> file_open) @wire(headless::MenuBar::Entry) as export part entry {
+                row(key: "file-trigger", w: 70px, h: 38px) @wire(headless::Menu::Trigger) as export part trigger
+                col(key: "file-panel", w: 120px, h: 80px) @wire(headless::Menu::Content) as export part content {
+                    row(w: 100px, h: 28px) @wire(headless::Menu::Item) as export part item
                 }
             }
         }

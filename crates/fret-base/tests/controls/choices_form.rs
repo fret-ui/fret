@@ -31,7 +31,7 @@ export component SignalRack() {
         base_button {
             on press => emit strike("signal")
             row(h: 32px) {
-                row &lever(key: "lever", w: 88px, h: 32px) as export part trigger
+                row &lever(key: "lever", w: 88px, h: 32px) @wire(headless::Button::Trigger) as export part trigger
             }
         }
         hold_button(hold_duration: 400ms, cancel_threshold: 6px) {
@@ -41,54 +41,54 @@ export component SignalRack() {
                 h: 34px,
                 w: 100px,
                 a11y_label: "Seal",
-            ) as export part trigger
+            ) @wire(headless::HoldButton::Trigger) as export part trigger
         }
         switch &circuit(value <=> powered) {
-            row &wire(key: "wire", h: 30px, a11y_label: "Power") as export part trigger
+            row &wire(key: "wire", h: 30px, a11y_label: "Power") @wire(headless::Switch::Trigger) as export part trigger
         }
         checkbox &latch(default_value: null) {
-            text &lock("Latch", key: "lock", h: 30px) as export part trigger
+            text &lock("Latch", key: "lock", h: 30px) @wire(headless::Checkbox::Trigger) as export part trigger
         }
         checkbox_group &filters(key: "filters", default_value: initial_filters) {
-            text("All", key: "all-filters", h: 27px) as export part trigger
+            text("All", key: "all-filters", h: 27px) @wire(headless::CheckboxGroup::Trigger) as export part trigger
             row(h: 28px) {
-                text("Lime", key: "lime-chip", item_key: "lime", w: 80px) as export part item
-                text("Ash", key: "ash-chip", item_key: "ash", w: 80px) as export part item
+                text("Lime", key: "lime-chip", item_key: "lime", w: 80px) @wire(headless::CheckboxGroup::Item) as export part item
+                text("Ash", key: "ash-chip", item_key: "ash", w: 80px) @wire(headless::CheckboxGroup::Item) as export part item
                 text(
                     "Clay",
                     key: "clay-chip",
                     item_key: "clay",
                     w: 80px,
                     disabled: true,
-                ) as export part item
+                ) @wire(headless::CheckboxGroup::Item) as export part item
             }
         }
         radio_group &routes(key: "routes", orientation: .horizontal, direction: .rtl, value: route) {
             on change => emit route_change()
             row(h: 34px) {
-                text("Canal", key: "canal-pad", item_key: "canal", w: 80px) as export part item
-                text("Hill", key: "hill-pad", item_key: "hill", w: 80px, disabled: true) as export part item
-                text("Harbor", key: "harbor-pad", item_key: "harbor", w: 80px) as export part item
-                text("Forest", key: "forest-pad", item_key: "forest", w: 80px) as export part item
+                text("Canal", key: "canal-pad", item_key: "canal", w: 80px) @wire(headless::RadioGroup::Item) as export part item
+                text("Hill", key: "hill-pad", item_key: "hill", w: 80px, disabled: true) @wire(headless::RadioGroup::Item) as export part item
+                text("Harbor", key: "harbor-pad", item_key: "harbor", w: 80px) @wire(headless::RadioGroup::Item) as export part item
+                text("Forest", key: "forest-pad", item_key: "forest", w: 80px) @wire(headless::RadioGroup::Item) as export part item
             }
         }
         toggle_group &marks(key: "marks", multiple: true, allow_empty: false) {
             row(h: 34px) {
-                text("Pin", key: "pin-pad", item_key: "pin", w: 80px) as export part item
-                text("Flag", key: "flag-pad", item_key: "flag", w: 80px) as export part item
+                text("Pin", key: "pin-pad", item_key: "pin", w: 80px) @wire(headless::ToggleGroup::Item) as export part item
+                text("Flag", key: "flag-pad", item_key: "flag", w: 80px) @wire(headless::ToggleGroup::Item) as export part item
             }
         }
         toggle_group &marker(key: "marker") {
-            text("Dot", key: "dot-pad", item_key: "dot", h: 27px) as export part item
+            text("Dot", key: "dot-pad", item_key: "dot", h: 27px) @wire(headless::ToggleGroup::Item) as export part item
         }
         toolbar &bench(key: "bench", orientation: .vertical) {
             col {
-                button(key: "wrench-pad", value: "Wrench", h: 30px) as export part item {
+                button(key: "wrench-pad", value: "Wrench", h: 30px) @wire(headless::Toolbar::Item) as export part item {
                     on click => emit wrench()
                 }
-                button(key: "clamp-pad", value: "Clamp", h: 30px) as export part item
-                toggle &lathe(key: "lathe") as export part item {
-                    text("Lathe", key: "lathe-pad", h: 30px) as export part trigger
+                button(key: "clamp-pad", value: "Clamp", h: 30px) @wire(headless::Toolbar::Item) as export part item
+                toggle &lathe(key: "lathe") @wire(headless::Toolbar::Item) as export part item {
+                    text("Lathe", key: "lathe-pad", h: 30px) @wire(headless::Toggle::Trigger) as export part trigger
                 }
             }
         }
@@ -109,28 +109,28 @@ export component LedgerPage() {
             on submit => emit archive()
             col {
                 fieldset &details(disabled: frozen) {
-                    text &heading("Record") as export part label
+                    text &heading("Record") @wire(headless::Fieldset::Label) as export part label
                     field &origin(key: "origin", required: true, required_message: "Name the origin") {
                         col {
-                            text("Origin", key: "origin-label") as export part label
-                            text_input(key: "origin-editor", h: 34px, w: 240px) as export part input
-                            text("", key: "origin-error", h: 24px) as export part error
+                            text("Origin", key: "origin-label") @wire(headless::Field::Label) as export part label
+                            text_input(key: "origin-editor", h: 34px, w: 240px) @wire(headless::Field::Input) as export part input
+                            text("", key: "origin-error", h: 24px) @wire(headless::Field::Error) as export part error
                         }
                     }
                     field &destination(required: true) {
-                        text_input(key: "destination-editor", h: 34px, w: 240px) as export part input
-                        text("", key: "destination-error", h: 24px) as export part error
+                        text_input(key: "destination-editor", h: 34px, w: 240px) @wire(headless::Field::Input) as export part input
+                        text("", key: "destination-error", h: 24px) @wire(headless::Field::Error) as export part error
                     }
                     field &amount(key: "amount", error: host_error) {
-                        row as export part input {
+                        row @wire(headless::Field::Input) as export part input {
                             drag_number &weight(key: "weight", value <=> weight, min: 0, max: 100) {
-                                text_input(key: "weight-editor", h: 34px, w: 240px) as export part input
+                                text_input(key: "weight-editor", h: 34px, w: 240px) @wire(headless::DragNumber::Input) as export part input
                             }
                         }
-                        text("", key: "weight-error", h: 24px) as export part error
+                        text("", key: "weight-error", h: 24px) @wire(headless::Field::Error) as export part error
                     }
                 }
-                row(key: "archive-pad", h: 32px, a11y_label: "Archive") as export part trigger
+                row(key: "archive-pad", h: 32px, a11y_label: "Archive") @wire(headless::Form::Trigger) as export part trigger
                 row &divider(key: "divider", h: 16px)
             }
         }
@@ -749,19 +749,19 @@ fn wrapped_choices_activate_on_their_single_root_trigger() {
         r#"@fret(1)
 action activated()
 export component Checkbox() wraps headless::Checkbox {
-    row(key: "check", w: 120dp, h: 32dp) as export part trigger {
+    row(key: "check", w: 120dp, h: 32dp) @wire(headless::Checkbox::Trigger) as export part trigger {
         on click => emit activated()
         text("Check", selectable: false)
     }
 }
 export component Switch() wraps headless::Switch {
-    row(key: "switch", w: 120dp, h: 32dp) as export part trigger {
+    row(key: "switch", w: 120dp, h: 32dp) @wire(headless::Switch::Trigger) as export part trigger {
         on click => emit activated()
         text("Switch", selectable: false)
     }
 }
 export component Toggle() wraps headless::Toggle {
-    row(key: "toggle", w: 120dp, h: 32dp) as export part trigger {
+    row(key: "toggle", w: 120dp, h: 32dp) @wire(headless::Toggle::Trigger) as export part trigger {
         on click => emit activated()
         text("Toggle", selectable: false)
     }
@@ -951,19 +951,19 @@ action clicked()
 action held()
 action switched()
 component Button() wraps headless::Button {
-    row(key: "button", w: 120dp, h: 32dp) as part trigger {
+    row(key: "button", w: 120dp, h: 32dp) @wire(headless::Button::Trigger) as part trigger {
         on press => emit clicked()
         text("Button", selectable: false)
     }
 }
 component HoldButton() wraps headless::HoldButton {
-    row(key: "hold", w: 120dp, h: 32dp, hold_duration: 100ms) as part trigger {
+    row(key: "hold", w: 120dp, h: 32dp, hold_duration: 100ms) @wire(headless::HoldButton::Trigger) as part trigger {
         on press => emit held()
         text("Hold", selectable: false)
     }
 }
 component Switch() wraps headless::Switch {
-    row(key: "switch", w: 120dp, h: 32dp) as part trigger {
+    row(key: "switch", w: 120dp, h: 32dp) @wire(headless::Switch::Trigger) as part trigger {
         on click => emit switched()
         text("Switch", selectable: false)
     }
@@ -1039,7 +1039,7 @@ export component SwitchPage() {
     scroll_view &viewport(key: "viewport", direction: .@DIRECTION@, axis: .y, w: 180px, h: 150px) {
         col(w: 180px, h: 400px, pad_top: 35px) {
             switch &switch(key: "switch", default_value: false) {
-                row(key: "switch-trigger", w: 180px, h: 40px) as export part trigger
+                row(key: "switch-trigger", w: 180px, h: 40px) @wire(headless::Switch::Trigger) as export part trigger
             }
         }
     }
@@ -1412,18 +1412,18 @@ export component Editor() {
         on submit => emit save()
         col {
             field(key: "start") {
-                text_input(key: "first", w: 200px, h: 32px) as export part input
+                text_input(key: "first", w: 200px, h: 32px) @wire(headless::Field::Input) as export part input
             }
             field(key: "end") {
-                text_input(key: "second", w: 200px, h: 32px) as export part input
-                text("", key: "feedback", h: 24px) as export part error
+                text_input(key: "second", w: 200px, h: 32px) @wire(headless::Field::Input) as export part input
+                text("", key: "feedback", h: 24px) @wire(headless::Field::Error) as export part error
             }
             if !frozen {
                 field(key: "extra") {
-                    text_input(key: "third", w: 200px, h: 32px) as export part input
+                    text_input(key: "third", w: 200px, h: 32px) @wire(headless::Field::Input) as export part input
                 }
             }
-            row(key: "save", w: 80px, h: 32px, a11y_label: "Save") as export part trigger
+            row(key: "save", w: 80px, h: 32px, a11y_label: "Save") @wire(headless::Form::Trigger) as export part trigger
         }
     }
 }
@@ -1877,8 +1877,8 @@ fn standalone_field_shows_required_error_after_user_clears_text() {
 @fret(1)
 export component Ticket() {
     field &subject(key: "subject", required: true) {
-        text_input(key: "subject-input", w: 180px, h: 34px) as export part input
-        text("", key: "subject-error") as export part error
+        text_input(key: "subject-input", w: 180px, h: 34px) @wire(headless::Field::Input) as export part input
+        text("", key: "subject-error") @wire(headless::Field::Error) as export part error
     }
 }
 "#;
@@ -1906,8 +1906,8 @@ extern subject: String
 component SubjectField() wraps headless::Field {
     event change(String)
     field &subject(key: "subject", @PORT@, required: true) {
-        text_input(key: "subject-input", w: 180px, h: 34px, select_all_on_focus: true) as export part input
-        text(key: "subject-error") as export part error
+        text_input(key: "subject-input", w: 180px, h: 34px, select_all_on_focus: true) @wire(headless::Field::Input) as export part input
+        text(key: "subject-error") @wire(headless::Field::Error) as export part error
     }
 }
 export component Ticket() {
@@ -2231,18 +2231,11 @@ fn invalid_part_cardinality_rejects_the_replacement_skin_without_detaching_live_
     ui.focus("origin-editor");
     let editor = ui.node("origin-editor");
     let source = LEDGER.replace(
-        r#"text_input(key: "origin-editor", h: 34px, w: 240px) as export part input"#,
+        r#"text_input(key: "origin-editor", h: 34px, w: 240px) @wire(headless::Field::Input) as export part input"#,
         r#"text_input(key: "origin-editor", h: 34px, w: 240px) as export part decoration"#,
     );
-    let error = ui
-        .runtime
-        .reload(
-            &mut ui.tree,
-            &mut ui.store,
-            &mut ui.mount,
-            parse_blueprint(&source).unwrap(),
-        )
-        .unwrap_err();
+    let error = parse_blueprint(&source).unwrap_err();
+    assert!(error.message.starts_with("E205:"), "{error}");
     let error = error.control_attachment().unwrap();
     assert_eq!(error.tag, "field");
     assert_eq!(error.part, "input");
@@ -2257,19 +2250,16 @@ fn invalid_part_cardinality_rejects_the_replacement_skin_without_detaching_live_
     assert_eq!(ui.node("origin-editor"), editor);
 
     let source = LEDGER.replace(
-        r#"text("Origin", key: "origin-label") as export part label"#,
-        r#"text("Duplicate") as export part label
-                            text("Origin", key: "origin-label") as export part label"#,
+        r#"text("Origin", key: "origin-label") @wire(headless::Field::Label) as export part label"#,
+        r#"text("Duplicate") @wire(headless::Field::Label) as export part label
+                            text("Origin", key: "origin-label") @wire(headless::Field::Label) as export part label"#,
     );
-    let error = ui
-        .runtime
-        .reload(
-            &mut ui.tree,
-            &mut ui.store,
-            &mut ui.mount,
-            parse_blueprint(&source).unwrap(),
-        )
-        .unwrap_err();
+    let error = parse_blueprint(&source).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("E205: invalid @wire cardinality for Field::Label (2..2)")
+    );
     let error = error.control_attachment().unwrap();
     assert_eq!(error.tag, "field");
     assert_eq!(error.part, "label");
@@ -2288,15 +2278,15 @@ fn invalid_part_cardinality_rejects_the_replacement_skin_without_detaching_live_
 fn toolbar_discovers_button_triggers_and_resolves_wrapped_items() {
     for (prefix, item) in [
         ("", ""),
-        ("", " as part item"),
-        ("row as part item { ", " }"),
+        ("", " @wire(headless::Toolbar::Item) as part item"),
+        ("row @wire(headless::Toolbar::Item) as part item { ", " }"),
     ] {
         let source = format!(
             r#"@fret(1)
 action chosen() = "chosen"
 component Button(name: String, ...root: Props<Layout, Paint, A11y>) wraps headless::Button {{
     col(...root) {{
-        row(key: name, w: 60px, h: 30px, a11y_label: name) as part trigger {{ on press => emit chosen() }}
+        row(key: name, w: 60px, h: 30px, a11y_label: name) @wire(headless::Button::Trigger) as part trigger {{ on press => emit chosen() }}
     }}
 }}
 export component Main() {{
@@ -2331,7 +2321,7 @@ fn link_button_activates_only_on_enter() {
         r#"@fret(1)
 action follow() = "follow"
 component Link() wraps headless::Button {
-    row(key:"link", w:100px, h:30px, role:.link, a11y_label:"Docs") as part trigger { on press => emit follow() }
+    row(key:"link", w:100px, h:30px, role:.link, a11y_label:"Docs") @wire(headless::Button::Trigger) as part trigger { on press => emit follow() }
 }
 export component Main() {
     scroll_view(key:"port",w:120px,h:60px,axis:.y) {
@@ -2388,8 +2378,8 @@ action update(List<String>) = "update"
 component Marks() wraps headless::ToggleGroup {
     event change(List<String>)
     toggle_group(key: "marks", multiple: many, value: selected, allow_empty: true) {
-        text("A", key: "first", item_key: "a") as export part item
-        text("B", key: "second", item_key: "b") as export part item
+        text("A", key: "first", item_key: "a") @wire(headless::ToggleGroup::Item) as export part item
+        text("B", key: "second", item_key: "b") @wire(headless::ToggleGroup::Item) as export part item
     }
 }
 export component Main() { Marks { on change(value) => emit update(value) } }

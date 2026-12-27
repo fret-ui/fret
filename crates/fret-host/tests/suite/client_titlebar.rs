@@ -626,10 +626,10 @@ export component Main() {
         text_input(key: "editor", w: 100dp, h: 40dp)
         menu_bar(w: 70dp, h: 40dp) {
             row(w: 70dp, h: 40dp) {
-                menu(key: "file") as export part entry {
-                    row(key: "trigger", w: 70dp, h: 40dp) as export part trigger
-                    col(key: "panel", w: 100dp, h: 60dp) as export part content {
-                        row(w: 100dp, h: 28dp) as export part item
+                menu(key: "file") @wire(headless::MenuBar::Entry) as export part entry {
+                    row(key: "trigger", w: 70dp, h: 40dp) @wire(headless::Menu::Trigger) as export part trigger
+                    col(key: "panel", w: 100dp, h: 60dp) @wire(headless::Menu::Content) as export part content {
+                        row(w: 100dp, h: 28dp) @wire(headless::Menu::Item) as export part item
                     }
                 }
             }

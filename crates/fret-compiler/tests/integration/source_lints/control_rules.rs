@@ -278,7 +278,10 @@ fn control_pseudo_lint_uses_the_projection_of_the_actual_part() {
         );
     }
     for (body, count) in [
-        (r#"checkbox(value: true, skin: Checked)"#, 0),
+        (
+            r#"checkbox(value: true, skin: Checked) { row @wire(headless::Checkbox::Trigger) }"#,
+            0,
+        ),
         (r#"button(selected: true, skin: Selected)"#, 0),
         (r#"button(skin: Conditional)"#, 0),
         (r#"button(skin: [Conditional, Checked])"#, 1),
@@ -327,11 +330,11 @@ fn control_pseudo_lint_uses_the_projection_of_the_actual_part() {
         ),
         (r#"Plain(skin: Checked)"#, 0),
         (
-            r#"checkbox(value: true) { box as part trigger; box(skin: Checked) as part indicator }"#,
+            r#"checkbox(value: true) { box @wire(headless::Checkbox::Trigger) as part trigger; box(skin: Checked) @wire(headless::Checkbox::Indicator) as part indicator }"#,
             1,
         ),
         (
-            r#"checkbox(value: true) { box &target(skin: Checked) as part trigger; box(skin: Checked) as part indicator @visual_from(&target, .checked) }"#,
+            r#"checkbox(value: true) { box &target(skin: Checked) @wire(headless::Checkbox::Trigger) as part trigger; box(skin: Checked) @wire(headless::Checkbox::Indicator) as part indicator @visual_from(&target, .checked) }"#,
             0,
         ),
     ] {
@@ -358,8 +361,8 @@ export component App() {{ {body} }}
 skin Checked { when .checked { bg: #fff } }
 export component App() wraps headless::Checkbox {
     row(value: true) {
-        frame(skin: Checked) as part trigger
-        box(skin: Checked) as part indicator
+        frame(skin: Checked) @wire(headless::Checkbox::Trigger) as part trigger
+        box(skin: Checked) @wire(headless::Checkbox::Indicator) as part indicator
     }
 }
 "#,
@@ -375,10 +378,10 @@ skin SubOpen {
 }
 export component App() wraps headless::Menu {
     col {
-        row &sub(skin: SubOpen) as export part menu_sub_trigger {
+        row &sub(skin: SubOpen) @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger {
             text("More") @visual_from(&sub, .open) { when .open { color: #111 } }
         }
-        col as export part content
+        col @wire(headless::Menu::Content) as export part content
     }
 }
 "#,
@@ -390,8 +393,8 @@ export component App() wraps headless::Menu {
 skin Checked { when .checked { bg: #fff } }
 export component App() wraps headless::Menu {
     col {
-        row(skin: Checked) as export part menu_sub_trigger
-        col as export part content
+        row(skin: Checked) @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger
+        col @wire(headless::Menu::Content) as export part content
     }
 }
 "#,
@@ -403,7 +406,7 @@ export component App() wraps headless::Menu {
 skin Scrubbing { when .dragging { bg: #fff } }
 component Editor(...root: Props<Paint>) { text_input(skin: Scrubbing, ...root) }
 export component App(value: Number?) wraps headless::DragNumber {
-    row(value: value) { Editor() as part input }
+    row(value: value) { Editor() @wire(headless::DragNumber::Input) as part input }
 }
 "#,
         rule,
@@ -419,10 +422,10 @@ fn control_pseudo_lint_matches_native_controller_parts() {
 skin Mixed { when .indeterminate { bg: #fff } }
 export component App(value: Number?) wraps headless::DragNumber {
     row(value: value, skin: Mixed) {
-        text_input(skin: Mixed) as part input
-        box(skin: Mixed) as part handle
-        button(skin: Mixed) as part decrease
-        button(skin: Mixed) as part increase
+        text_input(skin: Mixed) @wire(headless::DragNumber::Input) as part input
+        box(skin: Mixed) @wire(headless::DragNumber::Handle) as part handle
+        button(skin: Mixed) @wire(headless::DragNumber::Decrease) as part decrease
+        button(skin: Mixed) @wire(headless::DragNumber::Increase) as part increase
         box(skin: Mixed, key: "dead_mixed")
     }
 }
@@ -434,9 +437,9 @@ export component App(value: Number?) wraps headless::DragNumber {
 skin Invalid { when .invalid { bg: #fff } }
 export component App() wraps headless::Field {
     col(skin: Invalid) {
-        text_input(skin: Invalid) as part input
-        box(skin: Invalid) as part error
-        text("dead_field_label", skin: Invalid) as part label
+        text_input(skin: Invalid) @wire(headless::Field::Input) as part input
+        box(skin: Invalid) @wire(headless::Field::Error) as part error
+        text("dead_field_label", skin: Invalid) @wire(headless::Field::Label) as part label
     }
 }
 "#,
@@ -447,10 +450,10 @@ export component App() wraps headless::Field {
 skin Active { when .active { bg: #fff } }
 export component App(inout! page: Int) wraps headless::Carousel {
     col(page <=> page) {
-        box(skin: Active) as part slide
-        button(skin: Active) as part dot
-        button(skin: Active) as part previous
-        button(skin: Active) as part next
+        box(skin: Active) @wire(headless::Carousel::Slide) as part slide
+        button(skin: Active) @wire(headless::Carousel::Dot) as part dot
+        button(skin: Active) @wire(headless::Carousel::Previous) as part previous
+        button(skin: Active) @wire(headless::Carousel::Next) as part next
     }
 }
 "#,
@@ -461,10 +464,10 @@ export component App(inout! page: Int) wraps headless::Carousel {
 skin Invalid { when .invalid { bg: #fff } }
 export component App(inout open: Bool = state(false)) wraps headless::AlertDialog {
     col &host(open <=>? open, skin: Invalid) @portal_host(space: .local, clip: .surface, modal: .surface) {
-        button(skin: Invalid) as part trigger
-        col(skin: Invalid) as part content @portal(to: &host) {
-            button(skin: Invalid) as part safe_action
-            button(skin: Invalid) as part close
+        button(skin: Invalid) @wire(headless::AlertDialog::Trigger) as part trigger
+        col(skin: Invalid) @wire(headless::AlertDialog::Content) as part content @portal(to: &host) {
+            button(skin: Invalid) @wire(headless::AlertDialog::SafeAction) as part safe_action
+            button(skin: Invalid) @wire(headless::AlertDialog::Close) as part close
             box(skin: Invalid, key: "dead_dialog_decoration")
         }
     }
@@ -971,7 +974,7 @@ component Face(...root: Props<Paint>) {
     }
 }
 component Delegate() wraps headless::Button {
-    Face() as part trigger = face {
+    Face() @wire(headless::Button::Trigger) as part trigger = face {
         fill inside(relay: true) { slot inside }
         fill sibling(relay: true) { slot sibling }
     }
@@ -979,7 +982,7 @@ component Delegate() wraps headless::Button {
 component DefaultAction() { row { slot { button } } }
 component ReplaceDefault() { DefaultAction() { text("Passive") } }
 component Group() wraps headless::CheckboxGroup {
-    col(value: [1u64]) { row(item_key: 1u64) as part item }
+    col(value: [1u64]) { row(item_key: 1u64) @wire(headless::CheckboxGroup::Item) as part item }
 }
 "#;
     for (content, count) in [
@@ -996,7 +999,7 @@ component Group() wraps headless::CheckboxGroup {
         ("button { DefaultAction() }", 1),
         ("button { Group() }", 1),
         (
-            "button { radio_group(value: 1u64) { row(item_key: 1u64) as part item } }",
+            "button { radio_group(value: 1u64) { row(item_key: 1u64) @wire(headless::RadioGroup::Item) as part item } }",
             1,
         ),
         (
@@ -1069,7 +1072,7 @@ fn nested_control_lint_only_inherits_choice_ownership_within_items() {
             r#"
 component Group() wraps headless::{controller} {{
     col(value: {value}) {{
-        row(item_key: 1u64) as part item {{ slot content }}
+        row(item_key: 1u64) @wire(headless::{controller}::Item) as part item {{ slot content }}
         slot other
     }}
 }}
@@ -1078,13 +1081,13 @@ component Group() wraps headless::{controller} {{
         for (content, count) in [
             (
                 format!(
-                    "{tag}(value: {value}) {{ row(item_key: 1u64) as part item {{ button }} }}"
+                    "{tag}(value: {value}) {{ row(item_key: 1u64) @wire(headless::{controller}::Item) as part item {{ button }} }}"
                 ),
                 1,
             ),
             (
                 format!(
-                    "{tag}(value: {value}) {{ col {{ row(item_key: 1u64) as part item; button }} }}"
+                    "{tag}(value: {value}) {{ col {{ row(item_key: 1u64) @wire(headless::{controller}::Item) as part item; button }} }}"
                 ),
                 0,
             ),

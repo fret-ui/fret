@@ -323,8 +323,8 @@ impl LintRuleSpec {
             },
             "W_REDUNDANT_INOUT_SHADOW_STATE" => LintExplanation {
                 rationale: "An omitted defaulted inout already has writable component-local storage. Duplicating it in a separate state adds storage and puts the reads and writes on separate paths.",
-                bad: "@fret(1)\nexport component Demo(inout open: Bool = false) {\n    state local_open: Bool = false\n    let expanded = is_provided(open) ? open : local_open\n    row(visible: expanded)\n}",
-                good: "@fret(1)\nexport component Demo(inout open: Bool = false) {\n    row(visible: open)\n}",
+                bad: "@fret(1)\nexport component Demo(inout open: Bool = state(false)) {\n    state local_open: Bool = false\n    let expanded = is_provided(open) ? open : local_open\n    row(visible: expanded)\n}",
+                good: "@fret(1)\nexport component Demo(inout open: Bool = state(false)) {\n    row(visible: open)\n}",
                 fix: "Remove the duplicate state. Read the defaulted inout directly, forward it as a single <=>? target, and send writes through emit write_intent. Keep presence guards for behavior that should run only when the caller omits the channel.",
             },
             "fixed_virtual_row_extent" => LintExplanation {

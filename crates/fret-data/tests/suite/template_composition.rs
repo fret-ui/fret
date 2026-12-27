@@ -60,7 +60,8 @@ fn numeric_edit_ports_validate_exact_and_forwarded_write_domains() {
         let source = format!(
             r#"@fret(1)
 extern amount: {ty}
-component Inner(inout! value: {ty}) {{ slider(value <=> value) }}
+component Inner(inout! value: {ty}) {{ slider(value <=> value) {{ row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }} }}
 component Outer(inout! value: {ty}) {{ Inner(value <=> value) }}
 export component Main() {{ Outer(value <=> amount) }}
 "#
@@ -90,7 +91,8 @@ export component Main() {{ Outer(value <=> amount) }}
             r#"@fret(1)
 export component Main() {{
     state amount: {ty} = {init}
-    slider(value <=> amount)
+    slider(value <=> amount) {{ row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }}
 }}
 "#
         );
@@ -394,7 +396,8 @@ extern score: Number
 extern unrelated: Number
 component Edit() {
     consume inout shared as value
-    slider(value <=>? value)
+    slider(value <=>? value) { row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }
 }
 component Wrapper() { Edit() }
 component Compound(inout! target: Number) {
@@ -470,7 +473,8 @@ component Edit() {
     col {
         text(f"{point.x}")
         button { on click => emit write_intent(point.x, 7.0) }
-        slider(value <=>? point.x)
+        slider(value <=>? point.x) { row @wire(headless::Slider::Track)
+        row @wire(headless::Slider::Thumb) }
     }
 }
 export component Main() {

@@ -280,7 +280,7 @@ export component Main() wraps headless::Toggle {
     let unused = 2
     let axis: Axis = .Horizonta
     row &host {
-        row() as part trigge {
+        row() @wire(headless::Toggle::Trigge) {
             text(axis == .Horizontal ? "Wide" : "Tall", font_siz: $Type.body)
             frame(curso: .pointer) {}
         }
@@ -293,7 +293,7 @@ export component Main() wraps headless::Toggle {
     for (code, replacement) in [
         ("unused_binding", "_unused"),
         ("authoring.unknown-enum-case", "Horizontal"),
-        ("descriptor.unknown-part", "trigger"),
+        ("descriptor.unknown-part", "Trigger"),
         ("descriptor.unknown-property", "font_size"),
         ("descriptor.unknown-property", "cursor"),
     ] {
@@ -310,7 +310,7 @@ export component Main() wraps headless::Toggle {
     for text in [
         "let _unused",
         "let axis: Axis = .Horizontal",
-        "as part trigger",
+        "@wire(headless::Toggle::Trigger)",
         "font_size: $Type.body",
         "cursor: .pointer",
     ] {

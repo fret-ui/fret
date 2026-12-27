@@ -305,6 +305,48 @@ pub fn host_tag_names(tags: &[CustomTagSpec]) -> Vec<String> {
     names.into_iter().collect()
 }
 
+fn wire_failure(
+    failure: fret_compiler::hir::wire_table::WireFailure,
+    span: crate::SourceSpan,
+) -> Option<crate::schema::ControlAttachError> {
+    use crate::schema::{
+        ControlAttachError, ControlAttachErrorKind as Kind, PartPlacement as Part,
+    };
+    use fret_compiler::hir::wire_table::{CONTROLLERS, Placement, WireFailure};
+    let (wire, kind) = match failure {
+        WireFailure::Missing(w, actual) => (
+            w,
+            Kind::Missing {
+                minimum: 1,
+                actual: actual as usize,
+            },
+        ),
+        WireFailure::Duplicate(w, actual) => (
+            w,
+            Kind::Duplicate {
+                maximum: w.spec()?.max_count? as usize,
+                actual: actual as usize,
+            },
+        ),
+        WireFailure::Misplaced(w) => (
+            w,
+            Kind::Misplaced(match w.spec()?.placement {
+                Placement::Descendant => Part::Descendant,
+                Placement::DescendantOf(k) => Part::DescendantOf(k),
+                Placement::DirectChild => Part::DirectChild,
+                Placement::DirectChildOrChildOf(k) => Part::DirectChildOrChildOf(k),
+            }),
+        ),
+        _ => return None,
+    };
+    Some(ControlAttachError {
+        tag: CONTROLLERS.iter().find(|c| c.id == wire.controller)?.tag,
+        part: wire.spec()?.name,
+        kind,
+        span,
+    })
+}
+
 pub(crate) fn finish_compilation<'a>(
     output: &fret_compiler::CompileOutput,
     bytes: Option<&[u8]>,
@@ -333,7 +375,15 @@ pub(crate) fn finish_compilation<'a>(
             range.1.saturating_sub(range.0) as usize,
         );
         if *severity == Severity::Error && primary.is_none() {
-            primary = Some(invalid(location, message.clone()));
+            let mut error = invalid(location, message.clone());
+            if let Some(attachment) = related_spans
+                .wire_failure()
+                .and_then(|f| wire_failure(f, location))
+            {
+                error.kind =
+                    crate::sandbox::ValidationKind::ControlAttachment(Box::new(attachment));
+            }
+            primary = Some(error);
         }
         if let Some((_, source)) = source {
             let diagnostic = Diagnostic::new(

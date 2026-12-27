@@ -8,7 +8,7 @@ action choose(Int?) = "host.choose"
 action unused(Contact) = "host.unused"
 action fault(Bounds) = "host.fault"
 
-export component Main(limit: Int = 2, inout selected: Bool = false) {
+export component Main(limit: Int = 2, inout selected: Bool = state(false)) {
     event selection(name: String, count: Int)
     out total: Int = contact.count + limit
     state draft: String = "initial"

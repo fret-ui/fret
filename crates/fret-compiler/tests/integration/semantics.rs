@@ -162,7 +162,7 @@ fn live_reads_are_rejected_in_skins_and_keyframes() {
 fn reads_of_unbacked_inout_follow_short_circuit_presence_facts() {
     let mut fs = MemoryPackageFs::new();
     let relay = r#"
-component Relay(inout value: Bool) {
+component Relay(inout? value: Bool) {
     if is_provided(value) && value { row }
     if !is_provided(value) || value { row }
     row(wrap: is_provided(value) ? value : false)

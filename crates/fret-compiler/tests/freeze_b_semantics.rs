@@ -57,6 +57,18 @@ fn check(src: &str, code: Option<&str>) {
 #[test]
 fn ownership() {
     check(
+        "export component App(inout x: Bool = false) { row }",
+        Some("E414"),
+    );
+    check(
+        "export component App(inout x: Bool? = null) { row }",
+        Some("E414"),
+    );
+    check(
+        "component Child(inout x: Bool) { if is_provided(x) { row } } export component App(){ Child() }",
+        Some("E407"),
+    );
+    check(
         "component Child(inout value: Bool) { if value { row } } export component App() { state a: Bool = false; Child(value <=> a) }",
         None,
     );
@@ -309,7 +321,21 @@ fn prelude() {
         ("TreeView", "selection_mode", "multiple"),
         ("CommandPalette", "presentation", "embedded"),
     ] {
-        let src = format!("export component App() wraps headless::{name} {{row({key}: .{case})}}");
+        let required = match name {
+            "Tabs" => "row @wire(headless::Tabs::Tab)",
+            "TreeView" => "row @wire(headless::TreeView::Content)",
+            "CommandPalette" => {
+                "row @wire(headless::CommandPalette::Content) {text_input @wire(headless::CommandPalette::Input)}"
+            }
+            _ => unreachable!(),
+        };
+        let src = format!(
+            "export component App() wraps headless::{name} {{row({key}: .{case}) {{{required}}}}}"
+        );
+        check(
+            &src.replace(&format!(".{case}"), &format!(r#""{case}""#)),
+            Some("E205"),
+        );
         check(&src, None);
         check(&src.replace(case, "wrong"), Some("E205"));
     }
@@ -405,6 +431,23 @@ fn through_fill() {
 }
 #[test]
 fn wire_structure() {
+    check(
+        "export component App() wraps headless::Toggle {row as export part trigger: Skin<Paint>}",
+        Some("E205"),
+    );
+    for fallback in ["", " {row @wire(headless::ScrollArea::Viewport)}"] {
+        let src = format!(
+            "component Area() wraps headless::ScrollArea {{row {{slot viewport{fallback}}}}} export component App() {{Area() {{fill viewport {{row @wire(headless::ScrollArea::Viewport)}}}}}}"
+        );
+        check(&src, None);
+        check(
+            &src.replace(
+                "fill viewport {row @wire(headless::ScrollArea::Viewport)",
+                "fill viewport {row as export part viewport: Skin<Paint>",
+            ),
+            Some("E205"),
+        );
+    }
     let split = "export component App() wraps headless::SplitPane {row {row @wire(headless::SplitPane::First);row @wire(headless::SplitPane::Handle);row @wire(headless::SplitPane::Second)}}";
     check(split, None);
     check(
@@ -525,14 +568,13 @@ fn prunes_constant_false_guards_before_charging_axes() {
 }
 
 #[test]
-fn typed_controller_params_and_legacy_literals() {
-    let src =
-        "export component App(mode: Activation) wraps headless::Tabs { row(activation: mode) }";
+fn typed_controller_params_reject_string_literals() {
+    let src = "export component App(mode: Activation) wraps headless::Tabs { row(activation: mode) { row @wire(headless::Tabs::Tab) } }";
     check(src, None);
     check(&src.replace("Activation", "Orientation"), Some("E205"));
     check(
-        r#"export component App() wraps headless::Tabs {row(activation: "manual")}"#,
-        None,
+        r#"export component App() wraps headless::Tabs {row(activation: "manual") { row @wire(headless::Tabs::Tab) }}"#,
+        Some("E205"),
     );
     check(
         "component Private() wraps headless::Tabs::Trigger {row} export component App(){row}",

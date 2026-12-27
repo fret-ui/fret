@@ -41,7 +41,7 @@ fn checkbox_activation_closes_only_for_enter_or_an_explicit_override() {
 fn controlled_checkbox_closes_on_acceptance_and_stays_open_on_veto() {
     let source = SOURCE.replace(
         CHECK_ITEM,
-        r#"RequestedCheckbox &check(checked: first_open) as export part entry = entry {
+        r#"RequestedCheckbox &check(checked: first_open) @wire(headless::Menu::Entry) as export part entry = entry {
                         on change(value) => emit radio_changed(value)
                     }"#,
     );
@@ -204,8 +204,8 @@ fn radio_group_with_independent_authored_handlers_is_rejected_before_publication
     let source = [("one", "One"), ("two", "Two")].into_iter().fold(SOURCE.to_owned(), |source, (key, label)| {
         let head = format!("menu_item_radio &{key}(");
         let start = source.find(&head).unwrap();
-        let end = start + source[start..].find(") as export part entry").unwrap() + ") as export part entry".len();
-        source.replace(&source[start..end], &format!(r#"RequestedRadio &{key}(key: "{key}", checked: {key}, label: "{label}") as export part entry = entry {{
+        let end = start + source[start..].find(") @wire(headless::Menu::Entry) as export part entry").unwrap() + ") @wire(headless::Menu::Entry) as export part entry".len();
+        source.replace(&source[start..end], &format!(r#"RequestedRadio &{key}(key: "{key}", checked: {key}, label: "{label}") @wire(headless::Menu::Entry) as export part entry = entry {{
             on change(checked) => emit radio_changed(checked)
         }}"#))
     });

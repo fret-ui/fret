@@ -22,7 +22,7 @@ fn resize_handle_discoverability() {
     let mut ui = scene(
         r#"s::LogConsoleRoot(rows:[{id:7u64,message:"Build failed",detail:"Check the texture path"}],selected:7u64,details_open:true,view_height:320dp)"#,
     );
-    let handle = part(&ui, "handle");
+    let handle = crate::package_fixtures::endpoint(&ui, "handle");
     let rect = required_bounds(&ui, handle);
     assert!(rect.height >= 1. && rect.width > 100.);
     let center = [rect.x + rect.width / 2., rect.y + rect.height / 2.];
@@ -65,7 +65,7 @@ fn command_palette_single_focus_owner_and_active_descendant() {
         r#"s::CommandPaletteRoot(open <=> opened,commands:[{id:1u64,label:"Bake",shortcut:"Ctrl+K Ctrl+B"},{id:2u64,label:"Reveal"}])"#,
     );
     let input = keyed(&ui, "studio_command_palette_search");
-    let options = parts(&ui, "option").collect::<Vec<_>>();
+    let options = crate::package_fixtures::endpoints(&ui, "option").collect::<Vec<_>>();
     assert_eq!(options.len(), 2);
     ui.click(&Finder::Id(input), true).unwrap();
     for _ in 0..2 {
@@ -129,7 +129,7 @@ fn inline_slots_pick_without_an_adapter() {
             key_down(&mut ui, KeyCode::Home);
             key_down(&mut ui, KeyCode::Enter);
         } else {
-            let option = part(&ui, "option");
+            let option = crate::package_fixtures::endpoint(&ui, "option");
             ui.click(&Finder::Id(option), true).unwrap();
         }
         ui.pump_until_settled().unwrap();
@@ -144,7 +144,7 @@ fn declarative_grid_owns_selection_and_keyboard_navigation() {
         if selected == 1u64 {text("Selected red")}
         if selected == 2u64 {text("Selected blue")}"#,
     );
-    let first = parts(&ui, "option")
+    let first = crate::package_fixtures::endpoints(&ui, "option")
         .find(|&n| {
             ui.tree
                 .semantic_node(n)
@@ -213,7 +213,7 @@ export component Scene() {
     assert!(ui.tree.set_scroll_offset(panel, limit));
     ui.pump(Duration::ZERO).unwrap();
     let bounds = ui.tree.visual_bounds(panel).unwrap();
-    let handles = parts(&ui, "handle").collect::<Vec<_>>();
+    let handles = crate::package_fixtures::endpoints(&ui, "handle").collect::<Vec<_>>();
     assert_eq!(handles.len(), 8);
     eprintln!("2x 1440x960 range {limit:?}, panel {bounds:?}");
     for node in handles
@@ -255,7 +255,7 @@ fn estimated_windows_recycle_without_allocations_or_reading_anchor_drift() {
         ),
         (
             "CommandItem",
-            "s::CommandPaletteResults(virtualized:true,adapter:window)",
+            "command_palette(open:true) { col @wire(headless::CommandPalette::Content) { text_input @wire(headless::CommandPalette::Input) s::CommandPaletteResults(virtualized:true,adapter:window) } }",
         ),
     ] {
         let source = format!(
@@ -551,7 +551,7 @@ fn embedded_palette_leaves_only_the_search_in_the_tab_order() {
         r#"s::CommandPaletteRoot(open <=> opened,embedded:true,pages:["Materials"],commands:[{id:1u64,label:"Bake",shortcut:"Ctrl+K Ctrl+B"}],sequences:[{id:1u64,strokes:["Ctrl+K","Ctrl+B"]}])"#,
     );
     let input = keyed(&ui, "studio_command_palette_search");
-    let option = part(&ui, "option");
+    let option = crate::package_fixtures::endpoint(&ui, "option");
     required_text(&ui, "Ctrl+B");
     assert_eq!(
         ui.tree
@@ -627,7 +627,7 @@ fn static_grid_multiple_range_and_readonly_confirmation() {
     let mut ui = scene(
         r#"s::AssetGridRoot(multiple:true,assets:[{id:1u64,label:"A"},{id:2u64,label:"B"},{id:3u64,label:"C"}])"#,
     );
-    let mut options = parts(&ui, "option").collect::<Vec<_>>();
+    let mut options = crate::package_fixtures::endpoints(&ui, "option").collect::<Vec<_>>();
     options.sort_by_key(|&node| ui.tree.semantic_node(node).unwrap().position_in_set);
     for (index, ctrl, shift, count) in [
         (0, false, false, 1),
@@ -653,7 +653,7 @@ fn static_grid_multiple_range_and_readonly_confirmation() {
     let mut veto = scene(
         r#"s::AssetGridRoot(selection:1u64,assets:[{id:1u64,label:"A"},{id:2u64,label:"B"}])"#,
     );
-    let second = parts(&veto, "option")
+    let second = crate::package_fixtures::endpoints(&veto, "option")
         .find(|&n| veto.tree.semantic_node(n).unwrap().position_in_set == Some(2))
         .unwrap();
     veto.click(&Finder::Id(second), true).unwrap();

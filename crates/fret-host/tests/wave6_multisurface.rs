@@ -73,9 +73,9 @@ export component App() {
             on click => emit background()
         }
         dialog(open <=> save_open, dismiss_on_backdrop: false) {
-            frame(key: "save-panel", w: 100dp, h: 64dp, bg: tint) as part content {
+            frame(key: "save-panel", w: 100dp, h: 64dp, bg: tint) @wire(headless::Dialog::Content) as part content {
                 button(key: "save", a11y_label: "Save", autofocus: true, w: 64dp, h: 24dp)
-                    as part close
+                    @wire(headless::Dialog::Close) as part close
             }
         }
     }

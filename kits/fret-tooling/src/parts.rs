@@ -53,15 +53,18 @@ pub(super) fn control_name(node: &SyntaxNode) -> Option<String> {
     node_name(node)
 }
 
+pub(super) fn builtin_role(path: &str) -> Option<&'static fret_compiler::hir::WireRoleSpec> {
+    let (owner, role) = path.strip_prefix("headless::")?.split_once("::")?;
+    fret_compiler::hir::WireRole::lookup(owner, role)?.spec()
+}
+
 pub(super) fn missing_part_key(
-    part: &ast::PartSpec,
+    attachment: &SyntaxNode,
     catalog: &DescriptorCatalog,
     scope: &TagScope,
 ) -> Option<(String, String)> {
-    if part.is_exported() || part.inner_part().is_some() {
-        return None;
-    }
-    let node = part.syntax().parent()?;
+    let node =
+        std::iter::successors(attachment.parent(), |n| n.parent()).find(|n| n.kind() == K::Node)?;
     let surface = scope.resolve(catalog, &node_name(node)?).ok()??;
     if surface.package != "fret-data" {
         return None;
@@ -78,7 +81,16 @@ pub(super) fn missing_part_key(
     {
         return None;
     }
-    let part = part.name().map(key_text)?;
+    let part = if control.package == "fret-base" {
+        let path = ast::DirectiveAttachment::cast(attachment.clone())?.wire_path()?;
+        builtin_role(&name(path))?.name.to_owned()
+    } else {
+        let part = ast::PartSpec::cast(attachment.clone())?;
+        if part.is_exported() || part.inner_part().is_some() {
+            return None;
+        }
+        part.name().map(key_text)?
+    };
     let key = control
         .parts
         .iter()
@@ -115,7 +127,7 @@ pub(super) fn validate_control_parts(
         {
             continue;
         }
-        let mut parts = node_parts(&node);
+        let mut parts = node_parts(&node, tag);
         let Some(part_id) = parts.next() else {
             continue;
         };
@@ -138,7 +150,7 @@ pub(super) fn validate_control_parts(
         let is_parent = |node: &SyntaxNode| {
             let expected = part.parent.as_deref().unwrap_or("root");
             (expected == "root" && node.range() == control.range())
-                || node_parts(node)
+                || node_parts(node, tag)
                     .flatten()
                     .any(|id| id == source_key(expected))
         };
@@ -209,6 +221,20 @@ fn node_name(node: &SyntaxNode) -> Option<String> {
     Some(name(ast::child(node)?))
 }
 
-fn node_parts(node: &SyntaxNode) -> impl Iterator<Item = Option<String>> + '_ {
-    ast::children::<ast::PartSpec>(node).map(|part| part.name().map(key_text))
+fn node_parts<'a>(
+    node: &'a SyntaxNode,
+    tag: &'a TagDescriptor,
+) -> impl Iterator<Item = Option<String>> + 'a {
+    let builtin = tag.package == "fret-base";
+    let parts = ast::children::<ast::PartSpec>(node)
+        .filter(move |_| !builtin)
+        .map(|part| part.name().map(key_text));
+    let wires = ast::Node::cast(node.clone())
+        .filter(|_| builtin)
+        .into_iter()
+        .filter_map(|n| {
+            let path = n.directives().find_map(|directive| directive.wire_path())?;
+            Some(builtin_role(&name(path)).map(|role| role.name.to_owned()))
+        });
+    parts.chain(wires)
 }

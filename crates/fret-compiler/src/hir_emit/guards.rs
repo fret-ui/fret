@@ -28,7 +28,7 @@ fn compact(mask: u32) -> Option<u16> {
 }
 impl Image {
     pub(super) fn select_pseudo_encoding(&mut self) -> Result<()> {
-        // Freeze A already has a packed ordinal for dragging. Keep it when all
+        // The ROM has a packed ordinal for dragging. Keep it when all
         // selectors have legacy ordinals. New axes use the canonical order.
         self.wide = self.dags.iter().any(|d| {
             d.root.preorder().any(|e| {

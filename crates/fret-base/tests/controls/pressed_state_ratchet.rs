@@ -698,16 +698,18 @@ extern show_trigger: Bool
 component ControlledSelect(inout? open: Bool, inout? value: String?, show_trigger: Bool) wraps headless::Select {
     col(key: "sel", w: 220px, open <=>? open, value <=>? value) {
         if show_trigger {
-            row(key: "trig", w: 220px, h: 32px, hit: .opaque) as part trigger {
-                text("Pick", key: "val") as part value_label
+            row(key: "trig", w: 220px, h: 32px, hit: .opaque) @wire(headless::Select::Trigger) as part trigger {
+                text("Pick", key: "val") @wire(headless::Select::ValueLabel) as part value_label
             }
+        } else {
+            row(key: "replacement", disabled: true) @wire(headless::Select::Trigger)
         }
-        col(key: "panel", w: 220px) as part content {
-            row(key: "opt_a", item_key: "a", w: 100%, h: 32px, hit: .opaque) as part option {
-                text("Alpha") as part option_label
+        col(key: "panel", w: 220px) @wire(headless::Select::Content) as part content {
+            row(key: "opt_a", item_key: "a", w: 100%, h: 32px, hit: .opaque) @wire(headless::Select::Option) as part option {
+                text("Alpha") @wire(headless::Select::OptionLabel) as part option_label
             }
-            row(key: "opt_b", item_key: "b", w: 100%, h: 32px, hit: .opaque) as part option {
-                text("Beta") as part option_label
+            row(key: "opt_b", item_key: "b", w: 100%, h: 32px, hit: .opaque) @wire(headless::Select::Option) as part option {
+                text("Beta") @wire(headless::Select::OptionLabel) as part option_label
             }
         }
     }

@@ -3967,8 +3967,8 @@ action seal() = "seal"
 export component Main() {
     hold_button(hold_ms: 100) {
         on press => emit seal()
-        stack &trigger(key: "trigger", w: 120px, h: 36px, a11y_label: "Seal") as export part trigger {
-            text("Confirm again", key: "ready", a11y: .decorative) as export part hold_ready
+        stack &trigger(key: "trigger", w: 120px, h: 36px, a11y_label: "Seal") @wire(headless::HoldButton::Trigger) as export part trigger {
+            text("Confirm again", key: "ready", a11y: .decorative) @wire(headless::HoldButton::HoldReady) as export part hold_ready
         }
     }
 }"#;

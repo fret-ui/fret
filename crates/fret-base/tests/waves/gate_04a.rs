@@ -41,24 +41,24 @@ export component PaperMachine() {
         toggle &relay(key: "relay", disabled: muted, @TOGGLE@) {
             @TOGGLE_EVENT@
             row &cradle(key: "cradle", h: 28px) {
-                text &reed("Relay", key: "reed", w: 80px, h: 28px, skin: Relay, hit: .opaque, a11y_label: "Relay") as export part trigger
+                text &reed("Relay", key: "reed", w: 80px, h: 28px, skin: Relay, hit: .opaque, a11y_label: "Relay") @wire(headless::Toggle::Trigger) as export part trigger
             }
         }
         tabs &folios(key: "folios", @TABS@) {
             @TABS_EVENT@
-            row &spine(h: 28px) as export part strip {
-                row &amber(key: "amber", item_key: "ink", w: 80px) as export part tab {
+            row &spine(h: 28px) @wire(headless::Tabs::Strip) as export part strip {
+                row &amber(key: "amber", item_key: "ink", w: 80px) @wire(headless::Tabs::Tab) as export part tab {
                     text("Ink")
                 }
-                row &alder(key: "alder", item_key: "wax", w: 80px) as export part tab {
+                row &alder(key: "alder", item_key: "wax", w: 80px) @wire(headless::Tabs::Tab) as export part tab {
                     text("Wax")
                 }
             }
             row &reservoir {
-                row &inkwell(key: "inkwell", item_key: "ink", h: 28px) as export part panel {
+                row &inkwell(key: "inkwell", item_key: "ink", h: 28px) @wire(headless::Tabs::Panel) as export part panel {
                     text &quill("Inkwell", focus_mode: .all)
                 }
-                row &seal(key: "seal", item_key: "wax", h: 28px) as export part panel {
+                row &seal(key: "seal", item_key: "wax", h: 28px) @wire(headless::Tabs::Panel) as export part panel {
                     text &stamp("Seal")
                 }
             }
@@ -66,8 +66,8 @@ export component PaperMachine() {
         drag_number &caliper(key: "caliper", min: 0, max: 100, step: 2, @NUMBER@) {
             @NUMBER_EVENT@
             row &pocket(h: 32px) {
-                text_input &etch(key: "etch", a11y_label: "Gauge", w: 100px) as export part input
-                row &rail(key: "rail", w: 40px, h: 30px) as export part handle
+                text_input &etch(key: "etch", a11y_label: "Gauge", w: 100px) @wire(headless::DragNumber::Input) as export part input
+                row &rail(key: "rail", w: 40px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle
             }
         }
         row &ornament(key: "ornament", opacity: ornament, h: 10px)
@@ -309,22 +309,32 @@ fn invalid_candidates_preserve_the_previous_mount_focus_and_part_index() {
     for (part, candidate) in [
         (
             "trigger",
-            source.replace("as export part trigger", "as export part trim"),
+            source.replace(
+                "@wire(headless::Toggle::Trigger) as export part trigger",
+                "as export part trim",
+            ),
         ),
         (
             "tab",
-            source.replace("as export part tab {", "as export part trim {"),
+            source.replace(
+                "@wire(headless::Tabs::Tab) as export part tab {",
+                "as export part trim {",
+            ),
         ),
         (
             "input",
-            source.replace("as export part input", "as export part trim"),
+            source.replace(
+                "@wire(headless::DragNumber::Input) as export part input",
+                "as export part trim",
+            ),
         ),
     ] {
-        let error = ui
-            .reload(&candidate)
-            .unwrap_err()
-            .control_attachment()
-            .unwrap();
+        let error = parse_blueprint(&candidate).unwrap_err();
+        assert!(
+            error.message.contains("E205: invalid @wire cardinality"),
+            "{error}"
+        );
+        let error = error.control_attachment().unwrap();
         assert_eq!(error.part, part);
         assert!(matches!(
             error.kind,
@@ -340,15 +350,25 @@ fn invalid_candidates_preserve_the_previous_mount_focus_and_part_index() {
             .lines()
             .find(|line| line.contains(&format!("as export part {part}")))
             .unwrap();
+        let wire = line
+            .split_once("@wire(")
+            .unwrap()
+            .1
+            .split_once(')')
+            .unwrap()
+            .0;
         let candidate = source.replace(
             line,
-            &format!("if (extra_part) {{ row &excess as export part {part} }}\n{line}"),
+            &format!(
+                "if (extra_part) {{ row &excess @wire({wire}) as export part {part} }}\n{line}"
+            ),
         );
-        let error = ui
-            .reload(&candidate)
-            .unwrap_err()
-            .control_attachment()
-            .unwrap();
+        let error = parse_blueprint(&candidate).unwrap_err();
+        assert!(
+            error.message.contains("E205: invalid @wire cardinality"),
+            "{error}"
+        );
+        let error = error.control_attachment().unwrap();
         assert_eq!(error.part, part);
         assert!(matches!(
             error.kind,
@@ -360,12 +380,9 @@ fn invalid_candidates_preserve_the_previous_mount_focus_and_part_index() {
     }
     let duplicate = source.replace(
         "row &rail(",
-        "row as export part handle\n                row &rail(",
+        "row @wire(headless::DragNumber::Handle) as export part handle\n                row &rail(",
     );
-    let error = parse_blueprint(&duplicate)
-        .unwrap()
-        .compile(fret_base::CONTROL_TAGS)
-        .unwrap_err();
+    let error = parse_blueprint(&duplicate).unwrap_err();
     assert!(matches!(
         error.control_attachment().unwrap().kind,
         ControlAttachErrorKind::Duplicate { .. }
@@ -1015,7 +1032,7 @@ fn pooled_local_port_reads_the_new_rows_default_after_recycle() {
     export component Row() {
         state checked: Bool = false
         toggle &row_toggle(key: "row_toggle", default_value: checked) {
-            row &row_trigger(key: "row_trigger", w: 20px, h: 20px) as export part trigger
+            row &row_trigger(key: "row_trigger", w: 20px, h: 20px) @wire(headless::Toggle::Trigger) as export part trigger
         }
     }
     "#,
@@ -1605,15 +1622,15 @@ fn part_deltas_use_the_reverse_index_and_ignore_unrelated_properties() {
     let from = ui.node("reed");
     let next = source
         .replace(
-            r#"a11y_label: "Relay") as export part trigger"#,
+            r#"a11y_label: "Relay") @wire(headless::Toggle::Trigger) as export part trigger"#,
             r#"a11y_label: "Relay") as export part trim"#,
         )
         .replace(
             r#"key: "cradle", h: 28px) {"#,
-            r#"key: "cradle", h: 28px) as export part trigger {"#,
+            r#"key: "cradle", h: 28px) @wire(headless::Toggle::Trigger) as export part trigger {"#,
         )
         .replace(
-            r#"key: "rail", w: 40px, h: 30px) as export part handle"#,
+            r#"key: "rail", w: 40px, h: 30px) @wire(headless::DragNumber::Handle) as export part handle"#,
             r#"key: "rail", w: 40px, h: 30px) as export part trim"#,
         );
     ui.reload(&next).unwrap();
@@ -1825,8 +1842,11 @@ fn detaching_the_number_handle_cancels_the_scrub_before_pointer_up() {
         );
         assert_eq!(ui.text(), "20");
         if detach_part {
-            ui.reload(&source.replace("as export part handle", "as export part grip"))
-                .unwrap();
+            ui.reload(&source.replace(
+                "@wire(headless::DragNumber::Handle) as export part handle",
+                "as export part grip",
+            ))
+            .unwrap();
             assert!(ui.runtime.part_owner(handle).is_none());
             assert!(ui.state("caliper").edit_key().is_none());
         } else {
@@ -1862,9 +1882,10 @@ fn reload_rejects_a_controller_root_projecting_as_an_outer_part() {
     let tab = ui.node("alder");
     let owner = ui.runtime.part_owner(tab).unwrap();
     let _ = ui.runtime.take_delta();
-    let candidate = source
-        .replace("row &alder(", "toggle &alder(")
-        .replace("text(\"Wax\")", "text(\"Wax\") as export part trigger");
+    let candidate = source.replace("row &alder(", "toggle &alder(").replace(
+        "text(\"Wax\")",
+        "text(\"Wax\") @wire(headless::Toggle::Trigger) as export part trigger",
+    );
     let error = ui
         .reload(&candidate)
         .unwrap_err()
@@ -2056,7 +2077,7 @@ fn flushing_a_removed_root_retires_controls_before_broadcasting_the_final_delta(
 fn drag_number_formats_units_and_steps_through_pointer_keyboard_and_scrub() {
     let source = skin(LOCAL)
         .replace("default_value: 10", "default_value: 10.0, precision: 2, unit: \"mm\", hide_scrub_cursor: true")
-        .replace("row &rail(", "button &less(key: \"less\", w: 24px, h: 30px) as export part decrease\n                button &more(key: \"more\", w: 24px, h: 30px) as export part increase\n                row &rail(");
+        .replace("row &rail(", "button &less(key: \"less\", w: 24px, h: 30px) @wire(headless::DragNumber::Decrease) as export part decrease\n                button &more(key: \"more\", w: 24px, h: 30px) @wire(headless::DragNumber::Increase) as export part increase\n                row &rail(");
     let mut ui = Harness::new(&source, defaults());
     assert_eq!(ui.text(), "10.00 mm");
     let center = |ui: &Harness, key| {

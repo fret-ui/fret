@@ -91,6 +91,20 @@ pub struct RowTemplatePart<'a> {
 }
 
 impl RowTemplateCandidate<'_> {
+    /// Nominal endpoints in a detached row template, before its controller mounts.
+    pub fn wire_parts(
+        &self,
+        spec: super::super::CustomTagSpec,
+    ) -> impl Iterator<Item = RowTemplatePart<'_>> {
+        self.0.wires().filter_map(move |(index, wire)| {
+            Some(RowTemplatePart {
+                mount: self.0,
+                index,
+                name: spec.wire_role(wire)?,
+            })
+        })
+    }
+
     pub fn parts(&self) -> impl Iterator<Item = RowTemplatePart<'_>> {
         self.0.parts().map(|(index, name)| RowTemplatePart {
             mount: self.0,

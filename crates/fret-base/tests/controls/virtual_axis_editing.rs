@@ -391,7 +391,7 @@ fn pooled_list_focus_resolves_only_the_requested_key_and_pins_its_editor() {
             parse_blueprint(
                 r#"@fret(1)
 export component Spool() {
-    listbox &list(key: "list") { host_slot &rows(key: "rows") as export part content }
+    listbox &list(key: "list") { host_slot &rows(key: "rows") @wire(headless::Listbox::Content) as export part content }
 }"#,
             )
             .unwrap(),
@@ -571,7 +571,7 @@ fn pooled_list_pins_active_controller_edits_and_captured_descendants() {
             parse_blueprint(
                 r#"@fret(1)
 export component Main() {
-    listbox &list(key: "list") { host_slot &rows(key: "rows") as export part content }
+    listbox &list(key: "list") { host_slot &rows(key: "rows") @wire(headless::Listbox::Content) as export part content }
 }"#,
             )
             .unwrap(),
@@ -588,8 +588,8 @@ export component Main() {
 @fret(1)
 export component Row() {
     slider &slider(key: "slider", default_value: 10) {
-        row as export part track
-        row &thumb(key: "thumb") as export part thumb
+        row @wire(headless::Slider::Track) as export part track
+        row &thumb(key: "thumb") @wire(headless::Slider::Thumb) as export part thumb
     }
     row &gesture(key: "gesture")
 }
@@ -686,8 +686,8 @@ fn pooled_select_retires_pending_focus_when_the_popup_closes() {
 @fret(1)
 export component Picker() {
     select &picker(key: "picker", w: 180px) {
-        row &opener(key: "opener", w: 100px, h: 30px) as export part trigger
-        host_slot &rows(key: "rows", w: 100px) as export part content
+        row &opener(key: "opener", w: 100px, h: 30px) @wire(headless::Select::Trigger) as export part trigger
+        host_slot &rows(key: "rows", w: 100px) @wire(headless::Select::Content) as export part content
     }
 }
 "#,

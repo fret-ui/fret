@@ -13,7 +13,7 @@ const NUMBER: &str = r#"
 extern amount: Number?
 export component Main() {
     drag_number(key: "number", value <=> amount, relative: true, unit: "deg") {
-        text_input(key: "input", w: 160px, h: 28px) as export part input
+        text_input(key: "input", w: 160px, h: 28px) @wire(headless::DragNumber::Input) as export part input
     }
 }
 "#;
@@ -23,8 +23,8 @@ const RADIAL: &str = r#"
 extern choice: String?
 export component Main() {
     radial_menu(key: "wheel", w: 200px, h: 200px, value <=> choice) {
-        row(key: "east", item_key: "east") as export part item
-        row(key: "west", item_key: "west") as export part item
+        row(key: "east", item_key: "east") @wire(headless::RadialMenu::Item) as export part item
+        row(key: "west", item_key: "west") @wire(headless::RadialMenu::Item) as export part item
     }
 }
 "#;

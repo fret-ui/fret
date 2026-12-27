@@ -568,6 +568,7 @@ impl MountedBundle {
                             (None, None) => false,
                             _ => true,
                         }
+                    || old.wire != node.wire
                     || old.part_name != node.part_name
                     || old.self_part != node.self_part
                     || old.parts != node.parts

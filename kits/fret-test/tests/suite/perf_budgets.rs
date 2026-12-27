@@ -198,7 +198,7 @@ export component Main() {{
             text(f"Revision {rev} / Count {{count}}", key: "counter")
         }}
         toggle(key: "switch", value <=> enabled) {{
-            frame(w: 36px, h: 20px, focusable: true) as part trigger
+            frame(w: 36px, h: 20px, focusable: true) @wire(headless::Toggle::Trigger) as part trigger
         }}
     }}
 }}

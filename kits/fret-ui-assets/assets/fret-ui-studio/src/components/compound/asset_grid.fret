@@ -18,7 +18,7 @@ component AssetTileGrid<Selection>(
     tile_width: Length,
     tile_height: Length,
     multiple: Bool,
-    inout selection: Selection,
+    inout? selection: Selection,
     truncate_caption: Bool = false,
 ) wraps headless::DataGrid {
     event select(value: Selection)
@@ -34,7 +34,7 @@ component AssetTileGrid<Selection>(
         tile_width: tile_width,
         tile_height: tile_height,
         focusable: true,
-        selection <=> selection,
+        selection <=>? selection,
         multiple: multiple,
         a11y_label: label,
     ) as export part studio_asset_grid_grid: Skin<Paint> {
@@ -66,14 +66,14 @@ export component AssetGridList<Selection>(
     label: String,
     multiple: Bool,
     view_height: Size,
-    inout selection: Selection,
+    inout? selection: Selection,
 ) wraps headless::Listbox {
     event change(value: Selection)
     col(
         w: 1fr,
         key: "grid",
         click_replaces: multiple,
-        value <=> selection,
+        value <=>? selection,
         multiple: multiple,
         a11y_label: label,
     ) {
@@ -149,7 +149,7 @@ component AssetListbox<Selection>(
     view_height: Size,
     content_height: Size,
     multiple: Bool,
-    inout selection: Selection,
+    inout? selection: Selection,
 ) wraps headless::Listbox {
     event change(value: Selection)
 
@@ -157,7 +157,7 @@ component AssetListbox<Selection>(
         w: 1fr,
         key: "assets-listbox",
         click_replaces: multiple,
-        value <=> selection,
+        value <=>? selection,
         multiple: multiple,
         a11y_label: label,
     ) {
@@ -195,7 +195,7 @@ component AssetGridViewport<Selection>(
     host_pool: Bool,
     virtualized: Bool,
     content_height: Size,
-    inout selection: Selection,
+    inout? selection: Selection,
     truncate_caption: Bool = false,
 ) {
     event change(selection: Selection)
@@ -209,7 +209,7 @@ component AssetGridViewport<Selection>(
                 view_height: view_height,
                 content_height: content_height,
                 multiple: multiple,
-                selection <=> selection,
+                selection <=>? selection,
             ) as export part studio_asset_grid_viewport = content: Skin<Paint> {
                 export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
                 on change(next) => emit self::change(next)
@@ -225,7 +225,7 @@ component AssetGridViewport<Selection>(
                 truncate_caption: truncate_caption,
                 label: label,
                 multiple: multiple,
-                selection <=> selection,
+                selection <=>? selection,
                 view_height: view_height,
             ) as export part studio_asset_grid_viewport = content: Skin<Paint> {
                 export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint>
@@ -249,7 +249,7 @@ component AssetGridViewport<Selection>(
                     tile_height: tile_height,
                     truncate_caption: truncate_caption,
                     multiple: multiple,
-                    selection <=> selection,
+                    selection <=>? selection,
                 ) as export part studio_asset_grid_grid = studio_asset_grid_grid: Skin<Paint> {
                     on select(next) => emit self::change(next)
                     fill => slot tiles
@@ -328,7 +328,7 @@ export component AssetGridRoot(
                         host_pool: host_pool,
                         virtualized: virtualized,
                         content_height: content_height,
-                        selection <=> selected_keys,
+                        selection <=>? selected_keys,
                     )
                         as export part studio_asset_grid_viewport = studio_asset_grid_viewport: Skin<
                             Paint,
@@ -358,7 +358,7 @@ export component AssetGridRoot(
                         host_pool: host_pool,
                         virtualized: virtualized,
                         content_height: content_height,
-                        selection <=> selection,
+                        selection <=>? selection,
                     )
                         as export part studio_asset_grid_viewport = studio_asset_grid_viewport: Skin<
                             Paint,

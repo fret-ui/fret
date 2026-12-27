@@ -39,7 +39,7 @@ import { dark } from "@fret_ui/app/themes"
 export component Main() {
     col(w: 100%, h: 100%, gap: 10px, pad: 24px) {
         menu_bar &bar(key: "bar", a11y_label: "Commands") {
-            skin::Menu &commands(trigger_label: "Actions", items: items) as part entry = root {
+            skin::Menu &commands(trigger_label: "Actions", items: items) @wire(headless::MenuBar::Entry) as part entry = root {
                 on select(item) => emit choose(item)
             }
         }
@@ -49,18 +49,18 @@ export component Main() {
         button &before_tools(key: "before_tools", a11y_label: "Before tools")
         tools_skin::Toolbar(label: "Tools", orientation: orientation == "vertical" ? .Vertical : .Horizontal) {
             if (show_move) {
-                button &move(a11y_label: "Move", w: 74px, h: 30px) as part item {
+                button &move(a11y_label: "Move", w: 74px, h: 30px) @wire(headless::Toolbar::Item) as part item {
                     on click => emit move()
                 }
             }
-            button &zoom(a11y_label: "Zoom", w: 74px, h: 30px) as part item {
+            button &zoom(a11y_label: "Zoom", w: 74px, h: 30px) @wire(headless::Toolbar::Item) as part item {
                 on click => emit zoom()
             }
         }
         button &after(key: "after", a11y_label: "After tools")
         radial_menu &dial(key: "dial", a11y_label: "Dial", h: 112px, w: 174px) {
-            frame &east(key: "east", a11y_label: "East", item_key: "east", w: 60px, h: 28px) as part item
-            frame &west(key: "west", a11y_label: "West", item_key: "west", w: 60px, h: 28px) as part item
+            frame &east(key: "east", a11y_label: "East", item_key: "east", w: 60px, h: 28px) @wire(headless::RadialMenu::Item) as part item
+            frame &west(key: "west", a11y_label: "West", item_key: "west", w: 60px, h: 28px) @wire(headless::RadialMenu::Item) as part item
         }
     }
 }
@@ -106,8 +106,8 @@ export component Main() {
         button &after(key: "after", a11y_label: "After tools")
         radial_menu &dial(key: "dial", a11y_label: "Dial", h: 112px, w: 174px) {
             col() {
-                text &east("East", key: "east", a11y_label: "East", item_key: "east", w: 60px, h: 28px) as part item
-                text &west("West", key: "west", a11y_label: "West", item_key: "west", w: 60px, h: 28px) as part item
+                text &east("East", key: "east", a11y_label: "East", item_key: "east", w: 60px, h: 28px) @wire(headless::RadialMenu::Item) as part item
+                text &west("West", key: "west", a11y_label: "West", item_key: "west", w: 60px, h: 28px) @wire(headless::RadialMenu::Item) as part item
             }
         }
     }
@@ -125,29 +125,29 @@ extern show_move: Bool
 export component Main() {
     col(w: 100%, h: 100%, gap: 12px, pad: 22px) {
         menu_bar(a11y_label: "Commands") {
-            menu() as part entry {
-                button(a11y_label: "Actions", w: 100px, h: 32px) as part trigger
-                col(a11y_label: "Actions", w: 135px) as part content {
+            menu() @wire(headless::MenuBar::Entry) as part entry {
+                button(a11y_label: "Actions", w: 100px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+                col(a11y_label: "Actions", w: 135px) @wire(headless::Menu::Content) as part content {
                     col() {
-                        menu_item(a11y_label: "Copy", h: 28px) as part entry {
+                        menu_item(a11y_label: "Copy", h: 28px) @wire(headless::Menu::Entry) as part entry {
                             on select => emit choose(1u64)
                         }
-                        menu_item_checkbox(a11y_label: "Snap", h: 28px) as part entry {
+                        menu_item_checkbox(a11y_label: "Snap", h: 28px) @wire(headless::Menu::Entry) as part entry {
                             on click => emit choose(2u64)
-                            frame(w: 10px, h: 10px) as part indicator
+                            frame(w: 10px, h: 10px) @wire(headless::MenuItemCheckbox::Indicator) as part indicator
                         }
-                        menu_item_radio(group: "scale", a11y_label: "Linear", h: 28px, default_value: true) as part entry {
+                        menu_item_radio(group: "scale", a11y_label: "Linear", h: 28px, default_value: true) @wire(headless::Menu::Entry) as part entry {
                             on click => emit choose(3u64)
-                            frame(w: 10px, h: 10px) as part indicator
+                            frame(w: 10px, h: 10px) @wire(headless::MenuItemRadio::Indicator) as part indicator
                         }
-                        menu_item_radio(group: "scale", a11y_label: "Log", h: 28px) as part entry {
+                        menu_item_radio(group: "scale", a11y_label: "Log", h: 28px) @wire(headless::Menu::Entry) as part entry {
                             on click => emit choose(4u64)
-                            frame(w: 10px, h: 10px) as part indicator
+                            frame(w: 10px, h: 10px) @wire(headless::MenuItemRadio::Indicator) as part indicator
                         }
-                        menu() as part entry {
-                            text("More", a11y_label: "More", h: 28px) as part trigger
-                            frame(a11y_label: "More", w: 100px) as part content {
-                                frame(a11y_label: "Nested", w: 100px, h: 28px) as part item {
+                        menu() @wire(headless::Menu::Entry) as part entry {
+                            text("More", a11y_label: "More", h: 28px) @wire(headless::Menu::Trigger) as part trigger
+                            frame(a11y_label: "More", w: 100px) @wire(headless::Menu::Content) as part content {
+                                frame(a11y_label: "Nested", w: 100px, h: 28px) @wire(headless::Menu::Item) as part item {
                                     on select => emit choose(6u64)
                                 }
                             }
@@ -157,24 +157,24 @@ export component Main() {
             }
         }
         context_menu() {
-            button(a11y_label: "Scene", w: 88px, h: 30px) as part trigger
-            frame(a11y_label: "Scene", w: 110px) as part content {
-                frame(a11y_label: "Inspect", h: 28px) as part item
+            button(a11y_label: "Scene", w: 88px, h: 30px) @wire(headless::ContextMenu::Trigger) as part trigger
+            frame(a11y_label: "Scene", w: 110px) @wire(headless::ContextMenu::Content) as part content {
+                frame(a11y_label: "Inspect", h: 28px) @wire(headless::ContextMenu::Item) as part item
             }
         }
         button &before_tools(key: "before_tools", a11y_label: "Before tools")
-        toolbar(orientation: orientation, a11y_label: "Tools") {
+        toolbar(orientation: orientation == "vertical" ? .vertical : .horizontal, a11y_label: "Tools") {
             row() {
                 if (show_move) {
-                    button(a11y_label: "Move", w: 74px, h: 30px) as part item
+                    button(a11y_label: "Move", w: 74px, h: 30px) @wire(headless::Toolbar::Item) as part item
                 }
-                button(a11y_label: "Zoom", w: 74px, h: 30px) as part item
+                button(a11y_label: "Zoom", w: 74px, h: 30px) @wire(headless::Toolbar::Item) as part item
             }
         }
         button &after(key: "after", a11y_label: "After tools")
         radial_menu(a11y_label: "Dial", h: 112px, w: 174px) {
-            frame &east(key: "east", a11y_label: "East", item_key: "east", w: 60px, h: 28px) as part item
-            frame &west(key: "west", a11y_label: "West", item_key: "west", w: 60px, h: 28px) as part item
+            frame &east(key: "east", a11y_label: "East", item_key: "east", w: 60px, h: 28px) @wire(headless::RadialMenu::Item) as part item
+            frame &west(key: "west", a11y_label: "West", item_key: "west", w: 60px, h: 28px) @wire(headless::RadialMenu::Item) as part item
         }
     }
 }

@@ -19,13 +19,12 @@ export component Main() {
     col {
         drag_number(key: "number", min: 0, max: 5, step: 1, read_only: locked, disabled: blocked, @VALUE@) {
             row {
-                button(key: "decrease", w: 30px, h: 30px) as export part decrease
-                text_input(w: 130px, h: 30px) as export part input
+                button(key: "decrease", w: 30px, h: 30px) @wire(headless::DragNumber::Decrease) as export part decrease
+                text_input(w: 130px, h: 30px) @wire(headless::DragNumber::Input) as export part input
                 if (!replace_button) {
-                    button(key: "increase", w: 30px, h: 30px) as export part increase
-                }
-                if (replace_button) {
-                    button(key: "replacement", w: 30px, h: 30px) as export part increase
+                    button(key: "increase", w: 30px, h: 30px) @wire(headless::DragNumber::Increase) as export part increase
+                } else {
+                    button(key: "replacement", w: 30px, h: 30px) @wire(headless::DragNumber::Increase) as export part increase
                 }
             }
         }
@@ -96,8 +95,8 @@ export component Main() {
     drag_number(value <=> amount, min: 0, max: 100)
         @theme(apply: high_contrast ? contrast : Palette) {
         stack(w: 120px, h: 30px) {
-            frame(key: "fill", h: 2px, anchor: .bottom_start, bg: $Palette.fill) as part fill {}
-            text_input(w: .fill) as part input
+            frame(key: "fill", h: 2px, anchor: .bottom_start, bg: $Palette.fill) @wire(headless::DragNumber::Fill) as part fill {}
+            text_input(w: .fill) @wire(headless::DragNumber::Input) as part input
         }
     }
 }
@@ -149,7 +148,7 @@ fn drag_number_ctrl_arrows_snap_and_each_key_commits_once() {
 extern remote_count: Number
 export component Main() wraps headless::DragNumber {
     row(value <=> remote_count, soft_min: 0, soft_max: 30, step: 1, snap_step: 5) {
-        text_input(key: "editor", w: 130px, h: 30px) as export part input
+        text_input(key: "editor", w: 130px, h: 30px) @wire(headless::DragNumber::Input) as export part input
     }
 }
 "#;

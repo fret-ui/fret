@@ -23,13 +23,12 @@ export component Main() {
         ) {
             @REQUEST@
             if (!replace_trigger) {
-                button(key: "trigger", w: 96px, h: 28px, disabled: disabled_trigger) as export part trigger
+                button(key: "trigger", w: 96px, h: 28px, disabled: disabled_trigger) @wire(headless::HOVER_TYPE::Trigger) as export part trigger
+            } else {
+                button(key: "replacement", w: 96px, h: 28px) @wire(headless::HOVER_TYPE::Trigger) as export part trigger
             }
-            if (replace_trigger) {
-                button(key: "replacement", w: 96px, h: 28px) as export part trigger
-            }
-            row(key: "panel", w: 120px, h: 78px) as export part content {
-                button(key: "close", w: 70px, h: 24px) as export part close
+            row(key: "panel", w: 120px, h: 78px) @wire(headless::HOVER_TYPE::Content) as export part content {
+                button(key: "close", w: 70px, h: 24px) @wire(headless::HOVER_TYPE::Close) as export part close
             }
         }
         button(key: "outside", anchor: .top_start, offset_x: 230px, offset_y: 8px, w: 60px, h: 32px)
@@ -46,6 +45,14 @@ fn hover(kind: &str, options: &str, controlled: bool) -> Scene {
     let mut scene = Scene::new(
         &HOVER
             .replace("@KIND@", kind)
+            .replace(
+                "HOVER_TYPE",
+                if kind == "tooltip" {
+                    "Tooltip"
+                } else {
+                    "HoverCard"
+                },
+            )
             .replace("@SETTINGS@", options)
             .replace("@REQUEST@", request),
         &[
@@ -311,10 +318,10 @@ action outside_click() = "outside_click"
 export component Main() {
     stack(w: 320px, h: 240px) {
         dialog(modal: false, anchor: .top_start) {
-            button(key: "opener", w: 92px, h: 26px) as export part trigger
-            col(key: "panel", w: 140px, h: 84px) as export part content {
-                button(key: "inside", w: 90px, h: 28px) as export part safe_action
-                button(key: "close", w: 90px, h: 28px) as export part close
+            button(key: "opener", w: 92px, h: 26px) @wire(headless::Dialog::Trigger) as export part trigger
+            col(key: "panel", w: 140px, h: 84px) @wire(headless::Dialog::Content) as export part content {
+                button(key: "inside", w: 90px, h: 28px) @wire(headless::Dialog::SafeAction) as export part safe_action
+                button(key: "close", w: 90px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
         button(key: "outside", w: 60px, h: 30px, anchor: .top_end, offset_x: -8px, offset_y: 8px) {
@@ -374,9 +381,9 @@ extern checked: Bool
 export component Main() {
     stack(w: 320px, h: 240px) {
         dialog(modal: false, anchor: .top_start) {
-            button(key: "opener", w: 92px, h: 26px) as export part trigger
-            col(key: "panel", w: 140px, h: 84px) as export part content {
-                button(key: "close", w: 90px, h: 28px) as export part close
+            button(key: "opener", w: 92px, h: 26px) @wire(headless::Dialog::Trigger) as export part trigger
+            col(key: "panel", w: 140px, h: 84px) @wire(headless::Dialog::Content) as export part content {
+                button(key: "close", w: 90px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
         toggle(
@@ -388,7 +395,7 @@ export component Main() {
             offset_x: -8px,
             offset_y: 8px,
         ) {
-            row(key: "outside", w: 60px, h: 30px) as export part trigger
+            row(key: "outside", w: 60px, h: 30px) @wire(headless::Toggle::Trigger) as export part trigger
         }
     }
 }
@@ -424,10 +431,10 @@ extern auto_focus_enabled: Bool
 export component Main() {
     col(w: 320px, h: 240px) {
         popover(open <=> shown, auto_focus: auto_focus_enabled) {
-            button(key: "opener", w: 112px, h: 26px) as export part trigger
-            col(key: "panel", w: 140px, h: 84px) as export part content {
+            button(key: "opener", w: 112px, h: 26px) @wire(headless::Popover::Trigger) as export part trigger
+            col(key: "panel", w: 140px, h: 84px) @wire(headless::Popover::Content) as export part content {
                 text_input(key: "inside", autofocus: true, w: 100px, h: 28px)
-                button(key: "close", w: 90px, h: 28px) as export part close
+                button(key: "close", w: 90px, h: 28px) @wire(headless::Popover::Close) as export part close
             }
         }
         button(key: "outside", w: 80px, h: 26px)
@@ -482,12 +489,12 @@ fn delayed_tooltip_handoff_closes_peer_immediately_and_keeps_warm_grace() {
 export component Main() {
     col {
         tooltip(delay_ms: 300, close_delay: 120, warm_group: "group") {
-            button(key: "a", w: 80px, h: 25px) as export part trigger
-            text("A", key: "tip-a", w: 30px, h: 18px) as export part content
+            button(key: "a", w: 80px, h: 25px) @wire(headless::Tooltip::Trigger) as export part trigger
+            text("A", key: "tip-a", w: 30px, h: 18px) @wire(headless::Tooltip::Content) as export part content
         }
         tooltip(delay_ms: 300, close_delay: 120, warm_group: "group") {
-            button(key: "b", w: 80px, h: 25px) as export part trigger
-            text("B", key: "tip-b", w: 30px, h: 18px) as export part content
+            button(key: "b", w: 80px, h: 25px) @wire(headless::Tooltip::Trigger) as export part trigger
+            text("B", key: "tip-b", w: 30px, h: 18px) @wire(headless::Tooltip::Content) as export part content
         }
     }
 }
@@ -575,12 +582,12 @@ export component Main() {
     col {
         tooltip(delay_ms: 20, close_delay: 100, warm_group: "help", open: shown) {
             on open_change(value) => emit change_open(value)
-            button(key: "a", w: 80px, h: 25px) as export part trigger
-            text("A", key: "tip-a", w: 30px, h: 18px) as export part content
+            button(key: "a", w: 80px, h: 25px) @wire(headless::Tooltip::Trigger) as export part trigger
+            text("A", key: "tip-a", w: 30px, h: 18px) @wire(headless::Tooltip::Content) as export part content
         }
         tooltip(delay_ms: 20, warm_group: "help") {
-            button(key: "b", w: 80px, h: 25px) as export part trigger
-            text("B", key: "tip-b", w: 30px, h: 18px) as export part content
+            button(key: "b", w: 80px, h: 25px) @wire(headless::Tooltip::Trigger) as export part trigger
+            text("B", key: "tip-b", w: 30px, h: 18px) @wire(headless::Tooltip::Content) as export part content
         }
     }
 }"#;
@@ -768,14 +775,14 @@ action got_dismiss() = "got_dismiss"
 export component Main() {
     col {
         tooltip(delay_ms: 20, close_delay: 100, warm_group: "help", open: shown) {
-            button(key: "a", w: 80px, h: 25px) as export part trigger
-            text("A", key: "tip-a", w: 30px, h: 18px) as export part content {
+            button(key: "a", w: 80px, h: 25px) @wire(headless::Tooltip::Trigger) as export part trigger
+            text("A", key: "tip-a", w: 30px, h: 18px) @wire(headless::Tooltip::Content) as export part content {
                 on dismiss => emit got_dismiss()
             }
         }
         tooltip(delay_ms: 20, warm_group: "help") {
-            button(key: "b", w: 80px, h: 25px) as export part trigger
-            text("B", key: "tip-b", w: 30px, h: 18px) as export part content
+            button(key: "b", w: 80px, h: 25px) @wire(headless::Tooltip::Trigger) as export part trigger
+            text("B", key: "tip-b", w: 30px, h: 18px) @wire(headless::Tooltip::Content) as export part content
         }
     }
 }"#;
@@ -812,18 +819,25 @@ fn custom_trigger_relations_follow_the_focusable_slot_child_and_retire() {
         export component Main() {
             col { if (mounted) {
                 @KIND@(trigger_wrapper: true, default_open: true) {
-                    row(key: "wrapper", w: 80px, h: 30px) as export part trigger {
+                    row(key: "wrapper", w: 80px, h: 30px) @wire(headless::HOVER_TYPE::Trigger) as export part trigger {
                         button(key: "first", w: 80px, h: 30px, disabled: replacement)
                         if (replacement) {
                             button(key: "second", w: 80px, h: 30px)
                         }
                     }
-                    row(key: "panel", w: 100px, h: 50px) as export part content
+                    row(key: "panel", w: 100px, h: 50px) @wire(headless::HOVER_TYPE::Content) as export part content
                 }
             } }
         }"#;
         let mut scene = Scene::new(
-            &source.replace("@KIND@", kind),
+            &source.replace("@KIND@", kind).replace(
+                "HOVER_TYPE",
+                if kind == "tooltip" {
+                    "Tooltip"
+                } else {
+                    "Popover"
+                },
+            ),
             &[("replacement", false.into()), ("mounted", true.into())],
         );
         let panel = scene.node("panel");
@@ -871,11 +885,11 @@ export component Main() {
     col {
         dialog(open: shown) {
             on open_change(value) => emit change_open(value)
-            button(w: 80px, h: 30px) as export part trigger
-            col(key: "dialog", w: 220px, h: 120px) as export part content {
-                button(w: 80px, h: 30px) as export part close
+            button(w: 80px, h: 30px) @wire(headless::Dialog::Trigger) as export part trigger
+            col(key: "dialog", w: 220px, h: 120px) @wire(headless::Dialog::Content) as export part content {
+                button(w: 80px, h: 30px) @wire(headless::Dialog::Close) as export part close
                 toast_viewport(key: "deck", w: 160px, h: 40px) {
-                    row(w: 160px, h: 40px) as export part item {
+                    row(w: 160px, h: 40px) @wire(headless::ToastViewport::Item) as export part item {
                         button(key: "dismiss", w: 60px, h: 30px) as export part dismiss
                     }
                 }
@@ -961,16 +975,16 @@ export component Main() {
     col {
         button(key: "opener", w: 80px, h: 25px)
         menu_bar {
-            menu as export part entry {
-                button(key: "file", w: 80px, h: 25px) as export part trigger
-                row as export part content {
-                    button(w: 80px, h: 25px) as export part item
+            menu @wire(headless::MenuBar::Entry) as export part entry {
+                button(key: "file", w: 80px, h: 25px) @wire(headless::Menu::Trigger) as export part trigger
+                row @wire(headless::Menu::Content) as export part content {
+                    button(w: 80px, h: 25px) @wire(headless::Menu::Item) as export part item
                 }
             }
-            menu as export part entry {
-                button(key: "edit", w: 80px, h: 25px) as export part trigger
-                row as export part content {
-                    button(w: 80px, h: 25px) as export part item
+            menu @wire(headless::MenuBar::Entry) as export part entry {
+                button(key: "edit", w: 80px, h: 25px) @wire(headless::Menu::Trigger) as export part trigger
+                row @wire(headless::Menu::Content) as export part content {
+                    button(w: 80px, h: 25px) @wire(headless::Menu::Item) as export part item
                 }
             }
         }
@@ -1013,11 +1027,11 @@ extern disable_a: Bool
 export component Main() {
     accordion(key: "folds", multiple: true, collapsible: false, value <=> expanded) {
         if (!remove_a) {
-            button(key: "a", item_key: "a", disabled: disable_a, w: 80px, h: 24px) as export part trigger
-            row(item_key: "a", w: 80px, h: 24px) as export part content
+            button(key: "a", item_key: "a", disabled: disable_a, w: 80px, h: 24px) @wire(headless::Accordion::Trigger) as export part trigger
+            row(item_key: "a", w: 80px, h: 24px) @wire(headless::Accordion::Content) as export part content
         }
-        button(key: "b", item_key: "b", w: 80px, h: 24px) as export part trigger
-        row(item_key: "b", w: 80px, h: 24px) as export part content
+        button(key: "b", item_key: "b", w: 80px, h: 24px) @wire(headless::Accordion::Trigger) as export part trigger
+        row(item_key: "b", w: 80px, h: 24px) @wire(headless::Accordion::Content) as export part content
     }
 }
 "#;

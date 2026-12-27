@@ -2735,10 +2735,10 @@ fn toast_slot_tones_follow_authored_cards_through_reuse_and_settlement() {
     let source = r#"@fret(1)
 export component Main() wraps headless::ToastViewport {
     col &deck(visible_count: 3) {
-        frame as export part trigger
-        frame as export part item
-        frame as export part item
-        frame as export part item
+        frame @wire(headless::ToastViewport::Trigger) as export part trigger
+        frame @wire(headless::ToastViewport::Item) as export part item
+        frame @wire(headless::ToastViewport::Item) as export part item
+        frame @wire(headless::ToastViewport::Item) as export part item
     }
 }
 "#;

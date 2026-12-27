@@ -232,11 +232,11 @@ export component Orrery() {
             h: 40px,
         ) {
             row &bracket(w: 300px, h: 40px) {
-                row &groove(key: "groove", w: 300px, h: 24px) as export part track {
-                    row &band(key: "band", hit: .none) as export part fill
-                    row(key: "peg-a", w: 12px, h: 18px, a11y_label: "First collar") as export part thumb
-                    row(key: "peg-b", w: 12px, h: 18px, a11y_label: "Second collar") as export part thumb
-                    row(key: "peg-c", w: 12px, h: 18px, a11y_label: "Third collar") as export part thumb
+                row &groove(key: "groove", w: 300px, h: 24px) @wire(headless::Slider::Track) as export part track {
+                    row &band(key: "band", hit: .none) @wire(headless::Slider::Fill) as export part fill
+                    row(key: "peg-a", w: 12px, h: 18px, a11y_label: "First collar") @wire(headless::Slider::Thumb) as export part thumb
+                    row(key: "peg-b", w: 12px, h: 18px, a11y_label: "Second collar") @wire(headless::Slider::Thumb) as export part thumb
+                    row(key: "peg-c", w: 12px, h: 18px, a11y_label: "Third collar") @wire(headless::Slider::Thumb) as export part thumb
                 }
             }
         }

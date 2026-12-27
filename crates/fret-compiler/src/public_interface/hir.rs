@@ -1135,8 +1135,6 @@ impl<'a> Builder<'a> {
             if let Some(kind) = p.inout_kind {
                 inout_kinds.insert(name.clone(), kind);
             }
-            // Freeze A clients still infer requiredness from the explicit bang.
-            // Expose the authored ownership separately during the migration.
             let direction = match p.inout {
                 None => ParameterDirection::In,
                 Some(crate::hir::InoutMode::Required) => ParameterDirection::RequiredInout,
@@ -3928,7 +3926,7 @@ mod tests {
     fn adr0029_ownership_and_wrapped_roles() {
         let model = adr0029_model(
             r#"@fret(1)
-export component Card(inout required: Bool, inout? active: Bool, inout count: Int = state(1), inout old: Bool? = null) wraps headless::Tabs::Panel { row }
+export component Card(inout required: Bool, inout? active: Bool, inout count: Int = state(1), inout old: Bool? = state(null)) wraps headless::Tabs::Panel { row }
 export component Parent() wraps headless::Tabs { row }
 export component Unresolved() wraps headless::Tabs::Trigger { row }"#,
         );
@@ -3937,7 +3935,11 @@ export component Unresolved() wraps headless::Tabs::Trigger { row }"#,
         assert_eq!(card.inout_kinds["required"], InoutKind::Controlled);
         assert_eq!(card.inout_kinds["active"], InoutKind::Relay);
         assert_eq!(card.inout_kinds["count"], InoutKind::LocalState);
-        assert_eq!(card.inout_kinds["old"], InoutKind::RawDefault);
+        assert_eq!(card.inout_kinds["old"], InoutKind::LocalState);
+        assert_eq!(
+            params["required"].direction,
+            ParameterDirection::RequiredInout
+        );
         assert_eq!(params["active"].direction, ParameterDirection::Inout);
         assert!(!params["active"].required() && !params["active"].has_default);
         assert_eq!(params["active"].default_fingerprint, None);

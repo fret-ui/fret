@@ -302,7 +302,7 @@ impl PseudoBits for u32 {
 pub(crate) fn pseudo<M: PseudoBits>(name: &str) -> Option<M> {
     M::bit(name)
 }
-// An explicit enabled-only conjunct is the Freeze A spelling of the
+// An explicit enabled-only conjunct is equivalent to the
 // implicit gate. It cannot contribute any disabled-state styles.
 pub(crate) fn enabled_only(b: &BodyHir, e: ExprId) -> bool {
     match b.exprs().get(super::unwrap_group(b, e)) {

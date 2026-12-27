@@ -98,11 +98,11 @@ impl Fixture {
 
 const CONTROLLED_SELECT: &str = r#"
     select &collection(key: "collection", open <=> shown) {
-        row &trigger(key: "trigger", w: 100px, h: 24px) as export part trigger
-        col as export part content {
-            text("Pecan", key: "pecan", item_key: "pecan") as export part option
-            text("Pine", key: "pine", item_key: "pine") as export part option
-            text("Iris", key: "iris", item_key: "iris") as export part option
+        row &trigger(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+        col @wire(headless::Select::Content) as export part content {
+            text("Pecan", key: "pecan", item_key: "pecan") @wire(headless::Select::Option) as export part option
+            text("Pine", key: "pine", item_key: "pine") @wire(headless::Select::Option) as export part option
+            text("Iris", key: "iris", item_key: "iris") @wire(headless::Select::Option) as export part option
         }
     }
 "#;
@@ -147,13 +147,13 @@ fn open_palette_switch_to_registered_results_uses_current_query() {
         state query: String = "pin"
         button &editor(key: "editor", value: "Editor", h: 24px)
         command_palette &collection(key: "collection", query: query, authored_results: authored) {
-            row &popup(key: "popup") as export part content {
-                text_input &search(key: "search", value <=> query, h: 24px, w: 160px) as export part input
-                row as export part results {
+            row &popup(key: "popup") @wire(headless::CommandPalette::Content) as export part content {
+                text_input &search(key: "search", value <=> query, h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
+                row @wire(headless::CommandPalette::Results) as export part results {
                     if (authored) {
-                        text("Pine authored", key: "authored", item_key: "authored", h: 24px) as export part option
+                        text("Pine authored", key: "authored", item_key: "authored", h: 24px) @wire(headless::CommandPalette::Option) as export part option
                     }
-                    text(key: "command-slot", h: 24px) as export part option
+                    text(key: "command-slot", h: 24px) @wire(headless::CommandPalette::Option) as export part option
                 }
             }
         }
@@ -207,10 +207,10 @@ fn combobox_enter_uses_eligible_fallback_after_cursor_item_is_disabled() {
     let mut fixture = Fixture::new(
         r#"
         combobox &collection(key: "collection") {
-            text_input &search(key: "search", h: 24px, w: 160px) as export part input
-            col &popup as export part content {
-                text("Aster", key: "aster", item_key: "aster", h: 24px) as export part option
-                text("Birch", key: "birch", item_key: "birch", disabled: disabled, h: 24px) as export part option
+            text_input &search(key: "search", h: 24px, w: 160px) @wire(headless::Combobox::Input) as export part input
+            col &popup @wire(headless::Combobox::Content) as export part content {
+                text("Aster", key: "aster", item_key: "aster", h: 24px) @wire(headless::Combobox::Option) as export part option
+                text("Birch", key: "birch", item_key: "birch", disabled: disabled, h: 24px) @wire(headless::Combobox::Option) as export part option
             }
         }
     "#,
@@ -264,13 +264,13 @@ fn authored_palette_enter_activates_the_projected_fallback() {
         row {
             button(key: "editor", w: 80px, h: 24px)
             command_palette(key: "collection", authored_results: true) {
-                row as export part content {
-                    text_input(key: "search", w: 160px, h: 24px) as export part input
-                    row as export part results {
-                        button(key: "aster", item_key: "aster", value: "Aster", h: 24px) as export part option {
+                row @wire(headless::CommandPalette::Content) as export part content {
+                    text_input(key: "search", w: 160px, h: 24px) @wire(headless::CommandPalette::Input) as export part input
+                    row @wire(headless::CommandPalette::Results) as export part results {
+                        button(key: "aster", item_key: "aster", value: "Aster", h: 24px) @wire(headless::CommandPalette::Option) as export part option {
                             on click => emit select("aster")
                         }
-                        button(key: "birch", item_key: "birch", value: "Birch", h: 24px, disabled: disabled) as export part option {
+                        button(key: "birch", item_key: "birch", value: "Birch", h: 24px, disabled: disabled) @wire(headless::CommandPalette::Option) as export part option {
                             on click => emit select("birch")
                         }
                     }

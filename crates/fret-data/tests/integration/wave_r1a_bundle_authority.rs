@@ -496,7 +496,7 @@ fn wrapped_control_root_self_part_satisfies_anatomy_and_keeps_part_contracts() {
     let valid = parse_blueprint(
         r#"@fret(1)
 export component BoxCheck() wraps headless::Checkbox {
-    row &trigger(w: 24dp, h: 24dp) as export part trigger {
+    row &trigger(w: 24dp, h: 24dp) @wire(headless::Checkbox::Trigger) as export part trigger {
         text("Check")
     }
 }
@@ -521,26 +521,36 @@ export component MissingCheck() wraps headless::Checkbox {
 }
 "#,
     )
-    .unwrap();
-    assert!(missing.compile(&tags).is_err());
+    .err()
+    .expect("invalid checkbox wiring must fail during compilation");
+    assert!(
+        missing
+            .to_string()
+            .contains("E205: invalid @wire cardinality for Checkbox::Trigger (0..0)")
+    );
 
     let duplicate = parse_blueprint(
         r#"@fret(1)
 export component DupCheck() wraps headless::Checkbox {
-    row(w: 24dp, h: 24dp) as export part trigger {
-        frame(w: 8dp, h: 8dp) as part trigger
+    row(w: 24dp, h: 24dp) @wire(headless::Checkbox::Trigger) as export part trigger {
+        frame(w: 8dp, h: 8dp) @wire(headless::Checkbox::Trigger) as part trigger
     }
 }
 "#,
     )
-    .unwrap();
-    assert!(duplicate.compile(&tags).is_err());
+    .err()
+    .expect("invalid checkbox wiring must fail during compilation");
+    assert!(
+        duplicate
+            .to_string()
+            .contains("E205: invalid @wire cardinality for Checkbox::Trigger (2..2)")
+    );
 
     let misplaced = parse_blueprint(
         r#"@fret(1)
 export component MisplacedCheck() wraps headless::Checkbox {
-    row(w: 24dp, h: 24dp) as export part indicator {
-        frame(w: 8dp, h: 8dp) as part trigger
+    row(w: 24dp, h: 24dp) @wire(headless::Checkbox::Indicator) as export part indicator {
+        frame(w: 8dp, h: 8dp) @wire(headless::Checkbox::Trigger) as part trigger
     }
 }
 "#,

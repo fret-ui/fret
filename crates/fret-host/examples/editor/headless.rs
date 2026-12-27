@@ -5373,12 +5373,12 @@ mod tests {
                 export component Picker() {
                     col(w: 320dp, h: 240dp) {
                         select(key: "picker", w: 180dp) {
-                            row(key: "opener", w: 100dp, h: 30dp, a11y_label: "Pick") as part trigger
-                            col(key: "popup", w: 100dp) as part content {
+                            row(key: "opener", w: 100dp, h: 30dp, a11y_label: "Pick") @wire(headless::Select::Trigger) as part trigger
+                            col(key: "popup", w: 100dp) @wire(headless::Select::Content) as part content {
                                 text("One", key: "one", item_key: "one", h: 24dp, selectable: false)
-                                    as part option
+                                    @wire(headless::Select::Option) as part option
                                 text("Two", key: "two", item_key: "two", h: 24dp, selectable: false)
-                                    as part option
+                                    @wire(headless::Select::Option) as part option
                             }
                         }
                     }

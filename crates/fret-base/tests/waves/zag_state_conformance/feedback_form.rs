@@ -22,11 +22,11 @@ export component Main() {
             swipe_motion: true,
             @SWIPE_DIRECTION@
         ) {
-            row(key: "first", w: 200px, h: 40px) as export part item {
+            row(key: "first", w: 200px, h: 40px) @wire(headless::ToastViewport::Item) as export part item {
                 row(key: "body", w: 160px, h: 40px)
-                row(key: "dismiss-first", w: 40px, h: 40px) as export part toast_dismiss
+                row(key: "dismiss-first", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
-            row(key: "second", w: 200px, h: 40px) as export part item
+            row(key: "second", w: 200px, h: 40px) @wire(headless::ToastViewport::Item) as export part item
         }
     }
 }
@@ -243,16 +243,16 @@ export component Main() {
         on submit => emit submit()
         col {
             field(key: "field", required: @REQUIRED@) {
-                col as export part input {
+                col @wire(headless::Field::Input) as export part input {
                     pin_input(key: "pin", length: 6, pattern: .alphanumeric, @PIN_PROPERTIES@) {
                         on complete(code) => emit complete(code)
-                        text_input(key: "editor", w: 180px, h: 32px) as export part input
-                        text("", key: "slot", h: 24px) as export part slot
+                        text_input(key: "editor", w: 180px, h: 32px) @wire(headless::PinInput::Input) as export part input
+                        text("", key: "slot", h: 24px) @wire(headless::PinInput::Slot) as export part slot
                     }
                 }
-                text("", key: "error", h: 24px) as export part error
+                text("", key: "error", h: 24px) @wire(headless::Field::Error) as export part error
             }
-            row(key: "submit", w: 120px, h: 32px) as export part trigger
+            row(key: "submit", w: 120px, h: 32px) @wire(headless::Form::Trigger) as export part trigger
         }
     }
 }

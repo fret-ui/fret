@@ -132,7 +132,7 @@ fn minimal_skin(docs: &str) -> Option<&str> {
 fn fix_uses_precise_versioned_byte_edits_and_rechecks_the_compiler() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("entry.fret");
-    let original = "@fret(1)\nexport component Entry() wraps headless::Toggle { row(a11y_label: \"Toggle\") { /* 🦊 */ row() as part trigge {} } }\n";
+    let original = "@fret(1)\nexport component Entry() wraps headless::Toggle { row(a11y_label: \"Toggle\") { /* 🦊 */ row() @wire(headless::Toggle::Trigge) {} } }\n";
     fs::write(&path, original).unwrap();
     let output = fret(temp.path(), &["check", "entry.fret", "--format=json"]);
     assert!(!output.status.success());
@@ -147,9 +147,9 @@ fn fix_uses_precise_versioned_byte_edits_and_rechecks_the_compiler() {
     let span = &item["span"];
     assert_eq!(
         &original[span["start"].as_u64().unwrap() as usize..span["end"].as_u64().unwrap() as usize],
-        "trigge"
+        "Trigge"
     );
-    assert_eq!(item["edits"][0]["replacement"], "trigger");
+    assert_eq!(item["edits"][0]["replacement"], "Trigger");
 
     let output = fret(
         temp.path(),
@@ -165,7 +165,10 @@ fn fix_uses_precise_versioned_byte_edits_and_rechecks_the_compiler() {
     assert!(diagnostics(&output).is_empty());
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        original.replace("as part trigge", "as part trigger")
+        original.replace(
+            "@wire(headless::Toggle::Trigge)",
+            "@wire(headless::Toggle::Trigger)"
+        )
     );
 }
 
@@ -173,7 +176,7 @@ fn fix_uses_precise_versioned_byte_edits_and_rechecks_the_compiler() {
 fn fix_leaves_the_original_source_when_the_candidate_does_not_compile() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("entry.fret");
-    let original = "@fret(1)\nexport component Entry() wraps headless::Toggle { row(bogus: true) { row() as part trigge {} } }\n";
+    let original = "@fret(1)\nexport component Entry() wraps headless::Toggle { row(bogus: true) { row() @wire(headless::Toggle::Trigge) {} } }\n";
     fs::write(&path, original).unwrap();
 
     let output = fret(
@@ -272,9 +275,9 @@ skin OptionPaint {
 }
 export component Entry() wraps headless::Select {
     col {
-        row() as part trigger { text("Choose") }
-        col() as part content {
-            text("One", item_key: "one", skin: OptionPaint) as part option
+        row() @wire(headless::Select::Trigger) as part trigger { text("Choose") }
+        col() @wire(headless::Select::Content) as part content {
+            text("One", item_key: "one", skin: OptionPaint) @wire(headless::Select::Option) as part option
         }
     }
 }
@@ -284,13 +287,13 @@ export component Entry() wraps headless::Select {
     let args = ["check", "entry.fret", "--deny-warnings", "--format=json"];
     assert_success(&fret(temp.path(), &args));
     let source = fs::read_to_string(&path).unwrap();
-    fs::write(&path, source.replace("as part option", "as part optio")).unwrap();
+    fs::write(&path, source.replace("Select::Option", "Select::Optio")).unwrap();
     let output = fret(temp.path(), &args);
     assert!(!output.status.success());
     let items = diagnostics(&output);
     assert!(
         items.iter().any(|item| {
-            item["code"] == "descriptor.unknown-part" && item["edits"][0]["replacement"] == "option"
+            item["code"] == "descriptor.unknown-part" && item["edits"][0]["replacement"] == "Option"
         }),
         "{items:?}"
     );
@@ -321,9 +324,9 @@ export component Entry() { SelectSkin() }
     let source = r#"@fret(1)
 export component SelectSkin() wraps headless::Select {
     col {
-        row() as part trigger { text("Choose") }
-        col() as part content {
-            text("One", item_key: "one", skin: OptionPaint) as part option
+        row() @wire(headless::Select::Trigger) as part trigger { text("Choose") }
+        col() @wire(headless::Select::Content) as part content {
+            text("One", item_key: "one", skin: OptionPaint) @wire(headless::Select::Option) as part option
         }
     }
 }
@@ -374,7 +377,7 @@ component Row() {
 export component Entry() wraps headless::TreeView {
     col(row_template: "Row") {
         scroll_view(axis: .y, h: 120px) {
-            host_slot &rows(key: "rows") as part content
+            host_slot &rows(key: "rows") @wire(headless::TreeView::Content) as part content
         }
     }
 }

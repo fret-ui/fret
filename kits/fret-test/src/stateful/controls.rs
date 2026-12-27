@@ -41,7 +41,7 @@ action submit() = "pin.submit"
 
 export component Main() {
     pin_input(length: 3, pattern: .numeric, default_value: "12") {
-        text_input(key: "input", w: 120px, h: 24px) as part input {
+        text_input(key: "input", w: 120px, h: 24px) @wire(headless::PinInput::Input) as part input {
             on submit => emit submit()
         }
     }
@@ -111,14 +111,14 @@ state selected: String = "one"
 
 export component Main() {
     tabs(key: "tabs", value <=> selected) {
-        row() as part strip {
-            frame(key: "one", item_key: "one", w: 50px, h: 26px) as part tab
-            frame(key: "two", item_key: "two", w: 50px, h: 26px) as part tab
+        row() @wire(headless::Tabs::Strip) as part strip {
+            frame(key: "one", item_key: "one", w: 50px, h: 26px) @wire(headless::Tabs::Tab) as part tab
+            frame(key: "two", item_key: "two", w: 50px, h: 26px) @wire(headless::Tabs::Tab) as part tab
         }
-        frame(item_key: "one") as part panel {
+        frame(item_key: "one") @wire(headless::Tabs::Panel) as part panel {
             text("First panel")
         }
-        frame(item_key: "two") as part panel {
+        frame(item_key: "two") @wire(headless::Tabs::Panel) as part panel {
             text("Second panel")
         }
     }
@@ -168,7 +168,7 @@ export component Main() {
     col() {
         hold_button(hold_duration: 300ms) {
             on press => emit held()
-            frame(key: "hold", w: 120px, h: 24px) as part trigger
+            frame(key: "hold", w: 120px, h: 24px) @wire(headless::HoldButton::Trigger) as part trigger
         }
     }
 }

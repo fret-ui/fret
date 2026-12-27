@@ -480,7 +480,7 @@ fn delegated_names_payload_fallback_and_duplicate_anchors() {
 #[test]
 fn capability_names_spans_and_unresolved_guards() {
     let src = r#"@fret(1)
-export component Panel(inout! active: Bool, inout relay: Bool?, inout value: Bool = false, ...root: Props<Layout, Paint, Unknown, Paint>) wraps headless::Tabs::Panel {
+export component Panel(inout! active: Bool, inout? relay: Bool?, inout value: Bool = state(false), ...root: Props<Layout, Paint, Unknown, Paint>) wraps headless::Tabs::Panel {
  row(...root) @theme(apply: dark) as export part panel: Skin<Paint> @deprecated(note: "old") {
  export on { change, click = press }
  export part { caption: Skin<Typography> }

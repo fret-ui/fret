@@ -349,7 +349,9 @@ impl Oracle {
                 .collect::<Vec<_>>()
                 .join("\n");
         }
-        let result = self.ui.reload(parse_blueprint(&source).unwrap());
+        let result = parse_blueprint(&source)
+            .map_err(crate::TestError::from)
+            .and_then(|blueprint| self.ui.reload(blueprint));
         if let Some((snapshot, before_key, before_drafts)) = before {
             let error = result.expect_err("invalid control reload was published");
             assert!(error.to_string().contains("input"), "{error}");

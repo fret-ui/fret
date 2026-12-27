@@ -247,15 +247,15 @@ const MENUS: &str = r#"@fret(1)
 export component Main() {
     col(w: 640px, h: 400px, pad_start: 180px) {
         menu {
-            row(key: "opener", w: 120px, h: 30px) as export part trigger
-            col(key: "main-panel", w: 120px, h: 110px) as export part content {
-                menu as export part entry {
-                    row(key: "invoker", w: 120px, h: 60px) as export part trigger
-                    row(key: "submenu", w: 100px, h: 45px) as export part content {
-                        row(key: "leaf", w: 100px, h: 45px) as export part item
+            row(key: "opener", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "main-panel", w: 120px, h: 110px) @wire(headless::Menu::Content) as export part content {
+                menu @wire(headless::Menu::Entry) as export part entry {
+                    row(key: "invoker", w: 120px, h: 60px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "submenu", w: 100px, h: 45px) @wire(headless::Menu::Content) as export part content {
+                        row(key: "leaf", w: 100px, h: 45px) @wire(headless::Menu::Item) as export part item
                     }
                 }
-                row(key: "sibling", w: 120px, h: 32px) as export part item
+                row(key: "sibling", w: 120px, h: 32px) @wire(headless::Menu::Item) as export part item
             }
         }
     }
@@ -433,15 +433,15 @@ export component Main() {
     col(w: 640px, h: 400px, gap: 60px) {
         context_menu(key: "a", open: a_open) {
             on open_change(open) => emit request_a(open)
-            row(key: "zone-a", w: 260px, h: 40px) as export part trigger
-            col(key: "panel-a", w: 90px, h: 40px) as export part content {
-                row(w: 90px, h: 40px) as export part item
+            row(key: "zone-a", w: 260px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            col(key: "panel-a", w: 90px, h: 40px) @wire(headless::ContextMenu::Content) as export part content {
+                row(w: 90px, h: 40px) @wire(headless::ContextMenu::Item) as export part item
             }
         }
         context_menu {
-            row(key: "zone-b", w: 240px, h: 40px) as export part trigger
-            col(key: "panel-b", w: 90px, h: 40px) as export part content {
-                row(w: 90px, h: 40px) as export part item
+            row(key: "zone-b", w: 240px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            col(key: "panel-b", w: 90px, h: 40px) @wire(headless::ContextMenu::Content) as export part content {
+                row(w: 90px, h: 40px) @wire(headless::ContextMenu::Item) as export part item
             }
         }
     }
@@ -512,18 +512,18 @@ export component Main() {
             button(key: "primary-focus", w: 100px, h: 30px)
         }
         menu_bar {
-            menu as export part entry {
-                row(key: "bar-trigger", w: 100px, h: 30px) as export part trigger
-                row(key: "bar-panel", w: 100px, h: 30px) as export part content {
-                    row(key: "bar-item", w: 100px, h: 30px) as export part item
+            menu @wire(headless::MenuBar::Entry) as export part entry {
+                row(key: "bar-trigger", w: 100px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                row(key: "bar-panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content {
+                    row(key: "bar-item", w: 100px, h: 30px) @wire(headless::Menu::Item) as export part item
                 }
             }
         }
         row(h: 60px)
         context_menu {
-            row(key: "zone", w: 120px, h: 40px) as export part trigger
-            row(key: "context-panel", w: 100px, h: 30px) as export part content {
-                row(key: "context-item", w: 100px, h: 30px) as export part item
+            row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            row(key: "context-panel", w: 100px, h: 30px) @wire(headless::ContextMenu::Content) as export part content {
+                row(key: "context-item", w: 100px, h: 30px) @wire(headless::ContextMenu::Item) as export part item
             }
         }
     }
@@ -638,11 +638,11 @@ fn a_context_hold_cannot_release_same_target_replacement_capture() {
 fn context_menu_and_nested_hold_button_deliver_only_the_winning_hold() {
     let source = SEATS
         .replace(
-            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
-            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+            r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger"#,
+            r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger {
             hold_button(hold_duration: 400ms) {
                 on press => emit held()
-                row(key: "hold", w: 120px, h: 40px) as export part trigger
+                row(key: "hold", w: 120px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
             }
         }"#,
         )
@@ -724,8 +724,8 @@ fn context_hold_preserves_child_taps_with_or_without_timer_quota() {
     use std::sync::Arc;
 
     let source = SEATS.replace(
-        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
-        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+        r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger"#,
+        r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger {
             button(key: "tap", w: 60px, h: 32px)
         }"#,
     );
@@ -857,11 +857,11 @@ fn releasing_a_winning_context_hold_opens_the_menu_before_base_ticks() {
 fn moving_out_of_an_inner_hold_at_the_deadline_leaves_the_context_hold_eligible() {
     let source = SEATS
         .replace(
-            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
-            r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+            r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger"#,
+            r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger {
             hold_button(hold_duration: 400ms) {
                 on press => emit held()
-                row(key: "hold", w: 60px, h: 40px) as export part trigger
+                row(key: "hold", w: 60px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
             }
         }"#,
         )
@@ -928,14 +928,14 @@ fn moving_out_of_an_inner_hold_at_the_deadline_leaves_the_context_hold_eligible(
 #[test]
 fn nested_slot_transfer_keeps_capture_and_hits_with_the_pressing_seat_and_filter() {
     let source = SEATS.replace(
-        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger"#,
-        r#"row(key: "zone", w: 120px, h: 40px) as export part trigger {
+        r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger"#,
+        r#"row(key: "zone", w: 120px, h: 40px) @wire(headless::ContextMenu::Trigger) as export part trigger {
             slot_transfer(key: "bag") {
                 on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
                 on cancel(key) => emit cancelled(key)
                 row {
-                    row(key: "from", item_key: "sword", w: 60px, h: 40px) as export part slot
-                    row(key: "to", item_key: "shield", w: 60px, h: 40px) as export part slot
+                    row(key: "from", item_key: "sword", w: 60px, h: 40px) @wire(headless::SlotTransfer::Slot) as export part slot
+                    row(key: "to", item_key: "shield", w: 60px, h: 40px) @wire(headless::SlotTransfer::Slot) as export part slot
                 }
             }
         }"#,
@@ -1065,17 +1065,17 @@ export component Main() {
         button(key: "before", w: 110px, h: 30px)
         col(key: "wrapper") {
             ToastDeck {
-                row(key: "slot-a", w: 140px, h: 40px, skin: FadeToast) as export part item {
+                row(key: "slot-a", w: 140px, h: 40px, skin: FadeToast) @wire(headless::ToastViewport::Item) as export part item {
                     row(key: "body-a", w: 100px, h: 40px)
-                    button(key: "dismiss-a", w: 40px, h: 40px) as export part toast_dismiss
+                    button(key: "dismiss-a", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
                 }
                 if (retain_slot) {
-                    row(key: "slot-b", w: 140px, h: 40px) as export part item {
-                        button(key: "dismiss-b", w: 40px, h: 40px) as export part toast_dismiss
+                    row(key: "slot-b", w: 140px, h: 40px) @wire(headless::ToastViewport::Item) as export part item {
+                        button(key: "dismiss-b", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
                     }
                 }
-                row(key: "slot-c", w: 140px, h: 40px) as export part item {
-                    button(key: "dismiss-c", w: 40px, h: 40px) as export part toast_dismiss
+                row(key: "slot-c", w: 140px, h: 40px) @wire(headless::ToastViewport::Item) as export part item {
+                    button(key: "dismiss-c", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
                 }
             }
         }
@@ -1089,7 +1089,7 @@ component ToastDeck() wraps headless::ToastViewport {
                 default_expanded: true,
                 visible_count: 3,
                 gap: 16px,
-                swipe_direction: swipe_side,
+                swipe_direction: swipe_side == "up" ? .up : .right,
                 swipe_motion: motion,
                 hit: .passthrough,
             ) {
@@ -1385,8 +1385,8 @@ fn outside_click_closing_submenu_chain_emits_one_root_dismiss() {
     let source = MENUS
         .replace("@fret(1)", "@fret(1)\naction dismissed()")
         .replace(
-            r#"col(key: "main-panel", w: 120px, h: 110px) as export part content {"#,
-            r#"col(key: "main-panel", w: 120px, h: 110px) as export part content {
+            r#"col(key: "main-panel", w: 120px, h: 110px) @wire(headless::Menu::Content) as export part content {"#,
+            r#"col(key: "main-panel", w: 120px, h: 110px) @wire(headless::Menu::Content) as export part content {
                 on dismiss => emit dismissed()"#,
         );
     let mut scene = Scene::new(&source, &[]);

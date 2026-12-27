@@ -365,11 +365,11 @@ export component Main() {
     scroll_view &viewport(axis: .y, w: 300px, h: 100px) {
         rating &rating(w: 200px, h: 40px, item_label: "LABEL", PROPS) {
             row(w: 200px, h: 40px, hit: .none) {
-                row(size: 40px) as part item
-                row(size: 40px) as part item
-                row(size: 40px) as part item
-                row(size: 40px) as part item
-                row(size: 40px) as part item
+                row(size: 40px) @wire(headless::Rating::Item) as part item
+                row(size: 40px) @wire(headless::Rating::Item) as part item
+                row(size: 40px) @wire(headless::Rating::Item) as part item
+                row(size: 40px) @wire(headless::Rating::Item) as part item
+                row(size: 40px) @wire(headless::Rating::Item) as part item
             }
         }
         OUTPUT

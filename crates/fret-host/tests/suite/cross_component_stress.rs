@@ -32,8 +32,8 @@ export component Main() {
         col &panel(w: .fill, h: 320dp) {
             row(w: .fill, h: 48dp) {
                 combobox &picker(w: 100dp, h: 44dp, local_filter: false, results_revision: results_rev) {
-                    text_input &search(w: 100dp, h: 44dp) as part input
-                    col(w: 100dp, h: 1dp) as part content {}
+                    text_input &search(w: 100dp, h: 44dp) @wire(headless::Combobox::Input) as part input
+                    col(w: 100dp, h: 1dp) @wire(headless::Combobox::Content) as part content {}
                 }
                 button &select(w: 2rem, h: 44dp, bg: #384050)
             }

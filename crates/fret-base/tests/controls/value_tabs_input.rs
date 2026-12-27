@@ -15,8 +15,8 @@ action close(String) = "close"
 component ClosableTabs() wraps headless::Tabs {
     event close(key: String)
     tabs &tabs(default_value: "first") {
-        row as export part strip {
-            row &first(key: "first", item_key: "first", closable: true, w: 80px, h: 30px) as export part tab
+        row @wire(headless::Tabs::Strip) as export part strip {
+            row &first(key: "first", item_key: "first", closable: true, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab
             row &second(
                 key: "second",
                 item_key: "second",
@@ -24,7 +24,7 @@ component ClosableTabs() wraps headless::Tabs {
                 w: 80px,
                 h: 30px,
                 tab_index: -1,
-            ) as export part tab
+            ) @wire(headless::Tabs::Tab) as export part tab
         }
     }
 }

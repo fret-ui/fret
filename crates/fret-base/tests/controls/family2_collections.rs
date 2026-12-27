@@ -131,11 +131,11 @@ impl Fixture {
 
 const CONTROLLED_SELECT: &str = r#"
 select(key: "collection", open <=> shown) {
-    row(key: "trigger", w: 100px, h: 24px) as export part trigger
-    row as export part content {
-        text("Aster", item_key: "a") as export part option
-        text("Birch", item_key: "b") as export part option
-        text("Cedar", item_key: "c") as export part option
+    row(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+    row @wire(headless::Select::Content) as export part content {
+        text("Aster", item_key: "a") @wire(headless::Select::Option) as export part option
+        text("Birch", item_key: "b") @wire(headless::Select::Option) as export part option
+        text("Cedar", item_key: "c") @wire(headless::Select::Option) as export part option
     }
 }
 "#;
@@ -316,7 +316,7 @@ fn replacing_an_authored_option_key_retires_its_occupant() {
     let source = r#"@fret(1)
 export component Main() {
     listbox(key: "collection") {
-        text &option("Row", key: "option", item_key: 7) as export part option
+        text &option("Row", key: "option", item_key: 7) @wire(headless::Listbox::Option) as export part option
     }
 }
 "#;
@@ -346,7 +346,9 @@ export component Main() {
 
 #[test]
 fn typed_virtual_listbox_keeps_independent_single_selection_cursors_and_refreshes_fields() {
-    let mut fixture = Fixture::new("listbox(key: \"collection\") { col as export part content }");
+    let mut fixture = Fixture::new(
+        "listbox(key: \"collection\") { col @wire(headless::Listbox::Content) as export part content }",
+    );
     let id = fixture.id();
     let surface = fixture.mount.root();
     let string = RowKey::from("7");
@@ -436,8 +438,9 @@ export component Row() {
 
 #[test]
 fn successive_shift_reveals_keep_the_original_unselected_range_anchor() {
-    let mut fixture =
-        Fixture::new("listbox(key: \"collection\", multiple: true) { col as export part content }");
+    let mut fixture = Fixture::new(
+        "listbox(key: \"collection\", multiple: true) { col @wire(headless::Listbox::Content) as export part content }",
+    );
     let id = fixture.id();
     let module = parse_blueprint("@fret(1)\nexport component Row() {\n    text(\"Row\")\n}")
         .unwrap()
@@ -486,10 +489,10 @@ fn authored_palette_keeps_its_opening_context_live_for_the_host_callback() {
         r#"
 button &editor(key: "editor", value: "Editor", h: 24px)
 command_palette &collection(key: "collection", authored_results: true) {
-    row &popup(key: "popup") as export part content {
-        text_input &search(h: 24px, w: 160px) as export part input
-        row as export part results {
-            button(value: "Run", item_key: "run", h: 24px) as export part option {
+    row &popup(key: "popup") @wire(headless::CommandPalette::Content) as export part content {
+        text_input &search(h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
+        row @wire(headless::CommandPalette::Results) as export part results {
+            button(value: "Run", item_key: "run", h: 24px) @wire(headless::CommandPalette::Option) as export part option {
                 on click => emit select("run")
             }
         }
@@ -561,9 +564,9 @@ action dismissed()
 export component Palette() {{
     event close()
     command_palette(key: "collection", open: true) {{
-        row(key: "popup") as export part content {{
+        row(key: "popup") @wire(headless::CommandPalette::Content) as export part content {{
             on dismiss => emit self::close()
-            text_input(h: 24px, w: 160px) as export part input
+            text_input(h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
         }}
     }}
 }}
@@ -607,11 +610,11 @@ fn palette_clamps_its_slots_when_only_a_disabled_result_remains() {
     let mut fixture = Fixture::new(
         r#"
 command_palette(key: "collection") {
-    row as export part content {
-        text_input(h: 24px, w: 160px) as export part input
-        row(w: 160px) as export part results {
-            text(key: "first", h: 24px) as export part option
-            text(key: "second", h: 24px) as export part option
+    row @wire(headless::CommandPalette::Content) as export part content {
+        text_input(h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
+        row(w: 160px) @wire(headless::CommandPalette::Results) as export part results {
+            text(key: "first", h: 24px) @wire(headless::CommandPalette::Option) as export part option
+            text(key: "second", h: 24px) @wire(headless::CommandPalette::Option) as export part option
         }
     }
 }
@@ -661,9 +664,9 @@ command_palette(key: "collection") {
 fn select_handles_press_drag_and_guards_against_an_early_placement_flip() {
     const SELECT: &str = r#"
 select(key: "collection") {
-    row(key: "trigger", w: 100px, h: 30px) as export part trigger
-    row(key: "popup") as export part content {
-        row(key: "option", item_key: "first", w: 100px, h: 30px, a11y_label: "First") as export part option {
+    row(key: "trigger", w: 100px, h: 30px) @wire(headless::Select::Trigger) as export part trigger
+    row(key: "popup") @wire(headless::Select::Content) as export part content {
+        row(key: "option", item_key: "first", w: 100px, h: 30px, a11y_label: "First") @wire(headless::Select::Option) as export part option {
             on click => emit select("first")
         }
     }
@@ -763,9 +766,9 @@ fn clipped_select_dismisses_on_layout_and_cancels_the_opening_press() {
         r#"
 row(h: 130px)
 select(key: "collection", h: 30px) {
-    row(key: "trigger", w: 100px, h: 30px) as export part trigger
-    row(key: "popup") as export part content {
-        row(key: "option", w: 100px, h: 30px) as export part option
+    row(key: "trigger", w: 100px, h: 30px) @wire(headless::Select::Trigger) as export part trigger
+    row(key: "popup") @wire(headless::Select::Content) as export part content {
+        row(key: "option", w: 100px, h: 30px) @wire(headless::Select::Option) as export part option
     }
 }
 "#,
@@ -822,8 +825,8 @@ fn virtual_select_reopen_remaps_the_retained_slot_by_key_after_deferred_reorder(
     let mut fixture = Fixture::new(
         r#"
 select &collection(key: "collection") {
-    row &trigger(key: "trigger", w: 100px, h: 24px) as export part trigger
-    row &popup(key: "popup") as export part content
+    row &trigger(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+    row &popup(key: "popup") @wire(headless::Select::Content) as export part content
 }
 "#,
     );
@@ -891,8 +894,8 @@ fn virtual_select_extends_from_the_accepted_anchor_across_windows() {
     let mut fixture = Fixture::new(
         r#"
 select &collection(key: "collection", multiple: true) {
-    row &trigger(key: "trigger", w: 100px, h: 24px) as export part trigger
-    row as export part content
+    row &trigger(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+    row @wire(headless::Select::Content) as export part content
 }
 "#,
     );
@@ -960,8 +963,9 @@ export component Row() {
 
 #[test]
 fn another_seat_cannot_clear_a_pending_virtual_reveal_or_unblock_confirm() {
-    let mut fixture =
-        Fixture::new("listbox &collection(key: \"collection\") { col as export part content }");
+    let mut fixture = Fixture::new(
+        "listbox &collection(key: \"collection\") { col @wire(headless::Listbox::Content) as export part content }",
+    );
     let id = fixture.id();
     let surface = fixture.mount.root();
     let model = parse_blueprint(
@@ -1028,7 +1032,7 @@ fn stable_highlight_has_constant_semantic_dirtiness() {
         let rows: String = (0..count)
             .map(|index| {
                 format!(
-                    "text(\"Entry {index}\", key: \"row-{index}\", h: 20px) as export part option\n"
+                    "text(\"Entry {index}\", key: \"row-{index}\", h: 20px) @wire(headless::Listbox::Option) as export part option\n"
                 )
             })
             .collect();
@@ -1064,8 +1068,8 @@ fn virtual_select_blocks_commit_until_the_logical_key_is_realized() {
     let mut fixture = Fixture::new(
         r#"
 select &collection(key: "collection", default_value: "last") {
-    row &trigger(key: "trigger", w: 100px, h: 24px) as export part trigger
-    col as export part content
+    row &trigger(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+    col @wire(headless::Select::Content) as export part content
 }
 "#,
     );
@@ -1127,11 +1131,11 @@ fn combobox_enter_submits_the_form_if_the_active_option_cannot_write() {
 form &form {
     on submit => emit select("form")
     field &field {
-        row as export part input {
+        row @wire(headless::Field::Input) as export part input {
             combobox &collection(key: "collection", @VALUE@) {
-                text_input(key: "editor", w: 160px, h: 24px) as export part input
-                row as export part content {
-                    text("Cypress", item_key: "cypress", h: 24px) as export part option
+                text_input(key: "editor", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
+                row @wire(headless::Combobox::Content) as export part content {
+                    text("Cypress", item_key: "cypress", h: 24px) @wire(headless::Combobox::Option) as export part option
                 }
             }
         }
@@ -1174,10 +1178,10 @@ fn autocomplete_opens_on_the_initial_numeric_selection() {
     let mut fixture = Fixture::new(
         r#"
 autocomplete &collection(key: "collection", default_value: 42) {
-    text_input(key: "editor", w: 160px, h: 24px) as export part input
-    row as export part content {
-        text("Alder", item_key: 1, h: 24px) as export part option
-        text("Cypress", item_key: 42, h: 24px) as export part option
+    text_input(key: "editor", w: 160px, h: 24px) @wire(headless::Autocomplete::Input) as export part input
+    row @wire(headless::Autocomplete::Content) as export part content {
+        text("Alder", item_key: 1, h: 24px) @wire(headless::Autocomplete::Option) as export part option
+        text("Cypress", item_key: 42, h: 24px) @wire(headless::Autocomplete::Option) as export part option
     }
 }
 "#,
@@ -1196,9 +1200,9 @@ fn autocomplete_replaces_the_query_with_the_selected_numeric_option_label() {
     let mut fixture = Fixture::new(
         r#"
 autocomplete &collection(key: "collection") {
-    text_input(key: "editor", w: 160px, h: 24px) as export part input
-    row as export part content {
-        text("Cypress", item_key: 42, h: 24px) as export part option
+    text_input(key: "editor", w: 160px, h: 24px) @wire(headless::Autocomplete::Input) as export part input
+    row @wire(headless::Autocomplete::Content) as export part content {
+        text("Cypress", item_key: 42, h: 24px) @wire(headless::Autocomplete::Option) as export part option
     }
 }
 "#,
@@ -1243,9 +1247,9 @@ fn free_text_equal_to_an_option_key_is_preserved_by_both_confirm_devices() {
         let mut fixture = Fixture::new(
             r#"
 autocomplete &collection(key: "collection") {
-    text_input &editor(key: "editor", h: 24px, w: 160px) as export part input
-    row as export part content {
-        text &option("Different label", key: "option", item_key: "typed", h: 24px) as export part option
+    text_input &editor(key: "editor", h: 24px, w: 160px) @wire(headless::Autocomplete::Input) as export part input
+    row @wire(headless::Autocomplete::Content) as export part content {
+        text &option("Different label", key: "option", item_key: "typed", h: 24px) @wire(headless::Autocomplete::Option) as export part option
     }
 }
 "#,
@@ -1308,12 +1312,12 @@ fn controlled_palette_readback_reranks_results_and_aliases_without_false_label_s
         r#"
 button &editor(key: "editor", value: "Editor", h: 24px)
 command_palette &collection(key: "collection", query: query) {
-    row as export part content {
-        text_input &search(value <=> query, h: 24px, w: 160px) as export part input
-        row as export part results {
-            text(h: 24px) as export part option
-            text(h: 24px) as export part option
-            text(h: 24px) as export part option
+    row @wire(headless::CommandPalette::Content) as export part content {
+        text_input &search(value <=> query, h: 24px, w: 160px) @wire(headless::CommandPalette::Input) as export part input
+        row @wire(headless::CommandPalette::Results) as export part results {
+            text(h: 24px) @wire(headless::CommandPalette::Option) as export part option
+            text(h: 24px) @wire(headless::CommandPalette::Option) as export part option
+            text(h: 24px) @wire(headless::CommandPalette::Option) as export part option
         }
     }
 }
@@ -1379,9 +1383,9 @@ fn autocomplete_keeps_the_first_character_typed_during_exit() {
     let mut fixture = Fixture::new(
         r#"
 autocomplete &collection(key: "collection") {
-    text_input &editor(key: "editor", h: 24px, w: 160px) as export part input
-    row &popup(key: "popup") as export part content {
-        text("Abacus", item_key: "abacus", h: 24px) as export part option
+    text_input &editor(key: "editor", h: 24px, w: 160px) @wire(headless::Autocomplete::Input) as export part input
+    row &popup(key: "popup") @wire(headless::Autocomplete::Content) as export part content {
+        text("Abacus", item_key: "abacus", h: 24px) @wire(headless::Autocomplete::Option) as export part option
     }
 }
 "#,
@@ -1423,10 +1427,10 @@ skin PopupExit {
 export component Main() {
 col {
 autocomplete &collection(key: "collection") {
-    text_input &editor(key: "editor", h: 24px, w: 160px) as export part input
-    col &popup(key: "popup", skin: PopupExit) as export part content {
+    text_input &editor(key: "editor", h: 24px, w: 160px) @wire(headless::Autocomplete::Input) as export part input
+    col &popup(key: "popup", skin: PopupExit) @wire(headless::Autocomplete::Content) as export part content {
         for row in items key row.label {
-            text &option(row.label, key: "option", item_key: row.label, h: 24px) as export part option
+            text &option(row.label, key: "option", item_key: row.label, h: 24px) @wire(headless::Autocomplete::Option) as export part option
         }
     }
 }
@@ -1523,15 +1527,15 @@ fn modal_select_and_tooltip_share_one_opening_branch() {
     let mut ui = Fixture::new(
         r#"
 dialog {
-    button(key: "open-dialog", w: 100px, h: 28px) as export part trigger
-    col(key: "dialog", w: 220px, h: 160px) as export part content {
+    button(key: "open-dialog", w: 100px, h: 28px) @wire(headless::Dialog::Trigger) as export part trigger
+    col(key: "dialog", w: 220px, h: 160px) @wire(headless::Dialog::Content) as export part content {
         select(key: "collection") {
-            button(key: "trigger", w: 100px, h: 24px) as export part trigger
-            col(key: "select", w: 100px, h: 44px) as export part content {
-                row(item_key: "a", h: 24px) as export part option {
+            button(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+            col(key: "select", w: 100px, h: 44px) @wire(headless::Select::Content) as export part content {
+                row(item_key: "a", h: 24px) @wire(headless::Select::Option) as export part option {
                     tooltip(open: true) {
-                        row(w: 80px, h: 24px) as export part trigger
-                        text("Option help", key: "tooltip", w: 100px, h: 20px) as export part content
+                        row(w: 80px, h: 24px) @wire(headless::Tooltip::Trigger) as export part trigger
+                        text("Option help", key: "tooltip", w: 100px, h: 20px) @wire(headless::Tooltip::Content) as export part content
                     }
                 }
             }
@@ -1596,12 +1600,12 @@ fn seat_two_gamepad_back_closes_combobox_with_focus_on_its_invoker() {
     let mut ui = Fixture::new(
         r#"
 dialog {
-    button(key: "open-dialog", w: 100px, h: 28px) as export part trigger
-    col(key: "dialog", w: 240px, h: 150px) as export part content {
+    button(key: "open-dialog", w: 100px, h: 28px) @wire(headless::Dialog::Trigger) as export part trigger
+    col(key: "dialog", w: 240px, h: 150px) @wire(headless::Dialog::Content) as export part content {
         combobox(key: "collection") {
-            text_input(key: "editor", w: 120px, h: 28px) as export part input
-            col(key: "popup", w: 140px, h: 60px) as export part content {
-                text("Option", item_key: "opt", h: 24px) as export part option
+            text_input(key: "editor", w: 120px, h: 28px) @wire(headless::Combobox::Input) as export part input
+            col(key: "popup", w: 140px, h: 60px) @wire(headless::Combobox::Content) as export part content {
+                text("Option", item_key: "opt", h: 24px) @wire(headless::Combobox::Option) as export part option
             }
         }
     }
@@ -1661,10 +1665,10 @@ export component Main() {
         frame &plane(w: 180px, h: 92px)
             @portal_host(space: .local, clip: .surface, modal: .surface)
         select(key: "collection", placement_gap: 9) {
-            button &trigger(key: "trigger", w: 104px, h: 26px) as export part trigger
-            col(key: "popup", w: 150px, h: 140px) as export part content
+            button &trigger(key: "trigger", w: 104px, h: 26px) @wire(headless::Select::Trigger) as export part trigger
+            col(key: "popup", w: 150px, h: 140px) @wire(headless::Select::Content) as export part content
                 @portal(to: &plane) @anchor_to(&trigger, placement: .bottom_start, collision: .none) {
-                text("Aster", item_key: "a", h: 24px) as export part option
+                text("Aster", item_key: "a", h: 24px) @wire(headless::Select::Option) as export part option
             }
         }
     }
@@ -1706,10 +1710,10 @@ export component Main() {
         frame &second(key: "second", w: 360px, h: 120px)
             @portal_host(space: .local, clip: .surface, modal: .surface)
         select(key: "collection") {
-            button &trigger(key: "trigger", w: 100px, h: 24px) as export part trigger
-            col(key: "popup", w: 100px, h: 36px) as export part content
+            button &trigger(key: "trigger", w: 100px, h: 24px) @wire(headless::Select::Trigger) as export part trigger
+            col(key: "popup", w: 100px, h: 36px) @wire(headless::Select::Content) as export part content
                 @portal(to: &first) @anchor_to(&trigger, placement: .top_start) {
-                text("Aster", item_key: "a", h: 24px) as export part option
+                text("Aster", item_key: "a", h: 24px) @wire(headless::Select::Option) as export part option
             }
         }
     }
@@ -1807,13 +1811,13 @@ fn palette_close_readback_is_invalidated_by_a_child_modal_even_after_it_closes()
 extern shown: Bool
 export component Main() {
     command_palette(key: "collection", open <=> shown, authored_results: true) {
-        col(key: "palette", w: 260px, h: 170px) as export part content {
-            text_input(w: 180px, h: 26px) as export part input
-            row as export part results { text("Delete", item_key: "delete") as export part option }
+        col(key: "palette", w: 260px, h: 170px) @wire(headless::CommandPalette::Content) as export part content {
+            text_input(w: 180px, h: 26px) @wire(headless::CommandPalette::Input) as export part input
+            row @wire(headless::CommandPalette::Results) as export part results { text("Delete", item_key: "delete") @wire(headless::CommandPalette::Option) as export part option }
             dialog {
-                button(key: "open-confirmation", w: 120px, h: 26px) as export part trigger
-                col(key: "confirmation", w: 100px, h: 60px) as export part content {
-                    button(value: "Keep project", w: 90px, h: 20px) as export part close
+                button(key: "open-confirmation", w: 120px, h: 26px) @wire(headless::Dialog::Trigger) as export part trigger
+                col(key: "confirmation", w: 100px, h: 60px) @wire(headless::Dialog::Content) as export part content {
+                    button(value: "Keep project", w: 90px, h: 20px) @wire(headless::Dialog::Close) as export part close
                 }
             }
         }
@@ -1873,8 +1877,8 @@ fn keyboard_highlight_survives_stationary_pointer_and_mouse_jitter() {
         r#"
 listbox &collection(key: "collection", w: 100px) {
     col {
-        text &aster("Aster", hit: .opaque, selectable: false, key: "aster", item_key: "aster", w: 100px, h: 24px) as export part option
-        text("Cedar", hit: .opaque, selectable: false, item_key: "cedar", w: 100px, h: 24px) as export part option
+        text &aster("Aster", hit: .opaque, selectable: false, key: "aster", item_key: "aster", w: 100px, h: 24px) @wire(headless::Listbox::Option) as export part option
+        text("Cedar", hit: .opaque, selectable: false, item_key: "cedar", w: 100px, h: 24px) @wire(headless::Listbox::Option) as export part option
     }
 }
 "#,
@@ -1912,10 +1916,10 @@ fn rejected_multiselect_write_preserves_the_accepted_range_anchor() {
     let mut fixture = Fixture::new(
         r#"
 listbox &collection(key: "collection", multiple: true, value <=> selection) {
-    text("Aster", hit: .opaque, item_key: "aster", h: 24px) as export part option
-    text("Birch", hit: .opaque, item_key: "birch", disabled: true, h: 24px) as export part option
-    text("Cedar", hit: .opaque, item_key: "cedar", h: 24px) as export part option
-    text("Dogwood", hit: .opaque, item_key: "dogwood", h: 24px) as export part option
+    text("Aster", hit: .opaque, item_key: "aster", h: 24px) @wire(headless::Listbox::Option) as export part option
+    text("Birch", hit: .opaque, item_key: "birch", disabled: true, h: 24px) @wire(headless::Listbox::Option) as export part option
+    text("Cedar", hit: .opaque, item_key: "cedar", h: 24px) @wire(headless::Listbox::Option) as export part option
+    text("Dogwood", hit: .opaque, item_key: "dogwood", h: 24px) @wire(headless::Listbox::Option) as export part option
 }
 "#,
     );
@@ -1973,7 +1977,7 @@ listbox &collection(key: "collection", multiple: true, value <=> selection) {
 fn collection_keyboard_reveal_shows_full_tall_variable_height_row() {
     let mut fixture = Fixture::new(
         r#"listbox(key: "collection", w: 240px, h: 100px) {
-            scroll_view(key: "scroller", w: 240px, h: 100px, axis: .y) as export part content
+            scroll_view(key: "scroller", w: 240px, h: 100px, axis: .y) @wire(headless::Listbox::Content) as export part content
         }"#,
     );
     let id = fixture.id();
@@ -2089,7 +2093,7 @@ export component Row() {
 fn collection_reused_slot_content_growth_reveals_full_bottom_and_standalone_sync_layout_works() {
     let mut fixture = Fixture::new(
         r#"listbox(key: "collection", w: 240px, h: 100px) {
-            scroll_view(key: "scroller", w: 240px, h: 100px, axis: .y) as export part content
+            scroll_view(key: "scroller", w: 240px, h: 100px, axis: .y) @wire(headless::Listbox::Content) as export part content
         }"#,
     );
     let id = fixture.id();
@@ -2217,19 +2221,19 @@ extern open_select: Bool = "open_select"
 export component Main() {
     col(w: 300px, h: 200px) {
         select(key: "collection", value: "alpha", open: open_select) {
-            row(key: "trigger", w: 180px, h: 36px) as part trigger {
+            row(key: "trigger", w: 180px, h: 36px) @wire(headless::Select::Trigger) as part trigger {
                 row(key: "label_wrap", visible: show_label, a11y: hide_a11y ? .decorative : .auto) {
                     if mount_label {
-                        text("Alpha", key: "val_label") as part value_label
+                        text("Alpha", key: "val_label") @wire(headless::Select::ValueLabel) as part value_label
                     }
                 }
             }
-            col(key: "popup", w: 180px) as part content {
-                row(key: "opt_a", item_key: "alpha", a11y_label: "Alpha") as part option {
-                    text("Alpha") as part option_label
+            col(key: "popup", w: 180px) @wire(headless::Select::Content) as part content {
+                row(key: "opt_a", item_key: "alpha", a11y_label: "Alpha") @wire(headless::Select::Option) as part option {
+                    text("Alpha") @wire(headless::Select::OptionLabel) as part option_label
                 }
-                row(key: "opt_b", item_key: "beta", a11y_label: "Beta") as part option {
-                    text("Beta") as part option_label
+                row(key: "opt_b", item_key: "beta", a11y_label: "Beta") @wire(headless::Select::Option) as part option {
+                    text("Beta") @wire(headless::Select::OptionLabel) as part option_label
                 }
             }
         }

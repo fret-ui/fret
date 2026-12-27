@@ -33,7 +33,7 @@ export component Main() {
             fieldset &group(key: "group") {
                 col {
                     field &field(key: "field", required: true) {
-                        row as export part input {
+                        row @wire(headless::Field::Input) as export part input {
                             text_input &title(
                                 key: "title",
                                 value <=> title using .blur,
@@ -44,7 +44,7 @@ export component Main() {
                         }
                     }
                     field(key: "number-field", disabled: off) {
-                        row as export part input {
+                        row @wire(headless::Field::Input) as export part input {
                             drag_number &number(
                                 key: "number",
                                 default_value: 20,
@@ -60,17 +60,17 @@ export component Main() {
                                         w: 100px,
                                         h: 32px,
                                         select_all_on_focus: true,
-                                    ) as export part input
-                                    row &grip(key: "grip", w: 30px, h: 32px, hit: .opaque) as export part handle
-                                    button &less(key: "less", w: 24px, h: 32px) as export part decrease
-                                    button &more(key: "more", w: 24px, h: 32px) as export part increase
+                                    ) @wire(headless::DragNumber::Input) as export part input
+                                    row &grip(key: "grip", w: 30px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                                    button &less(key: "less", w: 24px, h: 32px) @wire(headless::DragNumber::Decrease) as export part decrease
+                                    button &more(key: "more", w: 24px, h: 32px) @wire(headless::DragNumber::Increase) as export part increase
                                 }
                             }
                         }
                     }
                 }
             }
-            button &save(key: "save", value: "Save", w: 100px, h: 32px) as export part trigger
+            button &save(key: "save", value: "Save", w: 100px, h: 32px) @wire(headless::Form::Trigger) as export part trigger
         }
     }
 }
@@ -82,9 +82,9 @@ extern alternate: Bool
 extern values: List<Number>?
 component Split() wraps headless::SplitPane {
     row(key: "split", default_value: 0.6, w: 220px, h: 28px) {
-        row as part first
-        row(key: "divider", w: 8px, h: 28px) as part handle
-        row as part second
+        row @wire(headless::SplitPane::First) as part first
+        row(key: "divider", w: 8px, h: 28px) @wire(headless::SplitPane::Handle) as part handle
+        row @wire(headless::SplitPane::Second) as part second
     }
 }
 export component Main() {
@@ -99,28 +99,27 @@ export component Main() {
             w: 240px,
             h: 28px,
         ) {
-            row &track(key: "track", w: 240px, h: 24px) as export part track {
-                row &low(key: "low", w: 10px, h: 12px, disabled: true) as export part thumb
-                row &high(key: "high", w: 10px, h: 12px) as export part thumb
+            row &track(key: "track", w: 240px, h: 24px) @wire(headless::Slider::Track) as export part track {
+                row &low(key: "low", w: 10px, h: 12px, disabled: true) @wire(headless::Slider::Thumb) as export part thumb
+                row &high(key: "high", w: 10px, h: 12px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
         Split()
         scroll_area &area(key: "area", w: 220px, h: 120px) {
             if !alternate {
-                scroll_view(key: "old-view", axis: .both, w: 220px, h: 120px) as export part viewport {
+                scroll_view(key: "old-view", axis: .both, w: 220px, h: 120px) @wire(headless::ScrollArea::Viewport) as export part viewport {
+                    row(w: 520px, h: 360px)
+                }
+            } else {
+                scroll_view(key: "new-view", axis: .both, w: 220px, h: 120px) @wire(headless::ScrollArea::Viewport) as export part viewport {
                     row(w: 520px, h: 360px)
                 }
             }
-            if alternate {
-                scroll_view(key: "new-view", axis: .both, w: 220px, h: 120px) as export part viewport {
-                    row(w: 520px, h: 360px)
-                }
+            row &horizontal(key: "horizontal", h: 10px) @wire(headless::ScrollArea::HorizontalTrack) as export part horizontal_track {
+                row &hthumb(key: "hthumb", h: 10px) @wire(headless::ScrollArea::HorizontalThumb) as export part horizontal_thumb
             }
-            row &horizontal(key: "horizontal", h: 10px) as export part horizontal_track {
-                row &hthumb(key: "hthumb", h: 10px) as export part horizontal_thumb
-            }
-            row &vertical(key: "vertical", w: 12px) as export part vertical_track {
-                row &vthumb(key: "vthumb", w: 12px) as export part vertical_thumb
+            row &vertical(key: "vertical", w: 12px) @wire(headless::ScrollArea::VerticalTrack) as export part vertical_track {
+                row &vthumb(key: "vthumb", w: 12px) @wire(headless::ScrollArea::VerticalThumb) as export part vertical_thumb
             }
         }
     }
@@ -1063,11 +1062,11 @@ export component Main() {
     form &form(key: "form") {
         on submit => emit save()
         field &field(key: "field", value <=> title using .change, required: true) {
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 text_input &title(key: "title", w: 160px, h: 32px)
             }
         }
-        button &save(key: "save", value: "Save", w: 100px, h: 32px) as export part trigger
+        button &save(key: "save", value: "Save", w: 100px, h: 32px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#;
@@ -1120,14 +1119,14 @@ export component Main() {
     form {
         on submit => emit save()
         field &field(key: "field", required: true, value <=> title using .enter) {
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 text_input &first(key: "first", w: 100px, h: 28px, disabled: first_disabled)
             }
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 text_input &second(key: "second", w: 100px, h: 28px)
             }
         }
-        button &save(key: "save", w: 100px, h: 28px) as export part trigger
+        button &save(key: "save", w: 100px, h: 28px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#;
@@ -1218,12 +1217,12 @@ export component Main() {
     form {
         on submit => emit save()
         field &field(key: "field", required: true) {
-            row as export part input { FIRST_INPUT }
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input { FIRST_INPUT }
+            row @wire(headless::Field::Input) as export part input {
                 text_input &editor(key: "editor", w: 100px, h: 28px)
             }
         }
-        button &save(key: "save", w: 100px, h: 28px) as export part trigger
+        button &save(key: "save", w: 100px, h: 28px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#;
@@ -1259,13 +1258,13 @@ export component Main() {
     form {
         on submit => emit save()
         field &owner(key: "field", required: true) {
-            row as export part input { NestedFields0 }
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input { NestedFields0 }
+            row @wire(headless::Field::Input) as export part input {
                 text_input(key: "enabled", disabled: later_disabled)
                 text_input(key: "later-enabled", disabled: later_disabled)
             }
         }
-        button(key: "save") as export part trigger
+        button(key: "save") @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#,
@@ -1275,15 +1274,22 @@ export component Main() {
             writeln!(source, "component NestedFields{first}() {{").unwrap();
             let end = (first + 7).min(depth);
             source.push_str("field {\n");
-            source.push_str(&"field as export part input {\n".repeat(end - first - 1));
+            source.push_str(
+                &"field @wire(headless::Field::Input) as export part input {\n"
+                    .repeat(end - first - 1),
+            );
             if end == depth {
                 source.push_str(
-                    r#"text_input(key: "disabled-leaf", disabled: true) as export part input
-text_input(key: "later-disabled", disabled: true) as export part input
+                    r#"text_input(key: "disabled-leaf", disabled: true) @wire(headless::Field::Input) as export part input
+text_input(key: "later-disabled", disabled: true) @wire(headless::Field::Input) as export part input
 "#,
                 );
             } else {
-                writeln!(source, "row as export part input {{ NestedFields{end} }}").unwrap();
+                writeln!(
+                    source,
+                    "row @wire(headless::Field::Input) as export part input {{ NestedFields{end} }}"
+                )
+                .unwrap();
             }
             source.push_str(&"}\n".repeat(end - first + 1));
         }
@@ -1332,11 +1338,11 @@ export component Main() {
         row(key: "disabled-parent", disabled: true) {
             row(key: "popup") {
                 field(key: "field", required: true) {
-                    text_input(key: "editor", w: 100px, h: 28px) as export part input
+                    text_input(key: "editor", w: 100px, h: 28px) @wire(headless::Field::Input) as export part input
                 }
             }
         }
-        button(key: "save", w: 100px, h: 28px) as export part trigger
+        button(key: "save", w: 100px, h: 28px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#,
@@ -1393,9 +1399,9 @@ state split_width: Int = 8
 extern resized_width: Int?
 export component Main() {
     split_pane &split(key: "split", w: (resized_width ?? split_width) * 1px, h: 28px, default_value: 0.6) {
-        row as export part first
-        row &divider(key: "divider", w: 8px) as export part handle
-        row as export part second
+        row @wire(headless::SplitPane::First) as export part first
+        row &divider(key: "divider", w: 8px) @wire(headless::SplitPane::Handle) as export part handle
+        row @wire(headless::SplitPane::Second) as export part second
     }
 }
 "#,
@@ -1420,9 +1426,9 @@ state split_width: Int = 220
 extern resized_width: Int?
 export component Main() {
     split_pane &split(key: "split", w: (resized_width ?? split_width) * 1px, h: 28px, min_first: 44, default_value: 0.6) {
-        row &first(key: "first") as export part first
-        row &divider(key: "divider", w: 8px) as export part handle
-        row as export part second
+        row &first(key: "first") @wire(headless::SplitPane::First) as export part first
+        row &divider(key: "divider", w: 8px) @wire(headless::SplitPane::Handle) as export part handle
+        row @wire(headless::SplitPane::Second) as export part second
     }
 }
 "#;
@@ -1533,9 +1539,9 @@ component ControlledSlider() wraps headless::Slider {
         w: 240px,
         h: 28px,
     ) {
-        row &track(key: "track", w: 240px, h: 24px) as export part track {
-            row &low(key: "low", w: 10px, h: 12px) as export part thumb
-            row &high(key: "high", w: 10px, h: 12px) as export part thumb
+        row &track(key: "track", w: 240px, h: 24px) @wire(headless::Slider::Track) as export part track {
+            row &low(key: "low", w: 10px, h: 12px) @wire(headless::Slider::Thumb) as export part thumb
+            row &high(key: "high", w: 10px, h: 12px) @wire(headless::Slider::Thumb) as export part thumb
         }
     }
 }
@@ -1660,7 +1666,7 @@ export component Main() {
 #[test]
 fn many_range_controls_reuse_layout_order() {
     for count in [9, 64] {
-        let slider = "slider(default_value: 5, min: 0, max: 10, w: 100px, h: 10px) { row as export part track { row as export part thumb } }\n";
+        let slider = "slider(default_value: 5, min: 0, max: 10, w: 100px, h: 10px) { row @wire(headless::Slider::Track) as export part track { row @wire(headless::Slider::Thumb) as export part thumb } }\n";
         let mut ui = Ui::new(&format!(
             "@fret(1)\nexport component Main() {{ col {{ {} }} }}",
             slider.repeat(count)
@@ -1680,7 +1686,7 @@ fn button_wrapper_preserves_authored_link_and_activation() {
         r#"@fret(1)
     component BreadcrumbLink() wraps headless::Button {
         event activate()
-        row(key:"link",role:.link,a11y_label:"Docs") as export part trigger {on press => emit self::activate()}
+        row(key:"link",role:.link,a11y_label:"Docs") @wire(headless::Button::Trigger) as export part trigger {on press => emit self::activate()}
     }
     action follow()
     export component Main(){ BreadcrumbLink {on activate => emit follow()} }
@@ -1698,11 +1704,11 @@ fn read_only_and_secret_controls_deny_public_edit_actions() {
     extern enabled: Bool
     extern amount: Number
     export component Main() {col {
-        tabs(key:"tabs",value <=> selected){row as export part strip {row(key:"tab",item_key:"a") as export part tab}}
-        switch(key:"switch",value <=> enabled){row(key:"toggle") as export part trigger}
-        slider(key:"slider",value <=> amount,min:0,max:10){row as export part track {row(key:"thumb") as export part thumb}}
-        select(key:"select",value <=> selected){row as export part trigger
-            col as export part content {row(key:"option",item_key:"a") as export part option}}
+        tabs(key:"tabs",value <=> selected){row @wire(headless::Tabs::Strip) as export part strip {row(key:"tab",item_key:"a") @wire(headless::Tabs::Tab) as export part tab}}
+        switch(key:"switch",value <=> enabled){row(key:"toggle") @wire(headless::Switch::Trigger) as export part trigger}
+        slider(key:"slider",value <=> amount,min:0,max:10){row @wire(headless::Slider::Track) as export part track {row(key:"thumb") @wire(headless::Slider::Thumb) as export part thumb}}
+        select(key:"select",value <=> selected){row @wire(headless::Select::Trigger) as export part trigger
+            col @wire(headless::Select::Content) as export part content {row(key:"option",item_key:"a") @wire(headless::Select::Option) as export part option}}
     }}"#;
     for secret in [false, true] {
         let mut store = DataStore::new();
@@ -1769,10 +1775,10 @@ fn public_writer_authority_recovers_immediately_without_rebinding() {
 state amount: Number = 5
 export component Main() { col {
     slider(key: "live", value <=> amount) {
-        row as export part track { row as export part thumb }
+        row @wire(headless::Slider::Track) as export part track { row @wire(headless::Slider::Thumb) as export part thumb }
     }
     slider(key: "locked", value <=> amount, readonly: true) {
-        row as export part track { row as export part thumb }
+        row @wire(headless::Slider::Track) as export part track { row @wire(headless::Slider::Thumb) as export part thumb }
     }
 } }"#,
     );
@@ -1810,8 +1816,8 @@ extern amount: Number
 extern readonly locked: Bool
 export component Main() {{
     slider(key: "slider", value <=> amount, {property}: locked, min: 0, max: 10, w: 200px, h: 24px) {{
-        row(w: 200px, h: 24px) as export part track {{
-            row(key: "thumb", w: 12px, h: 24px) as export part thumb
+        row(w: 200px, h: 24px) @wire(headless::Slider::Track) as export part track {{
+            row(key: "thumb", w: 12px, h: 24px) @wire(headless::Slider::Thumb) as export part thumb
         }}
     }}
 }}"#,
@@ -1895,9 +1901,9 @@ export component Main() {
     form(key:"form", w:300px) {
         on submit => emit save()
         field(key:"field", valid:true) {
-            text_input(key:"editor", value <=> name using .enter, w:150px, h:32px) as part input
+            text_input(key:"editor", value <=> name using .enter, w:150px, h:32px) @wire(headless::Field::Input) as part input
         }
-        row(key:"save", w:80px, h:32px) as part trigger
+        row(key:"save", w:80px, h:32px) @wire(headless::Form::Trigger) as part trigger
     }
 }"#,
             store,
@@ -1963,9 +1969,9 @@ export component Main() {
     form {
         on submit => emit save()
         field(key:"field", value <=> title using .enter) {
-            text_input(key:"editor", w:150px, h:32px) as part input
+            text_input(key:"editor", w:150px, h:32px) @wire(headless::Field::Input) as part input
         }
-        row(key:"save", w:80px, h:32px) as part trigger
+        row(key:"save", w:80px, h:32px) @wire(headless::Form::Trigger) as part trigger
     }
 }"#,
         store,

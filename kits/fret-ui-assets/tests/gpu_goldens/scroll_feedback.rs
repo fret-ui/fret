@@ -30,7 +30,7 @@ export component Scene() {
             { id: 3u64, label: "Comfortable" }, { id: 4u64, label: "Spacious" },
         ])
         row(gap: 16px) {
-            ScrollArea(w: 240px, h: 112px, visibility: "always", label: "Queue details") {
+            ScrollArea(w: 240px, h: 112px, visibility: .always, label: "Queue details") {
                 for label in ["Stage assets", "Review sources", "Apply changes", "Verify export"] key label {
                     row(w: 100%, h: 56px, pad_x: 14px, align_y: .center, bg: #e6c76a,
                         color: #172039, border_bottom: { width: 1px, color: #172039 }) {

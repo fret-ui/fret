@@ -184,7 +184,7 @@ export component Main() {
     out checked: Bool = &switch.value
     toggle &switch(value <=> enabled) {
         on change(next) => emit observed(next)
-        frame as part trigger
+        frame @wire(headless::Toggle::Trigger) as part trigger
     }
 }
 "#;
@@ -202,7 +202,11 @@ export component Main() {
             "action observed(String)",
             "expression type",
         ),
-        ("frame as part trigger", "frame", "requires part `trigger`"),
+        (
+            "frame @wire(headless::Toggle::Trigger) as part trigger",
+            "frame as part trigger",
+            "requires part `trigger`",
+        ),
     ] {
         let error = compiler_catalog(&source.replace(before, after), [toggle]).unwrap_err();
         assert!(
@@ -227,7 +231,7 @@ fn toast_slot_tones_are_a_read_only_list_in_the_control_catalog() {
 export component Main() {
     out tones: List<String>? = &deck.slot_tones
     toast_viewport &deck {
-        frame as part item
+        frame @wire(headless::ToastViewport::Item) as part item
     }
 }
 "#;
@@ -269,8 +273,8 @@ fn combobox_selected_labels_are_a_read_only_nullable_list_in_the_control_catalog
 export component Main() {
     out labels: List<String?>? = &combo.selected_labels
     combobox &combo(multiple: true, local_chip_items: [{ id: "a", label: "A" }]) {
-        text_input as part input
-        col as part content
+        text_input @wire(headless::Combobox::Input) as part input
+        col @wire(headless::Combobox::Content) as part content
     }
 }
 "#;
@@ -304,13 +308,13 @@ export component Main() {
     out prev: Bool = &car.can_prev
     out next: Bool = &car.can_next
     carousel &car(snap_align: .center, drag_free: true, contain_scroll: true) {
-        frame as part viewport {
-            row as part carousel_track {
-                row as part slide {
-                    button as part carousel_thumb
+        frame @wire(headless::Carousel::Viewport) as part viewport {
+            row @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row @wire(headless::Carousel::Slide) as part slide {
+                    button @wire(headless::Carousel::CarouselThumb) as part carousel_thumb
                 }
-                row as part slide {
-                    button as part carousel_thumb
+                row @wire(headless::Carousel::Slide) as part slide {
+                    button @wire(headless::Carousel::CarouselThumb) as part carousel_thumb
                 }
             }
         }
@@ -337,83 +341,83 @@ export component Main() {
     col(w: 360px, h: 900px) {
         base_button &pressable(loading: false, size: 28px) {
             on press => emit pressed()
-            frame &button_trigger(size: 24px) as part trigger
+            frame &button_trigger(size: 24px) @wire(headless::Button::Trigger) as part trigger
         }
         checkbox &check(value <=> checked) {
-            frame &check_trigger(size: 24px) as part trigger
-            frame &check_indicator(size: 8px) as part indicator
+            frame &check_trigger(size: 24px) @wire(headless::Checkbox::Trigger) as part trigger
+            frame &check_indicator(size: 8px) @wire(headless::Checkbox::Indicator) as part indicator
         }
         toggle &switch(value <=> toggled) {
-            frame &switch_trigger(size: 24px) as part trigger
-            frame &switch_icon(size: 8px) as part icon
+            frame &switch_trigger(size: 24px) @wire(headless::Toggle::Trigger) as part trigger
+            frame &switch_icon(size: 8px) @wire(headless::Toggle::Icon) as part icon
         }
         slider &range(value <=> slider_value, min: 0, max: 10, step: 2, orientation: .vertical, w: 40px, h: 60px) {
-            frame &range_track(w: 8px, h: 40px) as part track
-            frame &range_thumb(size: 12px) as part thumb
+            frame &range_track(w: 8px, h: 40px) @wire(headless::Slider::Track) as part track
+            frame &range_thumb(size: 12px) @wire(headless::Slider::Thumb) as part thumb
         }
         tabs &pages(default_value: "first", activation: .manual) {
-            row &tab_strip as part strip {
-                frame &tab_button(item_key: "first", size: 24px) as part tab
+            row &tab_strip @wire(headless::Tabs::Strip) as part strip {
+                frame &tab_button(item_key: "first", size: 24px) @wire(headless::Tabs::Tab) as part tab
             }
-            frame &tab_panel(item_key: "first", size: 24px) as part panel
+            frame &tab_panel(item_key: "first", size: 24px) @wire(headless::Tabs::Panel) as part panel
         }
         select &choice(default_value: "one", placement_gap: 8) {
-            frame &select_trigger(size: 24px) as part trigger
-            col &select_content as part content {
-                text &select_option("One", item_key: "one", h: 24px) as part option
+            frame &select_trigger(size: 24px) @wire(headless::Select::Trigger) as part trigger
+            col &select_content @wire(headless::Select::Content) as part content {
+                text &select_option("One", item_key: "one", h: 24px) @wire(headless::Select::Option) as part option
             }
         }
         combobox &combo(close_on_select: false) {
-            text_input &combo_input(w: 100px, h: 24px) as part input
-            col &combo_content as part content {
-                text &combo_option("One", item_key: "one", h: 24px) as part option
+            text_input &combo_input(w: 100px, h: 24px) @wire(headless::Combobox::Input) as part input
+            col &combo_content @wire(headless::Combobox::Content) as part content {
+                text &combo_option("One", item_key: "one", h: 24px) @wire(headless::Combobox::Option) as part option
             }
         }
         dialog &dialog(scrim_blur: 6px) {
-            frame &dialog_trigger(size: 24px) as part trigger
-            frame &dialog_content(size: 80px) as part content {
-                frame &dialog_close(size: 16px) as part close
+            frame &dialog_trigger(size: 24px) @wire(headless::Dialog::Trigger) as part trigger
+            frame &dialog_content(size: 80px) @wire(headless::Dialog::Content) as part content {
+                frame &dialog_close(size: 16px) @wire(headless::Dialog::Close) as part close
             }
         }
         popover &popup(side: .bottom, align: .end) {
-            frame &popup_trigger(size: 24px) as part trigger
-            frame &popup_content(size: 48px) as part content
+            frame &popup_trigger(size: 24px) @wire(headless::Popover::Trigger) as part trigger
+            frame &popup_content(size: 48px) @wire(headless::Popover::Content) as part content
         }
         tooltip &tip(delay: 150ms) {
-            frame &tip_trigger(size: 24px) as part trigger
-            frame &tip_content(size: 48px) as part content
+            frame &tip_trigger(size: 24px) @wire(headless::Tooltip::Trigger) as part trigger
+            frame &tip_content(size: 48px) @wire(headless::Tooltip::Content) as part content
         }
         menu &menu(close_on_select: false) {
-            frame &menu_trigger(size: 24px) as part trigger
-            col &menu_content as part content {
-                frame &menu_item(size: 24px) as part item
+            frame &menu_trigger(size: 24px) @wire(headless::Menu::Trigger) as part trigger
+            col &menu_content @wire(headless::Menu::Content) as part content {
+                frame &menu_item(size: 24px) @wire(headless::Menu::Item) as part item
             }
         }
         accordion &disclosure(collapsible: true) {
-            frame &accordion_trigger(item_key: "one", size: 24px) as part trigger
-            frame &accordion_content(item_key: "one", size: 24px) as part content
+            frame &accordion_trigger(item_key: "one", size: 24px) @wire(headless::Accordion::Trigger) as part trigger
+            frame &accordion_content(item_key: "one", size: 24px) @wire(headless::Accordion::Content) as part content
         }
         tree_view &outline(row_height: 24px, selection_mode: .multiple, w: 160px, h: 60px) {
-            col &tree_content(w: .fill, h: .fill) as part content
+            col &tree_content(w: .fill, h: .fill) @wire(headless::TreeView::Content) as part content
         }
         text_input &editor(value <=> input_value using .change, w: 100px, h: 24px)
         drag_number &number(default_value: 4.0, precision: 2) {
-            text_input &number_input(w: 100px, h: 24px) as part input
-            frame &number_handle(size: 24px) as part handle
+            text_input &number_input(w: 100px, h: 24px) @wire(headless::DragNumber::Input) as part input
+            frame &number_handle(size: 24px) @wire(headless::DragNumber::Handle) as part handle
         }
         pin_input &pin(length: 4, pattern: .numeric, default_value: "12") {
-            text_input &pin_input(w: 100px, h: 24px) as part input
+            text_input &pin_input(w: 100px, h: 24px) @wire(headless::PinInput::Input) as part input
         }
         radial_menu &radial(deadzone: 16px) {
-            frame &radial_item(item_key: "one", size: 24px) as part item
+            frame &radial_item(item_key: "one", size: 24px) @wire(headless::RadialMenu::Item) as part item
         }
         toast_viewport &toast(swipe_direction: .right) {
-            frame &toast_item(item_key: "message", size: 24px) as part item
+            frame &toast_item(item_key: "message", size: 24px) @wire(headless::ToastViewport::Item) as part item
         }
         split_pane &split(default_value: 0.4, orientation: .horizontal, w: 160px, h: 28px) {
-            frame &split_first as part first
-            frame &split_handle(w: 8px) as part handle
-            frame &split_second as part second
+            frame &split_first @wire(headless::SplitPane::First) as part first
+            frame &split_handle(w: 8px) @wire(headless::SplitPane::Handle) as part handle
+            frame &split_second @wire(headless::SplitPane::Second) as part second
         }
     }
 }

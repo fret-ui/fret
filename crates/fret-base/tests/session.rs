@@ -11,7 +11,7 @@ use fret_data::{
 const PANEL: &str = r##"@fret(1)
 export component Panel() {
     toggle &sound {
-        row(w: 80dp, h: 32dp, bg: #17314d) as export part trigger {
+        row(w: 80dp, h: 32dp, bg: #17314d) @wire(headless::Toggle::Trigger) as export part trigger {
             text("Sound", selectable: false)
         }
     }

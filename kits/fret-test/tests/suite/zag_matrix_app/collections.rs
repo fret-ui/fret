@@ -596,10 +596,10 @@ extern picked: String?
 export component Main() {
     col(w: 100%, h: 100%, pad: 16px) {
         select(value <=> picked, close_on_select: false) {
-            button(a11y_label: "Species", w: 160px, h: 28px) as part trigger
-            col(w: 160px) as part content {
-                text("Aster", item_key: "aster", h: 28px) as part option
-                text("Birch", item_key: "birch", h: 28px) as part option
+            button(a11y_label: "Species", w: 160px, h: 28px) @wire(headless::Select::Trigger) as part trigger
+            col(w: 160px) @wire(headless::Select::Content) as part content {
+                text("Aster", item_key: "aster", h: 28px) @wire(headless::Select::Option) as part option
+                text("Birch", item_key: "birch", h: 28px) @wire(headless::Select::Option) as part option
             }
         }
     }

@@ -23,17 +23,17 @@ export component Scene() {
         drawer(
             key: "drawer",
             default_open: true,
-            side: drawer_side,
+            side: drawer_side == "left" ? .left : (drawer_side == "right" ? .right : .bottom),
             swipe: true,
             dismiss_on_backdrop: false,
             dismiss_on_escape: false,
         ) {
-            col(key: "panel", w: 240px, h: 200px) as part content {
+            col(key: "panel", w: 240px, h: 200px) @wire(headless::Drawer::Content) as part content {
                 scroll_area(key: "scroll-area", w: 200px, h: 120px) {
-                    scroll_view(key: "scroll", w: 200px, h: 120px, axis: .y) as part viewport {
+                    scroll_view(key: "scroll", w: 200px, h: 120px, axis: .y) @wire(headless::ScrollArea::Viewport) as part viewport {
                         carousel(key: "carousel", default_page: 1, w: 200px, h: 264px) {
-                            frame(key: "first", w: 200px, h: 264px) as part slide
-                            frame(key: "last", w: 200px, h: 264px) as part slide
+                            frame(key: "first", w: 200px, h: 264px) @wire(headless::Carousel::Slide) as part slide
+                            frame(key: "last", w: 200px, h: 264px) @wire(headless::Carousel::Slide) as part slide
                         }
                     }
                 }

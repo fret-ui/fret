@@ -245,35 +245,47 @@ impl Overlay {
             Self::HoverCard => "hover_card",
             _ => self.key(),
         };
+        let controller = match self {
+            Self::Dialog => "Dialog",
+            Self::Alert => "AlertDialog",
+            Self::Sheet => "Sheet",
+            Self::Drawer => "Drawer",
+            Self::Popover => "Popover",
+            Self::Tooltip => "Tooltip",
+            Self::HoverCard => "HoverCard",
+            Self::ColorPicker => unreachable!("only the official skin uses the custom picker"),
+        };
         let open = if matches!(self, Self::Tooltip | Self::HoverCard) {
             ""
         } else {
             "open <=> shown"
-        };
+        }
+        .replace("{controller}", controller);
         let body = if matches!(self, Self::Tooltip | Self::HoverCard) {
             ""
         } else {
             match self {
                 Self::Alert => {
                     r#"
-button(a11y_label: "Keep") as part safe_action
+button(a11y_label: "Keep") @wire(headless::AlertDialog::SafeAction) as part safe_action
 "#
                 }
                 _ => {
                     r#"
-button(a11y_label: "Close") as part close
+button(a11y_label: "Close") @wire(headless::{controller}::Close) as part close
 "#
                 }
             }
-        };
+        }
+        .replace("{controller}", controller);
         format!(
             r##"
             {tag} &{handle}(key: "{key}", {open}) {{
                 frame() {{
-                    button(a11y_label: "Help", w: 110px, h: 32px) as part trigger
+                    button(a11y_label: "Help", w: 110px, h: 32px) @wire(headless::{controller}::Trigger) as part trigger
                 }}
                 frame() {{
-                    col(w: 170px, h: 72px, labelled_by: &heading, described_by: &message) as part content {{
+                    col(w: 170px, h: 72px, labelled_by: &heading, described_by: &message) @wire(headless::{controller}::Content) as part content {{
                         frame() {{
                             text &heading("Context")
                         }}
@@ -548,7 +560,7 @@ Dialog(open: shown, request_close: false, request_dismiss: false) {
                 emit closed()
             }
     fill footer {
-        row(a11y_label: "Done", skin: ButtonSkin(variant: .Outline)) as part close {
+        row(a11y_label: "Done", skin: ButtonSkin(variant: .Outline)) @wire(headless::Dialog::Close) as part close {
             text("Done", selectable: false)
         }
     }
@@ -915,18 +927,18 @@ fn expanded_cards_have_distinct_rects_and_urgent_events_have_no_slot_dependency(
     let raw = r#"
 toast_viewport &toast_viewport(key: "toast_viewport", gap: 3px) {
     frame() {
-        button(a11y_label: "Expand", w: 120px, h: 20px) as part trigger
+        button(a11y_label: "Expand", w: 120px, h: 20px) @wire(headless::ToastViewport::Trigger) as part trigger
     }
     col(gap: 4px) {
-        row(h: 60px) as part item {
-            text("") as part message
+        row(h: 60px) @wire(headless::ToastViewport::Item) as part item {
+            text("") @wire(headless::ToastViewport::Message) as part message
             frame() {
-                button(a11y_label: "Dismiss") as part toast_dismiss
+                button(a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
             }
         }
-        row(h: 45px) as part item {
-            text("") as part message
-            button(a11y_label: "Dismiss") as part toast_dismiss
+        row(h: 45px) @wire(headless::ToastViewport::Item) as part item {
+            text("") @wire(headless::ToastViewport::Message) as part message
+            button(a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
         }
     }
 }
@@ -1285,10 +1297,10 @@ meter &meter(
 ) {
     row() {
         text &label("Limit")
-        text &reading("") as part value
+        text &reading("") @wire(headless::Meter::Value) as part value
     }
     frame() {
-        frame(w: 120px, h: 10px) as part fill
+        frame(w: 120px, h: 10px) @wire(headless::Meter::Fill) as part fill
     }
 }
 "#;
@@ -1356,27 +1368,27 @@ Meter(key: "meter", value: level, max: maximum)
         r#"
 dialog &dialog(key: "dialog", open <=> shown) {
     frame() {
-        frame(w: 160px, h: 72px) as part content {
+        frame(w: 160px, h: 72px) @wire(headless::Dialog::Content) as part content {
             text("Independent panel")
         }
     }
 }
 toast_viewport &toast_viewport(key: "toast_viewport") {
     frame() {
-        button(a11y_label: "Expand") as part trigger
+        button(a11y_label: "Expand") @wire(headless::ToastViewport::Trigger) as part trigger
     }
     col() {
-        frame() as part item {
-            text("") as part message
+        frame() @wire(headless::ToastViewport::Item) as part item {
+            text("") @wire(headless::ToastViewport::Message) as part message
         }
-        frame() as part item {
-            text("") as part message
+        frame() @wire(headless::ToastViewport::Item) as part item {
+            text("") @wire(headless::ToastViewport::Message) as part message
         }
     }
 }
 meter &meter(key: "meter", value: level, maximum: maximum) {
     frame() {
-        text("") as part value
+        text("") @wire(headless::Meter::Value) as part value
     }
 }
 "#

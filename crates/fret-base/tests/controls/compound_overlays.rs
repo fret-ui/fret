@@ -105,6 +105,13 @@ fn overlay_kinds_project_title_and_description_parts_without_overriding_authored
         ("sheet", SemanticsRole::Dialog),
         ("drawer", SemanticsRole::Dialog),
     ] {
+        let controller = match tag {
+            "dialog" => "Dialog",
+            "alert_dialog" => "AlertDialog",
+            "sheet" => "Sheet",
+            "drawer" => "Drawer",
+            _ => unreachable!(),
+        };
         let source = format!(
             r#"@fret(1)
 extern show_desc: Bool
@@ -112,16 +119,16 @@ extern hide_desc: Bool
 export component Main() {{
     col(w: 480px, h: 360px) {{
         {tag}(key: "ctrl", default_open: true) {{
-            col(key: "panel", w: 280px, h: 160px) as export part content {{
-                text("Overlay title", key: "heading") as export part overlay_title
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::{controller}::Content) as export part content {{
+                text("Overlay title", key: "heading") @wire(headless::{controller}::OverlayTitle) as export part overlay_title
                 if show_desc {{
-                    text("Overlay details", key: "desc", visible: !hide_desc) as export part overlay_description
+                    text("Overlay details", key: "desc", visible: !hide_desc) @wire(headless::{controller}::OverlayDescription) as export part overlay_description
                 }}
                 col {{
                     text("Nested card title", key: "card_title") as export part title
                     text("Nested card desc", key: "card_desc") as export part description
                 }}
-                button(key: "close_btn", w: 60px, h: 28px) as export part close
+                button(key: "close_btn", w: 60px, h: 28px) @wire(headless::{controller}::Close) as export part close
             }}
         }}
     }}
@@ -177,12 +184,12 @@ export component Main() {
                 h: 160px,
                 labelled_by: &authored_title,
                 described_by: &authored_desc,
-            ) as export part content {
+            ) @wire(headless::Dialog::Content) as export part content {
                 text &authored_title("Authored title", key: "authored_title")
                 text &authored_desc("Authored desc", key: "authored_desc")
-                text("Part title", key: "part_title") as export part overlay_title
-                text("Part desc", key: "part_desc") as export part overlay_description
-                button(key: "close_btn", w: 60px, h: 28px) as export part close
+                text("Part title", key: "part_title") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                text("Part desc", key: "part_desc") @wire(headless::Dialog::OverlayDescription) as export part overlay_description
+                button(key: "close_btn", w: 60px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
     }
@@ -208,7 +215,7 @@ extern btn_disabled: Bool
 extern btn_loading: Bool
 component CustomButton(disabled: Bool = false, loading: Bool = false) wraps headless::Button {
     row(key: "inner_btn", w: 120px, h: 36px, disabled: disabled, loading: loading, a11y_label: "Open dialog")
-        as export part trigger {
+        @wire(headless::Button::Trigger) as export part trigger {
         on press => emit trigger_pressed()
         text("Open dialog", key: "btn_label")
     }
@@ -216,12 +223,12 @@ component CustomButton(disabled: Bool = false, loading: Bool = false) wraps head
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "ctrl") {
-            col(key: "trigger_wrap", display: .contents) as export part trigger {
+            col(key: "trigger_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                 CustomButton(disabled: btn_disabled, loading: btn_loading)
             }
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Compound dialog", key: "heading") as export part overlay_title
-                button(key: "close_btn", w: 60px, h: 28px) as export part close
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Compound dialog", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                button(key: "close_btn", w: 60px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
     }
@@ -376,7 +383,7 @@ fn display_contents_close_wrapper_activates_wrapped_button_and_isolates_nested_m
 action close_pressed()
 extern delegate_close: Bool
 component CloseBtn() wraps headless::Button {
-    row(key: "wrapped_close_btn", w: 96px, h: 32px, a11y_label: "Done") as export part trigger {
+    row(key: "wrapped_close_btn", w: 96px, h: 32px, a11y_label: "Done") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Done")
     }
@@ -384,18 +391,18 @@ component CloseBtn() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "outer", default_open: true, delegate_close: delegate_close) {
-            col(key: "outer_panel", w: 320px, h: 220px) as export part content {
-                text("Outer", key: "outer_title") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "outer_panel", w: 320px, h: 220px) @wire(headless::Dialog::Content) as export part content {
+                text("Outer", key: "outer_title") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     CloseBtn()
                 }
                 dialog(key: "inner", default_open: true) {
-                    col(key: "inner_panel", w: 200px, h: 120px) as export part content {
-                        text("Inner", key: "inner_title") as export part overlay_title
-                        col(key: "inner_close_wrap", display: .contents) as export part close {
+                    col(key: "inner_panel", w: 200px, h: 120px) @wire(headless::Dialog::Content) as export part content {
+                        text("Inner", key: "inner_title") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                        col(key: "inner_close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                             row(key: "inner_close_btn", w: 80px, h: 28px, a11y_label: "Close inner")
                                 wraps headless::Button {
-                                row(key: "inner_close_face", w: 80px, h: 28px) as export part trigger {
+                                row(key: "inner_close_face", w: 80px, h: 28px) @wire(headless::Button::Trigger) as export part trigger {
                                     text("Close inner")
                                 }
                             }
@@ -411,7 +418,7 @@ export component Main() {
     let source = source.replace(
         r#"row(key: "inner_close_btn", w: 80px, h: 28px, a11y_label: "Close inner")
                                 wraps headless::Button {
-                                row(key: "inner_close_face", w: 80px, h: 28px) as export part trigger {
+                                row(key: "inner_close_face", w: 80px, h: 28px) @wire(headless::Button::Trigger) as export part trigger {
                                     text("Close inner")
                                 }
                             }"#,
@@ -420,7 +427,7 @@ export component Main() {
     let source = source.replace(
         "export component Main() {",
         r#"component InnerCloseBtn() wraps headless::Button {
-    row(key: "inner_close_face", w: 80px, h: 28px, a11y_label: "Close inner") as export part trigger {
+    row(key: "inner_close_face", w: 80px, h: 28px, a11y_label: "Close inner") @wire(headless::Button::Trigger) as export part trigger {
         text("Close inner")
     }
 }
@@ -505,7 +512,7 @@ fn display_contents_trigger_wrapper_switches_cleanly_at_runtime() {
     let source = r#"@fret(1)
 extern attached: Bool
 component InnerBtn() wraps headless::Button {
-    row(key: "inner_btn", w: 100px, h: 32px, a11y_label: "Wrapped") as export part trigger {
+    row(key: "inner_btn", w: 100px, h: 32px, a11y_label: "Wrapped") @wire(headless::Button::Trigger) as export part trigger {
         text("Wrapped")
     }
 }
@@ -513,16 +520,16 @@ export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "ctrl") {
             row(key: "trigger_node", w: 120px, h: 32px, display: attached ? .contents : .auto, a11y_label: "Direct")
-                as export part trigger {
+                @wire(headless::Dialog::Trigger) as export part trigger {
                 if attached {
                     InnerBtn()
                 } else {
                     text("Direct")
                 }
             }
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Title", key: "heading") as export part overlay_title
-                button(key: "close_btn", w: 60px, h: 28px) as export part close
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Title", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                button(key: "close_btn", w: 60px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
     }
@@ -581,12 +588,12 @@ action confirmed()
 export component Main() {
     col(w: 480px, h: 360px) {
         alert_dialog(key: "alert", default_open: true) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Delete project?", key: "heading") as export part overlay_title
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::AlertDialog::Content) as export part content {
+                text("Delete project?", key: "heading") @wire(headless::AlertDialog::OverlayTitle) as export part overlay_title
                 button(key: "cancel_btn", w: 80px, h: 32px, a11y_label: "Cancel")
-                    as export part safe_action
+                    @wire(headless::AlertDialog::SafeAction) as export part safe_action
                 button(key: "confirm_btn", w: 80px, h: 32px, a11y_label: "Delete")
-                    as export part close {
+                    @wire(headless::AlertDialog::Close) as export part close {
                     on click => emit confirmed()
                 }
             }
@@ -643,13 +650,13 @@ fn wrapped_trigger_and_close_input_matrix_and_action_ordering() {
 action trigger_pressed()
 action close_pressed()
 component TriggerBtn() wraps headless::Button {
-    row(key: "trig_btn", w: 110px, h: 32px, a11y_label: "Open") as export part trigger {
+    row(key: "trig_btn", w: 110px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit trigger_pressed()
         text("Open")
     }
 }
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
@@ -657,12 +664,12 @@ component CloseBtn() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg") {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                 TriggerBtn()
             }
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Matrix dialog", key: "heading") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Matrix dialog", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     CloseBtn()
                 }
             }
@@ -853,7 +860,7 @@ action close_pressed()
 action modal_dismissed()
 extern shown: Bool
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
@@ -861,10 +868,10 @@ component CloseBtn() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg", open: shown) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
                 on dismiss => emit modal_dismissed()
-                text("Ordering", key: "heading") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+                text("Ordering", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     CloseBtn()
                 }
             }
@@ -954,7 +961,7 @@ extern dlg_disabled: Bool
 extern delegate_close: Bool
 extern show_dlg: Bool
 component SilentBtn(label: String) wraps headless::Button {
-    row(w: 100px, h: 32px, a11y_label: label) as export part trigger {
+    row(w: 100px, h: 32px, a11y_label: label) @wire(headless::Button::Trigger) as export part trigger {
         text(label)
     }
 }
@@ -962,18 +969,18 @@ export component Main() {
     col(w: 480px, h: 360px) {
         if show_dlg {
             dialog(key: "dlg", disabled: dlg_disabled, delegate_close: delegate_close) {
-                col(key: "trig_wrap", display: .contents) as export part trigger {
+                col(key: "trig_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                     row(key: "trig_host") wraps headless::Button {
-                        row(key: "trig_btn", w: 100px, h: 32px, a11y_label: "Open") as export part trigger {
+                        row(key: "trig_btn", w: 100px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
                             text("Open")
                         }
                     }
                 }
-                col(key: "panel", w: 280px, h: 160px) as export part content {
-                    text("Silent button dialog") as export part overlay_title
-                    col(key: "close_wrap", display: .contents) as export part close {
+                col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                    text("Silent button dialog") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                    col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                         row(key: "close_host") wraps headless::Button {
-                            row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Done") as export part trigger {
+                            row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Done") @wire(headless::Button::Trigger) as export part trigger {
                                 text("Done")
                             }
                         }
@@ -988,7 +995,7 @@ export component Main() {
     let source = source
         .replace(
             r#"row(key: "trig_host") wraps headless::Button {
-                        row(key: "trig_btn", w: 100px, h: 32px, a11y_label: "Open") as export part trigger {
+                        row(key: "trig_btn", w: 100px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
                             text("Open")
                         }
                     }"#,
@@ -996,7 +1003,7 @@ export component Main() {
         )
         .replace(
             r#"row(key: "close_host") wraps headless::Button {
-                            row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Done") as export part trigger {
+                            row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Done") @wire(headless::Button::Trigger) as export part trigger {
                                 text("Done")
                             }
                         }"#,
@@ -1005,12 +1012,12 @@ export component Main() {
         .replace(
             "export component Main() {",
             r#"component OpenSilentBtn() wraps headless::Button {
-    row(key: "trig_btn", w: 100px, h: 32px, a11y_label: "Open") as export part trigger {
+    row(key: "trig_btn", w: 100px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
         text("Open")
     }
 }
 component CloseSilentBtn() wraps headless::Button {
-    row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Done") as export part trigger {
+    row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Done") @wire(headless::Button::Trigger) as export part trigger {
         text("Done")
     }
 }
@@ -1121,22 +1128,22 @@ extern shown: Bool
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg", open <=> shown, delegate_close: delegate_close) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                 hold_button(key: "trig_hold", hold_ms: 100) {
                     on press => emit held_trigger()
                     row(key: "trig_hold_face", w: 110px, h: 32px, a11y_label: "Hold open")
-                        as export part trigger {
+                        @wire(headless::HoldButton::Trigger) as export part trigger {
                         text("Hold open")
                     }
                 }
             }
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Danger zone", key: "heading") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Danger zone", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     hold_button(key: "close_hold", hold_ms: 100) {
                         on press => emit held_delete()
                         row(key: "close_hold_face", w: 120px, h: 32px, a11y_label: "Hold to delete")
-                            as export part trigger {
+                            @wire(headless::HoldButton::Trigger) as export part trigger {
                             text("Hold to delete")
                         }
                     }
@@ -1427,7 +1434,7 @@ component GuardedClose(disabled: Bool, loading: Bool, ro: Bool) wraps headless::
         loading: loading,
         read_only: ro,
         a11y_label: "Close",
-    ) as export part trigger {
+    ) @wire(headless::Button::Trigger) as export part trigger {
         text("Close")
     }
 }
@@ -1439,10 +1446,10 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
                 on dismiss => emit modal_dismissed()
-                text("Guarded modal") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+                text("Guarded modal") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     col(key: "non_focusable_box", w: 40px, h: 20px) {
                         text("Not a button")
                     }
@@ -1524,7 +1531,7 @@ export component Main() {
     // Part B: Read-only modal with NO on dismiss and NO on press on wrapped Button -> parked (no exit route).
     let no_route_source = r#"@fret(1)
 component SilentClose() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         text("Close")
     }
 }
@@ -1536,9 +1543,9 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Trapped") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Trapped") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     SilentClose()
                 }
             }
@@ -1564,18 +1571,18 @@ extern show_desc_group: Bool
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg", default_open: true) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
                 col(key: "title_group", visible: show_title_group) {
                     col {
-                        text("Dialog Heading", key: "heading") as export part overlay_title
+                        text("Dialog Heading", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
                     }
                 }
                 col(key: "desc_group", visible: show_desc_group) {
                     col {
-                        text("Dialog Details", key: "desc") as export part overlay_description
+                        text("Dialog Details", key: "desc") @wire(headless::Dialog::OverlayDescription) as export part overlay_description
                     }
                 }
-                button(key: "close_btn", w: 60px, h: 28px) as export part close
+                button(key: "close_btn", w: 60px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
     }
@@ -1626,26 +1633,26 @@ export component Main() {
 fn nested_tooltip_trigger_wrapper_does_not_shadow_outer_dialog_semantics() {
     let source = r#"@fret(1)
 component SilentTrigger() wraps headless::Button {
-    row(key: "inner_btn", w: 110px, h: 32px, a11y_label: "Settings") as export part trigger {
+    row(key: "inner_btn", w: 110px, h: 32px, a11y_label: "Settings") @wire(headless::Button::Trigger) as export part trigger {
         text("Settings")
     }
 }
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg") {
-            col(key: "dlg_trig_wrap", display: .contents) as export part trigger {
+            col(key: "dlg_trig_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                 tooltip(key: "tip", trigger_wrapper: true, delay_ms: 0) {
-                    col(key: "tip_trig_wrap", display: .contents) as export part trigger {
+                    col(key: "tip_trig_wrap", display: .contents) @wire(headless::Tooltip::Trigger) as export part trigger {
                         SilentTrigger()
                     }
-                    col(key: "tip_panel", w: 140px, h: 32px) as export part content {
+                    col(key: "tip_panel", w: 140px, h: 32px) @wire(headless::Tooltip::Content) as export part content {
                         text("Open settings")
                     }
                 }
             }
-            col(key: "dlg_panel", w: 280px, h: 160px) as export part content {
-                text("Settings", key: "heading") as export part overlay_title
-                button(key: "close_btn", w: 60px, h: 28px) as export part close
+            col(key: "dlg_panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Settings", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                button(key: "close_btn", w: 60px, h: 28px) @wire(headless::Dialog::Close) as export part close
             }
         }
     }
@@ -1700,13 +1707,13 @@ action modal_dismissed()
 export component Main() {
     col(w: 480px, h: 360px) {
         alert_dialog(key: "alert", open: true) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::AlertDialog::Content) as export part content {
                 on dismiss => emit modal_dismissed()
-                text("Confirm?") as export part overlay_title
+                text("Confirm?") @wire(headless::AlertDialog::OverlayTitle) as export part overlay_title
                 button(key: "safe_btn", w: 80px, h: 32px, a11y_label: "Cancel")
-                    as export part safe_action
+                    @wire(headless::AlertDialog::SafeAction) as export part safe_action
                 button(key: "close_btn", w: 80px, h: 32px, a11y_label: "Dismiss")
-                    as export part close
+                    @wire(headless::AlertDialog::Close) as export part close
             }
         }
     }
@@ -1737,7 +1744,7 @@ fn controlled_veto_preserves_opening_focus_and_two_seat_interleaving_is_safe() {
 action close_pressed()
 extern shown: Bool
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
@@ -1745,9 +1752,9 @@ component CloseBtn() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg", open <=> shown) {
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Controlled", key: "heading") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Controlled", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     CloseBtn()
                 }
             }
@@ -1888,13 +1895,13 @@ fn compound_overlay_source_and_fretb_bundle_mount_parity() {
 action trigger_pressed()
 action close_pressed()
 component TriggerBtn() wraps headless::Button {
-    row(key: "trig_btn", w: 110px, h: 32px, a11y_label: "Open") as export part trigger {
+    row(key: "trig_btn", w: 110px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit trigger_pressed()
         text("Open")
     }
 }
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 96px, h: 32px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
@@ -1902,13 +1909,13 @@ component CloseBtn() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px) {
         dialog(key: "dlg") {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                 TriggerBtn()
             }
-            col(key: "panel", w: 280px, h: 160px) as export part content {
-                text("Parity heading", key: "heading") as export part overlay_title
-                text("Parity details", key: "desc") as export part overlay_description
-                col(key: "close_wrap", display: .contents) as export part close {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
+                text("Parity heading", key: "heading") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                text("Parity details", key: "desc") @wire(headless::Dialog::OverlayDescription) as export part overlay_description
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     CloseBtn()
                 }
             }
@@ -2107,12 +2114,12 @@ fn wide_display_contents_trigger_wrapper_allocates_zero_bytes_in_steady_state() 
 action modal_dismissed()
 extern shown: Bool
 component TargetBtn() wraps headless::Button {
-    row(key: "target_btn", w: 100px, h: 32px, a11y_label: "Open") as export part trigger {
+    row(key: "target_btn", w: 100px, h: 32px, a11y_label: "Open") @wire(headless::Button::Trigger) as export part trigger {
         text("Open")
     }
 }
 component CloseBtn() wraps headless::Button {
-    row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn", w: 100px, h: 32px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         text("Close")
     }
 }
@@ -2124,7 +2131,7 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "trig_wrap", display: .contents) as export part trigger {
+            col(key: "trig_wrap", display: .contents) @wire(headless::Dialog::Trigger) as export part trigger {
                 text("s0")
                 text("s1")
                 text("s2")
@@ -2140,10 +2147,10 @@ export component Main() {
                 text("s12")
                 TargetBtn()
             }
-            col(key: "panel", w: 280px, h: 160px) as export part content {
+            col(key: "panel", w: 280px, h: 160px) @wire(headless::Dialog::Content) as export part content {
                 on dismiss => emit modal_dismissed()
-                text("Wide wrapper") as export part overlay_title
-                col(key: "close_wrap", display: .contents) as export part close {
+                text("Wide wrapper") @wire(headless::Dialog::OverlayTitle) as export part overlay_title
+                col(key: "close_wrap", display: .contents) @wire(headless::Dialog::Close) as export part close {
                     text("c0")
                     text("c1")
                     text("c2")

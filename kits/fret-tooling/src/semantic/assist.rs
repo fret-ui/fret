@@ -189,6 +189,7 @@ impl DocumentIndex {
                                     .and_then(|parent| {
                                         crate::parts::part_control(parent, catalog, scope)
                                     })
+                                    .filter(|(_, tag)| tag.package != "fret-base")
                                     .and_then(|(owner, _)| crate::parts::control_name(&owner))
                                 {
                                     push_key(part, D::Part, owner, context);

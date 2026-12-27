@@ -401,6 +401,7 @@ pub fn plan_rename_with_catalog(
                 && let Some((_, tag)) = part.parent().and_then(|node| {
                     crate::parts::part_control(node, catalog, &scopes[document_id])
                 })
+                && tag.package != "fret-base"
                 && tag
                     .parts
                     .iter()

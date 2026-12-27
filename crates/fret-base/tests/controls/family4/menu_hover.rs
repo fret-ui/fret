@@ -38,12 +38,12 @@ fn pointer_leave_times_out_hover_submenus_and_preserves_keyboard_submenus() {
 
 #[test]
 fn controlled_submenu_siblings_share_the_parent_presentation_intent() {
-    let source = SOURCE.replace("menu &second(key: \"second\") as export part entry {", "RequestedMenu &second(key: \"second\", open: second_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)")
+    let source = SOURCE.replace("menu &second(key: \"second\") @wire(headless::Menu::Entry) as export part entry {", "RequestedMenu &second(key: \"second\", open: second_open) @wire(headless::Menu::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)")
         .replace("menu_item_checkbox &check(", r#"
-            RequestedMenu &alternate(key: "alternate", open: edit_open ?? false) as export part entry = entry {
+            RequestedMenu &alternate(key: "alternate", open: edit_open ?? false) @wire(headless::Menu::Entry) as export part entry = entry {
                 on open_change(open) => emit open_changed(open)
-                row(key: "alternate_trigger", w: 132px, h: 32px) as export part trigger
-                row(key: "alternate_panel", w: 132px, h: 32px) as export part content
+                row(key: "alternate_trigger", w: 132px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+                row(key: "alternate_panel", w: 132px, h: 32px) @wire(headless::Menu::Content) as export part content
             }
             menu_item_checkbox &check("#);
     let mut ui = Ui::new(&source);
@@ -66,7 +66,7 @@ fn controlled_submenu_siblings_share_the_parent_presentation_intent() {
 
 #[test]
 fn filtered_submenu_hover_cannot_open_on_a_timer_or_a_late_receipt() {
-    let source = SOURCE.replace("menu &second(key: \"second\") as export part entry {", "RequestedMenu &second(key: \"second\", open: second_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)");
+    let source = SOURCE.replace("menu &second(key: \"second\") @wire(headless::Menu::Entry) as export part entry {", "RequestedMenu &second(key: \"second\", open: second_open) @wire(headless::Menu::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)");
     let mut ui = Ui::new(&source);
     ui.activate("first_trigger", SeatId::PRIMARY).unwrap();
     ui.pump(0);
@@ -97,14 +97,14 @@ const SCROLLING_MENU: &str = r#"
 export component Main() {
     row {
         menu {
-            row(key: "trigger", w: 120px, h: 32px) as export part trigger
-            row(key: "panel", w: 120px, h: 65px) as export part content {
+            row(key: "trigger", w: 120px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+            row(key: "panel", w: 120px, h: 65px) @wire(headless::Menu::Content) as export part content {
                 scroll_view(key: "scroller", w: 120px, h: 65px, axis: .y) {
                     col(w: 120px, h: 128px) {
-                        menu_item(key: "one", w: 120px, h: 32px) as export part entry
-                        menu_item(key: "two", w: 120px, h: 32px) as export part entry
-                        menu_item(key: "three", w: 120px, h: 32px) as export part entry
-                        menu_item(key: "four", w: 120px, h: 32px) as export part entry
+                        menu_item(key: "one", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item(key: "two", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item(key: "three", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item(key: "four", w: 120px, h: 32px) @wire(headless::Menu::Entry) as export part entry
                     }
                 }
             }
@@ -237,10 +237,10 @@ fn hovering_parent_siblings_closes_export_without_activating_them() {
         .replace(
             "menu_item_checkbox &check(",
             r#"
-                    menu_item &plain_sibling(key: "plain_sibling", a11y_label: "Preview", w: 132px, h: 32px) as export part entry {
+                    menu_item &plain_sibling(key: "plain_sibling", a11y_label: "Preview", w: 132px, h: 32px) @wire(headless::Menu::Entry) as export part entry {
                         on select => emit select_leaf()
                     }
-                    menu_item_radio &radio_sibling(key: "radio_sibling", a11y_label: "Vector", w: 132px, h: 32px) as export part entry
+                    menu_item_radio &radio_sibling(key: "radio_sibling", a11y_label: "Vector", w: 132px, h: 32px) @wire(headless::Menu::Entry) as export part entry
                     menu_item_checkbox &check("#,
         )
         .replace("Remember files", "Include grid")
@@ -413,8 +413,8 @@ fn deep_hover_branch_survives_keyboard_takeover(event: InputEvent) {
 #[test]
 fn hover_close_respects_the_controlled_receipt_and_current_pointer() {
     let source = SOURCE.replace(
-        "menu &second(key: \"second\") as export part entry {",
-        "RequestedMenu &second(key: \"second\", open: second_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+        "menu &second(key: \"second\") @wire(headless::Menu::Entry) as export part entry {",
+        "RequestedMenu &second(key: \"second\", open: second_open) @wire(headless::Menu::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
     );
     for (veto, leave) in [(true, false), (false, false), (false, true)] {
         let mut ui = Ui::new(&source);
@@ -453,12 +453,12 @@ fn hover_close_respects_the_controlled_receipt_and_current_pointer() {
 #[test]
 fn sibling_hover_switches_a_locked_third_level() {
     let mut ui = Ui::new(&SOURCE.replace(
-        "row &other(key: \"other\", a11y_label: \"Old\", h: 32px) as export part item",
+        "row &other(key: \"other\", a11y_label: \"Old\", h: 32px) @wire(headless::Menu::Item) as export part item",
         r#"
-menu &sibling(key: "sibling") as export part entry {
-    row &sibling_trigger(key: "sibling_trigger", a11y_label: "Archive", w: 132px, h: 32px) as export part trigger
-    row &sibling_panel(key: "sibling_panel", w: 132px, h: 32px) as export part content {
-        menu_item(a11y_label: "Browse", w: 132px, h: 32px) as export part entry
+menu &sibling(key: "sibling") @wire(headless::Menu::Entry) as export part entry {
+    row &sibling_trigger(key: "sibling_trigger", a11y_label: "Archive", w: 132px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+    row &sibling_panel(key: "sibling_panel", w: 132px, h: 32px) @wire(headless::Menu::Content) as export part content {
+        menu_item(a11y_label: "Browse", w: 132px, h: 32px) @wire(headless::Menu::Entry) as export part entry
     }
 }
 "#,
@@ -487,8 +487,8 @@ menu &sibling(key: "sibling") as export part entry {
 #[test]
 fn controlled_hover_receipt_after_pointer_exit_cannot_open_or_take_focus() {
     let mut ui = Ui::new(&SOURCE.replace(
-        "menu &third(key: \"third\") as export part entry {",
-        "RequestedMenu &third(key: \"third\", open: third_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+        "menu &third(key: \"third\") @wire(headless::Menu::Entry) as export part entry {",
+        "RequestedMenu &third(key: \"third\", open: third_open) @wire(headless::Menu::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
     ));
     for name in ["first", "second"] {
         ui.activate(&format!("{name}_trigger"), SeatId::PRIMARY)

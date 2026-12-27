@@ -14,6 +14,27 @@ use fret_ui_assets::BuiltinAssetProvider;
 
 pub use package_fixture::{part, parts};
 
+/// Find behavior endpoints independently of skin export names.
+pub fn endpoints<'a>(
+    ui: &'a FretTester,
+    name: &'a str,
+) -> impl Iterator<Item = fret_core::NodeId> + 'a {
+    let mount = ui.mounted().unwrap();
+    mount
+        .live_nodes()
+        .filter(move |&node| mount.controller_part(node) == Some(name))
+}
+
+#[track_caller]
+pub fn endpoint(ui: &FretTester, name: &str) -> fret_core::NodeId {
+    let mut nodes = endpoints(ui, name);
+    let node = nodes
+        .next()
+        .unwrap_or_else(|| panic!("missing endpoint {name}"));
+    assert!(nodes.next().is_none(), "multiple endpoints named {name}");
+    node
+}
+
 pub fn packages() -> &'static EmbeddedPackages {
     static PACKAGES: OnceLock<EmbeddedPackages> = OnceLock::new();
     PACKAGES.get_or_init(|| {
@@ -107,7 +128,7 @@ pub fn blueprint(project: &ProjectCompilation) -> UiBlueprint {
 /// A composite Field has a value owner and exactly one native input.
 #[track_caller]
 pub fn field_editor(ui: &FretTester) -> fret_core::NodeId {
-    let inputs = parts(ui, "input").collect::<Vec<_>>();
+    let inputs = endpoints(ui, "input").collect::<Vec<_>>();
     assert_eq!(inputs.len(), 2);
     let mut editors = inputs.into_iter().filter(|&id| {
         ui.tree

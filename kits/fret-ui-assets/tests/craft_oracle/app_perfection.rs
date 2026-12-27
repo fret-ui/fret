@@ -487,7 +487,7 @@ export component Scene() {
 }"#,[420,450]).pointer_coarse().mount();
     ui.pump_until_settled().unwrap();
     let mut entries = 0;
-    for id in package_fixtures::parts(&ui, "entry").filter(|&id| ui.tree.is_painted(id)) {
+    for id in package_fixtures::endpoints(&ui, "entry").filter(|&id| ui.tree.is_painted(id)) {
         let r = required_bounds(&ui, id);
         assert!(r.height >= 44. && r.width >= 44., "{r:?}");
         entries += 1;
@@ -513,7 +513,7 @@ export component Scene() {
     }
     ui.pump(Duration::from_millis(300)).unwrap();
     for part in ["toast_action", "toast_dismiss", "trigger"] {
-        let node = package_fixtures::parts(&ui, part)
+        let node = package_fixtures::endpoints(&ui, part)
             .find(|&id| ui.tree.is_painted(id))
             .unwrap();
         let r = required_bounds(&ui, node);
@@ -1104,7 +1104,9 @@ export component Scene() {
                 .background
         );
         let rest_pill = required_bounds(&ui, mark);
-        assert!(rest_pill.width > 0. && rest_pill.width <= 1.5 && (rest_pill.height - 18.).abs() < 0.5);
+        assert!(
+            rest_pill.width > 0. && rest_pill.width <= 1.5 && (rest_pill.height - 18.).abs() < 0.5
+        );
         ui.hover(&Finder::Id(divider), true).unwrap();
         ui.pump(Duration::from_millis(250)).unwrap();
         assert!(ui.tree.pseudo_state(divider).contains(PseudoState::HOVERED));

@@ -346,17 +346,17 @@ export component Main() {
     col(w: 400px, h: 200px) {
         carousel &car(key: "car", w: 300px, h: 120px) {
             col(w: 300px, h: 120px, gap: 4px) {
-                row(key: "vp", w: 300px, h: 80px) as part viewport {
-                    row(key: "s1", w: 300px, h: 80px) as part slide
-                    row(key: "s2", w: 300px, h: 80px) as part slide
-                    row(key: "s3", w: 300px, h: 80px) as part slide
+                row(key: "vp", w: 300px, h: 80px) @wire(headless::Carousel::Viewport) as part viewport {
+                    row(key: "s1", w: 300px, h: 80px) @wire(headless::Carousel::Slide) as part slide
+                    row(key: "s2", w: 300px, h: 80px) @wire(headless::Carousel::Slide) as part slide
+                    row(key: "s3", w: 300px, h: 80px) @wire(headless::Carousel::Slide) as part slide
                 }
                 row(w: 300px, h: 24px, gap: 4px) {
-                    button(key: "prev", w: 24px, h: 24px) as part previous
-                    button(key: "next", w: 24px, h: 24px) as part next
-                    button(key: "d1", w: 20px, h: 20px) as part dot
-                    button(key: "d2", w: 20px, h: 20px) as part dot
-                    button(key: "d3", w: 20px, h: 20px) as part dot
+                    button(key: "prev", w: 24px, h: 24px) @wire(headless::Carousel::Previous) as part previous
+                    button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
+                    button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                    button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                    button(key: "d3", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
                 }
             }
         }
@@ -437,17 +437,17 @@ export component Main() {
     col(w: 400px, h: 200px) {
         carousel &car(key: "car", w: 300px, h: 140px, page <=> page) {
             on change(v) => emit page_changed(v)
-            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {
-                row(key: "track", w: 300px, h: 100px) as part carousel_track {
-                    row(key: "s1", w: 300px, h: 100px, hit: .opaque) as part slide
-                    row(key: "s2", w: 300px, h: 100px, hit: .opaque) as part slide
-                    row(key: "s3", w: 300px, h: 100px, hit: .opaque) as part slide
+            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                    row(key: "s1", w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                    row(key: "s2", w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                    row(key: "s3", w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
                 }
             }
-            button(key: "next", w: 30px, h: 24px) as part next
-            button(key: "d1", w: 20px, h: 20px) as part dot
-            button(key: "d2", w: 20px, h: 20px) as part dot
-            button(key: "d3", w: 20px, h: 20px) as part dot
+            button(key: "next", w: 30px, h: 24px) @wire(headless::Carousel::Next) as part next
+            button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+            button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+            button(key: "d3", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
         }
     }
 }
@@ -563,21 +563,21 @@ fn p1_1_long_track_60hz_120hz_and_max_response_deterministically_park() {
 export component Main() {{
     carousel(key: "car", w: 300px, h: 140px, spring_response: {response}) {{
         col(w: 300px, h: 140px, gap: 4px) {{
-            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {{
-                row(key: "track", w: 300px, h: 100px) as part carousel_track {{
-                    row(w: 300px, h: 100px) as part slide
-                    row(w: 300px, h: 100px) as part slide
-                    row(w: 300px, h: 100px) as part slide
-                    row(w: 300px, h: 100px) as part slide
-                    row(w: 300px, h: 100px) as part slide
+            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {{
+                row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {{
+                    row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
                 }}
             }}
             row(w: 300px, h: 24px, gap: 4px) {{
-                button(key: "d1", w: 20px, h: 20px) as part dot
-                button(key: "d2", w: 20px, h: 20px) as part dot
-                button(key: "d3", w: 20px, h: 20px) as part dot
-                button(key: "d4", w: 20px, h: 20px) as part dot
-                button(key: "d5", w: 20px, h: 20px) as part dot
+                button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d3", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d4", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d5", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
             }}
         }}
     }}
@@ -623,14 +623,14 @@ fn p1_2_mid_flight_resize_rtl_axis_switch_slide_removal_and_drag_free_reclamp() 
 extern width: Number
 export component Main() {
     carousel(key: "car", w: width * 1px, h: 140px) {
-        frame(key: "vp", w: width * 1px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: width * 1px, h: 100px) as part carousel_track {
-                row(w: width * 1px, h: 100px) as part slide
-                row(w: width * 1px, h: 100px) as part slide
-                row(w: width * 1px, h: 100px) as part slide
+        frame(key: "vp", w: width * 1px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: width * 1px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: width * 1px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(w: width * 1px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(w: width * 1px, h: 100px) @wire(headless::Carousel::Slide) as part slide
             }
         }
-        button(key: "next", w: 24px, h: 24px) as part next
+        button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
     }
 }
 "#;
@@ -670,25 +670,25 @@ export component Main() {
         direction: rtl ? .rtl : .ltr,
     ) {
         col(w: 200px, h: 160px, gap: 4px) {
-            frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {
+            frame(key: "vp", w: 200px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
                 flow(
                     key: "track",
                     dir: vertical ? .col : .row,
                     wrap: false,
                     w: 200px,
                     h: 100px,
-                ) as part carousel_track {
-                    row(w: 200px, h: 100px) as part slide
-                    row(w: 200px, h: 100px) as part slide
+                ) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                    row(w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
                     if show_third {
-                        row(w: 200px, h: 100px) as part slide
+                        row(w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
                     }
                 }
             }
             row(w: 200px, h: 24px, gap: 4px) {
-                button(key: "d1", w: 20px, h: 20px) as part dot
-                button(key: "d2", w: 20px, h: 20px) as part dot
-                button(key: "d3", w: 20px, h: 20px) as part dot
+                button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d3", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
             }
         }
     }
@@ -756,11 +756,11 @@ export component Main() {
 extern width: Number
 export component Main() {
     carousel(key: "car", w: 200px, h: 120px, drag_free: true, contain_scroll: true) {
-        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 200px, h: 100px) as part carousel_track {
-                row(w: width * 1px, h: 100px, hit: .opaque) as part slide
-                row(w: width * 1px, h: 100px, hit: .opaque) as part slide
-                row(w: width * 1px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 200px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: width * 1px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: width * 1px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: width * 1px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
     }
@@ -888,23 +888,23 @@ skin CenterAlign {
 
 component WrappedCarousel(...root: Props<Layout>) {
     carousel(key: "forwarded_car", w: 300px, h: 120px, ...root) {
-        row(key: "f_s1", w: 100px, h: 40px) as part slide
+        row(key: "f_s1", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
     }
 }
 
 export component Main() {
     col(w: 400px, h: 400px) {
         carousel(key: "direct_center", w: 300px, h: 100px, align: .center) {
-            row(key: "dc_s1", w: 100px, h: 40px) as part slide
+            row(key: "dc_s1", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         carousel(key: "direct_stretch", w: 300px, h: 100px, align: .stretch) {
-            row(key: "ds_s1", w: 100px) as part slide
+            row(key: "ds_s1", w: 100px) @wire(headless::Carousel::Slide) as part slide
         }
         carousel(key: "direct_baseline", w: 300px, h: 100px, align: .baseline) {
-            row(key: "db_s1", w: 80px, h: 40px) as part slide
+            row(key: "db_s1", w: 80px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         carousel(key: "skinned_center", w: 300px, h: 100px, skin: CenterAlign) {
-            row(key: "sc_s1", w: 100px, h: 40px) as part slide
+            row(key: "sc_s1", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         WrappedCarousel(align: .center)
     }
@@ -945,23 +945,23 @@ export component Main() {
     col(w: 400px, h: 240px) {
         button(key: "outside_btn", w: 80px, h: 24px)
         carousel(key: "car", w: 300px, h: 160px, page <=> page, loop: true, snap_align: .center) {
-            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {
-                row(key: "track", w: 300px, h: 100px) as part carousel_track {
-                    row(key: "s1", w: 300px, h: 100px) as part slide {
+            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                    row(key: "s1", w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide {
                         button(key: "b1", w: 80px, h: 30px)
                     }
-                    row(key: "s2", w: 300px, h: 100px) as part slide {
+                    row(key: "s2", w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide {
                         button(key: "b2", w: 80px, h: 30px)
                     }
-                    row(key: "s3", w: 300px, h: 100px) as part slide {
+                    row(key: "s3", w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide {
                         button(key: "b3", w: 80px, h: 30px)
                     }
                 }
             }
             row(w: 300px, h: 24px, gap: 4px) {
-                button(key: "d1", w: 20px, h: 20px) as part dot
-                button(key: "d2", w: 20px, h: 20px) as part dot
-                button(key: "d3", w: 20px, h: 20px) as part dot
+                button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+                button(key: "d3", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
             }
         }
     }
@@ -1035,12 +1035,12 @@ fn p1_6_track_drag_external_page_change_retires_capture_and_ignores_stale_releas
 extern page: Int = "car.page"
 export component Main() {
     carousel(key: "car", w: 300px, h: 120px, page <=> page) {
-        frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 300px, h: 100px) as part carousel_track {
-                row(w: 300px, h: 100px, hit: .opaque) as part slide
-                row(w: 300px, h: 100px, hit: .opaque) as part slide
-                row(w: 300px, h: 100px, hit: .opaque) as part slide
-                row(w: 300px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
     }
@@ -1090,12 +1090,12 @@ export component Main() {
     state page: Int = 1
     carousel(key: "car", w: 200px, h: 120px, page <=> page, drag_free: true) {
         on change(v) => emit page_changed(v)
-        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 200px, h: 100px) as part carousel_track {
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 200px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
     }
@@ -1196,14 +1196,14 @@ fn p1_8_initial_short_content_degrades_loop_and_republishes_scalar_outputs() {
 export component Main() {
     col(w: 400px, h: 160px) {
         carousel &car(key: "car", w: 400px, h: 120px, loop: true) {
-            frame(key: "vp", w: 400px, h: 80px, overflow: .clip) as part viewport {
-                row(key: "track", w: 400px, h: 80px) as part carousel_track {
-                    row(w: 100px, h: 80px) as part slide
-                    row(w: 100px, h: 80px) as part slide
+            frame(key: "vp", w: 400px, h: 80px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                row(key: "track", w: 400px, h: 80px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                    row(w: 100px, h: 80px) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 100px, h: 80px) @wire(headless::Carousel::Slide) as part slide
                 }
             }
-            button(key: "prev", w: 24px, h: 24px) as part previous
-            button(key: "next", w: 24px, h: 24px) as part next
+            button(key: "prev", w: 24px, h: 24px) @wire(headless::Carousel::Previous) as part previous
+            button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
         }
         row(key: "ext_prev", disabled: !&car.can_prev)
         row(key: "ext_next", disabled: !&car.can_next)
@@ -1302,13 +1302,13 @@ export component Main() {
         contain_scroll: true,
         drag_free: true,
     ) {
-        frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 300px, h: 100px) as part carousel_track {
-                row(w: 100px, h: 100px, hit: .opaque) as part slide
-                row(w: 100px, h: 100px, hit: .opaque) as part slide
-                row(w: 100px, h: 100px, hit: .opaque) as part slide
-                row(w: 100px, h: 100px, hit: .opaque) as part slide
-                row(w: 100px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: 100px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 100px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 100px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 100px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 100px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
     }
@@ -1334,10 +1334,10 @@ fn rubber_band_overscroll_regrab_and_max_response_rebound_bounds() {
             r#"@fret(1)
 export component Main() {{
     carousel(key: "car", w: {view_w}px, h: 100px, spring_response: {response}) {{
-        frame(key: "vp", w: {view_w}px, h: 100px, overflow: .clip) as part viewport {{
-            row(key: "track", w: {view_w}px, h: 100px) as part carousel_track {{
-                row(key: "s1", w: {view_w}px, h: 100px, hit: .opaque) as part slide
-                row(key: "s2", w: {view_w}px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: {view_w}px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {{
+            row(key: "track", w: {view_w}px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {{
+                row(key: "s1", w: {view_w}px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s2", w: {view_w}px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }}
         }}
     }}
@@ -1421,13 +1421,13 @@ fn drag_free_skip_snaps_hold_velocity_reset_and_controlled_receipts() {
             r#"@fret(1)
 export component Main() {{
     carousel(key: "car", w: 200px, h: 100px, {extra}) {{
-        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {{
-            row(key: "track", w: 200px, h: 100px) as part carousel_track {{
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {{
+            row(key: "track", w: 200px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {{
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }}
         }}
     }}
@@ -1497,11 +1497,11 @@ action page_request(Int)
 export component Main() {
     carousel(key: "car", w: 200px, h: 100px, page: page) {
         on change(v) => emit page_request(v)
-        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 200px, h: 100px) as part carousel_track {
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 200px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
     }
@@ -1575,16 +1575,16 @@ fn align_modes_and_contain_scroll_with_truly_variable_width_items_and_gap() {
             r#"@fret(1)
 export component Main() {{
     carousel(key: "car", w: 300px, h: 140px, snap_align: .{align}, contain_scroll: {contain}) {{
-        frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {{
-            row(key: "track", w: 300px, h: 100px, gap: 12px) as part carousel_track {{
-                row(key: "s1", w: 180px, h: 100px) as part slide
-                row(key: "s2", w: 120px, h: 100px) as part slide
-                row(key: "s3", w: 240px, h: 100px) as part slide
-                row(key: "s4", w: 150px, h: 100px) as part slide
-                row(key: "s5", w: 200px, h: 100px) as part slide
+        frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {{
+            row(key: "track", w: 300px, h: 100px, gap: 12px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {{
+                row(key: "s1", w: 180px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s2", w: 120px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s3", w: 240px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s4", w: 150px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s5", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
             }}
         }}
-        button(key: "next", w: 24px, h: 24px) as part next
+        button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
     }}
 }}"#
         )
@@ -1632,16 +1632,16 @@ action slide4_clicked()
 export component Main() {
     carousel(key: "car", w: 400px, h: 140px, loop: true, snap_align: .center) {
         col(w: 400px, h: 140px, gap: 8px) {
-            frame(key: "vp", w: 400px, h: 100px, overflow: .clip) as part viewport {
-                row(key: "track", w: 400px, h: 100px) as part carousel_track {
-                    row(key: "s1", w: 200px, h: 100px) as part slide {
+            frame(key: "vp", w: 400px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                row(key: "track", w: 400px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                    row(key: "s1", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide {
                         button(key: "s1_btn", w: 180px, h: 80px) {
                             on click => emit slide1_clicked()
                         }
                     }
-                    row(key: "s2", w: 200px, h: 100px) as part slide
-                    row(key: "s3", w: 200px, h: 100px) as part slide
-                    row(key: "s4", w: 200px, h: 100px) as part slide {
+                    row(key: "s2", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(key: "s3", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                    row(key: "s4", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide {
                         button(key: "s4_btn", w: 180px, h: 80px) {
                             on click => emit slide4_clicked()
                         }
@@ -1649,8 +1649,8 @@ export component Main() {
                 }
             }
             row(w: 400px, h: 24px, gap: 8px) {
-                button(key: "prev", w: 24px, h: 24px) as part previous
-                button(key: "next", w: 24px, h: 24px) as part next
+                button(key: "prev", w: 24px, h: 24px) @wire(headless::Carousel::Previous) as part previous
+                button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
             }
         }
     }
@@ -1693,14 +1693,14 @@ export component Main() {
     let fast_loop = r#"@fret(1)
 export component Main() {
     carousel(key: "car", w: 400px, h: 140px, loop: true, spring_response: 0.08) {
-        frame(key: "vp", w: 400px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 400px, h: 100px) as part carousel_track {
-                row(key: "s1", w: 400px, h: 100px) as part slide
-                row(key: "s2", w: 400px, h: 100px) as part slide
-                row(key: "s3", w: 400px, h: 100px) as part slide
+        frame(key: "vp", w: 400px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 400px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(key: "s1", w: 400px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s2", w: 400px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s3", w: 400px, h: 100px) @wire(headless::Carousel::Slide) as part slide
             }
         }
-        button(key: "prev", w: 24px, h: 24px) as part previous
+        button(key: "prev", w: 24px, h: 24px) @wire(headless::Carousel::Previous) as part previous
     }
 }
 "#;
@@ -1747,15 +1747,15 @@ fn p2_5_and_p2_6_motion_lease_recovery_and_zero_size_viewport_axis_switch() {
     let lease_src = r#"@fret(1)
 export component Main() {
     carousel(key: "car", w: 400px, h: 140px, loop: true, snap_align: .center) {
-        frame(key: "vp", w: 400px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 400px, h: 100px) as part carousel_track {
-                row(key: "s1", w: 200px, h: 100px) as part slide
-                row(key: "s2", w: 200px, h: 100px) as part slide
-                row(key: "s3", w: 200px, h: 100px) as part slide
-                row(key: "s4", w: 200px, h: 100px) as part slide
+        frame(key: "vp", w: 400px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 400px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(key: "s1", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s2", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s3", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s4", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
             }
         }
-        button(key: "next", w: 24px, h: 24px) as part next
+        button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
     }
 }
 "#;
@@ -1821,18 +1821,18 @@ export component Main() {
             w: collapsed ? 0px : 400px,
             h: collapsed ? 0px : 100px,
             overflow: .clip,
-        ) as part viewport {
+        ) @wire(headless::Carousel::Viewport) as part viewport {
             flow(
                 key: "track",
                 dir: vertical ? .col : .row,
                 wrap: false,
                 w: 400px,
                 h: 100px,
-            ) as part carousel_track {
-                row(key: "s1", w: 200px, h: 100px) as part slide
-                row(key: "s2", w: 200px, h: 100px) as part slide
-                row(key: "s3", w: 200px, h: 100px) as part slide
-                row(key: "s4", w: 200px, h: 100px) as part slide
+            ) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(key: "s1", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s2", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s3", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s4", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
             }
         }
     }
@@ -1890,13 +1890,13 @@ export component Main() {
     col(w: 320px, h: 240px) {
         carousel(key: "car", w: 300px, h: 140px) {
             col(w: 300px, h: 140px, gap: 4px) {
-                frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {
-                    row(key: "track", w: 300px, h: 100px) as part carousel_track {
-                        row(w: 300px, h: 100px) as part slide
-                        row(w: 300px, h: 100px) as part slide
+                frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                    row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                        row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+                        row(w: 300px, h: 100px) @wire(headless::Carousel::Slide) as part slide
                     }
                 }
-                button(key: "next", w: 24px, h: 24px) as part next
+                button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
             }
         }
     }
@@ -1990,10 +1990,10 @@ export component Main() {
             loop: looping,
             disabled: disabled_flag,
         ) {
-            row(w: 100px, h: 40px) as part slide
-            row(w: 100px, h: 40px) as part slide
-            row(w: 100px, h: 40px) as part slide
-            row(w: 100px, h: 40px) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         text(f"{&car.page_count}", key: "out_pages")
         row(key: "out_prev", disabled: !&car.can_prev)
@@ -2078,8 +2078,8 @@ extern ext_page: Int
 export component Main() {
     col(w: 300px, h: 120px) {
         carousel &car(key: "car", page: ext_page) {
-            row(w: 100px, h: 40px) as part slide
-            row(w: 100px, h: 40px) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         row(key: "out_next", disabled: !&car.can_next)
     }
@@ -2103,8 +2103,8 @@ export component Main() {
 export component Main() {
     col(w: 300px, h: 120px) {
         carousel &car(key: "car") {
-            row(w: 100px, h: 40px) as part slide
-            row(w: 100px, h: 40px) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         row(key: "out_next", disabled: !&car.can_next)
     }
@@ -2114,8 +2114,8 @@ export component Main() {
 export component Main() {
     col(w: 300px, h: 120px) {
         carousel &car(key: "car", read_only: true) {
-            row(w: 100px, h: 40px) as part slide
-            row(w: 100px, h: 40px) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 100px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
         row(key: "out_next", disabled: !&car.can_next)
     }
@@ -2159,13 +2159,13 @@ fn p2_10_stop_on_last_pauses_auto_and_manual_and_resumes_with_loop() {
 export component Main() {{
     col(w: 240px, h: 140px) {{
         carousel(key: "car", w: 200px, h: 100px, loop: {loop_flag}, autoplay: 100, stop_on_last: true) {{
-            row(w: 200px, h: 60px) as part slide
-            row(w: 200px, h: 60px) as part slide
-            row(w: 200px, h: 60px) as part slide
-            button(key: "toggle", w: 60px, h: 24px) as part autoplay_toggle
-            button(key: "d1", w: 20px, h: 20px) as part dot
-            button(key: "d2", w: 20px, h: 20px) as part dot
-            button(key: "d3", w: 20px, h: 20px) as part dot
+            row(w: 200px, h: 60px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 200px, h: 60px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 200px, h: 60px) @wire(headless::Carousel::Slide) as part slide
+            button(key: "toggle", w: 60px, h: 24px) @wire(headless::Carousel::AutoplayToggle) as part autoplay_toggle
+            button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+            button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
+            button(key: "d3", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as part dot
         }}
         button(key: "outside", w: 60px, h: 20px)
     }}
@@ -2257,14 +2257,14 @@ fn stop_on_interaction_reduced_motion_and_rtl() {
     let stop_interaction = r#"@fret(1)
 export component Main() {
     carousel(key: "car", w: 200px, h: 120px, loop: true, autoplay: 100, stop_on_interaction: true) {
-        frame(key: "vp", w: 200px, h: 80px, overflow: .clip) as part viewport {
-            row(key: "track", w: 200px, h: 80px) as part carousel_track {
-                row(w: 200px, h: 80px) as part slide
-                row(w: 200px, h: 80px) as part slide
-                row(w: 200px, h: 80px) as part slide
+        frame(key: "vp", w: 200px, h: 80px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 200px, h: 80px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: 200px, h: 80px) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 80px) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 80px) @wire(headless::Carousel::Slide) as part slide
             }
         }
-        button(key: "next", w: 24px, h: 24px) as part next
+        button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
     }
 }
 "#;
@@ -2293,10 +2293,10 @@ export component Main() {
 export component Main() {
     col(w: 300px, h: 140px, direction: .rtl) {
         carousel(key: "car", w: 300px, h: 140px, direction: .rtl, focus_mode: .all) {
-            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) as part viewport {
-                row(key: "track", w: 300px, h: 100px) as part carousel_track {
-                    row(w: 300px, h: 100px, hit: .opaque) as part slide
-                    row(w: 300px, h: 100px, hit: .opaque) as part slide
+            frame(key: "vp", w: 300px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                row(key: "track", w: 300px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                    row(w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                    row(w: 300px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
                 }
             }
         }
@@ -2633,10 +2633,10 @@ export component Main() {
     col(w: 400px, h: 600px, gap: 4px) {
         for i in [1, 2, 3, 4, 5, 6] key i {
             carousel(w: 200px, h: 80px, loop: true, autoplay: 5000) {
-                frame(w: 200px, h: 80px, overflow: .clip) as part viewport {
-                    row(w: 200px, h: 80px) as part carousel_track {
-                        row(w: 200px, h: 80px) as part slide
-                        row(w: 200px, h: 80px) as part slide
+                frame(w: 200px, h: 80px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+                    row(w: 200px, h: 80px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                        row(w: 200px, h: 80px) @wire(headless::Carousel::Slide) as part slide
+                        row(w: 200px, h: 80px) @wire(headless::Carousel::Slide) as part slide
                     }
                 }
             }
@@ -2677,15 +2677,15 @@ export component Main() {
     let looping_vertical = r#"@fret(1)
 export component Main() {
     carousel &car(key: "car", w: 200px, h: 240px, orientation: .vertical, loop: true, snap_align: .center) {
-        frame(key: "vp", w: 200px, h: 200px, overflow: .clip) as part viewport {
-            col(key: "track", w: 200px, h: 200px) as part carousel_track {
-                row(key: "s1", w: 200px, h: 100px, hit: .opaque) as part slide
-                row(key: "s2", w: 200px, h: 100px, hit: .opaque) as part slide
-                row(key: "s3", w: 200px, h: 100px, hit: .opaque) as part slide
-                row(key: "s4", w: 200px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 200px, h: 200px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            col(key: "track", w: 200px, h: 200px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(key: "s1", w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s2", w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s3", w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(key: "s4", w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
-        button(key: "next", w: 24px, h: 24px) as part next
+        button(key: "next", w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
     }
 }
 "#;
@@ -2710,11 +2710,11 @@ export component Main() {
     let discrete = r#"@fret(1)
 export component Main() {
     carousel &car(key: "car", w: 200px, h: 240px, orientation: .vertical, loop: true) {
-        col(key: "vp", w: 200px, h: 200px) as part viewport {
-            row(key: "s1", w: 200px, h: 100px) as part slide
-            row(key: "s2", w: 200px, h: 100px) as part slide
-            row(key: "s3", w: 200px, h: 100px) as part slide
-            row(key: "s4", w: 200px, h: 100px) as part slide
+        col(key: "vp", w: 200px, h: 200px) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "s1", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+            row(key: "s2", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+            row(key: "s3", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
+            row(key: "s4", w: 200px, h: 100px) @wire(headless::Carousel::Slide) as part slide
         }
     }
 }
@@ -2779,17 +2779,17 @@ extern status_text: String = "status_text"
 export component Main() {
     state page: Int = 1
     carousel(key: "car", w: 200px, h: 140px, page <=> page, autoplay: 1000, focus_mode: .all) {
-        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) as part viewport {
-            row(key: "track", w: 200px, h: 100px) as part carousel_track {
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
-                row(w: 200px, h: 100px, hit: .opaque) as part slide
+        frame(key: "vp", w: 200px, h: 100px, overflow: .clip) @wire(headless::Carousel::Viewport) as part viewport {
+            row(key: "track", w: 200px, h: 100px) @wire(headless::Carousel::CarouselTrack) as part carousel_track {
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+                row(w: 200px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             }
         }
         row(key: "status_wrap", visible: status_visible) {
-            text(status_text, key: "status") as part status
+            text(status_text, key: "status") @wire(headless::Carousel::Status) as part status
         }
-        button(key: "next_btn", w: 32px, h: 32px) as part next
+        button(key: "next_btn", w: 32px, h: 32px) @wire(headless::Carousel::Next) as part next
     }
 }
 "#;

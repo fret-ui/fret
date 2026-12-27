@@ -31,10 +31,10 @@ export component Scene() {
     form &form(key: "form", w: 240px) {
         on submit => emit save(title)
         field &field(key: "field", value <=> title using .enter, required: true) {
-            text_area &editor(key: "editor", primary_enter_submit: true, h: 48px) as part input
-            text &feedback("", key: "feedback", h: 24px) as part error
+            text_area &editor(key: "editor", primary_enter_submit: true, h: 48px) @wire(headless::Field::Input) as part input
+            text &feedback("", key: "feedback", h: 24px) @wire(headless::Field::Error) as part error
         }
-        frame &save(key: "save", a11y_label: "Save", h: 32px) as part trigger
+        frame &save(key: "save", a11y_label: "Save", h: 32px) @wire(headless::Form::Trigger) as part trigger
     }
 }
 "#;
@@ -55,9 +55,9 @@ export component Scene() {
         w: 250px,
         h: 32px,
     ) {
-        row &track(key: "track", w: 250px, h: 32px) as part track {
-            frame &lower(key: "lower", w: 10px, h: 24px, a11y_label: "Lower") as part thumb
-            frame &upper(key: "upper", w: 10px, h: 24px, a11y_label: "Upper") as part thumb
+        row &track(key: "track", w: 250px, h: 32px) @wire(headless::Slider::Track) as part track {
+            frame &lower(key: "lower", w: 10px, h: 24px, a11y_label: "Lower") @wire(headless::Slider::Thumb) as part thumb
+            frame &upper(key: "upper", w: 10px, h: 24px, a11y_label: "Upper") @wire(headless::Slider::Thumb) as part thumb
         }
     }
 }

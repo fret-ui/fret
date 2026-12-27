@@ -20,30 +20,30 @@ export component MenuChain() {
                 w: 72px,
                 h: 24px,
                 a11y_label: "File",
-            ) as export part trigger
-            col &first_panel(key: "first_panel", w: 72px, h: 48px) as export part content {
-                menu &second(key: "second") as export part entry {
+            ) @wire(headless::Menu::Trigger) as export part trigger
+            col &first_panel(key: "first_panel", w: 72px, h: 48px) @wire(headless::Menu::Content) as export part content {
+                menu &second(key: "second") @wire(headless::Menu::Entry) as export part entry {
                     row &second_trigger(
                         key: "second_trigger",
                         w: 72px,
                         h: 24px,
                         a11y_label: "Recent",
-                    ) as export part trigger
-                    col &second_panel(key: "second_panel", w: 72px, h: 48px) as export part content {
-                        menu &third(key: "third") as export part entry {
+                    ) @wire(headless::Menu::Trigger) as export part trigger
+                    col &second_panel(key: "second_panel", w: 72px, h: 48px) @wire(headless::Menu::Content) as export part content {
+                        menu &third(key: "third") @wire(headless::Menu::Entry) as export part entry {
                             row &third_trigger(
                                 key: "third_trigger",
                                 w: 72px,
                                 h: 24px,
                                 a11y_label: "Projects",
-                            ) as export part trigger
-                            row &third_panel(key: "third_panel", w: 72px, h: 48px) as export part content {
+                            ) @wire(headless::Menu::Trigger) as export part trigger
+                            row &third_panel(key: "third_panel", w: 72px, h: 48px) @wire(headless::Menu::Content) as export part content {
                                 menu_item &leaf(
                                     key: "leaf",
                                     w: 72px,
                                     h: 24px,
                                     a11y_label: "Open",
-                                ) as export part entry
+                                ) @wire(headless::Menu::Entry) as export part entry
                             }
                         }
                     }
@@ -238,9 +238,9 @@ fn portal_safe_corridor_changes_apply_to_an_open_submenu() {
             "col &host(w: 400px, h: 160px) @portal_host(space: .local, clip: .surface, modal: .surface) {",
         )
         .replace(
-            r#"col &second_panel(key: "second_panel", w: 72px, h: 48px) as export part content {"#,
+            r#"col &second_panel(key: "second_panel", w: 72px, h: 48px) @wire(headless::Menu::Content) as export part content {"#,
             r#"col &second_panel(key: "second_panel", w: 72px, h: 48px, safe_corridor: corridor)
-                as export part content @portal(to: &host)
+                @wire(headless::Menu::Content) as export part content @portal(to: &host)
                 @anchor_to(&second_trigger, placement: .end_top, collision: .flip_shift) {"#,
         );
     let mut chain = MenuChain::open_source(&source);

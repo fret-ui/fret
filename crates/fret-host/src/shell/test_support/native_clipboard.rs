@@ -108,7 +108,7 @@ fn primary_selection_paste_commits_field_and_invalidates_validation_in_one_turn(
             export component Surface() {
                 field &title(key: "title", value <=> title using .enter) {
                     text_input &editor(key: "editor", w: 160dp, h: 28dp, middle_mouse_paste: true)
-                        as part input
+                        @wire(headless::Field::Input) as part input
                 }
             }
         "#,
@@ -194,8 +194,8 @@ fn native_clipboard_updates_a_typing_drag_numbers_live_edit_and_validation() {
     extern amount: Int = "amount"
     export component Surface() {
         drag_number &number(key: "number", value <=> amount, min: 0, max: 100, integer: true, w: 120dp, h: 30dp) {
-            text_input &editor(key: "editor", w: 100dp, h: 30dp) as part input
-            frame(w: 20dp, h: 30dp) as part handle
+            text_input &editor(key: "editor", w: 100dp, h: 30dp) @wire(headless::DragNumber::Input) as part input
+            frame(w: 20dp, h: 30dp) @wire(headless::DragNumber::Handle) as part handle
         }
     }
     "#,

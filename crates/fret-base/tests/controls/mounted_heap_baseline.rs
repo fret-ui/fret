@@ -18,7 +18,7 @@ fn warmed_flush_with_many_dirty_controller_bindings_allocates_nothing() {
     for index in 0..COUNT {
         writeln!(
             source,
-            "toggle &toggle_{index}(value: enabled) {{ row as export part trigger }}"
+            "toggle &toggle_{index}(value: enabled) {{ row @wire(headless::Toggle::Trigger) as export part trigger }}"
         )
         .unwrap();
         writeln!(
@@ -75,7 +75,7 @@ export component Row() {
     row(role: .row, h: 24px, gap: 8px, align_y: .center) {
         text(title, w: 1fr)
         toggle(w: 24px, h: 16px, value <=> enabled) {
-            row(w: 24px, h: 16px) as export part trigger
+            row(w: 24px, h: 16px) @wire(headless::Toggle::Trigger) as export part trigger
         }
     }
 }

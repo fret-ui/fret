@@ -529,7 +529,7 @@ fn base_control_descriptors_drive_validation_generation_and_schema() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("descriptor.unknown-part"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("E205"));
 
     let bad_wire = include_str!("../fixtures/base_controls.fret").replace(
         "@wire(headless::Toggle::Trigger)",
@@ -543,6 +543,7 @@ fn base_control_descriptors_drive_validation_generation_and_schema() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("E205"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("descriptor.unknown-part"));
 }
 
 #[test]

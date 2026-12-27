@@ -945,26 +945,26 @@ export component App() {
     out opened: Bool = &select.open || &combo.open || &auto.open || &palette.open
     col {
         meter &reading(value: 2, minimum: 0, maximum: 10)
-        drag_number &drag(minimum: 0.0, maximum: 10.0)
-        slider(minimum: 0, maximum: 10)
-        tree_view(external_drop_kind: 42)
-        select &select
-        combobox &combo
-        autocomplete &auto
-        command_palette &palette
-        menu(arg: "test", close_on_select: true) { menu_item(arg: 1) }
+        drag_number &drag(minimum: 0.0, maximum: 10.0) { row @wire(headless::DragNumber::Input) }
+        slider(minimum: 0, maximum: 10) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
+        tree_view(external_drop_kind: 42) { row @wire(headless::TreeView::Content) }
+        select &select { row @wire(headless::Select::Trigger); row @wire(headless::Select::Content) }
+        combobox &combo { row @wire(headless::Combobox::Input); row @wire(headless::Combobox::Content) }
+        autocomplete &auto { row @wire(headless::Autocomplete::Input); row @wire(headless::Autocomplete::Content) }
+        command_palette &palette { row @wire(headless::CommandPalette::Content); row @wire(headless::CommandPalette::Input) }
+        menu(arg: "test", close_on_select: true) { row @wire(headless::Menu::Content); menu_item(arg: 1) }
         button(arg: true) { on press => {} }
-        hold_button(arg: "hold") { on press => {} }
+        hold_button(arg: "hold") { on press => {}; row @wire(headless::HoldButton::Trigger) }
         typewriter { on complete => {}; on advance => {} }
         accordion(multiple: false) {
             on change(key: selected) => emit self::selection(selected)
-            row(item_key: 3) as part trigger
-            row(item_key: 3) as part content
+            row(item_key: 3) @wire(headless::Accordion::Trigger) as part trigger
+            row(item_key: 3) @wire(headless::Accordion::Content) as part content
         }
         accordion(multiple: true) {
             on change(keys: selected) => emit self::selections(selected)
-            row(item_key: "row") as part trigger
-            row(item_key: "row") as part content
+            row(item_key: "row") @wire(headless::Accordion::Trigger) as part trigger
+            row(item_key: "row") @wire(headless::Accordion::Content) as part content
         }
     }
 }
@@ -987,9 +987,9 @@ export component App() {
 #[test]
 fn host_bus_keeps_distinct_wraps_of_the_same_controller() {
     let output = app(r#"
-component First(inout! value: Number) wraps headless::Slider { row(value <=> value) }
-component Second(inout! value: Number) wraps headless::Slider { row(value <=> value) }
-component Third() wraps headless::Slider { row }
+component First(inout! value: Number) wraps headless::Slider { row(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
+component Second(inout! value: Number) wraps headless::Slider { row(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
+component Third() wraps headless::Slider { row { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
 export component App() {
     state value: Number = 1.0
     col { First(value <=> value); Second(value <=> value); Third() }

@@ -1263,7 +1263,7 @@ export component Main() {
 export component ControlledAlert() wraps headless::AlertDialog {
     col &host(w: 200px, h: 160px, open: false)
         @portal_host(space: .local, clip: .surface, modal: .surface) {
-        col &panel(w: 120px, h: 80px) as part content @portal(to: &host)
+        col &panel(w: 120px, h: 80px) @wire(headless::AlertDialog::Content) as part content @portal(to: &host)
     }
 }
 "#;
@@ -1484,9 +1484,9 @@ fn standalone_dialog_modality_and_safe_focus_follow_the_wrapper() {
             r#"@fret(1)
 export component Main() wraps headless::{wrapper} {{
     stack &host(w: 200px, h: 150px{modal_prop}) @portal_host(space: .local, clip: .panel, modal: .local) {{
-        col &dialog(w: 120px, h: 80px{layer_prop}) as part content @portal(to: &host) {{
+        col &dialog(w: 120px, h: 80px{layer_prop}) @wire(headless::{wrapper}::Content) as part content @portal(to: &host) {{
             button &other(w: 40px, h: 20px)
-            button &safe(w: 40px, h: 20px) as part safe_action
+            button &safe(w: 40px, h: 20px) @wire(headless::{wrapper}::SafeAction) as part safe_action
         }}
     }}
 }}"#

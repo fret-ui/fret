@@ -4,7 +4,7 @@ extern draft: String
 export component Main() {
     col &main(key: "main") {
         toggle &toggle(key: "toggle") {
-            row &trigger(key: "trigger") as export part trigger
+            row &trigger(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
         }
         text_input &editor(key: "editor", value <=> draft using .enter)
         frame &paint(key: "paint", opacity: 0.75)
@@ -15,7 +15,7 @@ export component Main() {
             }
         }
         switch &fresh(key: "fresh", default_value: true) {
-            row as export part trigger
+            row @wire(headless::Switch::Trigger) as export part trigger
         }
         if &fresh.value { text &ready("Ready", key: "ready") }
     }

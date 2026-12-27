@@ -39,9 +39,9 @@ fn direct_bundle_closures_drain_presence_before_switching_to_mixed_publication()
 extern opened: Bool
 export component Main() {
     menu &menu(open: opened) {
-        row(w: 100px, h: 32px) as export part trigger
-        col &panel(w: 100px, h: 32px) as export part content {
-            menu_item(h: 32px) as export part entry
+        row(w: 100px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+        col &panel(w: 100px, h: 32px) @wire(headless::Menu::Content) as export part content {
+            menu_item(h: 32px) @wire(headless::Menu::Entry) as export part entry
         }
     }
 }
@@ -255,16 +255,16 @@ action dismiss_child() = "dismiss_child"
 export component Main() {
     col(w: 480px, h: 360px) {
         menu &parent(key: "parent") {
-            row(key: "open-parent", w: 96px, h: 36px) as export part trigger
-            col(key: "parent-panel", w: 130px, h: 64px) as export part content {
-                menu(open: child_open) as export part entry {
-                    row(key: "open-child", disabled: child_disabled, w: 130px, h: 32px) as export part trigger
-                    col(key: "child-panel", w: 110px, h: 32px) as export part content {
+            row(key: "open-parent", w: 96px, h: 36px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "parent-panel", w: 130px, h: 64px) @wire(headless::Menu::Content) as export part content {
+                menu(open: child_open) @wire(headless::Menu::Entry) as export part entry {
+                    row(key: "open-child", disabled: child_disabled, w: 130px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+                    col(key: "child-panel", w: 110px, h: 32px) @wire(headless::Menu::Content) as export part content {
                         on dismiss => emit dismiss_child()
-                        menu_item(key: "child-entry", h: 32px) as export part entry
+                        menu_item(key: "child-entry", h: 32px) @wire(headless::Menu::Entry) as export part entry
                     }
                 }
-                menu_item(key: "sibling", w: 130px, h: 32px) as export part entry
+                menu_item(key: "sibling", w: 130px, h: 32px) @wire(headless::Menu::Entry) as export part entry
             }
         }
         row(key: "parent-marker") @visual_from(&parent, .open) {
@@ -350,6 +350,11 @@ fn menu_open_projects_from_the_root_and_disabled_submenu_cannot_open() {
 
     let source = SUBMENU
         .replace("menu &parent", "context_menu &parent")
+        .replacen("Menu::", "ContextMenu::", 3)
+        .replace(
+            "h: 32px) @wire(headless::Menu::Entry) as export part entry\n            }",
+            "h: 32px) @wire(headless::ContextMenu::Entry) as export part entry\n            }",
+        )
         .replace("key: \"parent\"", "key: \"parent\", default_open: true");
     let context = Scene::new(&source);
     assert_eq!(
@@ -369,10 +374,10 @@ extern next: Bool = "next"
 export component Main() {
     col(w: 480px, h: 360px) {
         menu {
-            row(key: "trigger", w: 120px, h: 32px) as export part trigger
-            col(key: "panel", w: 120px, h: 64px) as export part content {
-                menu_item_radio(key: "old", value <=> old, h: 32px) as export part entry
-                menu_item_radio(key: "next", value <=> next, close_on_select: true, h: 32px) as export part entry
+            row(key: "trigger", w: 120px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "panel", w: 120px, h: 64px) @wire(headless::Menu::Content) as export part content {
+                menu_item_radio(key: "old", value <=> old, h: 32px) @wire(headless::Menu::Entry) as export part entry
+                menu_item_radio(key: "next", value <=> next, close_on_select: true, h: 32px) @wire(headless::Menu::Entry) as export part entry
             }
         }
     }
@@ -521,8 +526,8 @@ fn controlled_radio_readback_settles_its_local_slot_peer() {
         )
         .replace("value <=> old", "default_value: true")
         .replace(
-            r#"menu_item_radio(key: "next", value <=> next, close_on_select: true, h: 32px) as export part entry"#,
-            "ControlledRadio(checked: next) as export part entry = entry { on change(checked) => emit change(checked) }",
+            r#"menu_item_radio(key: "next", value <=> next, close_on_select: true, h: 32px) @wire(headless::Menu::Entry) as export part entry"#,
+            "ControlledRadio(checked: next) @wire(headless::Menu::Entry) as export part entry = entry { on change(checked) => emit change(checked) }",
         );
     let mut scene = open_radio_scene(&source);
     let [old, next] = [scene.node("old"), scene.node("next")];
@@ -679,10 +684,10 @@ export component Main() {
     state old: Bool = true
     state next: Bool = false
     menu {
-        row(key: "trigger", w: 120px, h: 32px) as export part trigger
-        col(key: "panel", w: 120px, h: 64px) as export part content {
-            menu_item_radio(key: "old", value <=> old, h: 32px) as export part entry
-            menu_item_radio(key: "next", value <=> next, h: 32px) as export part entry
+        row(key: "trigger", w: 120px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+        col(key: "panel", w: 120px, h: 64px) @wire(headless::Menu::Content) as export part content {
+            menu_item_radio(key: "old", value <=> old, h: 32px) @wire(headless::Menu::Entry) as export part entry
+            menu_item_radio(key: "next", value <=> next, h: 32px) @wire(headless::Menu::Entry) as export part entry
         }
     }
 }
@@ -771,9 +776,9 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "panel", w: 200px, h: 180px) as export part content {
+            col(key: "panel", w: 200px, h: 180px) @wire(headless::Drawer::Content) as export part content {
                 on dismiss => emit dismiss()
-                row(key: "handle", w: 150px, h: 40px) as export part handle
+                row(key: "handle", w: 150px, h: 40px) @wire(headless::Drawer::Handle) as export part handle
             }
         }
     }
@@ -789,7 +794,7 @@ action dismiss() = "dismiss"
 export component Modal() {
     event close()
     dialog(open: shown) {
-        row(key: "panel", w: 120px, h: 80px) as export part content {
+        row(key: "panel", w: 120px, h: 80px) @wire(headless::Dialog::Content) as export part content {
             on dismiss => emit self::close()
         }
     }
@@ -912,7 +917,7 @@ skin CardSkin {
 export component Main() {
     row(w: 480px, h: 360px) {
         toast_viewport(key: "deck", w: 150px, h: 40px) {
-            row(key: "card", h: 40px, skin: CardSkin) as export part item
+            row(key: "card", h: 40px, skin: CardSkin) @wire(headless::ToastViewport::Item) as export part item
         }
     }
 }
@@ -1030,7 +1035,14 @@ fn toast_wake_deadline_survives_duplicate_frames_and_advances_to_the_next_card()
 #[test]
 fn edge_panel_swipe_uses_the_dismiss_handler_and_keeps_its_opening_until_accepted() {
     for tag in ["drawer", "sheet"] {
-        let mut scene = Scene::new(&DRAWER.replace("drawer", tag));
+        let mut scene = Scene::new(&DRAWER.replace("drawer", tag).replace(
+            "Drawer::",
+            if tag == "sheet" {
+                "Sheet::"
+            } else {
+                "Drawer::"
+            },
+        ));
         scene.set("shown", true);
         scene.flush();
         scene.layout();
@@ -1250,8 +1262,8 @@ extern large: Bool = "large"
 export component Main() {
     col {
         collapsible(default_open: true, reveal_duration: 160) {
-            row(key: "trigger", h: 30px) as export part trigger
-            col(key: "panel") as export part content {
+            row(key: "trigger", h: 30px) @wire(headless::Collapsible::Trigger) as export part trigger
+            col(key: "panel") @wire(headless::Collapsible::Content) as export part content {
                 row(h: (large ?? false) ? 160px : 80px)
             }
         }
@@ -1313,11 +1325,11 @@ keyframes exit {
 export component Main() {
     col(pad: 24px) {
         tooltip(delay: 0ms, close_delay: 0ms) {
-            row(key: "trigger", w: 90px, h: 30px) as export part trigger
+            row(key: "trigger", w: 90px, h: 30px) @wire(headless::Tooltip::Trigger) as export part trigger
             text("Inspect", key: "panel", hit: .none, selectable: false)
                 @animation(frames: enter, duration: 120ms, track: "popup.enter", curve: .ease_out, phase: .enter)
                 @animation(frames: exit, duration: 100ms, track: "popup.exit", curve: .ease_in, phase: .exit)
-                as export part content
+                @wire(headless::Tooltip::Content) as export part content
         }
     }
 }

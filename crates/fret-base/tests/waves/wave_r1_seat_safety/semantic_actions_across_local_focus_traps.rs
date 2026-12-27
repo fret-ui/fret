@@ -28,17 +28,17 @@ export component Main() {
 }
 "#;
 const NUMBER: &str = r#"drag_number(key: "control", default_value: 10.0, min: 0, max: 100, step: 1) {
-    text_input(key: "target", w: 100px, h: 24px) as export part input
+    text_input(key: "target", w: 100px, h: 24px) @wire(headless::DragNumber::Input) as export part input
 }"#;
 const RADIO: &str = r#"radio_group(key: "control", default_value: "a") {
-    row(key: "first", item_key: "a") as export part item
-    row(key: "target", item_key: "b") as export part item
+    row(key: "first", item_key: "a") @wire(headless::RadioGroup::Item) as export part item
+    row(key: "target", item_key: "b") @wire(headless::RadioGroup::Item) as export part item
 }"#;
 const TYPEWRITER: &str = r#"typewriter(key: "control", text: "Hello") {
     on complete => emit revealed()
     on advance => emit continued()
-    text("Hello", selectable: false) as export part text
-    row(key: "target") as export part advance
+    text("Hello", selectable: false) @wire(headless::Typewriter::Text) as export part text
+    row(key: "target") @wire(headless::Typewriter::Advance) as export part advance
 }"#;
 const TREE: &str = r#"Outline {
     on toggle(key: row, checked: checked) => emit toggled(key: row, checked: checked)
@@ -47,15 +47,15 @@ const ROW: &str = r#"component Outline() wraps headless::TreeView {
     event toggle(key: String, checked: Bool)
     tree_view(key: "control", row_template: "Row", row_height: 24, w: 180px, h: 72px) {
         scroll_view(w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "content") as export part content
+            host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(w: 180px, h: 24px) as export part item {
-        row(key: "target", w: 28px, h: 24px) as export part toggle
+        row(key: "target", w: 28px, h: 24px) @wire(headless::TreeView::Toggle) as export part toggle
     }
 }"#;
 
@@ -378,7 +378,9 @@ fn radio_group_and_segmented_control() {
             "default_value",
             r#"orientation: .horizontal, default_value"#,
         ),
-        RADIO.replace("radio_group", "toggle_group"),
+        RADIO
+            .replace("radio_group", "toggle_group")
+            .replace("RadioGroup::", "ToggleGroup::"),
     ] {
         matrix(&source, A::ACTIVATE, Effect::Value("b".into()));
     }
@@ -400,8 +402,8 @@ fn typewriter_dialog() {
 #[test]
 fn checkbox_group_item_and_select_all() {
     let group = r#"checkbox_group(key: "control") {
-        row(key: "all") as export part trigger
-        row(key: "one", item_key: "a") as export part item
+        row(key: "all") @wire(headless::CheckboxGroup::Trigger) as export part trigger
+        row(key: "one", item_key: "a") @wire(headless::CheckboxGroup::Item) as export part item
     }"#;
     for key in ["one", "all"] {
         matrix(
@@ -416,7 +418,7 @@ fn checkbox_group_item_and_select_all() {
 fn buttons() {
     let button = r#"base_button(key: "control") {
         on press => emit pressed()
-        row(key: "target") as export part trigger
+        row(key: "target") @wire(headless::Button::Trigger) as export part trigger
     }"#;
     matrix(button, A::ACTIVATE, Effect::Trigger("pressed"));
     matrix(
@@ -425,7 +427,9 @@ fn buttons() {
         Effect::Trigger("pressed"),
     );
     matrix(
-        &button.replace("base_button", "hold_button"),
+        &button
+            .replace("base_button", "hold_button")
+            .replace("Button::", "HoldButton::"),
         A::ACTIVATE,
         Effect::Hold,
     );
@@ -441,7 +445,7 @@ fn buttons() {
 fn input_capture() {
     matrix(
         r#"input_capture(key: "control", value <=> binding) {
-        row(key: "target") as export part trigger
+        row(key: "target") @wire(headless::InputCapture::Trigger) as export part trigger
     }"#,
         A::ACTIVATE,
         Effect::Capture,
@@ -456,8 +460,8 @@ fn tree_toggle() {
 #[test]
 fn single_slider() {
     let slider = r#"slider(key: "control", default_value: 10, min: 0, max: 100, step: 1) {
-        row(w: 200px, h: 24px) as export part track {
-            row(key: "target") as export part thumb
+        row(w: 200px, h: 24px) @wire(headless::Slider::Track) as export part track {
+            row(key: "target") @wire(headless::Slider::Thumb) as export part thumb
         }
     }"#;
     for (action, value) in [
@@ -473,9 +477,9 @@ fn single_slider() {
 fn push_slider_with_adjacent_thumbs() {
     matrix(
         r#"slider(key: "control", value <=> channels, min: 0, max: 100, step: 5, collision: .push, min_steps_between_values: 2) {
-        row(w: 200px, h: 24px) as export part track {
-            row(key: "target") as export part thumb
-            row(key: "peer") as export part thumb
+        row(w: 200px, h: 24px) @wire(headless::Slider::Track) as export part track {
+            row(key: "target") @wire(headless::Slider::Thumb) as export part thumb
+            row(key: "peer") @wire(headless::Slider::Thumb) as export part thumb
         }
     }"#,
         A::INCREMENT,

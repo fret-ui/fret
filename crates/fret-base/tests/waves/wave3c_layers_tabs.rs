@@ -226,10 +226,10 @@ export component Main() {
             on click => emit background()
         }
         dialog(key: "dialog", open: shown, dismiss_on_backdrop: true) {
-            row(key: "panel", w: 160px, h: 100px) as export part content {
+            row(key: "panel", w: 160px, h: 100px) @wire(headless::Dialog::Content) as export part content {
                 on dismiss => emit dismiss()
                 toggle(key: "option", value <=> checked) {
-                    row(key: "inside", w: 40px, h: 24px) as export part trigger
+                    row(key: "inside", w: 40px, h: 24px) @wire(headless::Toggle::Trigger) as export part trigger
                 }
             }
         }
@@ -366,7 +366,7 @@ const TOAST: &str = r#"
 export component Main() {
     row(w: 480px, h: 360px) {
         toast_viewport(key: "deck", w: 150px, h: 40px) {
-            row(key: "card", w: 150px, h: 40px) as export part item {
+            row(key: "card", w: 150px, h: 40px) @wire(headless::ToastViewport::Item) as export part item {
                 row(key: "grab", w: 40px, h: 40px)
             }
         }
@@ -600,8 +600,8 @@ fn tooltip_wakes_at_its_absolute_dwell_deadline_and_parks_while_warm() {
         export component Main() {
             row(w: 480px, h: 360px) {
                 tooltip(key: "tip", delay: 500ms) {
-                    row(key: "trigger", w: 100px, h: 30px) as export part trigger
-                    row(key: "content", w: 60px, h: 24px) as export part content
+                    row(key: "trigger", w: 100px, h: 30px) @wire(headless::Tooltip::Trigger) as export part trigger
+                    row(key: "content", w: 60px, h: 24px) @wire(headless::Tooltip::Content) as export part content
                 }
             }
         }
@@ -650,11 +650,11 @@ export component Main() {
         indicator_duration: 160,
         default_value: "a",
     ) {
-        row(key: "strip", w: 260px, h: 210px, pad: 4px, border: 2px) as export part strip {
-            row(key: "c", item_key: "c", w: 54px, h: 30px) as export part tab
-            row(key: "a", item_key: "a", w: 66px, h: 42px) as export part tab
-            row(key: "b", item_key: "b", w: 82px, h: 52px) as export part tab
-            row(key: "marker", w: 3px, h: 3px, bg: #ffffff) as export part indicator
+        row(key: "strip", w: 260px, h: 210px, pad: 4px, border: 2px) @wire(headless::Tabs::Strip) as export part strip {
+            row(key: "c", item_key: "c", w: 54px, h: 30px) @wire(headless::Tabs::Tab) as export part tab
+            row(key: "a", item_key: "a", w: 66px, h: 42px) @wire(headless::Tabs::Tab) as export part tab
+            row(key: "b", item_key: "b", w: 82px, h: 52px) @wire(headless::Tabs::Tab) as export part tab
+            row(key: "marker", w: 3px, h: 3px, bg: #ffffff) @wire(headless::Tabs::Indicator) as export part indicator
         }
     }
 }
@@ -776,12 +776,12 @@ fn transformed_tab_indicator_tracks_an_animated_header_without_layout() {
 #[test]
 fn transformed_tab_indicator_shares_the_headers_scroll_overshoot() {
     let source = INDICATOR.replace(
-        r#"row(key: "strip", w: 260px, h: 210px, pad: 4px, border: 2px) as export part strip {"#,
-        r#"scroll_view(key: "strip", w: 155px, h: 210px, axis: .x) as export part strip {
+        r#"row(key: "strip", w: 260px, h: 210px, pad: 4px, border: 2px) @wire(headless::Tabs::Strip) as export part strip {"#,
+        r#"scroll_view(key: "strip", w: 155px, h: 210px, axis: .x) @wire(headless::Tabs::Strip) as export part strip {
             row(w: 260px, h: 210px, pad: 4px, border: 2px) {"#,
     ).replace(
-        "as export part indicator\n        }",
-        "as export part indicator\n            }\n        }",
+        "@wire(headless::Tabs::Indicator) as export part indicator\n        }",
+        "@wire(headless::Tabs::Indicator) as export part indicator\n            }\n        }",
     );
     let mut scene = Scene::new(&source);
     let root = scene.root();
@@ -1026,10 +1026,10 @@ export component Main() {
     tabs(key: "tabs", value: selected) {
         on change(value) => emit select(value)
         on close(key) => emit close(key)
-        row as export part strip {
-            row(key: "a", w: 48px, h: 24px) as export part tab
-            row(key: "b", w: 48px, h: 24px) as export part tab
-            row(key: "c", w: 48px, h: 24px) as export part tab
+        row @wire(headless::Tabs::Strip) as export part strip {
+            row(key: "a", w: 48px, h: 24px) @wire(headless::Tabs::Tab) as export part tab
+            row(key: "b", w: 48px, h: 24px) @wire(headless::Tabs::Tab) as export part tab
+            row(key: "c", w: 48px, h: 24px) @wire(headless::Tabs::Tab) as export part tab
         }
     }
 }
@@ -1168,8 +1168,8 @@ action request(Bool) = "request"
 export component Main() {
     collapsible(key: "fold", open: expanded, reveal_duration: 0) {
         on open_change(value) => emit request(value)
-        row(key: "trigger") as export part trigger
-        row(key: "content") as export part content
+        row(key: "trigger") @wire(headless::Collapsible::Trigger) as export part trigger
+        row(key: "content") @wire(headless::Collapsible::Content) as export part content
     }
 }
 "#;

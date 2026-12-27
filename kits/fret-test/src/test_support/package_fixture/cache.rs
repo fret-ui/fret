@@ -412,11 +412,11 @@ mod tests {
                 br#"@fret(1)
 export component Left() wraps headless::TreeView {
     col(row_template: "Row", row_height: 20) {
-        scroll_view(axis: .y) { host_slot(key: "content") as part content }
+        scroll_view(axis: .y) { host_slot(key: "content") @wire(headless::TreeView::Content) as part content }
     }
 }
 
-component Row() {
+export component Row() wraps headless::TreeView::Item {
     state label: String = ""
     row as export part item { text &label(f"Left: {label}") }
 }

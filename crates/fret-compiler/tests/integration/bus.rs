@@ -35,10 +35,10 @@ component TextInput(inout value: String = state("")) { text_input(value <=>? val
 export component Main() {
     TextInput(value <=> b::Table::filter_text)
     TextInput(value <=>? LocalTable::filter_text)
-    slider(value <=> b::inspector.roughness)
-    slider(value <=> LocalTable::inspector.transform.pos.x)
-    slider(value <=> StudioInspector::layers[layer_index].weight)
-    slider(value: StudioInspector::roughness)
+    slider(value <=> b::inspector.roughness) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
+    slider(value <=> LocalTable::inspector.transform.pos.x) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
+    slider(value <=> StudioInspector::layers[layer_index].weight) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
+    slider(value: StudioInspector::roughness) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
     text(LocalTable::sort_col)
     button {
         on click => {

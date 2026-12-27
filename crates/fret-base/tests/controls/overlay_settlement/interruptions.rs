@@ -11,14 +11,14 @@ fn t07_rejected_child_dismiss_can_retry_and_never_restores_a_recycled_trigger() 
 extern shown: Bool
 export component Main() {
     dialog(default_open: true) {
-        col(key: "dialog", w: 300px, h: 180px) as export part content {
+        col(key: "dialog", w: 300px, h: 180px) @wire(headless::Dialog::Content) as export part content {
             button(key: "other", w: 100px, h: 24px)
-            button(key: "fallback", autofocus: true, w: 120px, h: 30px) as export part close
+            button(key: "fallback", autofocus: true, w: 120px, h: 30px) @wire(headless::Dialog::Close) as export part close
             row(key: "row") {
                 select(key: "select", open <=> shown) {
-                    button(key: "trigger", w: 120px, h: 30px) as export part trigger
-                    col(key: "options", w: 140px, h: 40px) as export part content {
-                        text("A", item_key: "a") as export part option
+                    button(key: "trigger", w: 120px, h: 30px) @wire(headless::Select::Trigger) as export part trigger
+                    col(key: "options", w: 140px, h: 40px) @wire(headless::Select::Content) as export part content {
+                        text("A", item_key: "a") @wire(headless::Select::Option) as export part option
                     }
                 }
             }
@@ -118,11 +118,11 @@ action dismissed() = "dismissed"
 export component Main() {
     col(w: 480px, h: 360px, pad: 24px) {
         @CONTROL@ {
-            button(key: "trigger", w: 90px, h: 30px) as export part trigger
+            button(key: "trigger", w: 90px, h: 30px) @wire(headless::POPUP_TYPE::Trigger) as export part trigger
             col(key: "panel", w: 120px, h: 60px, hit: .opaque)
                 @animation(frames: enter, duration: 120ms, track: "popup.enter", curve: .ease_out, phase: .enter)
                 @animation(frames: exit, duration: 100ms, track: "popup.exit", curve: .ease_in, phase: .exit)
-                as export part content {
+                @wire(headless::POPUP_TYPE::Content) as export part content {
                 on dismiss => emit dismissed()
                 text("Ready", key: "status", aria_live: .polite, h: 12px)
                 @BODY@
@@ -232,16 +232,26 @@ fn held_escape(s: &mut Scene) {
 
 #[test]
 fn t08_t20_reversing_floating_exits_are_isolated_by_opening() {
-    for kind in ["tooltip", "popover", "menu", "drawer"] {
+    for (kind, controller) in [
+        ("tooltip", "Tooltip"),
+        ("popover", "Popover"),
+        ("menu", "Menu"),
+        ("drawer", "Drawer"),
+    ] {
         for cadence in CADENCES {
             for reduced in [false, true] {
                 let body = match kind {
-                    "menu" => "menu_item(key: \"entry\", h: 30px) as export part entry",
-                    "drawer" => "button(key: \"entry\", h: 30px) as export part close",
+                    "menu" => {
+                        "menu_item(key: \"entry\", h: 30px) @wire(headless::Menu::Entry) as export part entry"
+                    }
+                    "drawer" => {
+                        "button(key: \"entry\", h: 30px) @wire(headless::Drawer::Close) as export part close"
+                    }
                     _ => "text(\"Info\")",
                 };
                 let src = MOTION
                     .replace("@CONTROL@", &format!("{kind}(open: shown)"))
+                    .replace("POPUP_TYPE", controller)
                     .replace("@BODY@", body);
                 let mut s = Scene::new(&src);
                 s.tree.set_reduced_motion(reduced);
@@ -375,7 +385,7 @@ export component Main() {
         r#"row(w: 160px, h: 40px, hit: .opaque)
         @animation(frames: enter, duration: 120ms, track: "card.enter", phase: .enter)
         @animation(frames: exit, duration: 100ms, track: "card.exit", phase: .exit)
-        as export part item"#,
+        @wire(headless::ToastViewport::Item) as export part item"#,
     );
     for cadence in CADENCES {
         for reduced in [false, true] {
@@ -476,6 +486,7 @@ export component Main() {
 fn observers_are_independent_across_foreign_trees_delayed_reopens_and_removal() {
     let src = MOTION
         .replace("@CONTROL@", "popover(open: shown)")
+        .replace("POPUP_TYPE", "Popover")
         .replace("@BODY@", "");
     let mut s = Scene::new(&src);
     let foreign = UiTree::new();
@@ -520,7 +531,7 @@ fn t20_single_slot_reuse_interleaves_short_timeouts_and_urgent_announcements() {
             r#"@fret(1)
 export component Main() {
     toast_viewport(key: "deck", w: 200px, h: 100px) {
-        row(key: "card", w: 160px, h: 40px, hit: .opaque) as export part item
+        row(key: "card", w: 160px, h: 40px, hit: .opaque) @wire(headless::ToastViewport::Item) as export part item
     }
 }"#,
         );

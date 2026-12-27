@@ -438,7 +438,7 @@ fn native_set_value_validates_the_logarithmic_number_domain() {
     @fret(1)
     export component Main() {
         drag_number &number(key: "number", default_value: 20.0, log_scale: true, min: 1, max: 100) {
-            text_input(key: "editor", w: 100px, h: 24px) as export part input
+            text_input(key: "editor", w: 100px, h: 24px) @wire(headless::DragNumber::Input) as export part input
         }
     }
     "#;

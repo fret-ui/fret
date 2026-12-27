@@ -40,8 +40,8 @@ export component Main() {
                         overflow: .clip,
                         color: #ffffff,
                         bg: #334862,
-                    ) as part input
-                    text("", key: "error") as part error
+                    ) @wire(headless::Field::Input) as part input
+                    text("", key: "error") @wire(headless::Field::Error) as part error
                     button(key: "sibling", w: 40dp, h: 32dp, bg: #40ad98)
                 }
             }

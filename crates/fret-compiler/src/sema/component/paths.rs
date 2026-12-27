@@ -3,7 +3,7 @@ use super::structure::node_items;
 use super::*;
 use crate::hir::{
     SpreadCaps, StateReceiver,
-    wire_table::{CONTROLLERS, Cardinality, ControllerSpec, Placement},
+    wire_table::{CONTROLLERS, Cardinality, ControllerSpec, Placement, WireFailure},
 };
 use std::rc::Rc;
 
@@ -48,12 +48,12 @@ enum Walk {
     Empty,
     Merge { alternative: bool },
     Loop,
-    Controller(&'static ControllerSpec),
+    Controller(&'static ControllerSpec, Counts),
     ConsumeControllers(BTreeSet<u8>),
     SlotFallback(String),
     Discard,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Counts(BTreeMap<Site, (u32, u32)>);
 impl Counts {
     fn add(&mut self, k: Site) {
@@ -210,7 +210,11 @@ impl Check<'_, '_> {
             self.scopes.portal_slots.insert(k.into());
         }
         if t.nested_controller {
-            let entry = self.scopes.slot_controllers.entry(k.to_owned()).or_default();
+            let entry = self
+                .scopes
+                .slot_controllers
+                .entry(k.to_owned())
+                .or_default();
             if let Some(ctrl) = t.controller {
                 entry.insert(ctrl.id.0);
             } else {
@@ -251,8 +255,9 @@ impl Check<'_, '_> {
                         }
                     }
                 }
-                Walk::Controller(controller) => {
+                Walk::Controller(controller, defaults) => {
                     let children = counts.last_mut().expect("controller path counts");
+                    children.merge(defaults, false);
                     self.check_counts(controller, children);
                     children.0.retain(|k, _| matches!(k, Site::Prop(..)));
                 }
@@ -334,10 +339,9 @@ impl Check<'_, '_> {
                         stmt,
                         HirStmt::Control(Control::Fill(_), _) | HirStmt::Forward(_)
                     ))
+                && let Some(ctrls) = filled.fill(c, key.unwrap_or_default(), n)
             {
-                if let Some(ctrls) = filled.fill(c, key.unwrap_or_default(), n) {
-                    pending.push(Walk::ConsumeControllers(ctrls));
-                }
+                pending.push(Walk::ConsumeControllers(ctrls));
             }
             Rc::new(filled)
         } else {
@@ -485,6 +489,7 @@ impl Check<'_, '_> {
     fn node(&mut self, id: NodeId, mut t: Tree, pending: &mut Vec<Walk>, result: &mut Vec<Counts>) {
         let b = self.b;
         let mut counts = Counts::default();
+        let mut defaults = Counts::default();
         let Some(node) = b.nodes().get(id) else {
             result.push(counts);
             return;
@@ -507,6 +512,7 @@ impl Check<'_, '_> {
         }
         let root_wire = self.root_wire.filter(|_| self.root == Some(id));
         let mut wire = root_wire.or_else(|| c.and_then(|c| c.wraps.as_ref()?.wire_role));
+        let mut attached = false;
         let mut local_providers = BTreeSet::new();
         for stmt in node_items(b, node) {
             match stmt {
@@ -520,6 +526,12 @@ impl Check<'_, '_> {
                     self.scopes.provided.insert(n.into());
                 }
                 HirStmt::Attach(a) => {
+                    attached |= b.attachments().get(a).is_some_and(|a| {
+                        a.kind
+                            == crate::hir::AttachmentKind::Directive(
+                                fret_syntax::BuiltinDirective::AttachTo,
+                            )
+                    });
                     if let Some(w) = b.attachments().get(a).and_then(|a| a.wire)
                         && wire.replace(w).is_some()
                     {
@@ -603,8 +615,9 @@ impl Check<'_, '_> {
                 _ => {}
             }
         }
-        let from_callee_wrap =
-            root_wire.is_none() && wire.is_some() && wire == c.and_then(|c| c.wraps.as_ref()?.wire_role);
+        let from_callee_wrap = root_wire.is_none()
+            && wire.is_some()
+            && wire == c.and_then(|c| c.wraps.as_ref()?.wire_role);
         let delegated_root_wire = root_wire.is_some_and(|w| {
             c.is_some_and(|c| {
                 c.state_scopes
@@ -625,7 +638,9 @@ impl Check<'_, '_> {
                 Placement::DirectChildOrChildOf(k) => direct || t.roles.last() == Some(&Some(k)),
             };
             if root_wire.is_none()
-                && ((t.controller.is_some_and(|ctrl| ctrl.id != w.controller || !placed))
+                && ((t
+                    .controller
+                    .is_some_and(|ctrl| ctrl.id != w.controller || !placed))
                     || (t.controller.is_none()
                         && !t.slot_controllers.is_empty()
                         && !t.slot_controllers.contains(&w.controller.0)))
@@ -636,6 +651,14 @@ impl Check<'_, '_> {
                     "E205",
                     format!("wrong owner or placement for @wire {}", spec.nominal),
                 );
+                if !placed && t.controller.is_some_and(|ctrl| ctrl.id == w.controller) {
+                    self.r
+                        .diagnostics
+                        .last_mut()
+                        .unwrap()
+                        .related_spans
+                        .set_wire_failure(WireFailure::Misplaced(w));
+                }
             }
             if !from_callee_wrap && !delegated_root_wire {
                 counts.add(Site::Role(w.controller.0, w.role.0));
@@ -645,10 +668,11 @@ impl Check<'_, '_> {
             for n in &c.state_scopes.required {
                 self.need(n, &t);
             }
-            if c.wraps
-                .as_ref()
-                .is_none_or(|w| w.wire_role.is_some() || w.controller_id.is_none())
             {
+                let owns_controller = c
+                    .wraps
+                    .as_ref()
+                    .is_some_and(|w| w.wire_role.is_none() && w.controller_id.is_some());
                 let mut filled_slots: BTreeSet<&str> = BTreeSet::new();
                 if !c.state_scopes.slot_wire_roles.is_empty() {
                     for s in node_items(b, node) {
@@ -685,10 +709,11 @@ impl Check<'_, '_> {
                                    counts: &mut Counts,
                                    r: &mut HirResolver<'_>| {
                     for (&(ctrl_id, role_id), &(lo, hi)) in roles {
-                        if t.controller.is_some_and(|ctrl| ctrl.id.0 != ctrl_id)
-                            || (t.controller.is_none()
-                                && !t.slot_controllers.is_empty()
-                                && !t.slot_controllers.contains(&ctrl_id))
+                        if !owns_controller
+                            && (t.controller.is_some_and(|ctrl| ctrl.id.0 != ctrl_id)
+                                || (t.controller.is_none()
+                                    && !t.slot_controllers.is_empty()
+                                    && !t.slot_controllers.contains(&ctrl_id)))
                         {
                             r.error_at(
                                 self.owner,
@@ -702,10 +727,20 @@ impl Check<'_, '_> {
                         entry.1 = entry.1.saturating_add(hi);
                     }
                 };
-                merge_roles(&c.state_scopes.wire_roles, &mut counts, self.r);
+                let target = if owns_controller {
+                    &mut defaults
+                } else {
+                    &mut counts
+                };
+                let roles = if owns_controller {
+                    &c.state_scopes.controller_roles
+                } else {
+                    &c.state_scopes.wire_roles
+                };
+                merge_roles(roles, target, self.r);
                 for (sname, roles) in &c.state_scopes.slot_wire_roles {
                     if !filled_slots.contains(sname.as_str()) {
-                        merge_roles(roles, &mut counts, self.r);
+                        merge_roles(roles, target, self.r);
                     }
                 }
                 if c.state_scopes.has_wire_slot {
@@ -724,6 +759,10 @@ impl Check<'_, '_> {
                     .iter()
                     .find(|c| Some(c.name) == tag.strip_prefix("headless::") || c.tag == tag)
             });
+        // The native root of a wrapper is the controller already being checked.
+        let nested = nested.filter(|ctrl| {
+            self.root != Some(id) || t.controller.is_none_or(|owner| owner.id != ctrl.id)
+        });
         if let Some(ctrl) = nested {
             t.controller = Some(ctrl);
             t.slot_controllers.clear();
@@ -734,19 +773,18 @@ impl Check<'_, '_> {
         result.push(counts);
         pending.push(Walk::Merge { alternative: false });
         if let Some(ctrl) = nested {
-            pending.push(Walk::Controller(ctrl));
+            // A decorator borrows the primary control's trigger via @attach_to.
+            if attached
+                && matches!(ctrl.tag, "tooltip" | "hover_card")
+                && let Some(trigger) = WireRole::lookup(ctrl.name, "Trigger")
+            {
+                defaults.add(Site::Role(ctrl.id.0, trigger.role.0));
+            }
+            pending.push(Walk::Controller(ctrl, defaults));
         }
         pending.push(Walk::Block(node.children, Rc::new(t)));
     }
     fn check_counts(&mut self, c: &ControllerSpec, counts: &Counts) {
-        // Legacy part-wired controllers are validated by the Freeze A path.
-        if !counts
-            .0
-            .keys()
-            .any(|k| matches!(k, Site::Role(ctrl, _) if *ctrl == c.id.0))
-        {
-            return;
-        }
         let has_slot = counts.0.contains_key(&Site::Slot);
         for spec in c.roles {
             let (lo, hi) = counts
@@ -769,10 +807,26 @@ impl Check<'_, '_> {
                     self.owner,
                     "E205",
                     format!(
-                        "invalid @wire cardinality for {}::{} ({lo}..{hi})",
-                        c.name, spec.nominal
+                        "invalid @wire cardinality for {}::{} ({lo}..{hi}){}",
+                        c.name,
+                        spec.nominal,
+                        if missing {
+                            format!(": `{}` requires part `{}` via @wire", c.tag, spec.name)
+                        } else {
+                            String::new()
+                        }
                     ),
                 );
+                self.r
+                    .diagnostics
+                    .last_mut()
+                    .unwrap()
+                    .related_spans
+                    .set_wire_failure(if missing {
+                        WireFailure::Missing(spec.wire, lo)
+                    } else {
+                        WireFailure::Duplicate(spec.wire, hi)
+                    });
             }
         }
     }
@@ -842,8 +896,23 @@ pub(super) fn validate<'a>(
     if let Some(ctrl) = controller
         && owns_controller
     {
-        check.check_counts(ctrl, &counts);
-        check.scopes.slot_wire_roles.clear();
+        let mut effective = counts.clone();
+        for (site, &range) in &counts.0 {
+            if let Site::Role(controller, role) = *site {
+                check
+                    .scopes
+                    .controller_roles
+                    .insert((controller, role), range);
+            }
+        }
+        for roles in check.scopes.slot_wire_roles.values() {
+            for (&(controller, role), &(lo, hi)) in roles {
+                let bounds = effective.0.entry(Site::Role(controller, role)).or_default();
+                bounds.0 = bounds.0.saturating_add(lo);
+                bounds.1 = bounds.1.saturating_add(hi);
+            }
+        }
+        check.check_counts(ctrl, &effective);
     } else {
         for (site, &range) in &counts.0 {
             match *site {

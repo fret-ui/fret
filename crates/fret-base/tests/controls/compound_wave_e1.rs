@@ -130,36 +130,36 @@ export component Main() {
             query: query,
             w: 400px,
         ) {
-            col(key: "panel", w: 100%) as export part content {
-                text_input(key: "input", w: 100%, h: 32px) as export part input
-                col(key: "list", w: 100%) as export part results {
-                    frame(key: "sep_lead", w: 100%, h: 1px) as export part group_separator
-                    col(key: "group_a", w: 100%) as export part group {
-                        text("Export", key: "lbl_a") as export part group_label
-                        row(key: "opt_a1", w: 100%, h: 28px, item_key: "a1", hit: .opaque) as export part option {
-                            text("Export Alpha", key: "opt_a1_lbl") as export part option_label
+            col(key: "panel", w: 100%) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "input", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                col(key: "list", w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                    frame(key: "sep_lead", w: 100%, h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    col(key: "group_a", w: 100%) @wire(headless::CommandPalette::Group) as export part group {
+                        text("Export", key: "lbl_a") @wire(headless::CommandPalette::GroupLabel) as export part group_label
+                        row(key: "opt_a1", w: 100%, h: 28px, item_key: "a1", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Export Alpha", key: "opt_a1_lbl") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
-                        row(key: "opt_a2", w: 100%, h: 28px, item_key: "a2", hit: .opaque) as export part option {
-                            text("Save Draft", key: "opt_a2_lbl") as export part option_label
-                        }
-                    }
-                    frame(key: "sep_mid1", w: 100%, h: 1px) as export part group_separator
-                    frame(key: "sep_mid2", w: 100%, h: 1px) as export part group_separator
-                    col(key: "group_b", w: 100%) as export part group {
-                        text("Theme", key: "lbl_b") as export part group_label
-                        row(key: "opt_b1", w: 100%, h: 28px, item_key: "b1", hit: .opaque) as export part option {
-                            text("Dark Mode", key: "opt_b1_lbl") as export part option_label
+                        row(key: "opt_a2", w: 100%, h: 28px, item_key: "a2", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Save Draft", key: "opt_a2_lbl") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
                     }
-                    frame(key: "sep_mid3", w: 100%, h: 1px) as export part group_separator
-                    col(key: "group_c", w: 100%) as export part group {
-                        text("Publish", key: "lbl_c") as export part group_label
-                        row(key: "opt_c1", w: 100%, h: 28px, item_key: "c1", hit: .opaque) as export part option {
-                            text("Export Beta", key: "opt_c1_lbl") as export part option_label
+                    frame(key: "sep_mid1", w: 100%, h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    frame(key: "sep_mid2", w: 100%, h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    col(key: "group_b", w: 100%) @wire(headless::CommandPalette::Group) as export part group {
+                        text("Theme", key: "lbl_b") @wire(headless::CommandPalette::GroupLabel) as export part group_label
+                        row(key: "opt_b1", w: 100%, h: 28px, item_key: "b1", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Dark Mode", key: "opt_b1_lbl") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                         }
                     }
-                    frame(key: "sep_trail", w: 100%, h: 1px) as export part group_separator
-                    text("No commands", key: "empty") as export part empty
+                    frame(key: "sep_mid3", w: 100%, h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    col(key: "group_c", w: 100%) @wire(headless::CommandPalette::Group) as export part group {
+                        text("Publish", key: "lbl_c") @wire(headless::CommandPalette::GroupLabel) as export part group_label
+                        row(key: "opt_c1", w: 100%, h: 28px, item_key: "c1", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                            text("Export Beta", key: "opt_c1_lbl") @wire(headless::CommandPalette::OptionLabel) as export part option_label
+                        }
+                    }
+                    frame(key: "sep_trail", w: 100%, h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    text("No commands", key: "empty") @wire(headless::CommandPalette::Empty) as export part empty
                 }
             }
         }
@@ -302,25 +302,25 @@ export component Main() {
             w: 400px,
         ) {
             on select(key) => emit picked(key)
-            col(key: "panel", w: 100%) as export part content {
-                text_input(key: "input", w: 100%, h: 32px) as export part input
-                col(key: "list", w: 100%) as export part results {
-                    row(key: "opt_prefs", w: 100%, h: 28px, item_key: "prefs", hit: .opaque) as export part option {
-                        text("Preferences", key: "lbl_prefs") as export part option_label
-                        text("settings, config", display: .none, a11y: .decorative, hit: .none) as export part option_keywords
+            col(key: "panel", w: 100%) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "input", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                col(key: "list", w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                    row(key: "opt_prefs", w: 100%, h: 28px, item_key: "prefs", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Preferences", key: "lbl_prefs") @wire(headless::CommandPalette::OptionLabel) as export part option_label
+                        text("settings, config", display: .none, a11y: .decorative, hit: .none) @wire(headless::CommandPalette::OptionKeywords) as export part option_keywords
                     }
-                    row(key: "opt_export", w: 100%, h: 28px, item_key: "export", hit: .opaque) as export part option {
-                        text("Export Bundle", key: "lbl_export") as export part option_label
-                        text("archive", display: .none, a11y: .decorative, hit: .none) as export part option_keywords
+                    row(key: "opt_export", w: 100%, h: 28px, item_key: "export", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Export Bundle", key: "lbl_export") @wire(headless::CommandPalette::OptionLabel) as export part option_label
+                        text("archive", display: .none, a11y: .decorative, hit: .none) @wire(headless::CommandPalette::OptionKeywords) as export part option_keywords
                     }
-                    row(key: "opt_help", w: 100%, h: 28px, item_key: "help", hit: .opaque) as export part option {
-                        text("Quick Help", key: "lbl_help") as export part option_label
-                        frame(display: .none, a11y: .decorative, hit: .none) as export part option_always_visible
+                    row(key: "opt_help", w: 100%, h: 28px, item_key: "help", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Quick Help", key: "lbl_help") @wire(headless::CommandPalette::OptionLabel) as export part option_label
+                        frame(display: .none, a11y: .decorative, hit: .none) @wire(headless::CommandPalette::OptionAlwaysVisible) as export part option_always_visible
                     }
-                    row(key: "opt_disabled", w: 100%, h: 28px, item_key: "locked", disabled: true, hit: .opaque) as export part option {
-                        text("Locked Action", key: "lbl_locked") as export part option_label
+                    row(key: "opt_disabled", w: 100%, h: 28px, item_key: "locked", disabled: true, hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Locked Action", key: "lbl_locked") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                     }
-                    text("No commands", key: "empty") as export part empty
+                    text("No commands", key: "empty") @wire(headless::CommandPalette::Empty) as export part empty
                 }
             }
         }
@@ -474,13 +474,13 @@ action trigger_pressed() = "trigger.pressed"
 action close_pressed() = "close.pressed"
 action hold_completed() = "hold.completed"
 component TriggerButton() wraps headless::Button {
-    row(key: "btn_a", w: 140px, h: 36px, a11y_label: "Open Commands") as export part trigger {
+    row(key: "btn_a", w: 140px, h: 36px, a11y_label: "Open Commands") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit trigger_pressed()
         text("Open Commands")
     }
 }
 component CloseButton() wraps headless::Button {
-    row(key: "close_btn_a", w: 80px, h: 28px, a11y_label: "Close") as export part trigger {
+    row(key: "close_btn_a", w: 80px, h: 28px, a11y_label: "Close") @wire(headless::Button::Trigger) as export part trigger {
         on press => emit close_pressed()
         text("Close")
     }
@@ -495,17 +495,17 @@ export component Main() {
             presentation: .modal,
             authored_results: true,
         ) {
-            row(key: "trigger_wrap_a", display: .contents) as export part trigger {
+            row(key: "trigger_wrap_a", display: .contents) @wire(headless::CommandPalette::Trigger) as export part trigger {
                 TriggerButton()
             }
-            col(key: "panel_a", w: 320px, h: 200px) as export part content {
-                text_input(key: "input_a", w: 100%, h: 32px) as export part input
-                row(key: "close_wrap_a", display: .contents) as export part close {
+            col(key: "panel_a", w: 320px, h: 200px) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "input_a", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                row(key: "close_wrap_a", display: .contents) @wire(headless::CommandPalette::Close) as export part close {
                     CloseButton()
                 }
-                col(w: 100%) as export part results {
-                    row(key: "item_a", w: 100%, h: 28px, item_key: "a", hit: .opaque) as export part option {
-                        text("Run Build") as export part option_label
+                col(w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                    row(key: "item_a", w: 100%, h: 28px, item_key: "a", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Run Build") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                     }
                 }
             }
@@ -516,19 +516,19 @@ export component Main() {
             presentation: .modal,
             authored_results: true,
         ) {
-            row(key: "trigger_wrap_b", display: .contents) as export part trigger {
+            row(key: "trigger_wrap_b", display: .contents) @wire(headless::CommandPalette::Trigger) as export part trigger {
                 hold_button(key: "hold_host_b", hold_ms: 200) {
                     on press => emit hold_completed()
-                    row(key: "hold_btn_b", w: 160px, h: 36px, a11y_label: "Hold to Command") as export part trigger {
+                    row(key: "hold_btn_b", w: 160px, h: 36px, a11y_label: "Hold to Command") @wire(headless::HoldButton::Trigger) as export part trigger {
                         text("Hold to Command")
                     }
                 }
             }
-            col(key: "panel_b", w: 320px, h: 180px) as export part content {
-                text_input(key: "input_b", w: 100%, h: 32px) as export part input
-                col(w: 100%) as export part results {
-                    row(key: "item_b", w: 100%, h: 28px, item_key: "b", hit: .opaque) as export part option {
-                        text("Deploy") as export part option_label
+            col(key: "panel_b", w: 320px, h: 180px) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "input_b", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                col(w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                    row(key: "item_b", w: 100%, h: 28px, item_key: "b", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Deploy") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                     }
                 }
             }
@@ -647,10 +647,10 @@ export component Main() {
             authored_results: true,
             w: 400px,
         ) {
-            col(key: "panel", w: 100%) as export part content {
-                text_input(key: "input", w: 100%, h: 32px) as export part input
-                col(key: "list", w: 100%) as export part results {
-                    text("No matching items", key: "empty") as export part empty
+            col(key: "panel", w: 100%) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "input", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                col(key: "list", w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                    text("No matching items", key: "empty") @wire(headless::CommandPalette::Empty) as export part empty
                 }
             }
         }
@@ -700,11 +700,11 @@ export component Main() {
             has_parent_page: has_parent,
         ) {
             on back => emit went_back()
-            col(key: "panel", w: 320px, h: 200px) as export part content {
-                text_input(key: "input", w: 100%, h: 32px) as export part input
-                col(w: 100%) as export part results {
-                    row(key: "opt", w: 100%, h: 28px, item_key: "sub", hit: .opaque) as export part option {
-                        text("Subcommand") as export part option_label
+            col(key: "panel", w: 320px, h: 200px) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(key: "input", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                col(w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                    row(key: "opt", w: 100%, h: 28px, item_key: "sub", hit: .opaque) @wire(headless::CommandPalette::Option) as export part option {
+                        text("Subcommand") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                     }
                 }
             }
@@ -790,7 +790,7 @@ fn controlled_palette_rechecks_wrapped_close_before_presenting() {
 extern mode: Int
 action closed() = "closed"
 component Exit() wraps headless::Button {
-    row(w: 100px, h: 32px, disabled: mode == 1, loading: mode == 2, read_only: mode == 3) as export part trigger {
+    row(w: 100px, h: 32px, disabled: mode == 1, loading: mode == 2, read_only: mode == 3) @wire(headless::Button::Trigger) as export part trigger {
         on press => emit closed()
         text("Close")
     }
@@ -798,14 +798,14 @@ component Exit() wraps headless::Button {
 export component Main() {
     col(w: 480px, h: 360px) {
         command_palette(open: true, presentation: .modal, authored_results: true) {
-            col(key: "panel", w: 320px, h: 160px) as export part content {
-                text_input(w: 100%, h: 32px) as export part input
-                row(display: .contents) as export part close {
+            col(key: "panel", w: 320px, h: 160px) @wire(headless::CommandPalette::Content) as export part content {
+                text_input(w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+                row(display: .contents) @wire(headless::CommandPalette::Close) as export part close {
                     if mode == 5 { button(label: "Unwired") }
                     else if mode == 6 { button(label: "Replacement") { on click => emit closed() } }
                     else if mode != 4 { Exit() }
                 }
-                col(w: 100%) as export part results {}
+                col(w: 100%) @wire(headless::CommandPalette::Results) as export part results {}
             }
         }
     }
@@ -832,19 +832,19 @@ fn command_palette_intra_group_and_nested_visibility_follow_authored_display() {
 extern hide: Bool
 export component Main() {
     command_palette(presentation: .embedded, open: true, authored_results: true) {
-        col(w: 300px) as export part content {
-            text_input(w: 100%, h: 32px) as export part input
-            col as export part results {
-                col as export part group {
-                    row(item_key: "a") as export part option { text("A") as export part option_label }
-                    frame(key: "within", h: 1px) as export part group_separator
-                    frame(key: "repeat", h: 1px) as export part group_separator
-                    row(item_key: "b") as export part option { text("B") as export part option_label }
+        col(w: 300px) @wire(headless::CommandPalette::Content) as export part content {
+            text_input(w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+            col @wire(headless::CommandPalette::Results) as export part results {
+                col @wire(headless::CommandPalette::Group) as export part group {
+                    row(item_key: "a") @wire(headless::CommandPalette::Option) as export part option { text("A") @wire(headless::CommandPalette::OptionLabel) as export part option_label }
+                    frame(key: "within", h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    frame(key: "repeat", h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                    row(item_key: "b") @wire(headless::CommandPalette::Option) as export part option { text("B") @wire(headless::CommandPalette::OptionLabel) as export part option_label }
                 }
-                frame(key: "between", h: 1px) as export part group_separator
-                col as export part group { text("Empty") as export part group_label }
+                frame(key: "between", h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator
+                col @wire(headless::CommandPalette::Group) as export part group { text("Empty") @wire(headless::CommandPalette::GroupLabel) as export part group_label }
                 col { col(key: "wrapper", display: hide ? .none : .auto) {
-                    row(item_key: "c") as export part option { text("C") as export part option_label }
+                    row(item_key: "c") @wire(headless::CommandPalette::Option) as export part option { text("C") @wire(headless::CommandPalette::OptionLabel) as export part option_label }
                 } }
             }
         }
@@ -874,19 +874,19 @@ fn command_palette_warmed_separator_projection_across_many_parents_and_wide_list
             r#"@fret(1)
 export component Main() {
     command_palette(key: "palette", presentation: .embedded, open: true, authored_results: true) {
-        col(w: 300px) as export part content {
-            text_input(w: 100%, h: 32px) as export part input
-            col as export part results {
+        col(w: 300px) @wire(headless::CommandPalette::Content) as export part content {
+            text_input(w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+            col @wire(headless::CommandPalette::Results) as export part results {
                 frame(key: "decoration", h: 1px)
 "#,
         );
         for group in 0..parents {
-            source.push_str("col as export part group {\n");
+            source.push_str("col @wire(headless::CommandPalette::Group) as export part group {\n");
             for index in 0..width {
                 if index != 0 {
-                    source.push_str("frame(h: 1px) as export part group_separator\n");
+                    source.push_str("frame(h: 1px) @wire(headless::CommandPalette::GroupSeparator) as export part group_separator\n");
                 }
-                writeln!(source, r#"row(item_key: "{group}-{index}") as export part option {{ text("Item") as export part option_label }}"#).unwrap();
+                writeln!(source, r#"row(item_key: "{group}-{index}") @wire(headless::CommandPalette::Option) as export part option {{ text("Item") @wire(headless::CommandPalette::OptionLabel) as export part option_label }}"#).unwrap();
             }
             source.push_str("}\n");
         }
@@ -954,11 +954,11 @@ action picked(String?) = "root.picked"
 export component Main() {
     command_palette(open: true, presentation: .embedded, authored_results: true) {
         on select(key) => emit picked(key)
-        col(w: 420px) as export part content {
-            text_input(key: "input", w: 100%, h: 32px) as export part input
-            col(w: 100%) as export part results {
-                row(key: "run", item_key: "run", hit: .opaque, w: 100%, h: 32px) as export part option {
-                    text("Run") as export part option_label
+        col(w: 420px) @wire(headless::CommandPalette::Content) as export part content {
+            text_input(key: "input", w: 100%, h: 32px) @wire(headless::CommandPalette::Input) as export part input
+            col(w: 100%) @wire(headless::CommandPalette::Results) as export part results {
+                row(key: "run", item_key: "run", hit: .opaque, w: 100%, h: 32px) @wire(headless::CommandPalette::Option) as export part option {
+                    text("Run") @wire(headless::CommandPalette::OptionLabel) as export part option_label
                 }
             }
         }

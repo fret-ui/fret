@@ -210,16 +210,16 @@ extern amount: Number
 export component Main() {
     form(key: "reset-form") {
         field(key: "amount-field") {
-            frame() as part input {
+            frame() @wire(headless::Field::Input) as part input {
                 drag_number(value <=> amount, min: 0, max: 10) {
-                    text_input(key: "amount-editor", w: 120px, h: 24px) as part input
+                    text_input(key: "amount-editor", w: 120px, h: 24px) @wire(headless::DragNumber::Input) as part input
                 }
             }
         }
         field() {
-            frame() as part input {
+            frame() @wire(headless::Field::Input) as part input {
                 pin_input(default_value: "824691", length: 6, mask: true) {
-                    text_input(key: "secret-editor", w: 120px, h: 24px) as part input
+                    text_input(key: "secret-editor", w: 120px, h: 24px) @wire(headless::PinInput::Input) as part input
                 }
             }
         }
@@ -1096,9 +1096,9 @@ export component Main() {
     Form(show_reset: true) {
         on reset => emit reset_done()
         field() {
-            frame() as part input {
+            frame() @wire(headless::Field::Input) as part input {
                 drag_number(value <=> amount, min: 0, max: 10) {
-                    text_input(key: "amount-editor", w: 120px, h: 24px) as part input
+                    text_input(key: "amount-editor", w: 120px, h: 24px) @wire(headless::DragNumber::Input) as part input
                 }
             }
         }

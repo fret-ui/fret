@@ -28,6 +28,8 @@ wraps headless::Tooltip {
                 @anchor_to(&tooltip_trigger, placement: .bottom_start, collision: .flip_shift) @wire(headless::Tooltip::Content) {
                 text &tooltip_message(message, color: $tip.ink)
             }
+        } else {
+            frame(display: .none) @wire(headless::Tooltip::Content)
         }
     }
 }
@@ -56,6 +58,8 @@ export component HoverCard(
                 }
                 slot
             }
+        } else {
+            frame(display: .none) @wire(headless::HoverCard::Content)
         }
     }
 }

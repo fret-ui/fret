@@ -4,7 +4,7 @@ use super::{
     rom::{self, INVALID},
 };
 use fret_loader::{self as abi, LoadError, RomRecordTag as Tag, WireAttachment};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use smol_str::SmolStr;
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -62,9 +62,6 @@ pub(super) struct Index {
 impl Index {
     pub(super) fn radius(&self, owner: u16, binding: u32) -> Option<abi::RomCornerRadiusSpec> {
         self.radii.get(&(owner, binding)).copied()
-    }
-    pub(super) fn has_controller(&self, id: u8) -> bool {
-        id != 0 && self.sites.values().any(|s| s.wire.controller_id() == id)
     }
     pub(super) fn has_wires(&self) -> bool {
         self.wires
@@ -306,7 +303,7 @@ impl MountedBundle {
     pub fn wire_owner(&self, node: NodeId) -> Option<NodeId> {
         Some(self.nodes[*self.attachments.owners.get(&self.node_index(node)?)?].node)
     }
-    /// Behavioral role after controller-local Freeze A fallback.
+    /// Behavioral role from a nominal wire or a custom tag part.
     pub fn controller_part(&self, node: NodeId) -> Option<&str> {
         self.nodes[self.node_index(node)?].part_name.as_deref()
     }
@@ -329,7 +326,10 @@ impl MountedBundle {
         Some(self.nodes.get(watch.anchor)?.node)
     }
     pub(super) fn bind_attachments(&mut self) -> Result<(), BundleError> {
-        if self.attachments.sites.is_empty() && !self.rom.attachments.has_wires() {
+        if self.attachments.sites.is_empty()
+            && !self.rom.attachments.has_wires()
+            && !self.nodes.iter().any(|n| n.part_name.is_some())
+        {
             return Ok(());
         }
         let mut stack = Vec::new();
@@ -360,7 +360,6 @@ impl MountedBundle {
         let mut portal = None;
         let mut boundaries: Vec<[Option<usize>; 51]> = Vec::with_capacity(self.nodes.len());
         let mut boundary_specs = Vec::with_capacity(self.nodes.len());
-        let mut wired = FxHashSet::default();
         for (index, node) in self.nodes.iter().enumerate() {
             while stack.last().map(|&(i, _, _)| i) != node.parent {
                 let (_, mark, previous) = stack.pop().ok_or(INVALID)?;
@@ -405,13 +404,21 @@ impl MountedBundle {
                 portal = Some(index);
             }
             if node.wire.is_present() {
-                let owner = active_boundaries
+                // A native tag may itself carry a role of an enclosing instance
+                // of the same kind. Only a wrapper root can wire itself.
+                let owners = if node.wrapped_symbol.is_none()
+                    && let Some(parent) = node.parent
+                {
+                    &boundaries[parent]
+                } else {
+                    &active_boundaries
+                };
+                let owner = owners
                     .get(usize::from(node.wire.controller_id()))
                     .and_then(|root| *root)
                     .and_then(|root| boundary_specs[root].map(|spec| (root, spec)));
                 if let Some((root, spec)) = owner {
                     spec.wire_role(node.wire).ok_or(INVALID)?;
-                    wired.insert(root);
                     self.attachments.owners.insert(index, root);
                 } else if let Some(spec) = self
                     .tags
@@ -420,27 +427,25 @@ impl MountedBundle {
                 {
                     spec.wire_role(node.wire).ok_or(INVALID)?;
                     self.attachments.owners.insert(index, index);
-                    wired.insert(index);
                 }
             }
         }
-        // Resolve after expansion so a late or optional endpoint also suppresses
-        // visual names earlier in the same controller, never in a sibling instance.
+        // Visual names are behavioral only inside custom tag boundaries. A nested
+        // custom tag keeps its own parts even when a built-in surrounds it.
         for (i, node) in self.nodes.iter_mut().enumerate() {
             let owner = self.attachments.owners.get(&i).copied();
             let role = owner.and_then(|root| boundary_specs[root]?.wire_role(node.wire));
-            let enclosed_by_wired_controller = node.parent.is_some_and(|parent| {
-                boundaries[parent]
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .any(|(id, root)| {
-                        root.is_some_and(|root| {
-                            wired.contains(&root) || self.rom.attachments.has_controller(id as u8)
+            let builtin_parent = node.part_name.is_some()
+                && node.parent.is_some_and(|parent| {
+                    boundaries[parent]
+                        .iter()
+                        .flatten()
+                        .max()
+                        .is_some_and(|&root| {
+                            boundary_specs[root].is_some_and(|spec| spec.wire_id() != 0)
                         })
-                    })
-            });
-            if enclosed_by_wired_controller || owner.is_some() {
+                });
+            if builtin_parent || owner.is_some() {
                 let next = role.filter(|_| owner != Some(i)).map(SmolStr::new);
                 if node.part_name != next {
                     self.attachments
@@ -448,8 +453,8 @@ impl MountedBundle {
                         .insert(i, std::mem::replace(&mut node.part_name, next));
                 }
             }
-            if wired.contains(&i) {
-                node.self_part = role.filter(|_| owner == Some(i)).map(SmolStr::new);
+            if owner == Some(i) {
+                node.self_part = role.map(SmolStr::new);
             }
             if let Some(wire) = self
                 .attachments
@@ -477,13 +482,20 @@ impl MountedBundle {
     ) -> bool {
         let left = self.attachments.sites.get(&old);
         let right = next.attachments.sites.get(&new);
-        if self.nodes[old].wire != next.nodes[new].wire {
+        // Adding or removing a role rebinds the surviving visual node. Changing
+        // between two live endpoints still requires a fresh occupant.
+        if self.nodes[old].wire.is_present()
+            && next.nodes[new].wire.is_present()
+            && self.nodes[old].wire != next.nodes[new].wire
+        {
             return false;
         }
         if left.is_none() && right.is_none() && self.nodes[old].wire.is_absent() {
             return true;
         }
-        if let Some(&owner) = next.attachments.owners.get(&new) {
+        if self.nodes[old].wire.is_present()
+            && let Some(&owner) = next.attachments.owners.get(&new)
+        {
             let prior = if owner == new {
                 Some(old)
             } else {

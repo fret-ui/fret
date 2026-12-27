@@ -23,16 +23,16 @@ component RenameTree() wraps headless::TreeView {
         h: 60px,
     ) {
         scroll_view(w: 160px, h: 60px, axis: .y) {
-            host_slot &rows(key: "rows") as export part content
+            host_slot &rows(key: "rows") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(h: 20px, w: 160px) as export part item {
         text &row_label(label, key: "row_label", w: 80px)
-        text_input(w: 80px, h: 20px) as export part input
+        text_input(w: 80px, h: 20px) @wire(headless::TreeView::Input) as export part input
     }
 }
 export component Outline() {
@@ -43,40 +43,40 @@ export component Outline() {
 export component Controls() {
     col(w: 410px, h: 380px) {
         listbox &list(key: "list", w: 160px) {
-            col as export part content {
-                text("Other", item_key: "other", h: 20px) as export part option
-                text("Pine", item_key: "pine", h: 20px) as export part option
-                text("Pine Blocked", item_key: "blocked", disabled: true, h: 20px) as export part option
-                text("Pine Grove", item_key: "grove", h: 20px) as export part option
-                text("Plum", item_key: "plum", h: 20px) as export part option
+            col @wire(headless::Listbox::Content) as export part content {
+                text("Other", item_key: "other", h: 20px) @wire(headless::Listbox::Option) as export part option
+                text("Pine", item_key: "pine", h: 20px) @wire(headless::Listbox::Option) as export part option
+                text("Pine Blocked", item_key: "blocked", disabled: true, h: 20px) @wire(headless::Listbox::Option) as export part option
+                text("Pine Grove", item_key: "grove", h: 20px) @wire(headless::Listbox::Option) as export part option
+                text("Plum", item_key: "plum", h: 20px) @wire(headless::Listbox::Option) as export part option
             }
         }
         select &select(key: "select", multiple: true) {
-            text &select_trigger("Choose", hit: .opaque, key: "select_trigger", w: 100px, h: 20px) as export part trigger
-            col(w: 160px, h: 60px) as export part content {
-                text("Other", item_key: "other", h: 20px) as export part option
-                text("Pine", item_key: "pine", h: 20px) as export part option
-                text("Pine Grove", item_key: "grove", h: 20px) as export part option
+            text &select_trigger("Choose", hit: .opaque, key: "select_trigger", w: 100px, h: 20px) @wire(headless::Select::Trigger) as export part trigger
+            col(w: 160px, h: 60px) @wire(headless::Select::Content) as export part content {
+                text("Other", item_key: "other", h: 20px) @wire(headless::Select::Option) as export part option
+                text("Pine", item_key: "pine", h: 20px) @wire(headless::Select::Option) as export part option
+                text("Pine Grove", item_key: "grove", h: 20px) @wire(headless::Select::Option) as export part option
             }
         }
         menu &menu(key: "menu") {
-            text &trigger("Open", hit: .opaque, key: "trigger", w: 100px, h: 20px) as export part trigger
-            col(w: 160px, h: 100px) as export part content {
-                menu_item &other(key: "other", a11y_label: "Other", h: 20px) as export part entry
-                menu_item &pine(key: "pine", a11y_label: "Pine", h: 20px) as export part entry
+            text &trigger("Open", hit: .opaque, key: "trigger", w: 100px, h: 20px) @wire(headless::Menu::Trigger) as export part trigger
+            col(w: 160px, h: 100px) @wire(headless::Menu::Content) as export part content {
+                menu_item &other(key: "other", a11y_label: "Other", h: 20px) @wire(headless::Menu::Entry) as export part entry
+                menu_item &pine(key: "pine", a11y_label: "Pine", h: 20px) @wire(headless::Menu::Entry) as export part entry
                 menu_item &blocked(
                     key: "blocked",
                     a11y_label: "Pine Blocked",
                     disabled: true,
                     h: 20px,
-                ) as export part entry
-                menu_item &grove(key: "grove", a11y_label: "Pine Grove", h: 20px) as export part entry {
+                ) @wire(headless::Menu::Entry) as export part entry
+                menu_item &grove(key: "grove", a11y_label: "Pine Grove", h: 20px) @wire(headless::Menu::Entry) as export part entry {
                     on select => emit picked()
                     on click => {
                         emit clicked()
                     }
                 }
-                menu_item &plum(key: "plum", a11y_label: "Plum", h: 20px) as export part entry
+                menu_item &plum(key: "plum", a11y_label: "Plum", h: 20px) @wire(headless::Menu::Entry) as export part entry
             }
         }
     }
@@ -230,8 +230,8 @@ impl Scene {
 fn disabled_ancestor_blocks_typeahead_and_enter_for_mounted_options() {
     let source = SOURCE.replace("action clicked()", "extern muted: Bool
 action clicked()").replace(
-        "text(\"Pine\", item_key: \"pine\", h: 20px) as export part option",
-        r#"row(disabled: muted) { text("Pine", item_key: "pine", h: 20px) as export part option }"#,
+        "text(\"Pine\", item_key: \"pine\", h: 20px) @wire(headless::Listbox::Option) as export part option",
+        r#"row(disabled: muted) { text("Pine", item_key: "pine", h: 20px) @wire(headless::Listbox::Option) as export part option }"#,
     );
     let mut scene = Scene::with_source(&source);
     let list = scene.node("list");
@@ -261,7 +261,7 @@ fn virtual_typeahead_cycles_from_the_pending_logical_match() {
     let mut scene = Scene::with_source(
         r#"@fret(1)
 export component Controls() {
-    listbox &list(key: "list", w: 160px) { row as export part content }
+    listbox &list(key: "list", w: 160px) { row @wire(headless::Listbox::Content) as export part content }
 }"#,
     );
     let list = scene.node("list");

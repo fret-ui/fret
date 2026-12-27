@@ -19,9 +19,9 @@ export component App(adapter: VirtualAdapter<Int>, step: Length = 1.5rem, height
         scroll_view(w: 120dp, h: 80dp, axis: .both) {
             for item, (r, c) in @virtual(adapter, row_extent: 24px, col_extent: 48dp) { frame }
         }
-        tree_view(row_height: 24)
-        tree_view(row_height: 24.0)
-        tree_view(row_height: height)
+        tree_view(row_height: 24) { row @wire(headless::TreeView::Content) }
+        tree_view(row_height: 24.0) { row @wire(headless::TreeView::Content) }
+        tree_view(row_height: height) { row @wire(headless::TreeView::Content) }
     }
 }
 "#;

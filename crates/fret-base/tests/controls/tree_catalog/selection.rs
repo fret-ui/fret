@@ -6,7 +6,7 @@ fn selected_tree_drag_carries_the_live_model_order_and_rejects_cycles_for_every_
         .replace("@fret(1)", "@fret(1)\nextern selection: List<String>")
         .replace(
             "row_height: 20",
-            "row_height: 20, selection_mode: \"multiple\", value <=> selection",
+            "row_height: 20, selection_mode: .multiple, value <=> selection",
         );
     let source = with_drop_action(&source);
     let mut scene = Scene::from_source(&source);
@@ -99,7 +99,7 @@ fn delete_never_falls_back_from_an_explicit_ineligible_selection() {
         .replace("@fret(1)", "@fret(1)\nextern selection: List<String>")
         .replace(
             "row_height: 20",
-            "row_height: 20, selection_mode: \"multiple\", value <=> selection",
+            "row_height: 20, selection_mode: .multiple, value <=> selection",
         );
     let mut scene = Scene::from_source(&source);
     scene.set_rows([
@@ -172,7 +172,7 @@ fn authored_outliner_indents_pooled_rows_and_reports_multiple_selection() {
         .replace("@fret(1)", "@fret(1)\naction choose_rows(List<String>)")
         .replace(
             "row_height: 20",
-            "row_height: 20, indentation: 12, drag_kind: 17, selection_mode: \"multiple\"",
+            "row_height: 20, indentation: 12, drag_kind: 17, selection_mode: .multiple",
         )
         .replace(
             "Ledger &ledger {",

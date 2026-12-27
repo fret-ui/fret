@@ -42,7 +42,7 @@ state amount: Number = 4.0
 export component Root() {
     drag_number(key: "number", value: amount / 2.0) {
         on change(next) => set amount = next
-        text_input(key: "input") as export part input
+        text_input(key: "input") @wire(headless::DragNumber::Input) as export part input
     }
 }"#;
     let mut mount = base
@@ -114,7 +114,7 @@ export component Root() {{
     row {{
         toggle(key: "toggle", value: !flag) {{
             {handler}
-            row(key: "trigger") as export part trigger
+            row(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
         }}
     }}
 }}"#
@@ -374,39 +374,39 @@ action close_tab(String)
 export component Root() {
     col {
         input_capture(key: "capture") {
-            button(key: "arm", w: 100px, h: 24px) as export part trigger
+            button(key: "arm", w: 100px, h: 24px) @wire(headless::InputCapture::Trigger) as export part trigger
         }
         slot_transfer(key: "transfer") {
-            row(key: "slot", item_key: "source", w: 100px, h: 24px) as export part slot
+            row(key: "slot", item_key: "source", w: 100px, h: 24px) @wire(headless::SlotTransfer::Slot) as export part slot
         }
         toast_viewport(key: "deck") {
-            row(w: 100px, h: 24px) as export part item
+            row(w: 100px, h: 24px) @wire(headless::ToastViewport::Item) as export part item
         }
         menu(key: "menu") {
-            button(key: "menu-trigger", w: 100px, h: 24px) as export part trigger
-            col(key: "menu-content") as export part content {
+            button(key: "menu-trigger", w: 100px, h: 24px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "menu-content") @wire(headless::Menu::Content) as export part content {
                 menu_item(w: 100px, h: 24px)
             }
         }
         popover(key: "popover") {
-            button(key: "popup-trigger", w: 100px, h: 24px) as export part trigger
-            row(key: "popup-content", w: 100px, h: 24px) as export part content
+            button(key: "popup-trigger", w: 100px, h: 24px) @wire(headless::Popover::Trigger) as export part trigger
+            row(key: "popup-content", w: 100px, h: 24px) @wire(headless::Popover::Content) as export part content
         }
         tabs(key: "tabs") {
             on close(key) => emit close_tab(key)
             col {
-                row as export part strip {
-                    row(key: "tab", item_key: "a", w: 100px, h: 24px) as export part tab {
-                        row(w: 20px, h: 24px) as export part close
+                row @wire(headless::Tabs::Strip) as export part strip {
+                    row(key: "tab", item_key: "a", w: 100px, h: 24px) @wire(headless::Tabs::Tab) as export part tab {
+                        row(w: 20px, h: 24px) @wire(headless::Tabs::Close) as export part close
                     }
                 }
-                row(item_key: "a", w: 100px, h: 24px) as export part panel
+                row(item_key: "a", w: 100px, h: 24px) @wire(headless::Tabs::Panel) as export part panel
             }
         }
         drag_number(key: "number") {
             row {
-                row(key: "grip", w: 100px, h: 24px) as export part handle
-                text_input(w: 100px, h: 24px) as export part input
+                row(key: "grip", w: 100px, h: 24px) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(w: 100px, h: 24px) @wire(headless::DragNumber::Input) as export part input
             }
         }
     }

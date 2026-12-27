@@ -894,12 +894,27 @@ pub struct RelatedSpan {
 /// Secondary locations. Keep the common empty case pointer-sized because
 /// manifest helpers return compiler diagnostics directly as errors.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RelatedSpans(Option<Box<RelatedSpan>>);
+pub struct RelatedSpans(Option<Box<DiagnosticContext>>);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct DiagnosticContext {
+    span: Option<RelatedSpan>,
+    wire: Option<crate::hir::wire_table::WireFailure>,
+}
 
 impl RelatedSpans {
+    /// Typed attachment failure for hosts that validate authored controllers.
+    pub fn wire_failure(&self) -> Option<crate::hir::wire_table::WireFailure> {
+        self.0.as_ref()?.wire
+    }
+
+    pub(crate) fn set_wire_failure(&mut self, failure: crate::hir::wire_table::WireFailure) {
+        self.0.get_or_insert_with(Default::default).wire = Some(failure);
+    }
+
     /// Borrow all related locations in source order.
     pub fn as_slice(&self) -> &[RelatedSpan] {
-        self.0.as_deref().map_or(&[], std::slice::from_ref)
+        self.0.as_deref().map_or(&[], |ctx| ctx.span.as_slice())
     }
 }
 
@@ -912,7 +927,10 @@ impl std::ops::Deref for RelatedSpans {
 
 impl From<RelatedSpan> for RelatedSpans {
     fn from(span: RelatedSpan) -> Self {
-        Self(Some(Box::new(span)))
+        Self(Some(Box::new(DiagnosticContext {
+            span: Some(span),
+            wire: None,
+        })))
     }
 }
 

@@ -96,10 +96,10 @@ export component Main() {
 
     row(w: 400dp, h: 300dp, gap: 16dp, pad: 12dp) {
         select(key: "quality", w: 160dp, value <=> selected) {
-            button(key: "trigger", a11y_label: "Quality", w: 160dp, h: 32dp) as part trigger
-            col(key: "popup") as part content {
-                text("Balanced", key: "balanced", item_key: "balanced", h: 24dp) as part option
-                text("High", key: "high", item_key: "high", h: 24dp) as part option
+            button(key: "trigger", a11y_label: "Quality", w: 160dp, h: 32dp) @wire(headless::Select::Trigger) as part trigger
+            col(key: "popup") @wire(headless::Select::Content) as part content {
+                text("Balanced", key: "balanced", item_key: "balanced", h: 24dp) @wire(headless::Select::Option) as part option
+                text("High", key: "high", item_key: "high", h: 24dp) @wire(headless::Select::Option) as part option
             }
         }
         button(key: "outside_plus", a11y_label: "+", w: 80dp, h: 32dp) {

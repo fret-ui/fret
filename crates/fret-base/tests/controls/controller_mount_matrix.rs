@@ -176,34 +176,34 @@ action run_command(String)
 export component Page() {
     col(w: 320px, h: 540px) {
         select &chooser(placement_gap: 8) {
-            row &choose(w: 120px, h: 30px) as part trigger { text("Choose") }
-            col &options(w: 120px, h: 60px) as part content {
-                text &choose_alpha("Alpha", item_key: "alpha", h: 28px) as part option
-                text &choose_beta("Beta", item_key: "beta", h: 28px) as part option
+            row &choose(w: 120px, h: 30px) @wire(headless::Select::Trigger) as part trigger { text("Choose") }
+            col &options(w: 120px, h: 60px) @wire(headless::Select::Content) as part content {
+                text &choose_alpha("Alpha", item_key: "alpha", h: 28px) @wire(headless::Select::Option) as part option
+                text &choose_beta("Beta", item_key: "beta", h: 28px) @wire(headless::Select::Option) as part option
             }
         }
         combobox &combo {
-            text_input &search(w: 120px, h: 28px) as part input
-            col &matches(w: 120px, h: 60px) as part content {
-                text("Alpha", item_key: "alpha", h: 28px) as part option
-                text &match_beta("Beta", item_key: "beta", h: 28px) as part option
+            text_input &search(w: 120px, h: 28px) @wire(headless::Combobox::Input) as part input
+            col &matches(w: 120px, h: 60px) @wire(headless::Combobox::Content) as part content {
+                text("Alpha", item_key: "alpha", h: 28px) @wire(headless::Combobox::Option) as part option
+                text &match_beta("Beta", item_key: "beta", h: 28px) @wire(headless::Combobox::Option) as part option
             }
         }
         command_palette &palette(authored_results: true) {
-            col &commands(w: 160px, h: 68px) as part content {
-                text_input &query(w: 160px, h: 28px) as part input
-                col as part results {
-                    button &command(value: "Run", item_key: "run", w: 160px, h: 28px) as part option {
+            col &commands(w: 160px, h: 68px) @wire(headless::CommandPalette::Content) as part content {
+                text_input &query(w: 160px, h: 28px) @wire(headless::CommandPalette::Input) as part input
+                col @wire(headless::CommandPalette::Results) as part results {
+                    button &command(value: "Run", item_key: "run", w: 160px, h: 28px) @wire(headless::CommandPalette::Option) as part option {
                         on click => emit run_command("run")
                     }
                 }
             }
         }
         field &field(default_value: "hello") {
-            text_input &field_editor(w: 120px, h: 28px) as part input
+            text_input &field_editor(w: 120px, h: 28px) @wire(headless::Field::Input) as part input
         }
         pin_input &pin(length: 4, pattern: .numeric, default_value: "12") {
-            text_input &pin_editor(w: 120px, h: 28px) as part input
+            text_input &pin_editor(w: 120px, h: 28px) @wire(headless::PinInput::Input) as part input
         }
     }
 }
@@ -297,16 +297,16 @@ export component Page() {
     col(w: 320px, h: 320px) {
         row &drag(w: 100px, h: 30px)
         popover &popover(spring_load_delay: 25ms) {
-            row &spring_target(w: 100px, h: 40px) as part trigger
-            row &spring_panel(w: 100px, h: 40px) as part content
+            row &spring_target(w: 100px, h: 40px) @wire(headless::Popover::Trigger) as part trigger
+            row &spring_panel(w: 100px, h: 40px) @wire(headless::Popover::Content) as part content
         }
         row &enable_close(w: 100px, h: 28px) {
             on click => { set close_enabled = true }
         }
         dialog &dialog(open: modal_open, dismiss_on_escape: false, dismiss_on_backdrop: false,
                        scrim_blur: 8px, scrim_color: #223344) {
-            col &modal(w: 180px, h: 90px) as part content {
-                button &close(w: 80px, h: 24px, disabled: !close_enabled) as part close {
+            col &modal(w: 180px, h: 90px) @wire(headless::Dialog::Content) as part content {
+                button &close(w: 80px, h: 24px, disabled: !close_enabled) @wire(headless::Dialog::Close) as part close {
                     on click => { set modal_open = false }
                 }
             }
@@ -404,20 +404,20 @@ fn tree_model_radial_gesture_and_carousel_paging_match_between_mounts() {
 export component Page() {
     col(w: 320px, h: 540px) {
         tree_view &outline(row_height: 30px, indentation: 16px, w: 200px, h: 80px) {
-            scroll_view(w: 100%, h: 100%, axis: .y) { host_slot(key: "outline-content") as part content }
+            scroll_view(w: 100%, h: 100%, axis: .y) { host_slot(key: "outline-content") @wire(headless::TreeView::Content) as part content }
         }
         radial_menu &wheel(start_angle: 90deg, deadzone: 16px, w: 160px, h: 160px) {
-            row(item_key: "first", w: 24px, h: 24px) as part item
-            row(item_key: "second", w: 24px, h: 24px) as part item
-            row(item_key: "third", w: 24px, h: 24px) as part item
-            row(item_key: "fourth", w: 24px, h: 24px) as part item
+            row(item_key: "first", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
+            row(item_key: "second", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
+            row(item_key: "third", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
+            row(item_key: "fourth", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as part item
         }
         carousel &carousel(w: 220px, h: 100px, slides_per_page: 2.0, swipe_threshold: 48) {
-            row &next(w: 24px, h: 24px) as part next
-            row(w: 80px, h: 40px) as part slide
-            row(w: 80px, h: 40px) as part slide
-            row &third(w: 80px, h: 40px) as part slide
-            row(w: 80px, h: 40px) as part slide
+            row &next(w: 24px, h: 24px) @wire(headless::Carousel::Next) as part next
+            row(w: 80px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 80px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row &third(w: 80px, h: 40px) @wire(headless::Carousel::Slide) as part slide
+            row(w: 80px, h: 40px) @wire(headless::Carousel::Slide) as part slide
         }
     }
 }

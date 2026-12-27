@@ -474,7 +474,9 @@ export component Story() {
         HoldButton(label: "Hold to export")
         IconButton &close(icon: $Icons.close, a11y_label: "Close")
         Empty &empty(title: "No exports")
-        FieldError &field_error(message: "Subdomain is required.")
+        field { text_input @wire(headless::Field::Input)
+            FieldError &field_error(message: "Subdomain is required.")
+        }
         InputGroupButton &input_group_button(label: "Reset")
         PaginationLink &pagination_link(label: "2", active: true)
         NumberField &number(label: "Retries", value: 2)
@@ -502,8 +504,10 @@ export component Story() {
         }
         ConfirmDialog &confirm_dialog(open <=> overlay_open)
         AlertDialog &alert_dialog(open <=> overlay_open)
-        DialogContent &dialog_content(w: 320dp, h: 120dp) {
-            text("Dialog body", selectable: false)
+        dialog {
+            DialogContent &dialog_content(w: 320dp, h: 120dp) {
+                text("Dialog body", selectable: false)
+            }
         }
         Sheet &sheet(open <=> overlay_open)
         Drawer &drawer(open <=> overlay_open)
@@ -511,7 +515,9 @@ export component Story() {
         ContextMenu &context_menu(items: [{ id: 1u64, label: "Paste" }])
         Popover &popover(title: "Share")
         HoverCard &hover_card(title: "Preview")
-        TooltipContent &tooltip_content(message: "Tip")
+        tooltip { button @wire(headless::Tooltip::Trigger)
+            TooltipContent &tooltip_content(message: "Tip")
+        }
         RadioGroup &radio_group(label: "Quality", selected <=> choice, items: [{ id: 1u64, label: "Draft" }])
         SegmentedControl &segmented_control(selected <=> choice, items: [{ id: 1u64, label: "Day" }])
         SegmentedControlRoot::<RowKey> &segmented_control_root(value <=> choice) {
@@ -524,89 +530,113 @@ export component Story() {
             }
         }
         Submenu &submenu(item: { id: 1u64, label: "Export", items: [{ id: 2u64, label: "PNG" }] })
-        CommandGroup &command_group(heading: "Actions") {
-            CommandOption(item: { id: 1u64, label: "Export PNG" })
-        }
-        CommandSeparator &command_sep()
-        ComboboxGroup &combo_group(show_separator: false) {
-            ComboboxSeparator &combo_sep()
-            ComboboxLabel &combo_label(label: "Formats")
-            ComboboxItem &combo_item(value: "png", label: "PNG")
-        }
-        col(w: 100%, gap: 8px) {
-            SheetTrigger &sheet_trigger(label: "Inspect")
-            SheetContent &sheet_content(w: 320dp, h: 180dp) {
-                SheetHeader &sheet_header() {
-                    SheetTitle &sheet_title(title: "Inspector")
-                    SheetDescription &sheet_desc(description: "Layer properties")
-                }
-                SheetFooter &sheet_footer() {
-                    SheetClose &sheet_close(label: "Close")
+        command_palette { col @wire(headless::CommandPalette::Content) { text_input @wire(headless::CommandPalette::Input)
+            CommandGroup &command_group(heading: "Actions") {
+                CommandOption(item: { id: 1u64, label: "Export PNG" })
+            }
+            CommandSeparator &command_sep()
+        } }
+        combobox { text_input @wire(headless::Combobox::Input) col @wire(headless::Combobox::Content) {
+            ComboboxGroup &combo_group(show_separator: false) {
+                ComboboxSeparator &combo_sep()
+                ComboboxLabel &combo_label(label: "Formats")
+                ComboboxItem &combo_item(value: "png", label: "PNG")
+            }
+        } }
+        sheet {
+            col(w: 100%, gap: 8px) {
+                SheetTrigger &sheet_trigger(label: "Inspect")
+                SheetContent &sheet_content(w: 320dp, h: 180dp) {
+                    SheetHeader &sheet_header() {
+                        SheetTitle &sheet_title(title: "Inspector")
+                        SheetDescription &sheet_desc(description: "Layer properties")
+                    }
+                    SheetFooter &sheet_footer() {
+                        SheetClose &sheet_close(label: "Close")
+                    }
                 }
             }
         }
-        col(w: 100%, gap: 8px) {
-            DrawerTrigger &drawer_trigger(label: "Open drawer")
-            DrawerContent &drawer_content(w: 320dp, h: 180dp, show_handle: false) {
-                DrawerHeader &drawer_header() {
-                    DrawerTitle &drawer_title(title: "Quick actions")
-                    DrawerDescription &drawer_desc(description: "Review recent updates")
-                }
-                DrawerFooter &drawer_footer() {
-                    DrawerClose &drawer_close(label: "Done")
+        drawer {
+            col(w: 100%, gap: 8px) {
+                DrawerTrigger &drawer_trigger(label: "Open drawer")
+                DrawerContent &drawer_content(w: 320dp, h: 180dp, show_handle: false) {
+                    DrawerHeader &drawer_header() {
+                        DrawerTitle &drawer_title(title: "Quick actions")
+                        DrawerDescription &drawer_desc(description: "Review recent updates")
+                    }
+                    DrawerFooter &drawer_footer() {
+                        DrawerClose &drawer_close(label: "Done")
+                    }
                 }
             }
         }
         row(w: 100%, gap: 8px) {
-            PopoverArrow &popover_arrow()
-            TooltipArrow &tooltip_arrow()
-            HoverCardArrow &hover_card_arrow()
-            DropdownMenuArrow &dropdown_menu_arrow()
+            popover { button @wire(headless::Popover::Trigger) col @wire(headless::Popover::Content) {
+                PopoverArrow &popover_arrow()
+            } }
+            tooltip { button @wire(headless::Tooltip::Trigger) col @wire(headless::Tooltip::Content) {
+                TooltipArrow &tooltip_arrow()
+            } }
+            hover_card { button @wire(headless::HoverCard::Trigger) col @wire(headless::HoverCard::Content) {
+                HoverCardArrow &hover_card_arrow()
+            } }
+            menu { button @wire(headless::Menu::Trigger) col @wire(headless::Menu::Content) {
+                DropdownMenuArrow &dropdown_menu_arrow()
+            } }
         }
         col(w: 100%, gap: 8px) {
-            DropdownMenuContent &dm_content() {
-                DropdownMenuLabel &dm_label(label: "Account")
-                DropdownMenuGroup &dm_group() {
-                    DropdownMenuItem &dm_item(label: "Profile") {
-                        DropdownMenuShortcut &dm_shortcut(chord: "Ctrl+P")
+            menu {
+                DropdownMenuContent &dm_content() {
+                    DropdownMenuLabel &dm_label(label: "Account")
+                    DropdownMenuGroup &dm_group() {
+                        DropdownMenuItem &dm_item(label: "Profile") {
+                            DropdownMenuShortcut &dm_shortcut(chord: "Ctrl+P")
+                        }
+                        DropdownMenuCheckboxItem &dm_checkbox(label: "Autosave", default_checked: true)
                     }
-                    DropdownMenuCheckboxItem &dm_checkbox(label: "Autosave", default_checked: true)
-                }
-                DropdownMenuSeparator &dm_sep()
-                DropdownMenuRadioGroup &dm_radio_group(value: "top") {
-                    DropdownMenuRadioItem &dm_radio_item(value: "top", label: "Top")
-                }
-                DropdownMenuSubTrigger &dm_sub_trigger(label: "Invite")
-                DropdownMenuSubContent &dm_sub_content() {
-                    DropdownMenuItem(label: "Email")
-                }
-                DropdownMenuSub &dm_sub() {
-                    DropdownMenuSubTrigger(label: "Share")
-                    DropdownMenuSubContent() {
-                        DropdownMenuItem(label: "Link")
+                    DropdownMenuSeparator &dm_sep()
+                    DropdownMenuRadioGroup &dm_radio_group(value: "top") {
+                        DropdownMenuRadioItem &dm_radio_item(value: "top", label: "Top")
+                    }
+                    menu @wire(headless::Menu::Entry) {
+                        DropdownMenuSubTrigger &dm_sub_trigger(label: "Invite")
+                        DropdownMenuSubContent &dm_sub_content() {
+                            DropdownMenuItem(label: "Email")
+                        }
+                    }
+                    DropdownMenuSub &dm_sub() {
+                        DropdownMenuSubTrigger(label: "Share")
+                        DropdownMenuSubContent() {
+                            DropdownMenuItem(label: "Link")
+                        }
                     }
                 }
             }
-            ContextMenuContent &cm_content() {
-                ContextMenuLabel &cm_label(label: "Actions")
-                ContextMenuGroup &cm_group() {
-                    ContextMenuItem &cm_item(label: "Back") {
-                        ContextMenuShortcut &cm_shortcut(chord: "Ctrl+[")
+            context_menu {
+                ContextMenuContent &cm_content() {
+                    ContextMenuLabel &cm_label(label: "Actions")
+                    ContextMenuGroup &cm_group() {
+                        ContextMenuItem &cm_item(label: "Back") {
+                            ContextMenuShortcut &cm_shortcut(chord: "Ctrl+[")
+                        }
+                        ContextMenuCheckboxItem &cm_checkbox(label: "Grid", default_checked: true)
                     }
-                    ContextMenuCheckboxItem &cm_checkbox(label: "Grid", default_checked: true)
-                }
-                ContextMenuSeparator &cm_sep()
-                ContextMenuRadioGroup &cm_radio_group(value: "a") {
-                    ContextMenuRadioItem &cm_radio_item(value: "a", label: "Option A")
-                }
-                ContextMenuSubTrigger &cm_sub_trigger(label: "More")
-                ContextMenuSubContent &cm_sub_content() {
-                    ContextMenuItem(label: "Tools")
-                }
-                ContextMenuSub &cm_sub() {
-                    ContextMenuSubTrigger(label: "Extra")
-                    ContextMenuSubContent() {
-                        ContextMenuItem(label: "More")
+                    ContextMenuSeparator &cm_sep()
+                    ContextMenuRadioGroup &cm_radio_group(value: "a") {
+                        ContextMenuRadioItem &cm_radio_item(value: "a", label: "Option A")
+                    }
+                    menu @wire(headless::ContextMenu::Entry) {
+                        ContextMenuSubTrigger &cm_sub_trigger(label: "More")
+                        ContextMenuSubContent &cm_sub_content() {
+                            ContextMenuItem(label: "Tools")
+                        }
+                    }
+                    ContextMenuSub &cm_sub() {
+                        ContextMenuSubTrigger(label: "Extra")
+                        ContextMenuSubContent() {
+                            ContextMenuItem(label: "More")
+                        }
                     }
                 }
             }

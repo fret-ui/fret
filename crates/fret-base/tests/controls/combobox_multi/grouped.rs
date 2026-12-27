@@ -19,30 +19,30 @@ export component Main() {
         CONTROL(key: "combo", value <=> chosen, EXTRA) {
             CREATE_EVENT
             EDITOR
-            col(key: "options", w: 220px) as export part content {
-                col(key: "empty_group") as export part group {
-                    text("Empty", key: "empty_heading") as export part group_label
+            col(key: "options", w: 220px) @wire(headless::WIRE_TYPE::Content) as export part content {
+                col(key: "empty_group") @wire(headless::WIRE_TYPE::Group) as export part group {
+                    text("Empty", key: "empty_heading") @wire(headless::WIRE_TYPE::GroupLabel) as export part group_label
                 }
-                col(key: "top_group") as export part group {
-                    frame(key: "top_separator", h: 1px) as export part group_separator
-                    text("Top", key: "top_heading") as export part group_label
+                col(key: "top_group") @wire(headless::WIRE_TYPE::Group) as export part group {
+                    frame(key: "top_separator", h: 1px) @wire(headless::WIRE_TYPE::GroupSeparator) as export part group_separator
+                    text("Top", key: "top_heading") @wire(headless::WIRE_TYPE::GroupLabel) as export part group_label
                     if upper_group {
-                        row(key: "birch", item_key: "birch-projects", w: 220px, h: 26px, hit: .opaque) as export part option {
-                            text("Birch Projects", key: "birch_label", selectable: false) as export part option_label
+                        row(key: "birch", item_key: "birch-projects", w: 220px, h: 26px, hit: .opaque) @wire(headless::WIRE_TYPE::Option) as export part option {
+                            text("Birch Projects", key: "birch_label", selectable: false) @wire(headless::WIRE_TYPE::OptionLabel) as export part option_label
                         }
                     }
                 }
-                col(key: "bottom_group") as export part group {
-                    frame(key: "bottom_separator", h: 1px) as export part group_separator
-                    text("Bottom", key: "bottom_heading") as export part group_label
-                    row(key: "silver", item_key: "silver", w: 220px, h: 26px, hit: .opaque) as export part option {
-                        text("Silver Birch", key: "silver_label", selectable: false) as export part option_label
+                col(key: "bottom_group") @wire(headless::WIRE_TYPE::Group) as export part group {
+                    frame(key: "bottom_separator", h: 1px) @wire(headless::WIRE_TYPE::GroupSeparator) as export part group_separator
+                    text("Bottom", key: "bottom_heading") @wire(headless::WIRE_TYPE::GroupLabel) as export part group_label
+                    row(key: "silver", item_key: "silver", w: 220px, h: 26px, hit: .opaque) @wire(headless::WIRE_TYPE::Option) as export part option {
+                        text("Silver Birch", key: "silver_label", selectable: false) @wire(headless::WIRE_TYPE::OptionLabel) as export part option_label
                     }
-                    row(key: "cafe", item_key: "coffee", disabled: true, w: 220px, h: 26px, hit: .opaque) as export part option {
-                        text("Café", key: "cafe_label", selectable: false) as export part option_label
+                    row(key: "cafe", item_key: "coffee", disabled: true, w: 220px, h: 26px, hit: .opaque) @wire(headless::WIRE_TYPE::Option) as export part option {
+                        text("Café", key: "cafe_label", selectable: false) @wire(headless::WIRE_TYPE::OptionLabel) as export part option_label
                     }
                 }
-                text("No options", key: "empty") as export part empty
+                text("No options", key: "empty") @wire(headless::WIRE_TYPE::Empty) as export part empty
                 CREATE_ROW
             }
         }
@@ -57,12 +57,12 @@ fn fixture(kind: &str, remote: bool) -> Fixture {
 fn fixture_source(kind: &str, remote: bool, source: &str) -> Fixture {
     let combo = kind == "combobox";
     let editor = if kind == "select" {
-        r#"row(key: "search", w: 220px, h: 26px, hit: .opaque) as export part trigger"#
+        r#"row(key: "search", w: 220px, h: 26px, hit: .opaque) @wire(headless::WIRE_TYPE::Trigger) as export part trigger"#
     } else {
-        r#"text_input(key: "search", w: 220px, h: 26px) as export part input"#
+        r#"text_input(key: "search", w: 220px, h: 26px) @wire(headless::WIRE_TYPE::Input) as export part input"#
     };
-    let create_row = r#"row(key: "create_row", w: 220px, h: 26px, hit: .opaque) as export part create_option {
-        text(key: "create_caption", selectable: false) as export part create_label
+    let create_row = r#"row(key: "create_row", w: 220px, h: 26px, hit: .opaque) @wire(headless::WIRE_TYPE::CreateOption) as export part create_option {
+        text(key: "create_caption", selectable: false) @wire(headless::WIRE_TYPE::CreateLabel) as export part create_label
     }"#;
     let extra = match (kind, remote) {
         ("select", _) => "query: search_query",
@@ -78,6 +78,16 @@ fn fixture_source(kind: &str, remote: bool, source: &str) -> Fixture {
         .replace("EXTRA", extra)
         .replace("EDITOR", editor)
         .replace("CREATE_ROW", if combo { create_row } else { "" })
+        .replace(
+            "WIRE_TYPE",
+            match kind {
+                "select" => "Select",
+                "combobox" => "Combobox",
+                "autocomplete" => "Autocomplete",
+                "command_palette" => "CommandPalette",
+                _ => unreachable!("{kind}"),
+            },
+        )
         .replace(
             "CREATE_EVENT",
             if combo {

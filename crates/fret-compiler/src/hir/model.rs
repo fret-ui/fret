@@ -340,7 +340,7 @@ pub enum ThemePatchValue {
     Group(Handle<ThemePatch>),
 }
 
-/// Freeze A direction used by existing semantic and emission passes.
+/// Channel direction used by semantic analysis and emission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InoutMode {
     /// Required.
@@ -519,8 +519,6 @@ pub enum InoutKind {
     Relay,
     /// Explicit state initializer.
     LocalState,
-    /// Legacy default expression.
-    RawDefault,
 }
 
 /// Authored parameter with unresolved capability names.
@@ -533,7 +531,7 @@ pub struct HirParam {
     pub ty: Option<Handle<HirType>>,
     /// Default.
     pub default: Option<ExprId>,
-    /// Compatibility view for Freeze A consumers.
+    /// Channel direction.
     pub inout: Option<InoutMode>,
     /// Authored ownership independent of nullability.
     pub inout_kind: Option<InoutKind>,

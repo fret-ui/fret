@@ -1441,7 +1441,7 @@ fn compound_menus_source_bundle_parity_and_zero_byte_steady_state_across_ten_clo
     let parity_source = r#"@fret(1)
 action selected()
 component OpenBtn() wraps headless::Button {
-    row(key: "open_btn", w: 110px, h: 32px, a11y_label: "Actions") as export part trigger {
+    row(key: "open_btn", w: 110px, h: 32px, a11y_label: "Actions") @wire(headless::Button::Trigger) as export part trigger {
         text("Actions")
     }
 }
@@ -1459,24 +1459,24 @@ component RadioEntry(key_name: String, label: String, init: Bool) wraps headless
 export component Main() {
     col(w: 640px, h: 480px, pad: 24px, gap: 12px) {
         menu(key: "m") {
-            row(key: "trig_wrap", display: .contents) as export part trigger {
+            row(key: "trig_wrap", display: .contents) @wire(headless::Menu::Trigger) as export part trigger {
                 OpenBtn()
             }
-            col(key: "panel", w: 180px) as export part content {
+            col(key: "panel", w: 180px) @wire(headless::Menu::Content) as export part content {
                 ActionEntry()
-                col(key: "rg1") as export part menu_radio_group {
+                col(key: "rg1") @wire(headless::Menu::MenuRadioGroup) as export part menu_radio_group {
                     RadioEntry(key_name: "r1a", label: "Small", init: true)
                     RadioEntry(key_name: "r1b", label: "Large", init: false)
                 }
-                col(key: "rg2") as export part menu_radio_group {
+                col(key: "rg2") @wire(headless::Menu::MenuRadioGroup) as export part menu_radio_group {
                     RadioEntry(key_name: "r2a", label: "Asc", init: true)
                     RadioEntry(key_name: "r2b", label: "Desc", init: false)
                 }
                 menu(key: "sub") {
-                    row(key: "sub_trig", w: 160px, h: 28px, a11y_label: "More") as export part menu_sub_trigger {
+                    row(key: "sub_trig", w: 160px, h: 28px, a11y_label: "More") @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger {
                         text("More")
                     }
-                    col(key: "sub_panel", w: 140px) as export part content {
+                    col(key: "sub_panel", w: 140px) @wire(headless::Menu::Content) as export part content {
                         ActionEntry()
                     }
                 }
@@ -3826,14 +3826,14 @@ action picked(String)
 export component Main() {
     col(w: 640px, h: 480px, pad: 24px, gap: 12px) {
         menu(key: "outer_menu", default_open: true) {
-            row(key: "outer_trig", w: 120px, h: 32px, a11y_label: "Outer") as export part trigger {
+            row(key: "outer_trig", w: 120px, h: 32px, a11y_label: "Outer") @wire(headless::Menu::Trigger) as export part trigger {
                 text("Outer")
             }
-            col(key: "outer_panel", w: 220px) as export part content {
+            col(key: "outer_panel", w: 220px) @wire(headless::Menu::Content) as export part content {
                 // Nested item inside another item must NOT be discovered, projected, or activated!
-                row(key: "outer_item", w: 200px, h: 32px, a11y_label: "Outer Item") as export part item {
+                row(key: "outer_item", w: 200px, h: 32px, a11y_label: "Outer Item") @wire(headless::Menu::Item) as export part item {
                     on select => emit picked("outer")
-                    row(key: "nested_item", w: 80px, h: 24px, a11y_label: "Nested") as export part item {
+                    row(key: "nested_item", w: 80px, h: 24px, a11y_label: "Nested") @wire(headless::Menu::Item) as export part item {
                         on select => emit picked("nested")
                     }
                 }
@@ -3841,15 +3841,15 @@ export component Main() {
                 // must prefer controller-scoped menu_sub_trigger over foreign nested trigger!
                 menu(key: "sub_menu") {
                     button(key: "foreign_btn") {
-                        row(key: "foreign_trig", w: 100px, h: 28px, a11y_label: "Foreign") as export part trigger {
+                        row(key: "foreign_trig", w: 100px, h: 28px, a11y_label: "Foreign") @wire(headless::Menu::Trigger) as export part trigger {
                             text("Foreign")
                         }
                     }
-                    row(key: "real_sub_trig", w: 200px, h: 28px, a11y_label: "Real Sub") as export part menu_sub_trigger {
+                    row(key: "real_sub_trig", w: 200px, h: 28px, a11y_label: "Real Sub") @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger {
                         text("Real Sub")
                     }
-                    col(key: "sub_panel", w: 160px) as export part content {
-                        row(key: "sub_leaf", w: 140px, h: 28px, a11y_label: "Leaf") as export part item {
+                    col(key: "sub_panel", w: 160px) @wire(headless::Menu::Content) as export part content {
+                        row(key: "sub_leaf", w: 140px, h: 28px, a11y_label: "Leaf") @wire(headless::Menu::Item) as export part item {
                             text("Leaf")
                         }
                     }
@@ -3858,7 +3858,7 @@ export component Main() {
         }
         // Live node exiting trigger ownership revokes projection cleanly.
         menu(key: "revoke_menu") {
-            row(key: "revoke_wrap", display: .contents) as export part trigger {
+            row(key: "revoke_wrap", display: .contents) @wire(headless::Menu::Trigger) as export part trigger {
                 row(key: "live_a", w: 120px, h: 32px, focusable: true, visible: keep_trigger, a11y_label: "Live A") {
                     text("Live A")
                 }
@@ -3866,14 +3866,14 @@ export component Main() {
                     text("Live B")
                 }
             }
-            col(key: "revoke_panel", w: 160px) as export part content {
-                row(key: "revoke_item", w: 140px, h: 28px, a11y_label: "Go") as export part item {
+            col(key: "revoke_panel", w: 160px) @wire(headless::Menu::Content) as export part content {
+                row(key: "revoke_item", w: 140px, h: 28px, a11y_label: "Go") @wire(headless::Menu::Item) as export part item {
                     text("Go")
                 }
             }
         }
         context_menu(key: "revoke_ctx") {
-            row(key: "revoke_ctx_wrap", display: .contents) as export part trigger {
+            row(key: "revoke_ctx_wrap", display: .contents) @wire(headless::ContextMenu::Trigger) as export part trigger {
                 row(key: "ctx_live_a", w: 120px, h: 32px, visible: keep_trigger, a11y_label: "Ctx A") {
                     text("Ctx A")
                 }
@@ -3881,8 +3881,8 @@ export component Main() {
                     text("Ctx B")
                 }
             }
-            col(key: "revoke_ctx_panel", w: 160px) as export part content {
-                row(key: "revoke_ctx_item", w: 140px, h: 28px, a11y_label: "Ctx Go") as export part item {
+            col(key: "revoke_ctx_panel", w: 160px) @wire(headless::ContextMenu::Content) as export part content {
+                row(key: "revoke_ctx_item", w: 140px, h: 28px, a11y_label: "Ctx Go") @wire(headless::ContextMenu::Item) as export part item {
                     text("Ctx Go")
                 }
             }

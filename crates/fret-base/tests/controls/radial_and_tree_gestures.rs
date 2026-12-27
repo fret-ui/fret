@@ -18,10 +18,10 @@ const RADIAL: &str = r#"
 extern choice: String?
 export component Main() {
     radial_menu(key: "control", w: 200px, h: 200px, deadzone: 20, value <=> choice) {
-        row(key: "east", item_key: "east", w: 24px, h: 24px) as export part item
-        row(key: "south", item_key: "south", w: 24px, h: 24px, disabled: true) as export part item
-        row(key: "west", item_key: "west", w: 24px, h: 24px) as export part item
-        row(key: "north", item_key: "north", w: 24px, h: 24px) as export part item
+        row(key: "east", item_key: "east", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "south", item_key: "south", w: 24px, h: 24px, disabled: true) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "west", item_key: "west", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "north", item_key: "north", w: 24px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
     }
 }
 "#;
@@ -33,7 +33,7 @@ component ToggleTree() wraps headless::TreeView {
     event toggle(key: KeyType, checked: Bool)
     tree_view(key: "control", row_template: "Row", row_height: 24, row_overscan: 0, w: 200px, h: 144px) {
         scroll_view(w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "content") as export part content
+            host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
@@ -42,12 +42,12 @@ export component Main() {
         on toggle(key: row, checked: checked) => emit toggled(key: row, checked: checked)
     }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: 24px) as export part item {
-        row(key: "toggle", w: 28px, h: 24px, checked: (label == "Checked")) as export part toggle
-        row(key: "expand", w: 28px, h: 24px) as export part trigger
+    row(w: 200px, h: 24px)  as export part item {
+        row(key: "toggle", w: 28px, h: 24px, checked: (label == "Checked")) @wire(headless::TreeView::Toggle) as export part toggle
+        row(key: "expand", w: 28px, h: 24px) @wire(headless::TreeView::Trigger) as export part trigger
         row(key: "body", w: 120px, h: 24px)
     }
 }
@@ -315,7 +315,7 @@ fn radial_arrows_step_through_diagonals_and_skip_disabled_sectors() {
         .enumerate()
         .map(|(index, key)| {
             let disabled = if index == 2 { "disabled: blocked" } else { "" };
-            format!("frame(key: \"{key}\", item_key: \"{key}\", w: 24px, h: 24px, {disabled}) as export part item")
+            format!("frame(key: \"{key}\", item_key: \"{key}\", w: 24px, h: 24px, {disabled}) @wire(headless::RadialMenu::Item) as export part item")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -825,17 +825,17 @@ component VariableTree() wraps headless::TreeView {
         h: 144px,
     ) {
         scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "content") as export part content
+            host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
 export component Main() {
     VariableTree()
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: label == "Tall" ? 72px : 24px) as export part item {
+    row(w: 200px, h: label == "Tall" ? 72px : 24px)  as export part item {
         text(label)
     }
 }
@@ -990,17 +990,17 @@ component ShortVariableTree() wraps headless::TreeView {
         h: 320px,
     ) {
         scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "content") as export part content
+            host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
 export component Main() {
     ShortVariableTree()
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: row_key == "r0" ? row0_h * 1px : 24px) as export part item {
+    row(w: 200px, h: row_key == "r0" ? row0_h * 1px : 24px)  as export part item {
         text(label)
     }
 }
@@ -1074,17 +1074,17 @@ component ToggleVarTree() wraps headless::TreeView {
         h: 240px,
     ) {
         scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
-            host_slot(key: "content") as export part content
+            host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
 export component Main() {
     ToggleVarTree()
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: label == "Tall" ? 64px : 24px) as export part item {
+    row(w: 200px, h: label == "Tall" ? 64px : 24px)  as export part item {
         text(label)
     }
 }
@@ -1231,7 +1231,7 @@ component VarTreeWithHeader() wraps headless::TreeView {
         scroll_view(key: "scroller", w: 100%, h: 100%, axis: .y) {
             col(w: 100%, h: .fit) {
                 frame(key: "header", w: 100%, h: 20px)
-                host_slot(key: "content") as export part content
+                host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
             }
         }
     }
@@ -1239,10 +1239,10 @@ component VarTreeWithHeader() wraps headless::TreeView {
 export component Main() {
     VarTreeWithHeader()
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: label == "Tall" ? 64px : 24px, disabled: label == "Disabled") as export part item {
+    row(w: 200px, h: label == "Tall" ? 64px : 24px, disabled: label == "Disabled")  as export part item {
         text(label)
     }
 }

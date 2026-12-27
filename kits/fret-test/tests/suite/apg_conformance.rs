@@ -207,15 +207,20 @@ impl ApgSurface {
 }
 
 fn modal_contract(tag: &str, role: Role, close_part: &str) {
+    let (controller, close_role) = match tag {
+        "dialog" => ("Dialog", "Close"),
+        "alert_dialog" => ("AlertDialog", "SafeAction"),
+        _ => unreachable!("{tag}"),
+    };
     let mut apg = ApgSurface::mount(&format!(
         r#"
 button(key: "background", a11y_label: "Save", h: 32px)
 {tag}() {{
-            frame(key: "open", a11y_label: "Open approval", h: 32px) as part trigger
-            col(key: "panel", w: 240px, labelled_by: &heading, described_by: &summary) as part content {{
+            frame(key: "open", a11y_label: "Open approval", h: 32px) @wire(headless::{controller}::Trigger) as part trigger
+            col(key: "panel", w: 240px, labelled_by: &heading, described_by: &summary) @wire(headless::{controller}::Content) as part content {{
                 text &heading("Approve changes?", key: "heading")
                 text &summary("This publishes the draft.", key: "summary")
-                frame(key: "close", a11y_label: "Keep draft", h: 32px) as part {close_part}
+                frame(key: "close", a11y_label: "Keep draft", h: 32px) @wire(headless::{controller}::{close_role}) as part {close_part}
             }}
         }}
 "#
@@ -262,14 +267,14 @@ fn tabs_arrow_navigation_updates_selection_and_panel_relations() {
     let mut apg = ApgSurface::mount(
         r#"
 tabs(default_value: "general", activation: .automatic) {
-    row(key: "strip", a11y_label: "Settings") as part strip {
-        frame(key: "first", item_key: "general", a11y_label: "General", w: 96px, h: 32px) as part tab
-        frame(key: "second", item_key: "advanced", a11y_label: "Advanced", w: 96px, h: 32px) as part tab
+    row(key: "strip", a11y_label: "Settings") @wire(headless::Tabs::Strip) as part strip {
+        frame(key: "first", item_key: "general", a11y_label: "General", w: 96px, h: 32px) @wire(headless::Tabs::Tab) as part tab
+        frame(key: "second", item_key: "advanced", a11y_label: "Advanced", w: 96px, h: 32px) @wire(headless::Tabs::Tab) as part tab
     }
-    col(key: "first-panel", item_key: "general") as part panel {
+    col(key: "first-panel", item_key: "general") @wire(headless::Tabs::Panel) as part panel {
         text("General settings")
     }
-    col(key: "second-panel", item_key: "advanced") as part panel {
+    col(key: "second-panel", item_key: "advanced") @wire(headless::Tabs::Panel) as part panel {
         text("Advanced settings")
     }
 }
@@ -298,22 +303,22 @@ tabs(default_value: "general", activation: .automatic) {
 
 const COMBOBOX: &str = r#"
 combobox() {
-    text_input(key: "query", a11y_label: "Fruit", w: 200px, h: 32px, caret_blink_ms: 0) as part input
-    col(key: "options", w: 200px) as part content {
-        text("Apple", key: "apple", item_key: "apple", h: 32px) as part option
-        text("Pear", key: "pear", item_key: "pear", h: 32px) as part option
+    text_input(key: "query", a11y_label: "Fruit", w: 200px, h: 32px, caret_blink_ms: 0) @wire(headless::Combobox::Input) as part input
+    col(key: "options", w: 200px) @wire(headless::Combobox::Content) as part content {
+        text("Apple", key: "apple", item_key: "apple", h: 32px) @wire(headless::Combobox::Option) as part option
+        text("Pear", key: "pear", item_key: "pear", h: 32px) @wire(headless::Combobox::Option) as part option
     }
 }
 "#;
 
 const COMMAND_PALETTE: &str = r#"
 command_palette(authored_results: true) {
-    button(key: "open", a11y_label: "Commands", h: 32px) as part trigger
-    col(key: "panel", w: 200px) as part content {
-        text_input(key: "query", a11y_label: "Search commands", h: 32px, caret_blink_ms: 0) as part input
-        col(key: "options") as part results {
-            button(key: "apple", item_key: "apple", a11y_label: "Apple", h: 32px) as part option
-            button(key: "pear", item_key: "pear", a11y_label: "Pear", h: 32px) as part option
+    button(key: "open", a11y_label: "Commands", h: 32px) @wire(headless::CommandPalette::Trigger) as part trigger
+    col(key: "panel", w: 200px) @wire(headless::CommandPalette::Content) as part content {
+        text_input(key: "query", a11y_label: "Search commands", h: 32px, caret_blink_ms: 0) @wire(headless::CommandPalette::Input) as part input
+        col(key: "options") @wire(headless::CommandPalette::Results) as part results {
+            button(key: "apple", item_key: "apple", a11y_label: "Apple", h: 32px) @wire(headless::CommandPalette::Option) as part option
+            button(key: "pear", item_key: "pear", a11y_label: "Pear", h: 32px) @wire(headless::CommandPalette::Option) as part option
         }
     }
 }
@@ -370,8 +375,8 @@ fn listbox_focus_and_selection_are_published_separately() {
     let mut apg = ApgSurface::mount(
         r#"
 listbox(key: "list", a11y_label: "Fruit", default_value: "apple") {
-    text("Apple", key: "apple", item_key: "apple", h: 32px) as part option
-    text("Pear", key: "pear", item_key: "pear", h: 32px) as part option
+    text("Apple", key: "apple", item_key: "apple", h: 32px) @wire(headless::Listbox::Option) as part option
+    text("Pear", key: "pear", item_key: "pear", h: 32px) @wire(headless::Listbox::Option) as part option
 }
 "#,
     );
@@ -456,8 +461,8 @@ fn range_controls_expose_bounds_value_text_and_adjustment_actions() {
         "state brightness: Number = 6.0\nstate quantity: Number = 6.0",
         r#"
 slider(value <=> brightness, min: 2, max: 12, step: 2, orientation: .vertical) {
-    frame(w: 12px, h: 96px) as part track {
-        frame(key: "slider", a11y_label: "Brightness", aria_valuetext: "Medium", w: 12px, h: 12px) as part thumb
+    frame(w: 12px, h: 96px) @wire(headless::Slider::Track) as part track {
+        frame(key: "slider", a11y_label: "Brightness", aria_valuetext: "Medium", w: 12px, h: 12px) @wire(headless::Slider::Thumb) as part thumb
     }
 }
 meter(
@@ -470,7 +475,7 @@ meter(
     h: 16px,
 )
 drag_number(value <=> quantity, min: 2, max: 12, step: 2) {
-    text_input(key: "number", a11y_label: "Quantity", aria_valuetext: "Six items", h: 32px, caret_blink_ms: 0) as part input
+    text_input(key: "number", a11y_label: "Quantity", aria_valuetext: "Six items", h: 32px, caret_blink_ms: 0) @wire(headless::DragNumber::Input) as part input
 }
 "#,
     );
@@ -513,12 +518,12 @@ form(key: "form", labelled_by: &form_label) {
     on submit => emit submitted()
     text &form_label("Registration", key: "form-label")
     field(required: true, required_message: "Name is required", described_by: &hint) {
-        text("Name", key: "label") as part label
+        text("Name", key: "label") @wire(headless::Field::Label) as part label
         text &hint("Use your full name", key: "hint")
-        text_input(key: "name", h: 32px, caret_blink_ms: 0) as part input
-        text("", key: "error", aria_live: .assertive) as part error
+        text_input(key: "name", h: 32px, caret_blink_ms: 0) @wire(headless::Field::Input) as part input
+        text("", key: "error", aria_live: .assertive) @wire(headless::Field::Error) as part error
     }
-    button(key: "submit", a11y_label: "Register", h: 32px) as part trigger
+    button(key: "submit", a11y_label: "Register", h: 32px) @wire(headless::Form::Trigger) as part trigger
 }
 "#,
     );
@@ -561,22 +566,22 @@ fn menubar_popup_projects_checkboxes_radio_groups_and_submenu_state() {
     let mut apg = ApgSurface::mount(
         r#"
 menu_bar(key: "bar", a11y_label: "Main menu") {
-    menu() as part entry {
-        frame(key: "open", a11y_label: "View", w: 96px, h: 32px) as part trigger
-        col(key: "menu", w: 144px, h: 128px) as part content {
-            menu_item_checkbox(key: "check", a11y_label: "Rulers", h: 32px) as part entry
+    menu() @wire(headless::MenuBar::Entry) as part entry {
+        frame(key: "open", a11y_label: "View", w: 96px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+        col(key: "menu", w: 144px, h: 128px) @wire(headless::Menu::Content) as part content {
+            menu_item_checkbox(key: "check", a11y_label: "Rulers", h: 32px) @wire(headless::Menu::Entry) as part entry
             menu_item_radio(
                 key: "first",
                 group: "density",
                 default_value: true,
                 a11y_label: "Compact",
                 h: 32px,
-            ) as part entry
-            menu_item_radio(key: "second", group: "density", a11y_label: "Comfortable", h: 32px) as part entry
-            menu() as part entry {
-                frame(key: "more", a11y_label: "More", w: 144px, h: 32px) as part trigger
-                col(key: "submenu", w: 100px, h: 32px) as part content {
-                    menu_item(a11y_label: "Zoom", h: 32px) as part entry
+            ) @wire(headless::Menu::Entry) as part entry
+            menu_item_radio(key: "second", group: "density", a11y_label: "Comfortable", h: 32px) @wire(headless::Menu::Entry) as part entry
+            menu() @wire(headless::Menu::Entry) as part entry {
+                frame(key: "more", a11y_label: "More", w: 144px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+                col(key: "submenu", w: 100px, h: 32px) @wire(headless::Menu::Content) as part content {
+                    menu_item(a11y_label: "Zoom", h: 32px) @wire(headless::Menu::Entry) as part entry
                 }
             }
         }
@@ -636,10 +641,10 @@ fn accordion_trigger_exposes_expanded_state_and_controls_its_panel() {
     disclosure_contract(
         r#"
 accordion(reveal_duration: 0) {
-    frame() as part heading {
-        frame(key: "trigger", item_key: "detail", a11y_label: "Details", h: 32px) as part trigger
+    frame() @wire(headless::Accordion::Heading) as part heading {
+        frame(key: "trigger", item_key: "detail", a11y_label: "Details", h: 32px) @wire(headless::Accordion::Trigger) as part trigger
     }
-    col(key: "panel", item_key: "detail") as part content {
+    col(key: "panel", item_key: "detail") @wire(headless::Accordion::Content) as part content {
         text("Project details")
     }
 }
@@ -652,8 +657,8 @@ fn disclosure_trigger_exposes_expanded_state_and_controls_its_panel() {
     disclosure_contract(
         r#"
 collapsible(reveal_duration: 0) {
-    frame(key: "trigger", a11y_label: "Details", h: 32px) as part trigger
-    col(key: "panel") as part content {
+    frame(key: "trigger", a11y_label: "Details", h: 32px) @wire(headless::Collapsible::Trigger) as part trigger
+    col(key: "panel") @wire(headless::Collapsible::Content) as part content {
         text("Project details")
     }
 }
@@ -675,8 +680,8 @@ fn assert_toast_announced_once(message: &str, priority: Live) {
     let mut apg = ApgSurface::mount(
         r#"
 toast_viewport(key: "deck", visible_count: 1, default_expanded: true) {
-    row(h: 32px) as part item {
-        text("") as part message
+    row(h: 32px) @wire(headless::ToastViewport::Item) as part item {
+        text("") @wire(headless::ToastViewport::Message) as part message
     }
 }
 "#,

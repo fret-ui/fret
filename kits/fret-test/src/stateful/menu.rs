@@ -30,16 +30,16 @@ const MENU_BAR: &str = r#"@fret(1)
 export component Scene() {
     col(w: 640px, h: 400px) {
         menu_bar(h: 32px) {
-            menu() as part entry {
-                frame(key: "first-trigger", w: 80px, h: 32px) as part trigger
-                frame(key: "first-panel", w: 160px, h: 60px) as part content {
-                    frame(key: "first-item", w: 100px, h: 30px) as part item
+            menu() @wire(headless::MenuBar::Entry) as part entry {
+                frame(key: "first-trigger", w: 80px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+                frame(key: "first-panel", w: 160px, h: 60px) @wire(headless::Menu::Content) as part content {
+                    frame(key: "first-item", w: 100px, h: 30px) @wire(headless::Menu::Item) as part item
                 }
             }
-            menu() as part entry {
-                frame(key: "second-trigger", w: 80px, h: 32px) as part trigger
-                frame(key: "second-panel", w: 100px, h: 60px) as part content {
-                    frame(key: "second-item", w: 100px, h: 30px) as part item
+            menu() @wire(headless::MenuBar::Entry) as part entry {
+                frame(key: "second-trigger", w: 80px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+                frame(key: "second-panel", w: 100px, h: 60px) @wire(headless::Menu::Content) as part content {
+                    frame(key: "second-item", w: 100px, h: 30px) @wire(headless::Menu::Item) as part item
                 }
             }
         }
@@ -52,15 +52,15 @@ const NESTED: &str = r#"@fret(1)
 export component Scene() {
     col(w: 640px, h: 400px, pad_start: 180px) {
         menu(key: "root-menu") {
-            frame(key: "opener", w: 120px, h: 30px) as part trigger
-            col(key: "main-panel", w: 120px, h: 110px) as part content {
-                menu() as part entry {
-                    frame(key: "invoker", w: 120px, h: 60px) as part trigger
-                    frame(key: "submenu", w: 100px, h: 45px) as part content {
-                        frame(key: "leaf", w: 100px, h: 45px) as part item
+            frame(key: "opener", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as part trigger
+            col(key: "main-panel", w: 120px, h: 110px) @wire(headless::Menu::Content) as part content {
+                menu() @wire(headless::Menu::Entry) as part entry {
+                    frame(key: "invoker", w: 120px, h: 60px) @wire(headless::Menu::Trigger) as part trigger
+                    frame(key: "submenu", w: 100px, h: 45px) @wire(headless::Menu::Content) as part content {
+                        frame(key: "leaf", w: 100px, h: 45px) @wire(headless::Menu::Item) as part item
                     }
                 }
-                frame(key: "sibling", w: 120px, h: 32px) as part item
+                frame(key: "sibling", w: 120px, h: 32px) @wire(headless::Menu::Item) as part item
             }
         }
     }
@@ -77,15 +77,15 @@ export component Scene() {
     col(w: 640px, h: 400px, gap: 60px) {
         context_menu(key: "a", open: a_open) {
             on open_change(open) => emit request_a(open)
-            frame(key: "zone-a", w: 260px, h: 40px) as part trigger
-            col(key: "panel-a", w: 90px, h: 40px) as part content {
-                frame(key: "item-a", w: 90px, h: 40px) as part item
+            frame(key: "zone-a", w: 260px, h: 40px) @wire(headless::ContextMenu::Trigger) as part trigger
+            col(key: "panel-a", w: 90px, h: 40px) @wire(headless::ContextMenu::Content) as part content {
+                frame(key: "item-a", w: 90px, h: 40px) @wire(headless::ContextMenu::Item) as part item
             }
         }
         context_menu() {
-            frame(key: "zone-b", w: 240px, h: 40px) as part trigger
-            col(key: "panel-b", w: 90px, h: 40px) as part content {
-                frame(w: 90px, h: 40px) as part item
+            frame(key: "zone-b", w: 240px, h: 40px) @wire(headless::ContextMenu::Trigger) as part trigger
+            col(key: "panel-b", w: 90px, h: 40px) @wire(headless::ContextMenu::Content) as part content {
+                frame(w: 90px, h: 40px) @wire(headless::ContextMenu::Item) as part item
             }
         }
     }

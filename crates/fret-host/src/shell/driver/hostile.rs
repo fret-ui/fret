@@ -37,8 +37,8 @@ export component PaneA() {
     col(w: 100dp, h: 160dp) {
         drag_number(value <=> amount) {
             row {
-                frame(key: "drag", w: 80dp, h: 24dp) as part handle
-                text_input(w: 14dp, h: 24dp) as part input
+                frame(key: "drag", w: 80dp, h: 24dp) @wire(headless::DragNumber::Handle) as part handle
+                text_input(w: 14dp, h: 24dp) @wire(headless::DragNumber::Input) as part input
             }
         }
         scroll_view(key: "pan-a", w: 90dp, h: 48dp, axis: .y) {

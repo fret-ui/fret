@@ -123,13 +123,13 @@ fn trigger_press_closes_tooltip_and_attached_popover_excludes_it() {
     export component Main() {
         row(w: 320px, h: 240px) {
             base_button &anchor {
-                row(key: "anchor", w: 100px, h: 28px) as export part trigger
+                row(key: "anchor", w: 100px, h: 28px) @wire(headless::Button::Trigger) as export part trigger
             }
             tooltip(delay_ms: 20) @attach_to(&anchor) {
-                text("Help", key: "tip") as export part content
+                text("Help", key: "tip") @wire(headless::Tooltip::Content) as export part content
             }
             popover @attach_to(&anchor) {
-                row(key: "panel", w: 130px, h: 50px) as export part content
+                row(key: "panel", w: 130px, h: 50px) @wire(headless::Popover::Content) as export part content
             }
         }
     }
@@ -172,12 +172,12 @@ fn hover_card_ignores_restored_focus_and_window_refocus() {
     export component Main() {
         row(w: 320px, h: 240px) {
             hover_card(delay_ms: 25) {
-                row(key: "trigger", w: 100px, h: 28px) as export part trigger
-                row(key: "card", w: 100px, h: 48px) as export part content
+                row(key: "trigger", w: 100px, h: 28px) @wire(headless::HoverCard::Trigger) as export part trigger
+                row(key: "card", w: 100px, h: 48px) @wire(headless::HoverCard::Content) as export part content
             }
             dialog(default_open: false) {
-                row(key: "modal", w: 120px, h: 100px) as export part content {
-                    button(label: "Close") as export part close
+                row(key: "modal", w: 120px, h: 100px) @wire(headless::Dialog::Content) as export part content {
+                    button(label: "Close") @wire(headless::Dialog::Close) as export part close
                 }
             }
         }
@@ -222,15 +222,15 @@ fn menu_bar_corridor_preserves_the_root_dropdown_for_hover_devices() {
             col(w: 320px, h: 240px) {
                 Bar {
                     menu as export part entry {
-                        row(key: "first", w: 90px, h: 26px) as export part trigger
-                        col(key: "first_panel", w: 164px, h: 56px) as export part content {
-                            menu_item(a11y_label: "First item", h: 26px) as export part entry
+                        row(key: "first", w: 90px, h: 26px) @wire(headless::Menu::Trigger) as export part trigger
+                        col(key: "first_panel", w: 164px, h: 56px) @wire(headless::Menu::Content) as export part content {
+                            menu_item(a11y_label: "First item", h: 26px) @wire(headless::Menu::Entry) as export part entry
                         }
                     }
                     menu as export part entry {
-                        row(key: "second", w: 90px, h: 26px) as export part trigger
-                        col(key: "second_panel", w: 164px, h: 56px) as export part content {
-                            menu_item(a11y_label: "Second item", h: 26px) as export part entry
+                        row(key: "second", w: 90px, h: 26px) @wire(headless::Menu::Trigger) as export part trigger
+                        col(key: "second_panel", w: 164px, h: 56px) @wire(headless::Menu::Content) as export part content {
+                            menu_item(a11y_label: "Second item", h: 26px) @wire(headless::Menu::Entry) as export part entry
                         }
                     }
                 }
@@ -286,10 +286,10 @@ fn virtual_portal_combobox_keeps_highlight_and_commits_the_key_during_remote_sea
             row @portal(to: &host) {
                 combobox(key: "combo", multiple: true, local_filter: false) {
                     on create(value) => emit create(value)
-                    text_input(key: "editor", w: 140px, h: 26px) as export part input
-                    scroll_view(w: 140px, h: 60px) as export part content {
+                    text_input(key: "editor", w: 140px, h: 26px) @wire(headless::Combobox::Input) as export part input
+                    scroll_view(w: 140px, h: 60px) @wire(headless::Combobox::Content) as export part content {
                         for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
-                            row(item_key: item, w: 120px, h: 32px) as export part option
+                            row(item_key: item, w: 120px, h: 32px) @wire(headless::Combobox::Option) as export part option
                         }
                     }
                 }
@@ -385,10 +385,10 @@ fn virtual_combobox_blocks_enter_until_pending_reveal_mounts() {
     export component Main() {
         row(w: 320px, h: 240px) {
             combobox(key: "combo", default_value: null) {
-                text_input(key: "editor", w: 160px, h: 28px) as export part input
-                scroll_view(key: "popup", w: 160px, h: 96px) as export part content {
+                text_input(key: "editor", w: 160px, h: 28px) @wire(headless::Combobox::Input) as export part input
+                scroll_view(key: "popup", w: 160px, h: 96px) @wire(headless::Combobox::Content) as export part content {
                     for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
-                        row(item_key: item, w: 120px, h: 32px) as export part option
+                        row(item_key: item, w: 120px, h: 32px) @wire(headless::Combobox::Option) as export part option
                     }
                 }
             }
@@ -469,11 +469,11 @@ extern readonly rows: VirtualAdapter<u64>
 export component Main() {
     col(w: 320px, h: 240px) {
         combobox(key: "combo", local_filter: true, default_value: null) {
-            text_input(key: "editor", w: 160px, h: 28px) as export part input
-            scroll_view(w: 160px, h: 40px) as export part content {
+            text_input(key: "editor", w: 160px, h: 28px) @wire(headless::Combobox::Input) as export part input
+            scroll_view(w: 160px, h: 40px) @wire(headless::Combobox::Content) as export part content {
                 for item in @virtual(rows, extent: 40px, capacity: 2, overscan: 0) {
-                    row(key: "result", item_key: item, w: 140px, h: 40px) as export part option {
-                        text(f"{item}", key: "caption", selectable: false) as export part option_label
+                    row(key: "result", item_key: item, w: 140px, h: 40px) @wire(headless::Combobox::Option) as export part option {
+                        text(f"{item}", key: "caption", selectable: false) @wire(headless::Combobox::OptionLabel) as export part option_label
                     }
                 }
             }
@@ -572,14 +572,14 @@ fn carousel_controls_swipe_and_deadline_pause() {
     @fret(1)
     component PreviewCarousel() wraps headless::Carousel {
         col(key: "carousel", w: 165px, loop: true, slides_per_page: 2, autoplay: 100) {
-                row(key: "one", w: 150px, h: 50px, hit: .opaque) as export part slide
-                row(key: "two", w: 150px, h: 50px) as export part slide
-                row(key: "three", w: 150px, h: 50px) as export part slide
+                row(key: "one", w: 150px, h: 50px, hit: .opaque) @wire(headless::Carousel::Slide) as export part slide
+                row(key: "two", w: 150px, h: 50px) @wire(headless::Carousel::Slide) as export part slide
+                row(key: "three", w: 150px, h: 50px) @wire(headless::Carousel::Slide) as export part slide
                 row {
-                    button(key: "previous", label: "Previous", w: 60px, h: 28px) as export part previous
-                    button(key: "next", label: "Next", w: 60px, h: 28px) as export part next
-                    button(key: "dot1", label: "First page", w: 18px, h: 28px) as export part dot
-                    button(key: "dot2", label: "Second page", w: 18px, h: 28px) as export part dot
+                    button(key: "previous", label: "Previous", w: 60px, h: 28px) @wire(headless::Carousel::Previous) as export part previous
+                    button(key: "next", label: "Next", w: 60px, h: 28px) @wire(headless::Carousel::Next) as export part next
+                    button(key: "dot1", label: "First page", w: 18px, h: 28px) @wire(headless::Carousel::Dot) as export part dot
+                    button(key: "dot2", label: "Second page", w: 18px, h: 28px) @wire(headless::Carousel::Dot) as export part dot
                 }
         }
     }

@@ -26,17 +26,17 @@ component SelectableTabs() wraps headless::Tabs {
     event change(String?)
     tabs &tabs(key: "tabs", activation: .manual, value: active) {
         col {
-            row(h: 30px) as export part strip {
-                row &a(key: "a", item_key: first, closable: true, hit: .opaque, w: 80px, h: 30px) as export part tab
+            row(h: 30px) @wire(headless::Tabs::Strip) as export part strip {
+                row &a(key: "a", item_key: first, closable: true, hit: .opaque, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab
                 if middle {
-                    row &b(key: "b", item_key: "b", w: 80px, h: 30px, disabled: disabled) as export part tab {
-                        row(key: "close-b", item_key: "b", w: 24px, h: 24px) as export part close
+                    row &b(key: "b", item_key: "b", w: 80px, h: 30px, disabled: disabled) @wire(headless::Tabs::Tab) as export part tab {
+                        row(key: "close-b", item_key: "b", w: 24px, h: 24px) @wire(headless::Tabs::Close) as export part close
                     }
                 }
-                row &c(key: "c", item_key: "c", w: 80px, h: 30px) as export part tab
+                row &c(key: "c", item_key: "c", w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab
             }
             if middle {
-                row &panel(key: "panel", item_key: "b") as export part panel {
+                row &panel(key: "panel", item_key: "b") @wire(headless::Tabs::Panel) as export part panel {
                     button &inside(key: "inside", value: "Inside", w: 100px, h: 30px)
                 }
             }
@@ -216,11 +216,11 @@ fn tab_removal_skips_an_unavailable_successor_and_supersedes_its_receipt() {
     let source = TABS
         .replace("@fret(1)", "@fret(1)\nextern removed: Bool\nextern blocked: Bool")
         .replace(
-            r#"row &c(key: "c", item_key: "c", w: 80px, h: 30px) as export part tab"#,
+            r#"row &c(key: "c", item_key: "c", w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab"#,
             r#"if !removed {
-                row &c(key: "c", item_key: "c", disabled: blocked, w: 80px, h: 30px) as export part tab
+                row &c(key: "c", item_key: "c", disabled: blocked, w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab
             }
-            row &d(key: "d", item_key: "d", w: 80px, h: 30px) as export part tab"#,
+            row &d(key: "d", item_key: "d", w: 80px, h: 30px) @wire(headless::Tabs::Tab) as export part tab"#,
         );
     for unavailable in ["removed", "blocked"] {
         for sequential in [false, true] {
@@ -368,12 +368,12 @@ action press() = "press"
 export component Main() {
     row {
         base_button {
-            row &button(key: "button", read_only: locked, w: 100px, h: 40px) as export part trigger {
+            row &button(key: "button", read_only: locked, w: 100px, h: 40px) @wire(headless::Button::Trigger) as export part trigger {
                 on press => emit press()
             }
         }
         hold_button(hold_duration: 100ms) {
-            row &hold(key: "hold", read_only: locked, w: 100px, h: 40px) as export part trigger {
+            row &hold(key: "hold", read_only: locked, w: 100px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger {
                 on press => emit press()
             }
         }
@@ -433,11 +433,11 @@ fn indicator_preserves_authored_thickness_and_insets_in_both_orientations() {
 @fret(1)
 extern axis: String
 export component Main() {
-    tabs &tabs(key: "tabs", orientation: axis, default_value: "b") {
-        stack(w: 180px, h: 96px, pad: 5px) as export part strip {
+    tabs &tabs(key: "tabs", orientation: axis == "vertical" ? .vertical : .horizontal, default_value: "b") {
+        stack(w: 180px, h: 96px, pad: 5px) @wire(headless::Tabs::Strip) as export part strip {
             flow(dir: axis == "vertical" ? .col : .row) {
-                row(item_key: "a", w: 52px, h: 28px) as export part tab
-                row &selected(item_key: "b", w: 52px, h: 28px) as export part tab
+                row(item_key: "a", w: 52px, h: 28px) @wire(headless::Tabs::Tab) as export part tab
+                row &selected(item_key: "b", w: 52px, h: 28px) @wire(headless::Tabs::Tab) as export part tab
             }
             row(
                 key: "marker",
@@ -446,7 +446,7 @@ export component Main() {
                 anchor: .top_start,
                 offset_x: axis == "vertical" ? 3px : 0px,
                 offset_y: axis == "horizontal" ? 4px : 0px,
-            ) as export part indicator
+            ) @wire(headless::Tabs::Indicator) as export part indicator
         }
     }
 }
@@ -487,11 +487,11 @@ fn rtl_tabs_indicator_settles_thickness_and_stays_still_on_initial_mount() {
     let source = r#"@fret(1)
 export component Main() {
     tabs(key: "tabs", default_value: "a", indicator_duration: 160) {
-        row(key: "strip", w: 220px, h: 40px, pad: 4px) as export part strip {
+        row(key: "strip", w: 220px, h: 40px, pad: 4px) @wire(headless::Tabs::Strip) as export part strip {
             flow(dir: .row, w: .fit, h: 100%, gap: 4px) {
-                row &first(item_key: "a", w: 72px, h: 28px) as export part tab
-                row(item_key: "b", w: 72px, h: 28px) as export part tab
-                frame(key: "marker", w: 0px, h: 2px, bg: #2563EB, hit: .none) as export part indicator
+                row &first(item_key: "a", w: 72px, h: 28px) @wire(headless::Tabs::Tab) as export part tab
+                row(item_key: "b", w: 72px, h: 28px) @wire(headless::Tabs::Tab) as export part tab
+                frame(key: "marker", w: 0px, h: 2px, bg: #2563EB, hit: .none) @wire(headless::Tabs::Indicator) as export part indicator
             }
         }
     }
@@ -546,11 +546,11 @@ fn manual_single_sync_layout_then_tab_switch_keeps_first_transition_animation() 
 extern selected: String
 export component Main() {
     tabs(key: "tabs", value: selected, indicator_duration: 160) {
-        row(key: "strip", w: 220px, h: 40px, pad: 4px) as export part strip {
+        row(key: "strip", w: 220px, h: 40px, pad: 4px) @wire(headless::Tabs::Strip) as export part strip {
             flow(dir: .row, w: .fit, h: 100%, gap: 4px) {
-                row &first(item_key: "a", w: 72px, h: 28px) as export part tab
-                row &second(item_key: "b", w: 72px, h: 28px) as export part tab
-                frame(key: "marker", w: 0px, h: 2px, bg: #2563EB, hit: .none) as export part indicator
+                row &first(item_key: "a", w: 72px, h: 28px) @wire(headless::Tabs::Tab) as export part tab
+                row &second(item_key: "b", w: 72px, h: 28px) @wire(headless::Tabs::Tab) as export part tab
+                frame(key: "marker", w: 0px, h: 2px, bg: #2563EB, hit: .none) @wire(headless::Tabs::Indicator) as export part indicator
             }
         }
     }
@@ -638,64 +638,64 @@ export component Main() {
     col(w: 440px) {
         base_button &button(key: "button") {
             on press => emit press("button")
-            row &button_hit(key: "button_hit", w: 120px, h: 24px) as export part trigger
+            row &button_hit(key: "button_hit", w: 120px, h: 24px) @wire(headless::Button::Trigger) as export part trigger
         }
         hold_button &hold(key: "hold", hold_duration: 60ms) {
             on press => emit press("hold")
-            row &hold_hit(key: "hold_hit", w: 120px, h: 24px) as export part trigger {
+            row &hold_hit(key: "hold_hit", w: 120px, h: 24px) @wire(headless::HoldButton::Trigger) as export part trigger {
                 row &hold_icon(key: "hold_icon", w: 18px, h: 18px)
             }
         }
         accordion &fold(key: "fold", multiple: multiple, collapsible: false, reveal_duration: 0) {
-            row &first_fold(key: "first_fold", item_key: "first", w: 120px, h: 22px) as export part trigger
+            row &first_fold(key: "first_fold", item_key: "first", w: 120px, h: 22px) @wire(headless::Accordion::Trigger) as export part trigger
             row &first_contents(
                 key: "first_contents",
                 item_key: "first",
                 w: 120px,
                 h: 22px,
-            ) as export part content
+            ) @wire(headless::Accordion::Content) as export part content
             row &second_fold(
                 key: "second_fold",
                 item_key: "second",
                 w: 120px,
                 h: 22px,
-            ) as export part trigger
+            ) @wire(headless::Accordion::Trigger) as export part trigger
             row &second_contents(
                 key: "second_contents",
                 item_key: "second",
                 w: 120px,
                 h: 22px,
-            ) as export part content
+            ) @wire(headless::Accordion::Content) as export part content
         }
         switch &switch(key: "switch", value: switch_value) {
-            row &switch_hit(key: "switch_hit", w: 120px, h: 24px) as export part trigger
+            row &switch_hit(key: "switch_hit", w: 120px, h: 24px) @wire(headless::Switch::Trigger) as export part trigger
         }
         checkbox_group &checks(key: "checks") {
-            row &checks_hit(key: "checks_hit", w: 120px, h: 24px) as export part trigger
-            row &check_first(key: "check_first", item_key: "first", w: 120px, h: 24px) as export part item
+            row &checks_hit(key: "checks_hit", w: 120px, h: 24px) @wire(headless::CheckboxGroup::Trigger) as export part trigger
+            row &check_first(key: "check_first", item_key: "first", w: 120px, h: 24px) @wire(headless::CheckboxGroup::Item) as export part item
             row &check_second(
                 key: "check_second",
                 item_key: "second",
                 w: 120px,
                 h: 24px,
-            ) as export part item
+            ) @wire(headless::CheckboxGroup::Item) as export part item
             row &check_third(
                 key: "check_third",
                 item_key: "third",
                 read_only: locked,
                 w: 120px,
                 h: 24px,
-            ) as export part item
+            ) @wire(headless::CheckboxGroup::Item) as export part item
         }
         button &before_radio(key: "before_radio", value: "Before radio", w: 120px, h: 24px)
         radio_group &radios(key: "radios", value: radio_value, activation: .manual) {
-            row &radio_first(key: "radio_first", item_key: "first", w: 120px, h: 24px) as export part item
+            row &radio_first(key: "radio_first", item_key: "first", w: 120px, h: 24px) @wire(headless::RadioGroup::Item) as export part item
             row &radio_second(
                 key: "radio_second",
                 item_key: "second",
                 w: 120px,
                 h: 24px,
-            ) as export part item
+            ) @wire(headless::RadioGroup::Item) as export part item
         }
         button &after_radio(key: "after_radio", value: "After radio", w: 120px, h: 24px)
     }
@@ -740,13 +740,13 @@ export component Main() {
     col(w: 440px) {
         base_button &button(key: "button") {
             BUTTON_ROOT_EVENT
-            row &button_hit(key: "button_hit", w: 120px, h: 24px) as export part trigger {
+            row &button_hit(key: "button_hit", w: 120px, h: 24px) @wire(headless::Button::Trigger) as export part trigger {
                 BUTTON_TRIGGER_EVENT
             }
         }
         hold_button &hold(key: "hold", hold_duration: delay) {
             HOLD_ROOT_EVENT
-            row &hold_hit(key: "hold_hit", w: 120px, h: 24px) as export part trigger {
+            row &hold_hit(key: "hold_hit", w: 120px, h: 24px) @wire(headless::HoldButton::Trigger) as export part trigger {
                 HOLD_TRIGGER_EVENT
                 row &hold_icon(key: "hold_icon", w: 18px, h: 18px)
             }
@@ -844,15 +844,15 @@ action change(List<String>) = "change"
 component SelectionAccordion() wraps headless::Accordion {
     event change(List<String>)
     accordion(key: "fold", value: null, multiple: true) {
-        row &reveal(key: "reveal", item_key: "a", w: 100px, h: 30px) as export part trigger
-        row(item_key: "a", w: 100px, h: 30px) as export part content
+        row &reveal(key: "reveal", item_key: "a", w: 100px, h: 30px) @wire(headless::Accordion::Trigger) as export part trigger
+        row(item_key: "a", w: 100px, h: 30px) @wire(headless::Accordion::Content) as export part content
     }
 }
 export component Main() {
     row {
         toggle_group &group(key: "group", value <=> picks, allow_empty: false) {
-            row &choice(key: "choice", item_key: "a", w: 100px, h: 30px) as export part item
-            row(item_key: "b", w: 100px, h: 30px) as export part item
+            row &choice(key: "choice", item_key: "a", w: 100px, h: 30px) @wire(headless::ToggleGroup::Item) as export part item
+            row(item_key: "b", w: 100px, h: 30px) @wire(headless::ToggleGroup::Item) as export part item
         }
         SelectionAccordion {
             on change(value) => emit change(value)
@@ -914,8 +914,8 @@ action select(String)
 component RadioChoice() wraps headless::RadioGroup {
     event change(String)
     radio_group(key: "group", value: "a") {
-        row(key: "a") as export part item
-        row(key: "b") as export part item
+        row(key: "a") @wire(headless::RadioGroup::Item) as export part item
+        row(key: "b") @wire(headless::RadioGroup::Item) as export part item
     }
 }
 export component Main() {
@@ -953,10 +953,10 @@ action change(ChangePayload)
 component Fold() wraps headless::Accordion {
     event change(ChangePayload)
     accordion(key: "fold", value: Opened, multiple: Multiple, reveal_duration: 0) {
-        row(key: "numeric-trigger", item_key: 7u64) as export part trigger
-        row(key: "string-trigger", item_key: "7") as export part trigger
-        row(key: "numeric-content", item_key: 7u64) as export part content
-        row(key: "string-content", item_key: "7") as export part content
+        row(key: "numeric-trigger", item_key: 7u64) @wire(headless::Accordion::Trigger) as export part trigger
+        row(key: "string-trigger", item_key: "7") @wire(headless::Accordion::Trigger) as export part trigger
+        row(key: "numeric-content", item_key: 7u64) @wire(headless::Accordion::Content) as export part content
+        row(key: "string-content", item_key: "7") @wire(headless::Accordion::Content) as export part content
     }
 }
 export component Main() {
@@ -1078,14 +1078,14 @@ export component Main() {
     col(w: 300px) {
         if alive {
             collapsible(key: "details", reveal_duration: 0) {
-                row(key: "toggle", disabled: disabled, w: 120px, h: 24px) as part trigger
-                row(key: "body", h: 24px) as part content
+                row(key: "toggle", disabled: disabled, w: 120px, h: 24px) @wire(headless::Collapsible::Trigger) as part trigger
+                row(key: "body", h: 24px) @wire(headless::Collapsible::Content) as part content
             }
             accordion(key: "sections", reveal_duration: 0) {
-                row(key: "section", item_key: first, disabled: disabled, w: 120px, h: 24px) as part trigger
-                row(key: "panel", item_key: first, h: 24px) as part content
-                row(key: "other", item_key: "b", w: 120px, h: 24px) as part trigger
-                row(key: "other_panel", item_key: "b", h: 24px) as part content
+                row(key: "section", item_key: first, disabled: disabled, w: 120px, h: 24px) @wire(headless::Accordion::Trigger) as part trigger
+                row(key: "panel", item_key: first, h: 24px) @wire(headless::Accordion::Content) as part content
+                row(key: "other", item_key: "b", w: 120px, h: 24px) @wire(headless::Accordion::Trigger) as part trigger
+                row(key: "other_panel", item_key: "b", h: 24px) @wire(headless::Accordion::Content) as part content
             }
         }
     }
@@ -1311,8 +1311,8 @@ extern open: Bool
 extern extra: Bool
 export component Main() {
     collapsible(open: open, reveal_duration: 100) {
-        row(w: 120px, h: 24px) as export part trigger
-        col &panel(key: "panel", w: 120px) as export part content {
+        row(w: 120px, h: 24px) @wire(headless::Collapsible::Trigger) as export part trigger
+        col &panel(key: "panel", w: 120px) @wire(headless::Collapsible::Content) as export part content {
             row(h: 20px)
             if open {
                 row(h: 80px)
@@ -1364,8 +1364,8 @@ extern tall: Bool
 extern tiny: Bool
 export component Main() {
     collapsible(open: open, reveal_duration: 160) {
-        row(w: 120px, h: 24px) as export part trigger
-        col &panel(key: "panel", w: 120px) as export part content {
+        row(w: 120px, h: 24px) @wire(headless::Collapsible::Trigger) as export part trigger
+        col &panel(key: "panel", w: 120px) @wire(headless::Collapsible::Content) as export part content {
             row(h: 40px)
             if !tiny {
                 row(h: 60px)

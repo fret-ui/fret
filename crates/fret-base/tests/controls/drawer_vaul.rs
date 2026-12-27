@@ -290,9 +290,9 @@ export component Main() {
             snap_points: [0.25, 0.5, 0.75, 1.0],
             active_snap_point <=> snap,
         ) {
-            col(key: "panel", w: 480px, h: 320px) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
-                button(key: "close", w: 60px, h: 24px) as part close
+            col(key: "panel", w: 480px, h: 320px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
+                button(key: "close", w: 60px, h: 24px) @wire(headless::Drawer::Close) as part close
             }
         }
     }
@@ -386,8 +386,8 @@ export component Main() {
             snap_points: [0.25, 0.5, 0.75, 1.0],
             active_snap_point <=> snap,
         ) {
-            col(key: "panel", w: 480px, h: 320px) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 320px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -502,8 +502,8 @@ export component Main() {
             active_snap_point: snap,
         ) {
             on active_snap_point_change(next) => emit snap_requested(next)
-            col(key: "panel", w: 480px, h: 300px) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -548,8 +548,8 @@ export component Main() {
             snap_points: [0.5, 1.0],
             active_snap_point: 0.5,
         ) {
-            col(key: "panel", w: 480px, h: 300px) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -584,8 +584,8 @@ export component Main() {
             snap_points: [0.5, 1.0],
             default_snap_point: 0.5,
         ) {
-            col(key: "panel", w: 480px, h: 300px) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -624,8 +624,8 @@ export component Main() {
             snap_points: [0.5, 1.0],
             active_snap_point <=> snap,
         ) {
-            col &panel(w: 480px, h: 300px) as part content {
-                frame &handle(w: 480px, h: 24px) as part handle
+            col &panel(w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {
+                frame &handle(w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -774,22 +774,22 @@ export component Main() {
                 h: clamp(0dp, .fit, 320dp),
                 pad: 12dp,
                 gap: 8dp,
-            ) as part content {
-                frame(key: "handle", w: 100%, h: 24dp) as part handle
+            ) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 100%, h: 24dp) @wire(headless::Drawer::Handle) as part handle
                 scroll_view(
                     key: "vp",
                     w: 100%,
                     h: clamp(0dp, .fit, 1fr),
                     axis: .y,
                     overscroll: .contain,
-                ) as part drawer_viewport {
+                ) @wire(headless::Drawer::DrawerViewport) as part drawer_viewport {
                     col(w: 100%, h: .fit, gap: 8dp) {
                         for idx in [1, 2, 3, 4, 5, 6, 7, 8] key idx {
                             frame(w: 100%, h: 40dp)
                         }
                         base_button(key: "bottom_btn", w: 120dp, h: 32dp) {
                             on press => emit bottom_hit()
-                            frame(w: 120dp, h: 32dp) as part trigger
+                            frame(w: 120dp, h: 32dp) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
@@ -876,20 +876,20 @@ export component Main() {
     col(w: 480px, h: 400px, gap: 8dp) {
         base_button(key: "bg_btn", w: 120px, h: 32px) {
             on press => emit bg_pressed()
-            frame(w: 120px, h: 32px) as part trigger
+            frame(w: 120px, h: 32px) @wire(headless::Button::Trigger) as part trigger
         }
         scroll_view(key: "bg_scroll", w: 480px, h: 100px, axis: .y) {
             col(w: 480px, h: 300px)
         }
         drawer(key: "tray", open <=> tray_open, modal: false, side: .bottom) {
-            frame(key: "tray_trigger", w: 80px, h: 24px) as part trigger
-            col(key: "tray_panel", w: 480px, h: 160px) as part content {
-                frame(key: "tray_handle", w: 480px, h: 24px) as part handle
+            frame(key: "tray_trigger", w: 80px, h: 24px) @wire(headless::Drawer::Trigger) as part trigger
+            col(key: "tray_panel", w: 480px, h: 160px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "tray_handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
         dialog(key: "blocker", open <=> modal_open) {
-            col(key: "blocker_panel", w: 200px, h: 120px) as part content {
-                button(key: "blocker_close", w: 60px, h: 24px) as part close
+            col(key: "blocker_panel", w: 200px, h: 120px) @wire(headless::Dialog::Content) as part content {
+                button(key: "blocker_close", w: 60px, h: 24px) @wire(headless::Dialog::Close) as part close
             }
         }
     }
@@ -977,8 +977,8 @@ export component Main() {
     state slider_val: Number = 20.0
     col(w: 480px, h: 400px) {
         drawer(key: "drawer", open <=> open, side: .bottom, handle_only: true) {
-            col(key: "panel", w: 480px, h: 240px, gap: 12dp) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 240px, gap: 12dp) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 slider(
                     key: "inner_slider",
                     value <=> slider_val,
@@ -988,8 +988,8 @@ export component Main() {
                     w: 240px,
                     h: 28px,
                 ) {
-                    frame(key: "track", w: 240px, h: 8px) as part track
-                    frame(key: "thumb", w: 16px, h: 16px) as part thumb
+                    frame(key: "track", w: 240px, h: 8px) @wire(headless::Slider::Track) as part track
+                    frame(key: "thumb", w: 16px, h: 16px) @wire(headless::Slider::Thumb) as part thumb
                 }
                 frame(key: "body_area", w: 480px, h: 140px)
             }
@@ -1070,7 +1070,7 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "trap_panel", w: 480px, h: 200px) as part content {
+            col(key: "trap_panel", w: 480px, h: 200px) @wire(headless::Drawer::Content) as part content {
                 on dismiss => emit on_dismiss()
             }
         }
@@ -1098,8 +1098,8 @@ export component Main() {
             side: .bottom,
             should_scale_background: true,
         ) {
-            col(key: "panel", w: 480px, h: 220px) as part content {
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 220px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -1222,21 +1222,21 @@ extern open_side: Bool
 export component Main() {
     col(w: 480px, h: 400px) {
         drawer(key: "drawer_a", open <=> open_a, side: .bottom) {
-            col(key: "panel_a", w: 480px, h: 240px) as part content {
-                frame(key: "handle_a", w: 480px, h: 24px) as part handle
+            col(key: "panel_a", w: 480px, h: 240px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle_a", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 drawer(key: "drawer_b", open <=> open_b, side: .bottom) {
-                    col(key: "panel_b", w: 480px, h: 200px) as part content {
-                        frame(key: "handle_b", w: 480px, h: 24px) as part handle
+                    col(key: "panel_b", w: 480px, h: 200px) @wire(headless::Drawer::Content) as part content {
+                        frame(key: "handle_b", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                         drawer(key: "drawer_c", open <=> open_c, side: .bottom) {
-                            col(key: "panel_c", w: 480px, h: 160px) as part content {
-                                frame(key: "handle_c", w: 480px, h: 24px) as part handle
+                            col(key: "panel_c", w: 480px, h: 160px) @wire(headless::Drawer::Content) as part content {
+                                frame(key: "handle_c", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                             }
                         }
                     }
                 }
                 drawer(key: "drawer_side", open <=> open_side, side: .right) {
-                    col(key: "panel_side", w: 200px, h: 400px) as part content {
-                        frame(key: "handle_side", w: 24px, h: 400px) as part handle
+                    col(key: "panel_side", w: 200px, h: 400px) @wire(headless::Drawer::Content) as part content {
+                        frame(key: "handle_side", w: 24px, h: 400px) @wire(headless::Drawer::Handle) as part handle
                     }
                 }
             }
@@ -1346,16 +1346,16 @@ extern open_start_inner: Bool
 export component Main() {
     col(w: 480px, h: 400px, direction: .rtl) {
         drawer(key: "outer", open <=> open_outer, side: .end) {
-            col(key: "outer_panel", w: 220px, h: 400px) as part content {
+            col(key: "outer_panel", w: 220px, h: 400px) @wire(headless::Drawer::Content) as part content {
                 drawer(key: "inner", open <=> open_inner, side: .end) {
-                    col(key: "inner_panel", w: 180px, h: 400px) as part content
+                    col(key: "inner_panel", w: 180px, h: 400px) @wire(headless::Drawer::Content) as part content
                 }
             }
         }
         drawer(key: "start_outer", open <=> open_start_outer, side: .start) {
-            col(key: "start_outer_panel", w: 220px, h: 400px) as part content {
+            col(key: "start_outer_panel", w: 220px, h: 400px) @wire(headless::Drawer::Content) as part content {
                 drawer(key: "start_inner", open <=> open_start_inner, side: .start) {
-                    col(key: "start_inner_panel", w: 180px, h: 400px) as part content
+                    col(key: "start_inner_panel", w: 180px, h: 400px) @wire(headless::Drawer::Content) as part content
                 }
             }
         }
@@ -1418,11 +1418,11 @@ export component Main() {
             snap_points: [0.5, 1.0],
             active_snap_point <=> snap,
         ) {
-            col(key: "panel_a", w: 480px, h: 240px) as part content {
-                frame(key: "handle_a", w: 480px, h: 24px) as part handle
+            col(key: "panel_a", w: 480px, h: 240px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle_a", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 drawer(key: "drawer_b", open <=> open_b, side: .bottom) {
-                    col(key: "panel_b", w: 480px, h: 180px) as part content {
-                        frame(key: "handle_b", w: 480px, h: 24px) as part handle
+                    col(key: "panel_b", w: 480px, h: 180px) @wire(headless::Drawer::Content) as part content {
+                        frame(key: "handle_b", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                     }
                 }
             }
@@ -1510,8 +1510,8 @@ export component Main() {
             snap_points: [0.25, 0.5, 0.75, 1.0],
             active_snap_point <=> snap,
         ) {
-            col &panel(w: 480px, h: 320px) as part content {
-                frame &handle(w: 480px, h: 24px) as part handle
+            col &panel(w: 480px, h: 320px) @wire(headless::Drawer::Content) as part content {
+                frame &handle(w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -1756,8 +1756,8 @@ export component Main() {
             snap_points: [0.5, 1.0],
             active_snap_point <=> snap,
         ) {
-            col &panel(w: 480px, h: 320px) as part content {
-                frame &handle(w: 480px, h: 24px) as part handle
+            col &panel(w: 480px, h: 320px) @wire(headless::Drawer::Content) as part content {
+                frame &handle(w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }
         }
     }
@@ -1882,9 +1882,9 @@ export component Main() {
             snap_points: [0.5, 1.0],
             active_snap_point <=> snap,
         ) {
-            flow(key: "panel", dir: .col, wrap: false, w: 480px, h: 320px, pad: 12dp, gap: 8dp) as part content {
-                frame(key: "handle", w: 100%, h: 24dp) as part handle
-                scroll_view(key: "vp", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) as part drawer_viewport {
+            flow(key: "panel", dir: .col, wrap: false, w: 480px, h: 320px, pad: 12dp, gap: 8dp) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 100%, h: 24dp) @wire(headless::Drawer::Handle) as part handle
+                scroll_view(key: "vp", w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y) @wire(headless::Drawer::DrawerViewport) as part drawer_viewport {
                     col(w: 100%, h: 600dp)
                 }
             }
@@ -1994,22 +1994,22 @@ export component Main() {
                 h: 320px,
                 pad: 12dp,
                 gap: 8dp,
-            ) as part content {
-                frame(key: "handle", w: 100%, h: 24dp) as part handle
+            ) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 100%, h: 24dp) @wire(headless::Drawer::Handle) as part handle
                 scroll_view(
                     key: "vp",
                     w: 100%,
                     h: clamp(0dp, .fit, 1fr),
                     axis: .y,
                     overscroll: .contain,
-                ) as part drawer_viewport {
+                ) @wire(headless::Drawer::DrawerViewport) as part drawer_viewport {
                     col(w: 100%, h: .fit, gap: 8dp) {
                         for idx in [1, 2, 3, 4, 5, 6, 7, 8] key idx {
                             frame(w: 100%, h: 40dp)
                         }
                         base_button(key: "bottom_btn", w: 120dp, h: 32dp) {
                             on press => emit item_hit()
-                            frame(w: 120dp, h: 32dp) as part trigger
+                            frame(w: 120dp, h: 32dp) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
@@ -2099,22 +2099,22 @@ export component Main() {
                 h: 80vh,
                 pad: 12dp,
                 gap: 8dp,
-            ) as part content {
-                frame(key: "handle", w: 100%, h: 24dp) as part handle
+            ) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle", w: 100%, h: 24dp) @wire(headless::Drawer::Handle) as part handle
                 scroll_view(
                     key: "vp",
                     w: 100%,
                     h: clamp(0dp, .fit, 1fr),
                     axis: .y,
                     overscroll: .contain,
-                ) as part drawer_viewport {
+                ) @wire(headless::Drawer::DrawerViewport) as part drawer_viewport {
                     col(w: 100%, h: .fit, gap: 8dp) {
                         for idx in [1, 2, 3, 4, 5, 6, 7, 8] key idx {
                             frame(w: 100%, h: 36dp)
                         }
                         base_button(key: "last_btn", w: 120dp, h: 32dp) {
                             on press => emit last_hit()
-                            frame(w: 120dp, h: 32dp) as part trigger
+                            frame(w: 120dp, h: 32dp) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
@@ -2217,17 +2217,17 @@ export component Main() {{
                 {panel_size},
                 pad: 12dp,
                 gap: 8dp,
-            ) as part content {{
-                frame(key: "handle", {handle_size}) as part handle
+            ) @wire(headless::Sheet::Content) as part content {{
+                frame(key: "handle", {handle_size}) @wire(headless::Sheet::Handle) as part handle
                 stack({stack_size}) {{
-                    scroll_view(key: "vp", w: 100%, h: 100%, axis: .y, overscroll: .contain) as part drawer_viewport {{
+                    scroll_view(key: "vp", w: 100%, h: 100%, axis: .y, overscroll: .contain) @wire(headless::Sheet::DrawerViewport) as part drawer_viewport {{
                         col(w: 100%, h: .fit, gap: 8dp) {{
                             for idx in [1, 2, 3, 4, 5, 6, 7, 8] key idx {{
                                 frame(w: 100%, h: 36dp)
                             }}
                             base_button(key: "last_btn", w: 80dp, h: 32dp) {{
                                 on press => emit item_hit()
-                                frame(w: 80dp, h: 32dp) as part trigger
+                                frame(w: 80dp, h: 32dp) @wire(headless::Button::Trigger) as part trigger
                             }}
                         }}
                     }}
@@ -2293,7 +2293,7 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "panel", w: 480px, h: 200px) as part content
+            col(key: "panel", w: 480px, h: 200px) @wire(headless::Drawer::Content) as part content
         }
     }
 }
@@ -2319,8 +2319,8 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            frame(key: "outside_h", w: 100px, h: 24px, hit: .opaque) as part handle
-            col(key: "panel", w: 480px, h: 200px) as part content
+            frame(key: "outside_h", w: 100px, h: 24px, hit: .opaque) @wire(headless::Drawer::Handle) as part handle
+            col(key: "panel", w: 480px, h: 200px) @wire(headless::Drawer::Content) as part content
         }
     }
 }
@@ -2350,8 +2350,8 @@ export component Main() {
             dismiss_on_escape: false,
             dismiss_on_backdrop: false,
         ) {
-            col(key: "panel", w: 480px, h: 200px) as part content {
-                col(key: "wrap", display: .contents, visible: h_vis, disabled: h_dis) as part handle {
+            col(key: "panel", w: 480px, h: 200px) @wire(headless::Drawer::Content) as part content {
+                col(key: "wrap", display: .contents, visible: h_vis, disabled: h_dis) @wire(headless::Drawer::Handle) as part handle {
                     if show_child {
                         frame(key: "grab", w: 100px, h: 24px, hit: h_hit ? .opaque : .none)
                     }
@@ -2437,14 +2437,14 @@ export component Main() {
             snap_points: [0.5, 1.0],
             active_snap_point <=> snap1,
         ) {
-            col(key: "p1", w: 480px, h: 280px) as part content {
-                frame(key: "h1", w: 480px, h: 24px) as part handle
+            col(key: "p1", w: 480px, h: 280px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "h1", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 drawer(key: "d2", open <=> o2, side: .bottom) {
-                    col(key: "p2", w: 480px, h: 250px) as part content {
+                    col(key: "p2", w: 480px, h: 250px) @wire(headless::Drawer::Content) as part content {
                         drawer(key: "d3", open <=> o3, side: .bottom) {
-                            col(key: "p3", w: 480px, h: 220px) as part content {
+                            col(key: "p3", w: 480px, h: 220px) @wire(headless::Drawer::Content) as part content {
                                 drawer(key: "d4", open <=> o4, side: .bottom) {
-                                    col(key: "p4", w: 480px, h: 190px) as part content {
+                                    col(key: "p4", w: 480px, h: 190px) @wire(headless::Drawer::Content) as part content {
                                         drawer(
                                             key: "d5",
                                             open <=> o5,
@@ -2453,8 +2453,8 @@ export component Main() {
                                             snap_points: [0.5, 1.0],
                                             active_snap_point <=> snap5,
                                         ) {
-                                            col(key: "p5", w: 480px, h: 160px) as part content {
-                                                frame(key: "h5", w: 480px, h: 24px) as part handle
+                                            col(key: "p5", w: 480px, h: 160px) @wire(headless::Drawer::Content) as part content {
+                                                frame(key: "h5", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                                             }
                                         }
                                     }
@@ -2565,7 +2565,7 @@ export component Main() {
     state open: Bool = true
     out current: Number = &drw.active_snap_point
     drawer &drw(open <=> open, snap_points: [0.5, 1.0]) {
-        col as part content
+        col @wire(headless::Drawer::Content) as part content
     }
 }
 "#;
@@ -2586,13 +2586,14 @@ export component Main() {
         ("popover", "snap_points: [0.5, 1.0]"),
         ("popover", "handle_only: true"),
     ] {
+        let controller = if tag == "dialog" { "Dialog" } else { "Popover" };
         let bad = format!(
             r#"@fret(1)
 export component Main() {{
     state open: Bool = false
     {tag}(open <=> open, {prop}) {{
-        frame as part trigger
-        col as part content
+        frame @wire(headless::{controller}::Trigger) as part trigger
+        col @wire(headless::{controller}::Content) as part content
     }}
 }}
 "#
@@ -2606,7 +2607,7 @@ export component Main() {{
     }
 
     // Both `drawer` and `sheet` accept edge props and `active_snap_point_change`.
-    for tag in ["drawer", "sheet"] {
+    for (tag, controller) in [("drawer", "Drawer"), ("sheet", "Sheet")] {
         let good = format!(
             r#"@fret(1)
 action snap_evt(Number)
@@ -2622,8 +2623,8 @@ export component Main() {{
         should_scale_background: true,
     ) {{
         on active_snap_point_change(next) => emit snap_evt(next)
-        col as part content {{
-            frame as part handle
+        col @wire(headless::{controller}::Content) as part content {{
+            frame @wire(headless::{controller}::Handle) as part handle
         }}
     }}
 }}
@@ -2653,8 +2654,8 @@ export component Main() {
                 snap_points: [0.5, 1.0],
                 active_snap_point <=> snap_b,
             ) {
-                col(key: "panel", w: 480px, h: 300px) as part content {
-                    frame(key: "handle", w: 480px, h: 24px) as part handle
+                col(key: "panel", w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {
+                    frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 }
             }
         } else {
@@ -2665,8 +2666,8 @@ export component Main() {
                 snap_points: [0.5, 1.0],
                 active_snap_point <=> snap_a,
             ) {
-                col(key: "panel", w: 480px, h: 300px) as part content {
-                    frame(key: "handle", w: 480px, h: 24px) as part handle
+                col(key: "panel", w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {
+                    frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 }
             }
         }
@@ -2767,8 +2768,8 @@ export component Main() {{
             default_snap_point: 0.5,
             active_snap_point: {authored},
         ) {{
-            col(key: "panel", w: 480px, h: 300px) as part content {{
-                frame(key: "handle", w: 480px, h: 24px) as part handle
+            col(key: "panel", w: 480px, h: 300px) @wire(headless::Drawer::Content) as part content {{
+                frame(key: "handle", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
             }}
         }}
     }}
@@ -2808,11 +2809,11 @@ export component Main() {
             side: .bottom,
             should_scale_background: true,
         ) {
-            col(key: "panel_a", w: 480px, h: 240px) as part content {
-                frame(key: "handle_a", w: 480px, h: 24px) as part handle
+            col(key: "panel_a", w: 480px, h: 240px) @wire(headless::Drawer::Content) as part content {
+                frame(key: "handle_a", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                 drawer(key: "drawer_b", open <=> open_b, side: .bottom) {
-                    col(key: "panel_b", w: 480px, h: 180px) as part content {
-                        frame(key: "handle_b", w: 480px, h: 24px) as part handle
+                    col(key: "panel_b", w: 480px, h: 180px) @wire(headless::Drawer::Content) as part content {
+                        frame(key: "handle_b", w: 480px, h: 24px) @wire(headless::Drawer::Handle) as part handle
                     }
                 }
             }
@@ -2874,13 +2875,13 @@ export component Main() {
     row(w: 480px, h: 400px) {
         col &pane_a(key: "pane_a", w: 240px, h: 400px) @portal_host(space: .local, clip: .panel, modal: .local) {
             drawer(key: "drawer_a", open <=> open_a, side: .bottom) {
-                col(key: "panel_a", w: 240px, h: 180px) as part content
+                col(key: "panel_a", w: 240px, h: 180px) @wire(headless::Drawer::Content) as part content
                     @portal(to: &pane_a)
             }
         }
         col &pane_b(key: "pane_b", w: 240px, h: 400px) @portal_host(space: .local, clip: .panel, modal: .local) {
             drawer(key: "drawer_b", open <=> open_b, side: .bottom) {
-                col(key: "panel_b", w: 240px, h: 180px) as part content
+                col(key: "panel_b", w: 240px, h: 180px) @wire(headless::Drawer::Content) as part content
                     @portal(to: &pane_b)
             }
         }
@@ -2914,13 +2915,13 @@ export component Main() {
     col(w: 480px, h: 400px) {
         drawer(key: "outer", open <=> open_outer, side: .bottom) {
             if !swap_content {
-                col(key: "panel_old", w: 480px, h: 240px) as part content {
+                col(key: "panel_old", w: 480px, h: 240px) @wire(headless::Drawer::Content) as part content {
                     drawer(key: "inner", open <=> open_inner, side: .bottom) {
-                        col(key: "panel_inner", w: 480px, h: 180px) as part content
+                        col(key: "panel_inner", w: 480px, h: 180px) @wire(headless::Drawer::Content) as part content
                     }
                 }
             } else {
-                col(key: "panel_new", w: 480px, h: 240px) as part content
+                col(key: "panel_new", w: 480px, h: 240px) @wire(headless::Drawer::Content) as part content
             }
         }
     }

@@ -36,11 +36,11 @@ action execute(String)
 export component Palette() {
     frame() {
         command_palette(key: "palette", authored_results: true, query: query) {
-            col(key: "content", w: 180px) as part content {
-                text_input(key: "query", value <=> query using .change, h: 24px) as part input
-                scroll_view(h: 48px, axis: .y) as part results {
+            col(key: "content", w: 180px) @wire(headless::CommandPalette::Content) as part content {
+                text_input(key: "query", value <=> query using .change, h: 24px) @wire(headless::CommandPalette::Input) as part input
+                scroll_view(h: 48px, axis: .y) @wire(headless::CommandPalette::Results) as part results {
                     for command in @virtual(command_palette_options, extent: 24px, capacity: 2) {
-                        frame(item_key: command, h: 24px) as part option {
+                        frame(item_key: command, h: 24px) @wire(headless::CommandPalette::Option) as part option {
                             on click => emit execute(command)
                         }
                     }

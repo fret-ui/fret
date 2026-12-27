@@ -21,9 +21,9 @@ const TOAST_FIXTURE: &str = r#"@fret(1)
 export component Scene() {
     col(w: 480px, h: 320px, pad_start: 80px, pad_top: 32px) {
         toast_viewport(key: "deck", w: 140px, default_expanded: true, queue_capacity: 1, visible_count: 1) {
-            row(key: "slot", w: 140px, h: 40px) as part item {
+            row(key: "slot", w: 140px, h: 40px) @wire(headless::ToastViewport::Item) as part item {
                 frame(key: "body", w: 100px, h: 40px)
-                button(key: "dismiss", w: 40px, h: 40px) as part toast_dismiss
+                button(key: "dismiss", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
             }
         }
     }
@@ -38,15 +38,15 @@ export component Scene() {
     col(w: 100vw, h: 100vh, direction: .ltr, pad_top: 40px, pad_start: max(0px, $view.w - 420px)) {
         col(w: 120px) {
             menu(key: "root-menu") {
-                frame(key: "opener", w: 120px, h: 30px) as part trigger
-                col(key: "main-panel", w: 120px, h: 110px) as part content {
-                    menu() as part entry {
-                        frame(key: "invoker", w: 120px, h: 60px, direction: rtl ? .rtl : .ltr) as part trigger
-                        frame(key: "submenu", w: 100px, h: 45px) as part content {
-                            frame(key: "leaf", w: 100px, h: 45px) as part item
+                frame(key: "opener", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as part trigger
+                col(key: "main-panel", w: 120px, h: 110px) @wire(headless::Menu::Content) as part content {
+                    menu() @wire(headless::Menu::Entry) as part entry {
+                        frame(key: "invoker", w: 120px, h: 60px, direction: rtl ? .rtl : .ltr) @wire(headless::Menu::Trigger) as part trigger
+                        frame(key: "submenu", w: 100px, h: 45px) @wire(headless::Menu::Content) as part content {
+                            frame(key: "leaf", w: 100px, h: 45px) @wire(headless::Menu::Item) as part item
                         }
                     }
-                    frame(key: "sibling", w: 120px, h: 32px) as part item
+                    frame(key: "sibling", w: 120px, h: 32px) @wire(headless::Menu::Item) as part item
                 }
             }
         }
@@ -59,9 +59,9 @@ const CONTEXT_MENU_FIXTURE: &str = r#"@fret(1)
 export component Scene() {
     col(w: 100%, h: 100%, pad: 32px) {
         context_menu() {
-            frame(key: "zone", w: 220px, h: 48px) as part trigger
-            col(key: "panel", w: 100px, h: 40px) as part content {
-                frame(key: "item", w: 100px, h: 40px) as part item
+            frame(key: "zone", w: 220px, h: 48px) @wire(headless::ContextMenu::Trigger) as part trigger
+            col(key: "panel", w: 100px, h: 40px) @wire(headless::ContextMenu::Content) as part content {
+                frame(key: "item", w: 100px, h: 40px) @wire(headless::ContextMenu::Item) as part item
             }
         }
     }

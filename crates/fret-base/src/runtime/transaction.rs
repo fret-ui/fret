@@ -2924,7 +2924,7 @@ mod tests {
 extern readonly locked: Bool
 export component Main() {
     slider(read_only: locked, min: 0, max: 10, w: 100px, h: 24px) {
-        row as export part track { row as export part thumb }
+        row @wire(headless::Slider::Track) as export part track { row @wire(headless::Slider::Thumb) as export part thumb }
     }
 }"#,
         )

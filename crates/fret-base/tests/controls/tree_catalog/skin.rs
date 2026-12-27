@@ -77,16 +77,26 @@ fn replacement_skin_requires_an_item_even_without_rows() {
     let source = SCENE.replace(
         "row_height: 20",
         "row_height: 20, row_template: \"HerbariumSlip\", row_capacity: 4",
-    ) + &row_template_body().replace(" as export part item", "");
+    ) + &row_template_body()
+        .replace(" wraps headless::TreeView::Item", "")
+        .replace("@wire(headless::TreeView::Trigger) ", "")
+        .replace("@wire(headless::TreeView::Input) ", "")
+        .replace(" as export part item", "");
     let baseline = scene.tree.len();
     let error = scene.reload_source(&source).unwrap_err();
     assert!(error.message.contains("item"), "{error}");
     assert_eq!(scene.tree.len(), baseline);
 
-    let module = parse_blueprint(&ROW_TEMPLATE.replace(" as export part item", ""))
-        .unwrap()
-        .compile(&[])
-        .unwrap();
+    let module = parse_blueprint(
+        &ROW_TEMPLATE
+            .replace(" wraps headless::TreeView::Item", "")
+            .replace("@wire(headless::TreeView::Trigger) ", "")
+            .replace("@wire(headless::TreeView::Input) ", "")
+            .replace(" as export part item", ""),
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
     assert!(matches!(
         scene.runtime.set_tree_view_skin(
             &mut scene.tree,
@@ -154,7 +164,7 @@ export component SeedLedger() {
         tree_view &ledger(key: "ledger", w: .fill, h: 1fr,
             row_height: 20, row_template: "HerbariumSlip", row_capacity: 8, row_overscan: 0) {
             scroll_view &cabinet(key: "cabinet", w: .fill, h: 1fr, axis: .y) {
-                host_slot &drawers(key: "drawers", w: .fill, h: .fit) as part content
+                host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as part content
             }
         }
     }
@@ -269,8 +279,8 @@ fn standalone_publication_keeps_actions_when_neither_tree_pool_fits() {
         )
         .replace("h: 80px", "h: 100vh")
         .replace(
-            "as export part content\n",
-            "as export part content\n            frame &commit(w: 0px, h: 0px) { on click => emit committed() }\n",
+            "@wire(headless::TreeView::Content) as export part content\n",
+            "@wire(headless::TreeView::Content) as export part content\n            frame &commit(w: 0px, h: 0px) { on click => emit committed() }\n",
         )
         + row_template_body();
     let mut scene = Scene::from_source(&source);
@@ -401,8 +411,8 @@ fn the_first_pending_skin_row_and_its_recycled_slot_inherit_the_parent_theme() {
             "@fret(1)\nextern readonly skin: String\ntheme pooled for RowTokens { opacity = 0.5 }",
         )
         .replace(
-            r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content"#,
-            r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content @theme(apply: pooled)"#,
+            r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#,
+            r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content @theme(apply: pooled)"#,
         )
         .replace(
             "row_height: 20",
@@ -503,9 +513,9 @@ fn declarative_skin_reloads_with_the_module_and_rejects_a_missing_template() {
                 "row_height: 20, row_template: \"HerbariumSlip\"",
             )
             .replace(
-                r#"&drawers(key: "drawers", w: .fill, h: .fit) as export part content"#,
+                r#"&drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#,
                 &format!(
-                    r#"&{content}(key: "{content}", w: .fill, h: .fit) as export part content"#
+                    r#"&{content}(key: "{content}", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#
                 ),
             )
             + &row_template_body().replace("opacity: $row_tokens.opacity", "skin: SlipSkin")
@@ -736,8 +746,8 @@ fn compatible_tree_skin_reload_admits_all_resident_slots_with_the_parent() {
             "row_height: 20, row_template: \"HerbariumSlip\"",
         )
         .replace(
-            r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content"#,
-            r#"row_host &drawers(key: "drawers", w: .fill, h: .fit) as export part content"#,
+            r#"host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#,
+            r#"row_host &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content"#,
         )
         + &row_template_body().replace("opacity: $row_tokens.opacity", "opacity: 1.0");
     let candidate = source.replace("opacity: 1.0)", "opacity: 1.0, isolation: .isolate)");
@@ -983,7 +993,11 @@ fn incompatible_tree_skin_reload_validates_new_slots_before_replacing_the_old_po
         )
     };
     let retagged = source.replace("HerbariumSlip", "ReplacementSlip");
-    let invalid = retagged.replace("as export part item", "as export part unused");
+    let invalid = retagged
+        .replace(" wraps headless::TreeView::Item", "")
+        .replace("@wire(headless::TreeView::Trigger) ", "")
+        .replace("@wire(headless::TreeView::Input) ", "")
+        .replace("as export part item", "as export part unused");
     let error = reload(&mut scene, &invalid).unwrap_err();
     assert!(error.message.contains("`item`"), "{error}");
     assert!(Arc::ptr_eq(scene.mount.module(), &admitted));
@@ -1016,6 +1030,9 @@ fn a_failed_row_skin_admission_rolls_back_the_authored_source_write() {
         + row_template_body()
         + &row_template_body()
             .replace("HerbariumSlip", "BrokenSlip")
+            .replace(" wraps headless::TreeView::Item", "")
+            .replace("@wire(headless::TreeView::Trigger) ", "")
+            .replace("@wire(headless::TreeView::Input) ", "")
             .replace("as export part item", "as export part other");
     let mut scene = Scene::from_source(&source);
     let key = row_key(0);

@@ -10,11 +10,11 @@ fn standalone_menu_source() -> String {
     SOURCE
         .replace("menu_bar &bar", "row &bar")
         .replace(
-            "menu &first(key: \"first\") as export part entry",
+            "menu &first(key: \"first\") @wire(headless::MenuBar::Entry) as export part entry",
             "menu &first(key: \"first\")",
         )
         .replace(
-            "menu &edit(key: \"edit\") as export part entry",
+            "menu &edit(key: \"edit\") @wire(headless::MenuBar::Entry) as export part entry",
             "menu &edit(key: \"edit\")",
         )
 }
@@ -105,10 +105,11 @@ fn controlled_close_waits_for_all_three_receipts_and_rejects_a_stale_one() {
     let source = ["first", "second", "third"]
         .iter()
         .fold(SOURCE.to_owned(), |source, name| {
+            let controller = if *name == "first" { "MenuBar" } else { "Menu" };
             source.replace(
-                &format!("menu &{name}(key: \"{name}\") as export part entry {{"),
+                &format!("menu &{name}(key: \"{name}\") @wire(headless::{controller}::Entry) as export part entry {{"),
                 &format!(
-                    "RequestedMenu &{name}(key: \"{name}\", open: {name}_open) as export part entry = entry {{\n                    on open_change(open) => emit open_changed(open)"
+                    "RequestedMenu &{name}(key: \"{name}\", open: {name}_open) @wire(headless::{controller}::Entry) as export part entry = entry {{\n                    on open_change(open) => emit open_changed(open)"
                 ),
             )
         });
@@ -159,13 +160,13 @@ fn controlled_close_waits_for_all_three_receipts_and_rejects_a_stale_one() {
 fn programmatic_parent_close_retires_children_and_invalidates_old_open_requests() {
     for pending in [false, true] {
         let mut source = SOURCE.replace(
-            "menu &second(key: \"second\") as export part entry {",
-            "menu &second(key: \"second\", open: second_open) as export part entry {",
+            "menu &second(key: \"second\") @wire(headless::Menu::Entry) as export part entry {",
+            "menu &second(key: \"second\", open: second_open) @wire(headless::Menu::Entry) as export part entry {",
         );
         if pending {
             source = source.replace(
-                "menu &third(key: \"third\") as export part entry {",
-                "RequestedMenu &third(key: \"third\", open: third_open) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
+                "menu &third(key: \"third\") @wire(headless::Menu::Entry) as export part entry {",
+                "RequestedMenu &third(key: \"third\", open: third_open) @wire(headless::Menu::Entry) as export part entry = entry {\n                    on open_change(open) => emit open_changed(open)",
             );
         }
         let mut ui = Ui::new(&source);
@@ -264,9 +265,9 @@ export component Main() {
     col(w: 100%, h: 100%) {
         row(h: 130px)
         menu(key: "menu", default_open: true, h: 30px) {
-            row(w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 100px, h: 30px) as export part content {
-                row(h: 30px, a11y_label: "Item") as export part item
+            row(w: 100px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+            row(key: "panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content {
+                row(h: 30px, a11y_label: "Item") @wire(headless::Menu::Item) as export part item
             }
         }
     }
@@ -291,14 +292,14 @@ fn standalone_menu_drag_selects_but_an_immediate_release_keeps_it_open() {
 export component Main() {
     row(w: 760px, h: 510px) {
         menu(key: "menu") {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 100px, h: 30px) as export part content {
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+            row(key: "panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content {
                 menu_item_checkbox(
                     key: "item",
                     w: 100px,
                     h: 30px,
                     a11y_label: "Checked",
-                ) as export part entry
+                ) @wire(headless::Menu::Entry) as export part entry
             }
         }
     }

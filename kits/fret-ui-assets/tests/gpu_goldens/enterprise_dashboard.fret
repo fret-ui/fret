@@ -69,7 +69,7 @@ component NavigationItem(label: String, glyph: AssetRef<Icon>, slim: Bool, activ
         bg: active ? $AppTokens.accent.selection_subtle : #0000,
         a11y_label: label,
         aria_pressed: active,
-    ) as part trigger {
+    ) @wire(headless::Button::Trigger) as part trigger {
         on click => emit self::activate()
         when .hover && !active { bg: $AppTokens.surface.hover }
         when .pressed { bg: $AppTokens.surface.pressed }
@@ -93,7 +93,7 @@ component TaskCheck(checked: Bool, label: String) wraps headless::Checkbox {
         value: checked,
         a11y_label: label,
         pad: 0dp,
-    ) as part trigger {
+    ) @wire(headless::Checkbox::Trigger) as part trigger {
         on click => emit self::change()
         when .hover { bg: $AppTokens.surface.hover }
         when .pressed { bg: $AppTokens.surface.pressed }
@@ -172,7 +172,7 @@ component TaskCells(task: DataTableRow, selected: Bool, compact: Bool) {
     }
 }
 
-component TaskEditor(inout open: Bool = false) {
+component TaskEditor(inout open: Bool = state(false)) {
     state tab: RowKey? = 1u64
     state owner: RowKey? = 1u64
     Dialog(

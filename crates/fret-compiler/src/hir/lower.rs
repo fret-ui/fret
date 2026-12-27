@@ -2170,24 +2170,18 @@ impl<'a> Builder<'a> {
                 let inout_kind = word(c, "inout").then(|| {
                     if has(c, K::Question) {
                         InoutKind::Relay
-                    } else if expr.is_none() {
-                        InoutKind::Controlled
                     } else if state_initializer.is_some() {
                         InoutKind::LocalState
                     } else {
-                        InoutKind::RawDefault
+                        // Keep an invalid default on the required port for E414.
+                        InoutKind::Controlled
                     }
                 });
-                let inout = if inout_kind == Some(InoutKind::Relay) {
-                    Some(InoutMode::PureRelay)
-                } else if inout_kind.is_some() {
-                    Some(if has(c, K::Bang) {
-                        InoutMode::Required
-                    } else {
-                        expr.map_or(InoutMode::PureRelay, InoutMode::LocalState)
-                    })
-                } else {
-                    None
+                let inout = match inout_kind {
+                    Some(InoutKind::Controlled) => Some(InoutMode::Required),
+                    Some(InoutKind::Relay) => Some(InoutMode::PureRelay),
+                    Some(InoutKind::LocalState) => expr.map(InoutMode::LocalState),
+                    None => None,
                 };
                 let suffixes = self.sequence(
                     c.iter()
@@ -2822,10 +2816,10 @@ component P(inout x: Bool, inout? y: Bool?, inout? bad: Int = state(0), inout z:
             assert_eq!(
                 hir.inout_kind,
                 ast.inout_kind().map(|kind| match kind {
-                    ast::InoutKind::Controlled => InoutKind::Controlled,
+                    ast::InoutKind::Controlled | ast::InoutKind::RawDefault =>
+                        InoutKind::Controlled,
                     ast::InoutKind::Relay => InoutKind::Relay,
                     ast::InoutKind::LocalState => InoutKind::LocalState,
-                    ast::InoutKind::RawDefault => InoutKind::RawDefault,
                 })
             );
             for (expr, source) in [

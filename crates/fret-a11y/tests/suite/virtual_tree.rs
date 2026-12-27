@@ -44,11 +44,11 @@ export component Main() {{
         h: {height}px,
     ) {{
         scroll_view &viewport(key: "viewport", w: 260px, h: {height}px, axis: .y) {{
-            host_slot(key: "rows", w: .fill, h: .fit) as export part content
+            host_slot(key: "rows", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content
         }}
     }}
 }}
-export component TreeEntry() {{
+export component TreeEntry() wraps headless::TreeView::Item {{
     state row_key: String = ""
     state label: String = ""
     row(w: .fill, h: {ROW_HEIGHT}px) as export part item {{

@@ -149,6 +149,7 @@ impl FretTester {
                         .parts()
                         .iter()
                         .any(|part| part.node == node && part.owner == owner)
+                        || (state.node() == node && state.part(owner.part) == Some(node))
                         || self
                             .base
                             .tree_view(owner.control)

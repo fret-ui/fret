@@ -35,7 +35,7 @@ fn direct_bundle_controller_inputs_include_only_requested_live_properties() {
     let source = r#"@fret(1)
 extern flag: Bool
 export component Main() {
-    toggle &toggle(value <=> flag) { row &trigger(opacity: 0.4) as export part trigger }
+    toggle &toggle(value <=> flag) { row &trigger(opacity: 0.4) @wire(headless::Toggle::Trigger) as export part trigger }
 }
 "#;
     let module = parse_blueprint_with_tags(source, &[TOGGLE])

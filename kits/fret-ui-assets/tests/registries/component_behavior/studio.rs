@@ -103,7 +103,7 @@ fn studio_split_panel_caps_both_panes() {
         DataStore::new(),
     );
     ui.pump(Duration::ZERO).unwrap();
-    let divider = part(&ui, "handle");
+    let divider = crate::package_fixtures::endpoint(&ui, "handle");
     for (delta, pane, limit) in [
         ([250.0, 0.0], "first", 230.0),
         ([-250.0, 0.0], "second", 195.0),
@@ -332,7 +332,7 @@ extern readonly active: RowKey?
     );
     ui.pump(Duration::ZERO).unwrap();
     let tab = part(&ui, "tab");
-    let dot = part(&ui, "dirty_indicator");
+    let dot = crate::package_fixtures::endpoint(&ui, "dirty_indicator");
     let close = part(&ui, "close");
     let [close_icon] = *ui.tree.children(close) else {
         panic!("expected a close glyph");
@@ -418,7 +418,7 @@ extern readonly active: RowKey?
     );
     ui.pump(Duration::ZERO).unwrap();
     let tab = part(&ui, "tab");
-    let dot = part(&ui, "dirty_indicator");
+    let dot = crate::package_fixtures::endpoint(&ui, "dirty_indicator");
     assert!(parts(&ui, "close").next().is_none());
     ui.hover(&Finder::Id(tab), true).unwrap();
     ui.pump(Duration::ZERO).unwrap();
@@ -714,7 +714,7 @@ import "@fret_ui/studio"
             DataStore::new(),
         );
         tester.pump(Duration::ZERO).unwrap();
-        let divider = part(&tester, "handle");
+        let divider = crate::package_fixtures::endpoint(&tester, "handle");
         let bounds = tester.tree.visual_bounds(divider).unwrap();
         let [offset_x, offset_y] = if orientation == "Horizontal" {
             assert_eq!(bounds.width, 1.0);
@@ -902,7 +902,7 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
             store,
         );
         ui.pump_until_settled().unwrap();
-        let fill = part(&ui, "fill");
+        let fill = crate::package_fixtures::endpoint(&ui, "fill");
         let stack = ui.tree.parent(fill).unwrap();
         assert_eq!(ui.tree.children(stack).last(), Some(&fill));
         let bar = ui.tree.bounds(fill).unwrap();
@@ -1440,7 +1440,7 @@ text(f"Position {point.x:.1} / {point.y:.1}")
     key(&mut ui, KeyCode::Enter);
     ui.pump_until_settled().unwrap();
     crate::craft_harness::required_text(&ui, "Position 7.0 / 3.0");
-    let handle = parts(&ui, "handle")
+    let handle = crate::package_fixtures::endpoints(&ui, "handle")
         .find(|&h| {
             ui.tree
                 .children(h)
@@ -1585,8 +1585,8 @@ AssetGrid(virtualized: true, multiple: true, selected_keys <=> keys, content_hei
     on select_multiple(next) => emit selection_changed(next)
     fill virtual_rows {
         row(w: 1fr, h: 100dp) {
-            AssetTile(asset_key: 1u64, label: "Asset A") as part option = option
-            AssetTile(asset_key: 2u64, label: "Asset B") as part option = option
+            AssetTile(asset_key: 1u64, label: "Asset A") @wire(headless::Listbox::Option) as part option = option
+            AssetTile(asset_key: 2u64, label: "Asset B") @wire(headless::Listbox::Option) as part option = option
         }
     }
 }

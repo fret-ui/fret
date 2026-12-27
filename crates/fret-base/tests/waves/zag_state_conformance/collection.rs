@@ -10,9 +10,9 @@ use super::Scene;
 
 fn mount(kind: &str, properties: &str, selected: Option<&str>) -> Scene {
     let opener = if kind == "select" {
-        r#"button(key: "opener", w: 200px, h: 24px) as export part trigger"#
+        r#"button(key: "opener", w: 200px, h: 24px) @wire(headless::WIRE_TYPE::Trigger) as export part trigger"#
     } else {
-        r#"text_input(key: "opener", w: 200px, h: 24px) as export part input"#
+        r#"text_input(key: "opener", w: 200px, h: 24px) @wire(headless::WIRE_TYPE::Input) as export part input"#
     };
     let source = format!(
         r#"@fret(1)
@@ -23,12 +23,12 @@ export component Main() {{
     col {{
         {kind}(key: "collection", w: 200px, value <=> selected, {properties}) {{
             {opener}
-            col as export part content {{
-                text("Disabled first", key: "first", disabled: true, h: 24px) as export part option
-                text("Aster", key: "aster", h: 24px) as export part option
-                text("Birch", key: "birch", disabled: disable_birch, h: 24px) as export part option
-                text("Cedar", key: "cedar", h: 24px) as export part option
-                text("Disabled last", key: "last", disabled: true, h: 24px) as export part option
+            col @wire(headless::WIRE_TYPE::Content) as export part content {{
+                text("Disabled first", key: "first", disabled: true, h: 24px) @wire(headless::WIRE_TYPE::Option) as export part option
+                text("Aster", key: "aster", h: 24px) @wire(headless::WIRE_TYPE::Option) as export part option
+                text("Birch", key: "birch", disabled: disable_birch, h: 24px) @wire(headless::WIRE_TYPE::Option) as export part option
+                text("Cedar", key: "cedar", h: 24px) @wire(headless::WIRE_TYPE::Option) as export part option
+                text("Disabled last", key: "last", disabled: true, h: 24px) @wire(headless::WIRE_TYPE::Option) as export part option
             }}
         }}
         button(key: "outside", value: "Outside", w: 200px, h: 24px)
@@ -41,6 +41,16 @@ export component Main() {{
         ("disable_birch", false.into()),
         ("selected", selected.map_or(UiValue::Null, UiValue::from)),
     ];
+    let source = source.replace(
+        "WIRE_TYPE",
+        match kind {
+            "select" => "Select",
+            "combobox" => "Combobox",
+            "autocomplete" => "Autocomplete",
+            "command_palette" => "CommandPalette",
+            _ => unreachable!("{kind}"),
+        },
+    );
     let mut scene = Scene::new(&source, &values);
     focus(&mut scene, "opener");
     advance(&mut scene, 1);
@@ -159,10 +169,10 @@ fn popup_collection_close_uses_one_route_for_escape_toggle_and_selection() {
             let editor = if kind == "select" {
                 ""
             } else {
-                r#"text_input(w: 140px, h: 28px) as part input"#
+                r#"text_input(w: 140px, h: 28px) @wire(headless::WIRE_TYPE::Input) as part input"#
             };
             let close = if kind == "command_palette" {
-                r#"button(key: "close", w: 100px, h: 26px) as part close {
+                r#"button(key: "close", w: 100px, h: 26px) @wire(headless::WIRE_TYPE::Close) as part close {
                     on click => emit closed()
                 }"#
             } else {
@@ -175,16 +185,26 @@ action dismissed()
 action closed()
 export component Main() {{
     {kind}(key: "collection", {open}{close_on_select}) {{
-        button(key: "opener", w: 200px, h: 28px) as part trigger
-        col(key: "popup", w: 200px, h: 72px) as part content {{
+        button(key: "opener", w: 200px, h: 28px) @wire(headless::WIRE_TYPE::Trigger) as part trigger
+        col(key: "popup", w: 200px, h: 72px) @wire(headless::WIRE_TYPE::Content) as part content {{
             on dismiss => emit dismissed()
             {editor}
             {close}
-            text("Aster", key: "aster", w: 180px, h: 26px) as part option
+            text("Aster", key: "aster", w: 180px, h: 26px) @wire(headless::WIRE_TYPE::Option) as part option
         }}
     }}
 }}
 "#
+            );
+            let source = source.replace(
+                "WIRE_TYPE",
+                match kind {
+                    "select" => "Select",
+                    "combobox" => "Combobox",
+                    "autocomplete" => "Autocomplete",
+                    "command_palette" => "CommandPalette",
+                    _ => unreachable!("{kind}"),
+                },
             );
             let targets: &[Option<&str>] = match kind {
                 "select" | "combobox" => &[None, Some("opener"), Some("aster")],
@@ -623,9 +643,9 @@ fn autocomplete_enter_and_confirm_keep_an_unedited_numeric_key() {
 extern selected: Int
 export component Main() {
     autocomplete(key: "collection", value <=> selected) {
-        text_input(key: "opener", w: 160px, h: 24px) as export part input
-        col as export part content {
-            text("Cypress", item_key: 42, h: 24px) as export part option
+        text_input(key: "opener", w: 160px, h: 24px) @wire(headless::Autocomplete::Input) as export part input
+        col @wire(headless::Autocomplete::Content) as export part content {
+            text("Cypress", item_key: 42, h: 24px) @wire(headless::Autocomplete::Option) as export part option
         }
     }
 }
@@ -701,19 +721,19 @@ extern shown: Bool
 extern samples: Number
 component Dropdown() wraps headless::Select {{
     col(key: "collection", w: 120px, value <=> selected, {open_prop}) {{
-        row(key: "opener", w: 120px, h: 24px) as export part trigger {{
+        row(key: "opener", w: 120px, h: 24px) @wire(headless::Select::Trigger) as export part trigger {{
             text("Choose", selectable: false)
         }}
-        col(key: "popup", w: 120px) as export part content {{
-            text("Aster", item_key: "aster", h: 24px, selectable: false) as export part option
-            text("Birch", item_key: "birch", h: 24px, selectable: false) as export part option
+        col(key: "popup", w: 120px) @wire(headless::Select::Content) as export part content {{
+            text("Aster", item_key: "aster", h: 24px, selectable: false) @wire(headless::Select::Option) as export part option
+            text("Birch", item_key: "birch", h: 24px, selectable: false) @wire(headless::Select::Option) as export part option
         }}
     }}
 }}
 component Samples() wraps headless::DragNumber {{
     row(w: 120px, h: 24px, value <=> samples, step: 1) {{
-        text_input(w: 64px, h: 24px) as export part input
-        row(key: "samples_plus", w: 32px, h: 24px) as export part increase {{ text("+", selectable: false) }}
+        text_input(w: 64px, h: 24px) @wire(headless::DragNumber::Input) as export part input
+        row(key: "samples_plus", w: 32px, h: 24px) @wire(headless::DragNumber::Increase) as export part increase {{ text("+", selectable: false) }}
     }}
 }}
 export component Main() {{
@@ -870,29 +890,29 @@ fn managed_overlay_click_through_policies_match_control_roles() {
     for (kind, trigger) in [
         (
             "Select",
-            r#"row &opener(w: 100px, h: 24px) as export part trigger { text("Open", selectable: false) }"#,
+            r#"row &opener(w: 100px, h: 24px) @wire(headless::WIRE_TYPE::Trigger) as export part trigger { text("Open", selectable: false) }"#,
         ),
         (
             "Combobox",
-            "text_input &opener(w: 100px, h: 24px) as export part input",
+            "text_input &opener(w: 100px, h: 24px) @wire(headless::WIRE_TYPE::Input) as export part input",
         ),
         (
             "Autocomplete",
-            "text_input &opener(w: 100px, h: 24px) as export part input",
+            "text_input &opener(w: 100px, h: 24px) @wire(headless::WIRE_TYPE::Input) as export part input",
         ),
     ] {
         let source = r#"@fret(1)
 export component Main() wraps headless::KIND {
     col {
         TRIGGER
-        col(w: 100px) as export part content {
-            text("Aster", item_key: "aster", h: 24px, selectable: false) as export part option
+        col(w: 100px) @wire(headless::WIRE_TYPE::Content) as export part content {
+            text("Aster", item_key: "aster", h: 24px, selectable: false) @wire(headless::WIRE_TYPE::Option) as export part option
         }
     }
 }
 "#
         .replace("KIND", kind)
-        .replace("TRIGGER", trigger);
+        .replace("TRIGGER", trigger).replace("WIRE_TYPE", kind);
         let mut scene = Scene::new(&source, &[]);
         assert!(scene.tree.set_focus_in(
             scene.mount.root(),
@@ -921,8 +941,8 @@ export component Main() wraps headless::KIND {
 extern shown: Bool
 export component Main() wraps headless::Popover {
     col(open <=> shown) {
-        row &opener(w: 100px, h: 24px) as export part trigger { text("Open", selectable: false) }
-        col(w: 100px) as export part content {
+        row &opener(w: 100px, h: 24px) @wire(headless::Popover::Trigger) as export part trigger { text("Open", selectable: false) }
+        col(w: 100px) @wire(headless::Popover::Content) as export part content {
             text("Body")
         }
     }

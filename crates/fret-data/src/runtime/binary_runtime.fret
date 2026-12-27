@@ -8,7 +8,7 @@ export component Main() {
 
 export component Presence() {
     dialog &dialog(open: shown) {
-        row &panel as export part content { text &caption(message) }
+        row &panel @wire(headless::Dialog::Content) as export part content { text &caption(message) }
     }
 }
 

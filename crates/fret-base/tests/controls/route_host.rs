@@ -791,7 +791,7 @@ action discard()
 export component Main() {
     col {
         dialog &leave(default_open: true) {
-            col &panel(w: 240px, h: 120px, bg: #223344) as export part content {
+            col &panel(w: 240px, h: 120px, bg: #223344) @wire(headless::Dialog::Content) as export part content {
                 // sibling
                 button &confirm(key: "confirm", w: 90px, h: 32px) { on click => emit discard() }
             }
@@ -1107,7 +1107,7 @@ export component SeedLedger() {
     Ledger &ledger {
         on rename(key: row, label: label) => emit inscribe(key: row, label: label)
         scroll_view &cabinet(key: "cabinet", w: 184px, h: 80px, axis: .y) {
-            host_slot &drawers(key: "drawers", w: .fill, h: .fit) as export part content
+            host_slot &drawers(key: "drawers", w: .fill, h: .fit) @wire(headless::TreeView::Content) as export part content
         }
     }
 }
@@ -1116,14 +1116,14 @@ export component SeedLedger() {
     const ROW_TEMPLATE: &str = r#"
 @fret(1)
 tokens RowTokens as row_tokens { opacity: Number = 1.0 }
-export component HerbariumSlip() {
+export component HerbariumSlip() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row &leaf_mat(key: "leaf_mat", w: 184px, h: 20px, opacity: $row_tokens.opacity) as export part item {
-        row &hinge(key: "hinge", w: 16px, h: 20px) as export part trigger
+        row &hinge(key: "hinge", w: 16px, h: 20px) @wire(headless::TreeView::Trigger) as export part trigger
         row &paper(key: "paper", w: 140px, h: 20px) {
             text &species(label, key: "species", w: 70px)
-            text &inscription("", key: "inscription", w: 70px, h: 20px) as export part input
+            text &inscription("", key: "inscription", w: 70px, h: 20px) @wire(headless::TreeView::Input) as export part input
         }
     }
 }
@@ -1136,6 +1136,9 @@ export component HerbariumSlip() {
         + row
         + &row
             .replace("HerbariumSlip", "BrokenSlip")
+            .replace(" wraps headless::TreeView::Item", "")
+            .replace("@wire(headless::TreeView::Trigger) ", "")
+            .replace("@wire(headless::TreeView::Input) ", "")
             .replace("as export part item", "as export part other");
     let mut tree = UiTree::new();
     let mut store = DataStore::new();

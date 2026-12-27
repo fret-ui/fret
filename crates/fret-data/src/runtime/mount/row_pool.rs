@@ -223,6 +223,14 @@ impl PreparedRowMount {
         self.staging.layers().paint_order().count()
     }
 
+    pub(crate) fn wires(&self) -> impl Iterator<Item = (usize, fret_loader::WireAttachment)> {
+        self.mount
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| node.wire.is_present().then_some((index, node.wire)))
+    }
+
     pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &str)> {
         self.mount
             .nodes

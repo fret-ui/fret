@@ -257,7 +257,7 @@ component Popup() wraps headless::Menu {
             text("Menu", selectable: false)
         }
         col(key: "panel", w: 100px) @wire(headless::Menu::Content) {
-            Item() as part entry = entry
+            Item() @wire(headless::Menu::Entry) as part entry = entry
         }
     }
 }

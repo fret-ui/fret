@@ -68,9 +68,9 @@ export component Main() {
     state picked: RowKey? = null
     col(w: 360px, h: 260px, pad: 12px) {
         combobox(key: "combo", value <=> picked) {
-            text_input(key: "combo_input", a11y_label: "Framework", w: 220px, h: 32px) as part input
-            col(key: "combo_popup", w: 220px) as part content {
-                frame(key: "opt_alpha", item_key: "alpha", a11y_label: "Alpha", h: 30px) as part option {
+            text_input(key: "combo_input", a11y_label: "Framework", w: 220px, h: 32px) @wire(headless::Combobox::Input) as part input
+            col(key: "combo_popup", w: 220px) @wire(headless::Combobox::Content) as part content {
+                frame(key: "opt_alpha", item_key: "alpha", a11y_label: "Alpha", h: 30px) @wire(headless::Combobox::Option) as part option {
                     text("Alpha")
                 }
                 frame(
@@ -79,10 +79,10 @@ export component Main() {
                     disabled: true,
                     a11y_label: "Beta (Disabled)",
                     h: 30px,
-                ) as part option {
+                ) @wire(headless::Combobox::Option) as part option {
                     text("Beta")
                 }
-                frame(key: "opt_gamma", item_key: "gamma", a11y_label: "Gamma", h: 30px) as part option {
+                frame(key: "opt_gamma", item_key: "gamma", a11y_label: "Gamma", h: 30px) @wire(headless::Combobox::Option) as part option {
                     text("Gamma")
                 }
             }
@@ -178,30 +178,30 @@ extern tree_kind: String
 export component Main() {
     col(w: 340px, h: 280px, pad: 12px) {
         select(key: "sel", value <=> tree_kind) {
-            button(key: "sel_trigger", a11y_label: "Tree", label: "Birch", w: 160px, h: 32px) as part trigger
-            col(key: "sel_popup", w: 160px) as part content {
+            button(key: "sel_trigger", a11y_label: "Tree", label: "Birch", w: 160px, h: 32px) @wire(headless::Select::Trigger) as part trigger
+            col(key: "sel_popup", w: 160px) @wire(headless::Select::Content) as part content {
                 frame(
                     key: "opt_disabled_first",
                     item_key: "acacia",
                     disabled: true,
                     a11y_label: "Acacia",
                     h: 28px,
-                ) as part option {
+                ) @wire(headless::Select::Option) as part option {
                     text("Acacia")
                 }
-                frame(key: "opt_alder", item_key: "alder", a11y_label: "Alder", h: 28px) as part option {
+                frame(key: "opt_alder", item_key: "alder", a11y_label: "Alder", h: 28px) @wire(headless::Select::Option) as part option {
                     text("Alder")
                 }
-                frame(key: "opt_birch", item_key: "birch", a11y_label: "Birch", h: 28px) as part option {
+                frame(key: "opt_birch", item_key: "birch", a11y_label: "Birch", h: 28px) @wire(headless::Select::Option) as part option {
                     text("Birch")
                 }
-                frame(key: "opt_cedar", item_key: "cedar", disabled: true, a11y_label: "Cedar", h: 28px) as part option {
+                frame(key: "opt_cedar", item_key: "cedar", disabled: true, a11y_label: "Cedar", h: 28px) @wire(headless::Select::Option) as part option {
                     text("Cedar")
                 }
-                frame(key: "opt_dogwood", item_key: "dogwood", a11y_label: "Dogwood", h: 28px) as part option {
+                frame(key: "opt_dogwood", item_key: "dogwood", a11y_label: "Dogwood", h: 28px) @wire(headless::Select::Option) as part option {
                     text("Dogwood")
                 }
-                frame(key: "opt_disabled_last", item_key: "elm", disabled: true, a11y_label: "Elm", h: 28px) as part option {
+                frame(key: "opt_disabled_last", item_key: "elm", disabled: true, a11y_label: "Elm", h: 28px) @wire(headless::Select::Option) as part option {
                     text("Elm")
                 }
             }
@@ -306,9 +306,9 @@ export component Main() {
     state locked_vol: Number = 40
     col(w: 360px, h: 180px, pad: 16px, gap: 20px) {
         slider(key: "vol_slider", value <=> vol, min: 0, max: 100, step: 5, large_step: 20, w: 240px, h: 28px) {
-            row(key: "vol_track", w: 240px, h: 8px) as part track {
-                frame(h: 8px) as part fill
-                frame(key: "vol_thumb", a11y_label: "Volume", w: 18px, h: 18px) as part thumb
+            row(key: "vol_track", w: 240px, h: 8px) @wire(headless::Slider::Track) as part track {
+                frame(h: 8px) @wire(headless::Slider::Fill) as part fill
+                frame(key: "vol_thumb", a11y_label: "Volume", w: 18px, h: 18px) @wire(headless::Slider::Thumb) as part thumb
             }
         }
         slider(
@@ -321,8 +321,8 @@ export component Main() {
             w: 240px,
             h: 28px,
         ) {
-            frame(key: "disabled_track", w: 240px, h: 8px) as part track {
-                frame(key: "disabled_thumb", a11y_label: "Locked Volume", w: 18px, h: 18px) as part thumb
+            frame(key: "disabled_track", w: 240px, h: 8px) @wire(headless::Slider::Track) as part track {
+                frame(key: "disabled_thumb", a11y_label: "Locked Volume", w: 18px, h: 18px) @wire(headless::Slider::Thumb) as part thumb
             }
         }
     }
@@ -424,52 +424,52 @@ export component Main() {
     col(w: 460px, h: 360px, pad: 12px, gap: 12px) {
         tabs(key: "tabs", value <=> tab_val) {
             row(gap: 6px) as part list {
-                button(key: "t1", item_key: "one", a11y_label: "One", w: 70px, h: 28px) as part tab
-                button(key: "t2", item_key: "two", disabled: true, a11y_label: "Two", w: 70px, h: 28px) as part tab
-                button(key: "t3", item_key: "three", a11y_label: "Three", w: 70px, h: 28px) as part tab
+                button(key: "t1", item_key: "one", a11y_label: "One", w: 70px, h: 28px) @wire(headless::Tabs::Tab) as part tab
+                button(key: "t2", item_key: "two", disabled: true, a11y_label: "Two", w: 70px, h: 28px) @wire(headless::Tabs::Tab) as part tab
+                button(key: "t3", item_key: "three", a11y_label: "Three", w: 70px, h: 28px) @wire(headless::Tabs::Tab) as part tab
             }
-            frame(item_key: "one") as part panel {
+            frame(item_key: "one") @wire(headless::Tabs::Panel) as part panel {
                 text("P1")
             }
-            frame(item_key: "two") as part panel {
+            frame(item_key: "two") @wire(headless::Tabs::Panel) as part panel {
                 text("P2")
             }
-            frame(item_key: "three") as part panel {
+            frame(item_key: "three") @wire(headless::Tabs::Panel) as part panel {
                 text("P3")
             }
         }
         radio_group(key: "radios", orientation: .horizontal, value <=> radio_val) {
             row(gap: 8px) {
-                frame(key: "r1", item_key: "a", a11y_label: "A", w: 60px, h: 28px) as part item {
+                frame(key: "r1", item_key: "a", a11y_label: "A", w: 60px, h: 28px) @wire(headless::RadioGroup::Item) as part item {
                     text("A")
                 }
-                frame(key: "r2", item_key: "b", disabled: true, a11y_label: "B", w: 60px, h: 28px) as part item {
+                frame(key: "r2", item_key: "b", disabled: true, a11y_label: "B", w: 60px, h: 28px) @wire(headless::RadioGroup::Item) as part item {
                     text("B")
                 }
-                frame(key: "r3", item_key: "c", a11y_label: "C", w: 60px, h: 28px) as part item {
+                frame(key: "r3", item_key: "c", a11y_label: "C", w: 60px, h: 28px) @wire(headless::RadioGroup::Item) as part item {
                     text("C")
                 }
             }
         }
         accordion(key: "outer_acc") {
             col(gap: 4px) {
-                button(key: "oa1", item_key: "s1", a11y_label: "Outer 1", w: 140px, h: 28px) as part trigger
-                col(item_key: "s1") as part content {
+                button(key: "oa1", item_key: "s1", a11y_label: "Outer 1", w: 140px, h: 28px) @wire(headless::Accordion::Trigger) as part trigger
+                col(item_key: "s1") @wire(headless::Accordion::Content) as part content {
                     accordion(key: "inner_acc") {
                         col(gap: 4px) {
-                            button(key: "ia1", item_key: "i1", a11y_label: "Inner 1", w: 120px, h: 26px) as part trigger
-                            frame(item_key: "i1") as part content {
+                            button(key: "ia1", item_key: "i1", a11y_label: "Inner 1", w: 120px, h: 26px) @wire(headless::Accordion::Trigger) as part trigger
+                            frame(item_key: "i1") @wire(headless::Accordion::Content) as part content {
                                 text("Inner body 1")
                             }
-                            button(key: "ia2", item_key: "i2", a11y_label: "Inner 2", w: 120px, h: 26px) as part trigger
-                            frame(item_key: "i2") as part content {
+                            button(key: "ia2", item_key: "i2", a11y_label: "Inner 2", w: 120px, h: 26px) @wire(headless::Accordion::Trigger) as part trigger
+                            frame(item_key: "i2") @wire(headless::Accordion::Content) as part content {
                                 text("Inner body 2")
                             }
                         }
                     }
                 }
-                button(key: "oa2", item_key: "s2", a11y_label: "Outer 2", w: 140px, h: 28px) as part trigger
-                frame(item_key: "s2") as part content {
+                button(key: "oa2", item_key: "s2", a11y_label: "Outer 2", w: 140px, h: 28px) @wire(headless::Accordion::Trigger) as part trigger
+                frame(item_key: "s2") @wire(headless::Accordion::Content) as part content {
                     text("Outer body 2")
                 }
             }
@@ -558,12 +558,12 @@ export component Main() {
     state angle: Number = 355
     col(w: 340px, h: 160px, pad: 12px, gap: 12px) {
         drag_number(key: "mixed_num", value <=> mixed_val, relative: true, min: -1000, max: 1000, step: 1) {
-            text_input(key: "mixed_input", a11y_label: "Mixed Scale", w: 140px, h: 28px) as part input
-            frame(key: "mixed_handle", w: 32px, h: 28px) as part handle
+            text_input(key: "mixed_input", a11y_label: "Mixed Scale", w: 140px, h: 28px) @wire(headless::DragNumber::Input) as part input
+            frame(key: "mixed_handle", w: 32px, h: 28px) @wire(headless::DragNumber::Handle) as part handle
         }
         drag_number(key: "angle_num", value <=> angle, wrap_around: true, min: 0, max: 360, step: 10) {
-            text_input(key: "angle_input", a11y_label: "Angle", w: 140px, h: 28px) as part input
-            frame(key: "angle_handle", w: 32px, h: 28px) as part handle
+            text_input(key: "angle_input", a11y_label: "Angle", w: 140px, h: 28px) @wire(headless::DragNumber::Input) as part input
+            frame(key: "angle_handle", w: 32px, h: 28px) @wire(headless::DragNumber::Handle) as part handle
         }
     }
 }
@@ -703,10 +703,10 @@ export component Main() {
     col(w: 360px, h: 280px, pad: 12px) {
         combobox(key: "vcombo", local_filter: false) {
             on create(val) => emit create_item(val)
-            text_input(key: "vcombo_input", a11y_label: "Thousand Items", w: 220px, h: 30px) as part input
-            scroll_view(key: "vcombo_popup", w: 220px, h: 160px, axis: .y) as part content {
+            text_input(key: "vcombo_input", a11y_label: "Thousand Items", w: 220px, h: 30px) @wire(headless::Combobox::Input) as part input
+            scroll_view(key: "vcombo_popup", w: 220px, h: 160px, axis: .y) @wire(headless::Combobox::Content) as part content {
                 for item in @virtual(combobox_options, extent: 24px, capacity: 16) {
-                    frame(item_key: item, h: 28px) as part option {
+                    frame(item_key: item, h: 28px) @wire(headless::Combobox::Option) as part option {
                         text("Item")
                     }
                 }

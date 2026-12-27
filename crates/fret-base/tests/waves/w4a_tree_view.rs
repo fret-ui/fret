@@ -26,7 +26,7 @@ component Outline() wraps headless::TreeView {
     event drop(sources: List<String>, target: String, zone: String)
     col &outline(key: "outline", row_template: "Row", row_height: 20, row_overscan: 0, selection_mode: .multiple, w: 200px, h: 100vh) {
         scroll_view &viewport(key: "viewport", w: 200px, h: 100vh, axis: .y) {
-            host_slot(key: "content", w: .fill, h: .fit) as part content
+            host_slot(key: "content", w: .fill, h: .fit) @wire(headless::TreeView::Content) as part content
         }
     }
 }
@@ -40,13 +40,13 @@ export component Main() {
 
 const ROW: &str = r#"
 @fret(1)
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 200px, h: 20px) as export part item {
+    row(w: 200px, h: 20px)  as export part item {
         row(w: 150px, h: 20px) {
             text(label)
-            text("", w: 80px, h: 20px) as export part input
+            text("", w: 80px, h: 20px) @wire(headless::TreeView::Input) as export part input
         }
     }
 }
@@ -1549,15 +1549,15 @@ fn update_row_label_projects_split_label_parts_in_the_same_flush() {
 
     const SPLIT_ROW: &str = r#"
 @fret(1)
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     state label_stem: String = ""
     state label_suffix: String = ""
-    row(w: 200px, h: 20px) as export part item {
+    row(w: 200px, h: 20px)  as export part item {
         text(label_suffix == "" ? label : label_stem, key: "stem")
         text(label_suffix, key: "suffix")
-        text("", w: 80px, h: 20px) as export part input
+        text("", w: 80px, h: 20px) @wire(headless::TreeView::Input) as export part input
     }
 }
 "#;

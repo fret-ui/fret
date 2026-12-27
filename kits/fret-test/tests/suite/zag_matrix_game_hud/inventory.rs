@@ -543,8 +543,8 @@ export component Scene() {
         on transfer(from: source, to: target) => emit moved({ from: source, to: target })
         on cancel(id) => emit cancelled(id)
         row() {
-            frame(key: "source", item_key: source_key, w: 72px, h: 48px, a11y_label: "Source") as part slot
-            frame(key: "target", item_key: 8u64, w: 72px, h: 48px, a11y_label: "Target") as part slot
+            frame(key: "source", item_key: source_key, w: 72px, h: 48px, a11y_label: "Source") @wire(headless::SlotTransfer::Slot) as part slot
+            frame(key: "target", item_key: 8u64, w: 72px, h: 48px, a11y_label: "Target") @wire(headless::SlotTransfer::Slot) as part slot
         }
     }
 }

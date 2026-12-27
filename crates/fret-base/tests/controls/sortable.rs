@@ -210,16 +210,16 @@ export component Main() {{
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({{ key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e }})
         row(w: 600px, h: 300px, gap: 20px) {{
-            col(key: "col_a", item_key: "todo", w: 180px, h: 280px, gap: 8px) as part sortable_list {{
-                frame(key: "item_a1", item_key: "a1", w: 180px, h: 48px) as part sortable_item
-                frame(key: "item_a2", item_key: "a2", w: 180px, h: 48px) as part sortable_item
+            col(key: "col_a", item_key: "todo", w: 180px, h: 280px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {{
+                frame(key: "item_a1", item_key: "a1", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                frame(key: "item_a2", item_key: "a2", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }}
-            col(key: "col_b", item_key: "doing", w: 180px, h: 280px, gap: 8px) as part sortable_list {{
-                frame(key: "item_b1", item_key: "b1", w: 180px, h: 48px) as part sortable_item
+            col(key: "col_b", item_key: "doing", w: 180px, h: 280px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {{
+                frame(key: "item_b1", item_key: "b1", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }}
-            col(key: "col_c", item_key: "done", w: 180px, h: 280px, gap: 8px) as part sortable_list
+            col(key: "col_c", item_key: "done", w: 180px, h: 280px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list
         }}
-        frame(key: "ind", w: 100%, h: 2px) as part sortable_drop_indicator
+        frame(key: "ind", w: 100%, h: 2px) @wire(headless::Sortable::SortableDropIndicator) as part sortable_drop_indicator
     }}
 }}
 "#
@@ -292,8 +292,8 @@ export component Main() {
             on cancel(key: k, container: c, index: i) =>
                 emit on_cancel({ key: k, index: i })
             col(w: 200px, h: 120px, gap: 8px) {
-                frame(key: "i1", item_key: "i1", w: 200px, h: 40px) as part sortable_item
-                frame(key: "i2", item_key: "i2", w: 200px, h: 40px) as part sortable_item
+                frame(key: "i1", item_key: "i1", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                frame(key: "i2", item_key: "i2", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
         }
     }
@@ -332,9 +332,9 @@ export component Main() {
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({ key: k, from_index: fi, to_index: ti, edge: e })
         row(w: 360px, h: 60px, direction: .rtl, gap: 10px) {
-            frame(key: "r0", item_key: "r0", w: 100px, h: 48px) as part sortable_item
-            frame(key: "r1", item_key: "r1", w: 100px, h: 48px) as part sortable_item
-            frame(key: "r2", item_key: "r2", w: 100px, h: 48px) as part sortable_item
+            frame(key: "r0", item_key: "r0", w: 100px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "r1", item_key: "r1", w: 100px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "r2", item_key: "r2", w: 100px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
         }
     }
 }
@@ -387,25 +387,25 @@ export component Main() {
             emit on_reorder({ key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e })
         row(w: 440px, h: 220px, gap: 20px) {
             scroll_view(key: "scroll_a", w: 200px, h: 200px, axis: .y) {
-                col(key: "list_a", item_key: "col_a", w: 200px, gap: 8px) as part sortable_list {
-                    frame(key: "a0", item_key: "a0", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "a1", item_key: "a1", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "a2", item_key: "a2", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "a3", item_key: "a3", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "a4", item_key: "a4", w: 180px, h: 56px) as part sortable_item
+                col(key: "list_a", item_key: "col_a", w: 200px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                    frame(key: "a0", item_key: "a0", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a1", item_key: "a1", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a2", item_key: "a2", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a3", item_key: "a3", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a4", item_key: "a4", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
             scroll_view(key: "scroll_b", w: 200px, h: 200px, axis: .y) {
-                col(key: "list_b", item_key: "col_b", w: 200px, gap: 8px) as part sortable_list {
-                    frame(key: "b0", item_key: "b0", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "b1", item_key: "b1", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "b2", item_key: "b2", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "b3", item_key: "b3", w: 180px, h: 56px) as part sortable_item
-                    frame(key: "b4", item_key: "b4", w: 180px, h: 56px) as part sortable_item
+                col(key: "list_b", item_key: "col_b", w: 200px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                    frame(key: "b0", item_key: "b0", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "b1", item_key: "b1", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "b2", item_key: "b2", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "b3", item_key: "b3", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "b4", item_key: "b4", w: 180px, h: 56px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
         }
-        frame(key: "overlay", w: 180px, h: 56px) as part sortable_overlay
+        frame(key: "overlay", w: 180px, h: 56px) @wire(headless::Sortable::SortableOverlay) as part sortable_overlay
     }
 }
 "#;
@@ -517,11 +517,11 @@ fn transform_spring_displacement_reduced_motion_and_indicator_hairline() {
 export component Main() {
     sortable &list(key: "list", w: 240px, h: 240px, displacement: .transform) {
         col(w: 240px, gap: 10px) {
-            frame(key: "i0", item_key: "i0", w: 240px, h: 40px) as part sortable_item
-            frame(key: "i1", item_key: "i1", w: 240px, h: 40px) as part sortable_item
-            frame(key: "i2", item_key: "i2", w: 240px, h: 40px) as part sortable_item
+            frame(key: "i0", item_key: "i0", w: 240px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "i1", item_key: "i1", w: 240px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "i2", item_key: "i2", w: 240px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
         }
-        frame(key: "ov", w: 240px, h: 40px) as part sortable_overlay
+        frame(key: "ov", w: 240px, h: 40px) @wire(headless::Sortable::SortableOverlay) as part sortable_overlay
     }
 }
 "#;
@@ -627,11 +627,11 @@ export component Main() {
 export component Main() {
     sortable &list(key: "list", w: 240px, h: 240px, displacement: .indicator) {
         col(w: 240px, gap: 10px) {
-            frame(key: "i0", item_key: "i0", w: 240px, h: 40px) as part sortable_item
-            frame(key: "i1", item_key: "i1", w: 240px, h: 40px) as part sortable_item
-            frame(key: "i2", item_key: "i2", w: 240px, h: 40px) as part sortable_item
+            frame(key: "i0", item_key: "i0", w: 240px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "i1", item_key: "i1", w: 240px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "i2", item_key: "i2", w: 240px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
         }
-        frame(key: "ind", w: 100%, h: 3px) as part sortable_drop_indicator
+        frame(key: "ind", w: 100%, h: 3px) @wire(headless::Sortable::SortableDropIndicator) as part sortable_drop_indicator
     }
 }
 "#;
@@ -685,17 +685,17 @@ export component Main() {
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit reordered({ key: k, from_index: fi, to_index: ti })
         col(w: 320px, gap: 8px) {
-            row(key: "item_0", item_key: "i0", w: 320px, h: 48px, gap: 8px) as part sortable_item {
-                frame(key: "handle_0", w: 32px, h: 32px) as part sortable_handle
+            row(key: "item_0", item_key: "i0", w: 320px, h: 48px, gap: 8px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                frame(key: "handle_0", w: 32px, h: 32px) @wire(headless::Sortable::SortableHandle) as part sortable_handle
                 base_button(key: "inner_btn", w: 100px, h: 32px) {
                     on press => emit inner_click()
-                    frame(w: 100px, h: 32px) as part trigger
+                    frame(w: 100px, h: 32px) @wire(headless::Button::Trigger) as part trigger
                 }
             }
-            row(key: "item_1", item_key: "i1", w: 320px, h: 48px, gap: 8px) as part sortable_item {
-                frame(key: "handle_1", display: .contents) as part sortable_handle {
+            row(key: "item_1", item_key: "i1", w: 320px, h: 48px, gap: 8px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                frame(key: "handle_1", display: .contents) @wire(headless::Sortable::SortableHandle) as part sortable_handle {
                     base_button(key: "wrapped_btn", w: 32px, h: 32px) {
-                        frame(key: "wrapped_trigger", w: 32px, h: 32px) as part trigger
+                        frame(key: "wrapped_trigger", w: 32px, h: 32px) @wire(headless::Button::Trigger) as part trigger
                     }
                 }
                 text("Second", selectable: false)
@@ -905,15 +905,15 @@ export component Main() {
         on cancel(key: k, container: c, index: i) =>
             emit on_cancel({ key: k, container: c, index: i })
         row(w: 480px, h: 240px, gap: 16px) {
-            col(key: "col_a", item_key: "todo", w: 200px, h: 220px, gap: 8px, a11y_label: "To Do") as part sortable_list {
+            col(key: "col_a", item_key: "todo", w: 200px, h: 220px, gap: 8px, a11y_label: "To Do") @wire(headless::Sortable::SortableList) as part sortable_list {
                 for key_id in order key key_id {
-                    row(key: key_id, item_key: key_id, w: 200px, h: 44px, a11y_label: key_id) as part sortable_item {
-                        frame(w: 24px, h: 24px, a11y_label: key_id) as part sortable_handle
+                    row(key: key_id, item_key: key_id, w: 200px, h: 44px, a11y_label: key_id) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                        frame(w: 24px, h: 24px, a11y_label: key_id) @wire(headless::Sortable::SortableHandle) as part sortable_handle
                         text(key_id, selectable: false)
                     }
                 }
             }
-            col(key: "col_b", item_key: "done", w: 200px, h: 220px, gap: 8px, a11y_label: "Done") as part sortable_list
+            col(key: "col_b", item_key: "done", w: 200px, h: 220px, gap: 8px, a11y_label: "Done") @wire(headless::Sortable::SortableList) as part sortable_list
         }
     }
 }
@@ -1506,11 +1506,11 @@ export component Main() {
             on cancel(key: k, container: c, index: i) =>
                 emit on_cancel({ key: k, index: i })
             row(w: 460px, h: 200px, gap: 20px) {
-                col(key: "col_a", item_key: "a", w: 200px, h: 180px, gap: 8px) as part sortable_list {
-                    frame(key: "a0", item_key: "a0", w: 200px, h: 44px) as part sortable_item
-                    frame(key: "a1", item_key: "a1", w: 200px, h: 44px) as part sortable_item
+                col(key: "col_a", item_key: "a", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                    frame(key: "a0", item_key: "a0", w: 200px, h: 44px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a1", item_key: "a1", w: 200px, h: 44px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
-                col(key: "col_b", item_key: "b", w: 200px, h: 180px, gap: 8px) as part sortable_list
+                col(key: "col_b", item_key: "b", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list
             }
         }
     }
@@ -1609,12 +1609,12 @@ export component Main() {
                 emit on_reorder({ key: k, from_index: fi, to_index: ti })
             on cancel(key: k, container: c, index: i) => emit on_cancel(k)
             scroll_view(key: "sv", w: 200px, h: 100px, axis: .y) {
-                col(key: "list", item_key: "l", w: 200px, gap: 4px) as part sortable_list {
-                    frame(key: "r0", item_key: "r0", w: 200px, h: 48px) as part sortable_item
-                    frame(key: "r1", item_key: "r1", w: 200px, h: 48px) as part sortable_item
-                    frame(key: "r2", item_key: "r2", w: 200px, h: 48px) as part sortable_item
-                    frame(key: "r3", item_key: "r3", w: 200px, h: 48px) as part sortable_item
-                    frame(key: "r4", item_key: "r4", w: 200px, h: 48px) as part sortable_item
+                col(key: "list", item_key: "l", w: 200px, gap: 4px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                    frame(key: "r0", item_key: "r0", w: 200px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "r1", item_key: "r1", w: 200px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "r2", item_key: "r2", w: 200px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "r3", item_key: "r3", w: 200px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "r4", item_key: "r4", w: 200px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
         }
@@ -1653,12 +1653,12 @@ export component Main() {
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({ key: k, to_container: tc, to_index: ti })
         row(w: 440px, h: 200px, gap: 20px) {
-            col(key: "col_a", item_key: "a", w: 200px, h: 180px, gap: 8px) as part sortable_list {
-                frame(key: "a0", item_key: "a0", w: 200px, h: 44px) as part sortable_item
-                frame(key: "a1", item_key: "a1", w: 200px, h: 44px) as part sortable_item
+            col(key: "col_a", item_key: "a", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "a0", item_key: "a0", w: 200px, h: 44px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                frame(key: "a1", item_key: "a1", w: 200px, h: 44px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
-            col(key: "col_b", item_key: "b", w: 200px, h: 180px, gap: 8px) as part sortable_list {
-                frame(key: "b0", item_key: "b0", w: 200px, h: 44px) as part sortable_item
+            col(key: "col_b", item_key: "b", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "b0", item_key: "b0", w: 200px, h: 44px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
         }
     }
@@ -1702,10 +1702,10 @@ export component Main() {{
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({{ key: k, to_container: tc, edge: e }})
         row(w: 460px, h: 520px, gap: 20px) {{
-            col(key: "col_a", item_key: "a", w: 200px, h: 500px, gap: 8px) as part sortable_list {{
-                frame(key: "a0", item_key: "a0", w: 200px, h: 40px) as part sortable_item
+            col(key: "col_a", item_key: "a", w: 200px, h: 500px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {{
+                frame(key: "a0", item_key: "a0", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }}
-            col(key: "col_empty", item_key: "empty", w: 200px, h: 500px, gap: 8px) as part sortable_list
+            col(key: "col_empty", item_key: "empty", w: 200px, h: 500px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list
         }}
     }}
 }}
@@ -1747,8 +1747,8 @@ export component Main() {
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({ key: k, to_index: ti })
         col(w: 220px, h: 200px, gap: 16px) {
-            frame(key: "i0", item_key: "i0", w: 200px, h: 40px) as part sortable_item
-            frame(key: "i1", item_key: "i1", w: 200px, h: 40px) as part sortable_item
+            frame(key: "i0", item_key: "i0", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "i1", item_key: "i1", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
         }
     }
 }
@@ -1778,14 +1778,14 @@ export component Main() {
 export component Main() {
     sortable &board(key: "board", w: 440px, h: 240px, displacement: .transform) {
         row(w: 440px, h: 240px, gap: 20px) {
-            col(key: "col_a", item_key: "a", w: 200px, h: 200px, gap: 12px) as part sortable_list {
-                frame(key: "a0", item_key: "a0", w: 200px, h: 40px) as part sortable_item
+            col(key: "col_a", item_key: "a", w: 200px, h: 200px, gap: 12px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "a0", item_key: "a0", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
-            col(key: "col_b", item_key: "b", w: 200px, h: 200px, gap: 12px) as part sortable_list {
-                frame(key: "b0", item_key: "b0", w: 200px, h: 40px) as part sortable_item
+            col(key: "col_b", item_key: "b", w: 200px, h: 200px, gap: 12px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "b0", item_key: "b0", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
         }
-        frame(key: "ov", w: 200px, h: 40px) as part sortable_overlay
+        frame(key: "ov", w: 200px, h: 40px) @wire(headless::Sortable::SortableOverlay) as part sortable_overlay
     }
 }
 "#;
@@ -1837,12 +1837,12 @@ export component Main() {
             emit on_reorder({ key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e })
         on cancel(key: k, container: c, index: i) => emit on_cancel(k)
         row(w: 440px, h: 200px, gap: 20px) {
-            col(key: "col_a", item_key: "todo", w: 200px, h: 180px, gap: 8px) as part sortable_list {
-                frame(key: "a0", item_key: "a0", w: 200px, h: 40px) as part sortable_item
+            col(key: "col_a", item_key: "todo", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "a0", item_key: "a0", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
             if show_b {
-                col(key: "col_b", item_key: b_key, w: 200px, h: 180px, gap: 8px) as part sortable_list {
-                    frame(key: "b0", item_key: "b0", w: 200px, h: 40px) as part sortable_item
+                col(key: "col_b", item_key: b_key, w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                    frame(key: "b0", item_key: "b0", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
         }
@@ -1983,18 +1983,18 @@ export component Main() {
             emit on_reorder({ key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti })
         on cancel(key: k, container: c, index: i) => emit on_cancel(k)
         row(w: 440px, h: 200px, gap: 20px) {
-            col(key: "col_a", item_key: "a", w: 200px, h: 180px, gap: 8px) as part sortable_list {
+            col(key: "col_a", item_key: "a", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
                 for id in col_a_items key id {
-                    frame(key: id, item_key: id, w: 200px, h: 40px) as part sortable_item
+                    frame(key: id, item_key: id, w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
-            col(key: "col_b", item_key: "b", w: 200px, h: 180px, gap: 8px) as part sortable_list {
+            col(key: "col_b", item_key: "b", w: 200px, h: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
                 for id in col_b_items key id {
-                    frame(key: id, item_key: id, w: 200px, h: 40px) as part sortable_item
+                    frame(key: id, item_key: id, w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
         }
-        frame(key: "ov", w: 200px, h: 40px) as part sortable_overlay
+        frame(key: "ov", w: 200px, h: 40px) @wire(headless::Sortable::SortableOverlay) as part sortable_overlay
     }
 }
 "#;
@@ -2093,21 +2093,21 @@ export component Main() {
             emit on_reorder({ key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e })
         row(w: 620px, h: 160px, gap: 16px) {
             scroll_view(key: "sv_a", w: 180px, h: 120px, axis: .y) {
-                col(key: "col_a", item_key: "a", w: 180px, gap: 8px) as part sortable_list {
-                    frame(key: "a0", item_key: "a0", w: 180px, h: 48px) as part sortable_item
-                    frame(key: "a1", item_key: "a1", w: 180px, h: 48px, disabled: true) as part sortable_item
-                    frame(key: "a2", item_key: "a2", w: 180px, h: 48px) as part sortable_item
-                    frame(key: "a3", item_key: "a3", w: 180px, h: 48px) as part sortable_item
-                    frame(key: "a4", item_key: "a4", w: 180px, h: 48px) as part sortable_item
+                col(key: "col_a", item_key: "a", w: 180px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                    frame(key: "a0", item_key: "a0", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a1", item_key: "a1", w: 180px, h: 48px, disabled: true) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a2", item_key: "a2", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a3", item_key: "a3", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                    frame(key: "a4", item_key: "a4", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
                 }
             }
-            col(key: "col_hidden", item_key: "hidden", w: 180px, h: 120px, display: .none) as part sortable_list
-            col(key: "col_disabled", item_key: "dis", w: 180px, h: 120px, disabled: true) as part sortable_list
-            col(key: "col_c", item_key: "c", w: 180px, h: 120px, gap: 10px) as part sortable_list {
-                frame(key: "c0", item_key: "c0", w: 180px, h: 48px) as part sortable_item
+            col(key: "col_hidden", item_key: "hidden", w: 180px, h: 120px, display: .none) @wire(headless::Sortable::SortableList) as part sortable_list
+            col(key: "col_disabled", item_key: "dis", w: 180px, h: 120px, disabled: true) @wire(headless::Sortable::SortableList) as part sortable_list
+            col(key: "col_c", item_key: "c", w: 180px, h: 120px, gap: 10px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "c0", item_key: "c0", w: 180px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
         }
-        frame(key: "ov", w: 180px, h: 48px) as part sortable_overlay
+        frame(key: "ov", w: 180px, h: 48px) @wire(headless::Sortable::SortableOverlay) as part sortable_overlay
     }
 }
 "#;
@@ -2199,15 +2199,15 @@ export component Main() {
                 emit reorder_a({ key: k, from_index: fi, to_index: ti })
             on cancel(key: k, container: c, index: i) => emit cancel_a(k)
             col(w: 260px, gap: 8px) {
-                row(key: "a0", item_key: "a0", w: 260px, h: 48px) as part sortable_item {
-                    frame(key: "ha0", display: .contents) as part sortable_handle {
+                row(key: "a0", item_key: "a0", w: 260px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                    frame(key: "ha0", display: .contents) @wire(headless::Sortable::SortableHandle) as part sortable_handle {
                         base_button(key: "ba0", w: 40px, h: 40px) {
-                            frame(key: "ta0", w: 40px, h: 40px) as part trigger
+                            frame(key: "ta0", w: 40px, h: 40px) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
-                row(key: "a1", item_key: "a1", w: 260px, h: 48px) as part sortable_item {
-                    frame(key: "ha1", w: 40px, h: 40px) as part sortable_handle
+                row(key: "a1", item_key: "a1", w: 260px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                    frame(key: "ha1", w: 40px, h: 40px) @wire(headless::Sortable::SortableHandle) as part sortable_handle
                 }
             }
         }
@@ -2216,15 +2216,15 @@ export component Main() {
                 emit reorder_b({ key: k, from_index: fi, to_index: ti })
             on cancel(key: k, container: c, index: i) => emit cancel_b(k)
             col(w: 260px, gap: 8px) {
-                row(key: "b0", item_key: "b0", w: 260px, h: 48px) as part sortable_item {
-                    frame(key: "hb0", display: .contents) as part sortable_handle {
+                row(key: "b0", item_key: "b0", w: 260px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                    frame(key: "hb0", display: .contents) @wire(headless::Sortable::SortableHandle) as part sortable_handle {
                         base_button(key: "bb0", w: 40px, h: 40px) {
-                            frame(key: "tb0", w: 40px, h: 40px) as part trigger
+                            frame(key: "tb0", w: 40px, h: 40px) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
-                row(key: "b1", item_key: "b1", w: 260px, h: 48px) as part sortable_item {
-                    frame(key: "hb1", w: 40px, h: 40px) as part sortable_handle
+                row(key: "b1", item_key: "b1", w: 260px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                    frame(key: "hb1", w: 40px, h: 40px) @wire(headless::Sortable::SortableHandle) as part sortable_handle
                 }
             }
         }
@@ -2518,8 +2518,8 @@ fn stationary_pointer_auto_scroll_no_overlay_drift_and_zero_alloc_large_listener
     let mut items_src = String::new();
     for i in 0..12 {
         items_src.push_str(&format!(
-            r#"row(key: "r{i}", item_key: "r{i}", w: 200px, h: 48px) as part sortable_item {{
-                frame(key: "h{i}", w: 24px, h: 24px) as part sortable_handle
+            r#"row(key: "r{i}", item_key: "r{i}", w: 200px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {{
+                frame(key: "h{i}", w: 24px, h: 24px) @wire(headless::Sortable::SortableHandle) as part sortable_handle
                 text("Row {i}", selectable: false)
             }}
 "#
@@ -2543,7 +2543,7 @@ export component Main() {{
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({{ key: k, to_index: ti }})
         scroll_view(key: "sv", w: 220px, h: 160px, axis: .y) {{
-            col(key: "col", item_key: "c", w: 200px, gap: 4px) as part sortable_list {{
+            col(key: "col", item_key: "c", w: 200px, gap: 4px) @wire(headless::Sortable::SortableList) as part sortable_list {{
                 {items_src}
             }}
         }}
@@ -2674,26 +2674,26 @@ extern readonly btn_loading: Bool = "loading"
 export component Main() {
     col(w: 400px, h: 320px, gap: 12px) {
         base_button(key: "outside_btn", w: 100px, h: 32px) {
-            frame(key: "outside_trigger", w: 100px, h: 32px) as part trigger
+            frame(key: "outside_trigger", w: 100px, h: 32px) @wire(headless::Button::Trigger) as part trigger
         }
         sortable &list(key: "list", w: 360px, h: 240px) {
             on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
                 emit on_reorder({ key: k, to_index: ti })
             on cancel(key: k, container: c, index: i) => emit on_cancel(k)
             col(w: 360px, gap: 8px) {
-                row(key: "i0", item_key: "i0", w: 360px, h: 48px) as part sortable_item {
+                row(key: "i0", item_key: "i0", w: 360px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {
                     base_button(key: "inner_action", w: 80px, h: 32px) {
                         on press => emit unrelated_clicked()
-                        frame(key: "inner_trigger", w: 80px, h: 32px) as part trigger
+                        frame(key: "inner_trigger", w: 80px, h: 32px) @wire(headless::Button::Trigger) as part trigger
                     }
                 }
-                row(key: "i1", item_key: "i1", w: 360px, h: 48px) as part sortable_item {
-                    row(key: "h1", display: .contents) as part sortable_handle {
+                row(key: "i1", item_key: "i1", w: 360px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item {
+                    row(key: "h1", display: .contents) @wire(headless::Sortable::SortableHandle) as part sortable_handle {
                         base_button(key: "wrapped_btn", loading: btn_loading, w: 32px, h: 32px) {
-                            frame(key: "wrapped_trig", w: 32px, h: 32px) as part trigger
+                            frame(key: "wrapped_trig", w: 32px, h: 32px) @wire(headless::Button::Trigger) as part trigger
                         }
                         base_button(key: "sibling_btn", w: 32px, h: 32px) {
-                            frame(key: "sibling_trig", w: 32px, h: 32px) as part trigger
+                            frame(key: "sibling_trig", w: 32px, h: 32px) @wire(headless::Button::Trigger) as part trigger
                         }
                     }
                 }
@@ -2918,19 +2918,19 @@ export component Main() {
         w: 440px,
         h: 220px,
         orientation: .vertical,
-        displacement: disp,
+        displacement: disp == "transform" ? .transform : .indicator,
         auto_scroll: ascroll,
         edge_zone: 2rem,
         preview_rejected: rej,
     ) {
-        row(key: "hlist", item_key: "h", w: 420px, h: 64px, gap: 8px) as part sortable_list {
-            frame(key: "h0", item_key: "h0", w: 120px, h: 48px) as part sortable_item
-            frame(key: "h1", item_key: "h1", w: 120px, h: 48px) as part sortable_item
+        row(key: "hlist", item_key: "h", w: 420px, h: 64px, gap: 8px) @wire(headless::Sortable::SortableList) as part sortable_list {
+            frame(key: "h0", item_key: "h0", w: 120px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
+            frame(key: "h1", item_key: "h1", w: 120px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
         }
         if mount_ov {
-            frame(key: "dyn_ov", w: 120px, h: 48px) as part sortable_overlay
+            frame(key: "dyn_ov", w: 120px, h: 48px) @wire(headless::Sortable::SortableOverlay) as part sortable_overlay
         }
-        frame(key: "ind", w: 3px, h: 48px) as part sortable_drop_indicator
+        frame(key: "ind", w: 3px, h: 48px) @wire(headless::Sortable::SortableDropIndicator) as part sortable_drop_indicator
     }
 }
 "#;
@@ -3033,17 +3033,17 @@ export component Main() {
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit outer_reorder({ key: k, to_index: ti })
         col(w: 300px, gap: 8px) {
-            col(key: "o0", item_key: "o0", w: 300px, h: 100px) as part sortable_item {
+            col(key: "o0", item_key: "o0", w: 300px, h: 100px) @wire(headless::Sortable::SortableItem) as part sortable_item {
                 sortable &inner(key: "inner", w: 280px, h: 80px) {
                     on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
                         emit inner_reorder({ key: k, to_index: ti })
                     col(w: 280px, gap: 4px) {
-                        frame(key: "in0", item_key: "in0", w: 280px, h: 32px) as part sortable_item
-                        frame(key: "in1", item_key: "in1", w: 280px, h: 32px) as part sortable_item
+                        frame(key: "in0", item_key: "in0", w: 280px, h: 32px) @wire(headless::Sortable::SortableItem) as part sortable_item
+                        frame(key: "in1", item_key: "in1", w: 280px, h: 32px) @wire(headless::Sortable::SortableItem) as part sortable_item
                     }
                 }
             }
-            frame(key: "o1", item_key: "o1", w: 300px, h: 48px) as part sortable_item
+            frame(key: "o1", item_key: "o1", w: 300px, h: 48px) @wire(headless::Sortable::SortableItem) as part sortable_item
         }
     }
 }
@@ -3085,10 +3085,10 @@ export component Main() {
         on reorder(key: k, from_container: fc, to_container: tc, from_index: fi, to_index: ti, edge: e) =>
             emit on_reorder({ key: k, from_container: fc, to_container: tc, to_index: ti })
         row(w: 460px, h: 200px, gap: 20px) {
-            col(key: "dup_a", item_key: "same", w: 200px, h: 180px) as part sortable_list {
-                frame(key: "da0", item_key: "x", w: 200px, h: 40px) as part sortable_item
+            col(key: "dup_a", item_key: "same", w: 200px, h: 180px) @wire(headless::Sortable::SortableList) as part sortable_list {
+                frame(key: "da0", item_key: "x", w: 200px, h: 40px) @wire(headless::Sortable::SortableItem) as part sortable_item
             }
-            col(key: "dup_b", item_key: "same", w: 200px, h: 180px) as part sortable_list
+            col(key: "dup_b", item_key: "same", w: 200px, h: 180px) @wire(headless::Sortable::SortableList) as part sortable_list
         }
     }
 }

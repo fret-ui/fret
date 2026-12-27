@@ -556,8 +556,8 @@ fn controller_flip_namespace_isolates_generic_skin_parts_nested_controllers_and_
     ];
     const TABS_PARTS: [PartSpec; 2] = [PartSpec::at_least("tab", 1), PartSpec::optional("panel")];
     let tags = [
-        CustomTagSpec::new("dialog", &[]).with_parts(&DIALOG_PARTS),
-        CustomTagSpec::new("tabs", &[]).with_parts(&TABS_PARTS),
+        CustomTagSpec::new("custom_dialog", &[]).with_parts(&DIALOG_PARTS),
+        CustomTagSpec::new("custom_tabs", &[]).with_parts(&TABS_PARTS),
     ];
 
     let source = r##"@fret(1)
@@ -569,8 +569,8 @@ component CustomPill(active: Bool) {
         }
     }
 }
-component DialogHost() wraps dialog {
-    dialog(w: 240px, h: 120px) {
+component DialogHost() wraps custom_dialog {
+    custom_dialog(w: 240px, h: 120px) {
         col(w: 240px, h: 120px) as export part content: Skin<Paint> {
             slot
         }
@@ -583,8 +583,8 @@ component TabTrigger(active: Bool) {
         }
     }
 }
-component TabsHost() wraps tabs {
-    tabs(w: 240px, h: 40px) {
+component TabsHost() wraps custom_tabs {
+    custom_tabs(w: 240px, h: 40px) {
         row(w: 240px, h: 40px) {
             slot
         }

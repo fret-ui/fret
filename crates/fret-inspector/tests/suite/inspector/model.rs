@@ -275,7 +275,7 @@ impl StudioInspector {
                 self.tree
                     .semantic_node(node)
                     .is_some_and(|sem| sem.label.as_deref() == Some("Weight"))
-                    && self.mount.part(node) == Some("input")
+                    && self.mount.controller_part(node) == Some("input")
             })
             .unwrap();
         let _ = self.tree.scroll_into_view(self.mount.root(), input);

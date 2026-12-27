@@ -68,7 +68,7 @@ component PillButton(label: String, active: Bool = false, test_id: String = "") 
         a11y_label: label,
         selected: active,
         test_id: test_id,
-    ) as export part trigger: Skin<Paint, Typography> {
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         on press => emit self::activate()
         text(label, selectable: false)
     }

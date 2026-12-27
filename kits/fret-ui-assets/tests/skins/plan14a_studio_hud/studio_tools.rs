@@ -25,7 +25,7 @@ import { studio_dark } from "@fret_ui/studio/themes"
     let minimal = r#"
 tree_view &outline(key: "outline", row_template: "MinimalRow", row_capacity: 16, drag_kind: 7, a11y_label: "Outliner", row_height: 24.0 * $view.text_a11y_scale, indentation: 12, h: 150px) {
     scroll_view &rows(key: "rows", h: 100%, axis: .y) {
-        host_slot &outline_content(key: "outline_content") as part content
+        host_slot &outline_content(key: "outline_content") @wire(headless::TreeView::Content) as part content
     }
 }
 "#;
@@ -41,14 +41,14 @@ tree_view &outline(key: "outline", row_template: "MinimalRow", row_capacity: 16,
         (
             r#"@fret(1)
 
-export component MinimalRow() {
+export component MinimalRow() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(h: 24px) as part item {
-        frame() as part indent {
+        frame() @wire(headless::TreeView::Indent) as part indent {
             frame &indent_guides(key: "indent-guides", w: 100%, h: 100%) as part guides
         }
-        frame(w: 16px, h: 24px) as part trigger
+        frame(w: 16px, h: 24px) @wire(headless::TreeView::Trigger) as part trigger
         text(label)
     }
 }

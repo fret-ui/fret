@@ -28,8 +28,8 @@ component Inventory() wraps headless::SlotTransfer {
     event cancel(key: SourceKey)
     row(key: "inventory", preview_rejected: refused_preview, drop_rejected: refused_drop) {
         row {
-            row(key: "source", item_key: item, w: 80px, h: 32px) as export part slot
-            row(key: "text", item_key: "7", w: 80px, h: 32px) as export part slot
+            row(key: "source", item_key: item, w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
+            row(key: "text", item_key: "7", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
         }
     }
 }
@@ -768,12 +768,12 @@ export component Main() {
     slot_transfer(key: "inventory") {
         col {
             row {
-                frame(key: "a", item_key: "a", w: 64px, h: 48px) as part slot
-                frame(key: "b", item_key: "b", w: 64px, h: 48px) as part slot
+                frame(key: "a", item_key: "a", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
+                frame(key: "b", item_key: "b", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
             }
             row {
-                frame(key: "c", item_key: "c", w: 64px, h: 48px) as part slot
-                frame(key: "d", item_key: "d", w: 64px, h: 48px) as part slot
+                frame(key: "c", item_key: "c", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
+                frame(key: "d", item_key: "d", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
             }
         }
     }
@@ -836,9 +836,9 @@ fn keyboard_refusal_is_scoped_to_the_previewed_occupants() {
     for rejection in ["refused_preview", "refused_drop"] {
         let source = inventory_source("Int", false);
         let source = source.replace(
-            "item_key: \"7\", w: 80px, h: 32px) as export part slot",
-            r#"item_key: "7", w: 80px, h: 32px) as export part slot
-            row(key: "other", item_key: "C", w: 80px, h: 32px) as export part slot"#,
+            "item_key: \"7\", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot",
+            r#"item_key: "7", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
+            row(key: "other", item_key: "C", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot"#,
         );
         let mut scene = Scene::new(
             &source,
@@ -889,16 +889,16 @@ export component Main() {{
     slot_transfer(direction: .{dir}) {{
         col {{
             row {{
-                frame(key: "a", item_key: "a", w: 64px, h: 48px) as part slot
-                frame(key: "b", item_key: "b", w: 64px, h: 48px) as part slot
+                frame(key: "a", item_key: "a", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
+                frame(key: "b", item_key: "b", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
             }}
             row(align_y: .center) {{
-                frame(item_key: "c", w: 64px, h: 88px) as part slot
-                frame(key: "d", item_key: "d", w: 64px, h: 32px) as part slot
+                frame(item_key: "c", w: 64px, h: 88px) @wire(headless::SlotTransfer::Slot) as part slot
+                frame(key: "d", item_key: "d", w: 64px, h: 32px) @wire(headless::SlotTransfer::Slot) as part slot
             }}
             row {{
-                frame(key: "e", item_key: "e", w: 64px, h: 48px) as part slot
-                frame(item_key: "f", w: 64px, h: 48px, display: .none) as part slot
+                frame(key: "e", item_key: "e", w: 64px, h: 48px) @wire(headless::SlotTransfer::Slot) as part slot
+                frame(item_key: "f", w: 64px, h: 48px, display: .none) @wire(headless::SlotTransfer::Slot) as part slot
             }}
         }}
     }}

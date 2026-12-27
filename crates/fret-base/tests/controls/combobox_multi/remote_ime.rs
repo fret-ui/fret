@@ -52,10 +52,10 @@ extern {prefix}_selected: List<String>
 export component Main() {{
     combobox(key: "{prefix}_combo", multiple: true, local_filter: false, value <=> {prefix}_selected,
         results_revision: {prefix}_batch, loading: {prefix}_busy, error: {prefix}_failed) {{
-        text_input(key: "{prefix}_search", w: 150px, h: 24px) as export part input
-        col(key: "{prefix}_options", w: 230px) as export part content {{
+        text_input(key: "{prefix}_search", w: 150px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "{prefix}_options", w: 230px) @wire(headless::Combobox::Content) as export part content {{
             for item in {prefix}_page key item.id {{
-                text(item.label, item_key: item.id, disabled: item.disabled, selectable: false, hit: .opaque, w: 140px, h: 24px) as export part option
+                text(item.label, item_key: item.id, disabled: item.disabled, selectable: false, hit: .opaque, w: 140px, h: 24px) @wire(headless::Combobox::Option) as export part option
             }}
         }}
     }}
@@ -760,8 +760,8 @@ fn ime_standalone_reconcile_and_bundle_flush_settle_announcements() {
     let source = r#"@fret(1)
 export component Main() {
     combobox(key: "combo", local_filter: false) {
-        text_input(key: "search", w: 140px, h: 24px) as export part input
-        col(key: "options", w: 140px, h: 40px) as export part content
+        text_input(key: "search", w: 140px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "options", w: 140px, h: 40px) @wire(headless::Combobox::Content) as export part content
     }
 }
 "#;
@@ -885,8 +885,8 @@ fn ime_projection_between_empty_preedit_and_commit_does_not_announce_early() {
     let virtual_source = r#"@fret(1)
 export component Main() {
     combobox(key: "combo", local_filter: false) {
-        text_input(key: "search", w: 140px, h: 24px) as export part input
-        col(key: "options", w: 140px, h: 40px) as export part content
+        text_input(key: "search", w: 140px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "options", w: 140px, h: 40px) @wire(headless::Combobox::Content) as export part content
     }
 }
 "#;
@@ -1159,11 +1159,11 @@ extern selected: List<String>
 export component Main() {{
     combobox(key: "combo", multiple: true, local_filter: false, value <=> selected,
         results_revision: batch, loading: busy, error: failed) {{
-        button(key: "trigger", w: 180px, h: 24px) as export part trigger
-        col(key: "options", w: 230px) as export part content {{
-            text_input(key: "{input_key}", w: 150px, h: 24px) as export part input
+        button(key: "trigger", w: 180px, h: 24px) @wire(headless::Combobox::Trigger) as export part trigger
+        col(key: "options", w: 230px) @wire(headless::Combobox::Content) as export part content {{
+            text_input(key: "{input_key}", w: 150px, h: 24px) @wire(headless::Combobox::Input) as export part input
             for item in page key item.id {{
-                text(item.label, item_key: item.id, disabled: item.disabled, selectable: false, hit: .opaque, w: 140px, h: 24px) as export part option
+                text(item.label, item_key: item.id, disabled: item.disabled, selectable: false, hit: .opaque, w: 140px, h: 24px) @wire(headless::Combobox::Option) as export part option
             }}
         }}
     }}

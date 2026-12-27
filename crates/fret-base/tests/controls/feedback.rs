@@ -35,9 +35,9 @@ skin GateSkin {
 component ControlledGate() wraps headless::Dialog {
     event open_change(Bool)
     dialog &gate(key: "gate", open: gate_open) {
-        row &lever(key: "lever", w: 40px, h: 24px, a11y_label: "Open gate") as export part trigger
-        row &alcove(key: "alcove", w: 120px, h: 74px, skin: GateSkin) as export part content {
-            row(w: 50px, h: 24px, a11y_label: "Close gate") as export part close
+        row &lever(key: "lever", w: 40px, h: 24px, a11y_label: "Open gate") @wire(headless::Dialog::Trigger) as export part trigger
+        row &alcove(key: "alcove", w: 120px, h: 74px, skin: GateSkin) @wire(headless::Dialog::Content) as export part content {
+            row(w: 50px, h: 24px, a11y_label: "Close gate") @wire(headless::Dialog::Close) as export part close
         }
     }
 }
@@ -47,62 +47,62 @@ export component Quarry() {
             on open_change(open) => emit request_gate(open)
         }
         alert_dialog &warning(key: "warning", dismiss_on_backdrop: true) {
-            row(w: 40px, h: 24px) as export part trigger
-            row(w: 120px, h: 72px) as export part content {
+            row(w: 40px, h: 24px) @wire(headless::AlertDialog::Trigger) as export part trigger
+            row(w: 120px, h: 72px) @wire(headless::AlertDialog::Content) as export part content {
                 button &seal(key: "seal", value: "Apply", w: 42px, h: 24px) {
                     on click => emit seal_record()
                 }
-                row(w: 50px, h: 24px, a11y_label: "Keep record") as export part safe_action
+                row(w: 50px, h: 24px, a11y_label: "Keep record") @wire(headless::AlertDialog::SafeAction) as export part safe_action
             }
         }
         sheet &docket(key: "docket", side: .left) {
-            row(w: 40px, h: 24px) as export part trigger
-            row(w: 90px, h: 64px) as export part content {
-                row(w: 32px, h: 20px) as export part close
+            row(w: 40px, h: 24px) @wire(headless::Sheet::Trigger) as export part trigger
+            row(w: 90px, h: 64px) @wire(headless::Sheet::Content) as export part content {
+                row(w: 32px, h: 20px) @wire(headless::Sheet::Close) as export part close
             }
         }
         drawer &trough(key: "trough", side: .bottom) {
-            row(w: 40px, h: 24px) as export part trigger
-            row(w: 130px, h: 65px) as export part content {
-                row(w: 84px, h: 28px) as export part handle
+            row(w: 40px, h: 24px) @wire(headless::Drawer::Trigger) as export part trigger
+            row(w: 130px, h: 65px) @wire(headless::Drawer::Content) as export part content {
+                row(w: 84px, h: 28px) @wire(headless::Drawer::Handle) as export part handle
             }
         }
         popover &sample(key: "sample") {
-            row(w: 40px, h: 24px) as export part trigger
-            row(w: 110px, h: 44px) as export part content {
-                row(w: 36px, h: 24px) as export part close
+            row(w: 40px, h: 24px) @wire(headless::Popover::Trigger) as export part trigger
+            row(w: 110px, h: 44px) @wire(headless::Popover::Content) as export part content {
+                row(w: 36px, h: 24px) @wire(headless::Popover::Close) as export part close
             }
         }
         row(h: 32px) {
             tooltip &grain(key: "grain", w: 100px, follow_cursor: true) {
-                row(w: 42px, h: 26px, a11y_label: "Grain") as export part trigger
-                row(w: 80px, h: 28px) as export part content {
+                row(w: 42px, h: 26px, a11y_label: "Grain") @wire(headless::Tooltip::Trigger) as export part trigger
+                row(w: 80px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
                     text("Grain detail")
                 }
             }
             hover_card &vein(key: "vein", w: 110px, placement_gap: 24) {
-                row(w: 46px, h: 26px, a11y_label: "Vein") as export part trigger
-                row(w: 90px, h: 32px) as export part content {
+                row(w: 46px, h: 26px, a11y_label: "Vein") @wire(headless::HoverCard::Trigger) as export part trigger
+                row(w: 90px, h: 32px) @wire(headless::HoverCard::Content) as export part content {
                     text("Vein detail")
                 }
             }
         }
         toast_viewport &ledger(key: "ledger", w: 160px, queue_capacity: 4, peek_size: 6) {
-            row(w: 70px, h: 22px, a11y_label: "All notices") as export part trigger
-            row(w: 140px, h: 28px) as export part item {
-                text("") as export part message
-                row(w: 28px, h: 20px, a11y_label: "Review") as export part toast_action
-                row(w: 28px, h: 20px, a11y_label: "Dismiss") as export part toast_dismiss
+            row(w: 70px, h: 22px, a11y_label: "All notices") @wire(headless::ToastViewport::Trigger) as export part trigger
+            row(w: 140px, h: 28px) @wire(headless::ToastViewport::Item) as export part item {
+                text("") @wire(headless::ToastViewport::Message) as export part message
+                row(w: 28px, h: 20px, a11y_label: "Review") @wire(headless::ToastViewport::ToastAction) as export part toast_action
+                row(w: 28px, h: 20px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
-            row(w: 140px, h: 28px) as export part item {
-                text("") as export part message
-                row(w: 28px, h: 20px, a11y_label: "Review") as export part toast_action
-                row(w: 28px, h: 20px, a11y_label: "Dismiss") as export part toast_dismiss
+            row(w: 140px, h: 28px) @wire(headless::ToastViewport::Item) as export part item {
+                text("") @wire(headless::ToastViewport::Message) as export part message
+                row(w: 28px, h: 20px, a11y_label: "Review") @wire(headless::ToastViewport::ToastAction) as export part toast_action
+                row(w: 28px, h: 20px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
-            row(w: 140px, h: 28px) as export part item {
-                text("") as export part message
-                row(w: 28px, h: 20px, a11y_label: "Review") as export part toast_action
-                row(w: 28px, h: 20px, a11y_label: "Dismiss") as export part toast_dismiss
+            row(w: 140px, h: 28px) @wire(headless::ToastViewport::Item) as export part item {
+                text("") @wire(headless::ToastViewport::Message) as export part message
+                row(w: 28px, h: 20px, a11y_label: "Review") @wire(headless::ToastViewport::ToastAction) as export part toast_action
+                row(w: 28px, h: 20px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
         }
         meter &grade(
@@ -138,12 +138,12 @@ component ControlledHatch() wraps headless::Dialog {
                 w: 48px,
                 h: 22px,
                 a11y_label: "Open hatch",
-            ) as export part trigger
+            ) @wire(headless::Dialog::Trigger) as export part trigger
         }
         row {
-            row &cabin(key: "cabin", w: 132px, h: 72px, skin: HatchSkin) as export part content {
+            row &cabin(key: "cabin", w: 132px, h: 72px, skin: HatchSkin) @wire(headless::Dialog::Content) as export part content {
                 row {
-                    row(w: 44px, h: 22px, a11y_label: "Close hatch") as export part close
+                    row(w: 44px, h: 22px, a11y_label: "Close hatch") @wire(headless::Dialog::Close) as export part close
                 }
             }
         }
@@ -157,44 +157,44 @@ export component Tidepool() {
             }
             alert_dialog &buoy(key: "buoy", dismiss_on_backdrop: true) {
                 row {
-                    row(w: 48px, h: 22px) as export part trigger
+                    row(w: 48px, h: 22px) @wire(headless::AlertDialog::Trigger) as export part trigger
                 }
-                col(w: 116px, h: 70px) as export part content {
+                col(w: 116px, h: 70px) @wire(headless::AlertDialog::Content) as export part content {
                     button &marker(key: "marker", value: "Mark", w: 48px, h: 24px) {
                         on click => emit confirm_marker()
                     }
                     row {
-                        row(w: 52px, h: 22px, a11y_label: "Leave marker") as export part safe_action
+                        row(w: 52px, h: 22px, a11y_label: "Leave marker") @wire(headless::AlertDialog::SafeAction) as export part safe_action
                     }
                 }
             }
             sheet &sail(key: "sail", side: .left) {
                 row {
-                    row(w: 48px, h: 22px) as export part trigger
+                    row(w: 48px, h: 22px) @wire(headless::Sheet::Trigger) as export part trigger
                 }
-                row(w: 92px, h: 66px) as export part content {
+                row(w: 92px, h: 66px) @wire(headless::Sheet::Content) as export part content {
                     row {
-                        row(w: 40px, h: 22px) as export part close
+                        row(w: 40px, h: 22px) @wire(headless::Sheet::Close) as export part close
                     }
                 }
             }
             drawer &locker(key: "locker", side: .bottom) {
                 row {
-                    row(w: 48px, h: 22px) as export part trigger
+                    row(w: 48px, h: 22px) @wire(headless::Drawer::Trigger) as export part trigger
                 }
-                row(w: 132px, h: 66px) as export part content {
+                row(w: 132px, h: 66px) @wire(headless::Drawer::Content) as export part content {
                     row {
-                        row(w: 86px, h: 28px) as export part handle
+                        row(w: 86px, h: 28px) @wire(headless::Drawer::Handle) as export part handle
                     }
                 }
             }
             popover &kelp(key: "kelp") {
                 row {
-                    row(w: 48px, h: 22px) as export part trigger
+                    row(w: 48px, h: 22px) @wire(headless::Popover::Trigger) as export part trigger
                 }
-                row(w: 108px, h: 44px) as export part content {
+                row(w: 108px, h: 44px) @wire(headless::Popover::Content) as export part content {
                     row {
-                        row(w: 38px, h: 24px) as export part close
+                        row(w: 38px, h: 24px) @wire(headless::Popover::Close) as export part close
                     }
                 }
             }
@@ -202,9 +202,9 @@ export component Tidepool() {
         row(h: 34px) {
             row(w: 102px) {
                 tooltip &shell(key: "shell", w: 98px, follow_cursor: true) {
-                    text("Shell", selectable: false, hit: .opaque, w: 52px, h: 24px) as export part trigger
+                    text("Shell", selectable: false, hit: .opaque, w: 52px, h: 24px) @wire(headless::Tooltip::Trigger) as export part trigger
                     row {
-                        row(w: 84px, h: 28px) as export part content {
+                        row(w: 84px, h: 28px) @wire(headless::Tooltip::Content) as export part content {
                             text("Shell detail")
                         }
                     }
@@ -212,10 +212,10 @@ export component Tidepool() {
             }
             hover_card &coral(key: "coral", w: 110px, placement_gap: 24) {
                 row {
-                    text("Coral", selectable: false, hit: .opaque, w: 50px, h: 24px) as export part trigger
+                    text("Coral", selectable: false, hit: .opaque, w: 50px, h: 24px) @wire(headless::HoverCard::Trigger) as export part trigger
                 }
                 row {
-                    row(w: 94px, h: 32px) as export part content {
+                    row(w: 94px, h: 32px) @wire(headless::HoverCard::Content) as export part content {
                         text("Coral detail")
                     }
                 }
@@ -223,34 +223,34 @@ export component Tidepool() {
         }
         toast_viewport &rack(key: "rack", w: 166px, queue_capacity: 4, peek_size: 6) {
             row {
-                row(w: 68px, h: 20px, a11y_label: "Notifications") as export part trigger
+                row(w: 68px, h: 20px, a11y_label: "Notifications") @wire(headless::ToastViewport::Trigger) as export part trigger
             }
             col(w: 150px) {
-                row(w: 150px, h: 26px) as export part item {
+                row(w: 150px, h: 26px) @wire(headless::ToastViewport::Item) as export part item {
                     row {
-                        text("") as export part message
+                        text("") @wire(headless::ToastViewport::Message) as export part message
                     }
                     row(w: 68px) {
-                        row(w: 28px, h: 20px, a11y_label: "Remove") as export part toast_dismiss
-                        row(w: 30px, h: 20px, a11y_label: "Read") as export part toast_action
+                        row(w: 28px, h: 20px, a11y_label: "Remove") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
+                        row(w: 30px, h: 20px, a11y_label: "Read") @wire(headless::ToastViewport::ToastAction) as export part toast_action
                     }
                 }
-                row(w: 150px, h: 26px) as export part item {
+                row(w: 150px, h: 26px) @wire(headless::ToastViewport::Item) as export part item {
                     row {
-                        text("") as export part message
+                        text("") @wire(headless::ToastViewport::Message) as export part message
                     }
                     row(w: 68px) {
-                        row(w: 28px, h: 20px, a11y_label: "Remove") as export part toast_dismiss
-                        row(w: 30px, h: 20px, a11y_label: "Read") as export part toast_action
+                        row(w: 28px, h: 20px, a11y_label: "Remove") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
+                        row(w: 30px, h: 20px, a11y_label: "Read") @wire(headless::ToastViewport::ToastAction) as export part toast_action
                     }
                 }
-                row(w: 150px, h: 26px) as export part item {
+                row(w: 150px, h: 26px) @wire(headless::ToastViewport::Item) as export part item {
                     row {
-                        text("") as export part message
+                        text("") @wire(headless::ToastViewport::Message) as export part message
                     }
                     row(w: 68px) {
-                        row(w: 28px, h: 20px, a11y_label: "Remove") as export part toast_dismiss
-                        row(w: 30px, h: 20px, a11y_label: "Read") as export part toast_action
+                        row(w: 28px, h: 20px, a11y_label: "Remove") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
+                        row(w: 30px, h: 20px, a11y_label: "Read") @wire(headless::ToastViewport::ToastAction) as export part toast_action
                     }
                 }
             }
@@ -768,8 +768,8 @@ fn tooltip_description_composes_with_authored_description() {
 export component Main() {
     text &hint("Persistent description", key: "hint")
     tooltip &tip(key: "tip") {
-        row &trigger(key: "trigger", w: 60px, h: 24px, described_by: &hint) as export part trigger
-        text("More detail", w: 80px, h: 24px) as export part content
+        row &trigger(key: "trigger", w: 60px, h: 24px, described_by: &hint) @wire(headless::Tooltip::Trigger) as export part trigger
+        text("More detail", w: 80px, h: 24px) @wire(headless::Tooltip::Content) as export part content
     }
 }
 "##,
@@ -885,14 +885,14 @@ fn nested_hover_cards_keep_ancestors_open_while_the_deepest_card_scrolls() {
 export component Main() {
     row(w: 420px, h: 340px) {
         hover_card &outer(key: "outer", delay_ms: 0, side: .right, placement_gap: 16) {
-            row(w: 35px, h: 28px) as export part trigger
-            row(w: 65px, h: 54px) as export part content {
+            row(w: 35px, h: 28px) @wire(headless::HoverCard::Trigger) as export part trigger
+            row(w: 65px, h: 54px) @wire(headless::HoverCard::Content) as export part content {
                 hover_card &middle(key: "middle", delay_ms: 0, side: .right, placement_gap: 16) {
-                    row(w: 42px, h: 28px) as export part trigger
-                    row(w: 65px, h: 54px) as export part content {
+                    row(w: 42px, h: 28px) @wire(headless::HoverCard::Trigger) as export part trigger
+                    row(w: 65px, h: 54px) @wire(headless::HoverCard::Content) as export part content {
                         hover_card &inner(key: "inner", delay_ms: 0, side: .right, placement_gap: 16) {
-                            row(w: 42px, h: 28px) as export part trigger
-                            row(w: 85px, h: 64px) as export part content {
+                            row(w: 42px, h: 28px) @wire(headless::HoverCard::Trigger) as export part trigger
+                            row(w: 85px, h: 64px) @wire(headless::HoverCard::Content) as export part content {
                                 scroll_view &scroller(key: "scroller", axis: .y, w: 80px, h: 60px) {
                                     row(w: 72px, h: 260px)
                                 }
@@ -954,13 +954,13 @@ fn outside_wheel_dismisses_layer_before_editing_drag_number() {
 export component Main() {
     col(w: 420px, h: 340px) {
         popover &popover(key: "popover", dismiss_on_wheel: true) {
-            row(w: 40px, h: 24px) as export part trigger
-            row(w: 60px, h: 30px) as export part content
+            row(w: 40px, h: 24px) @wire(headless::Popover::Trigger) as export part trigger
+            row(w: 60px, h: 30px) @wire(headless::Popover::Content) as export part content
         }
         drag_number &number(key: "number", default_value: 4, step: 2, wheel_adjust: true, wheel_focus_required: false, w: 160px, h: 24px) {
             row {
-            row(w: 80px, h: 24px) as export part handle
-            text_input(w: 60px, h: 24px) as export part input
+            row(w: 80px, h: 24px) @wire(headless::DragNumber::Handle) as export part handle
+            text_input(w: 60px, h: 24px) @wire(headless::DragNumber::Input) as export part input
             }
         }
     }
@@ -1255,9 +1255,9 @@ skin NoticeSkin {
 }
 export component Main() {
     toast_viewport &deck(key: "deck", w: 160px) {
-        row(w: 140px, h: 28px, skin: NoticeSkin) as export part item {
-            text("") as export part message
-            row(w: 28px, h: 20px, a11y_label: "Dismiss") as export part toast_dismiss
+        row(w: 140px, h: 28px, skin: NoticeSkin) @wire(headless::ToastViewport::Item) as export part item {
+            text("") @wire(headless::ToastViewport::Message) as export part message
+            row(w: 28px, h: 20px, a11y_label: "Dismiss") @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
         }
     }
 }
@@ -1379,19 +1379,14 @@ fn meter_projects_clamped_range_and_thresholds_without_edit_semantics() {
 #[test]
 fn missing_replacement_content_is_a_structured_error() {
     for skin in &SKINS {
-        let mut ui = Harness::new(skin);
+        let ui = Harness::new(skin);
         let dialog = ui.control(skin.dialog);
         let retained = ui.part(dialog, "content");
-        let invalid = skin.source.replacen("as export part content", "", 1);
-        let error = ui
-            .runtime
-            .reload(
-                &mut ui.tree,
-                &mut ui.store,
-                &mut ui.mount,
-                parse_blueprint(&invalid).unwrap(),
-            )
-            .unwrap_err();
+        let invalid = skin
+            .source
+            .replacen("@wire(headless::Dialog::Content) ", "", 1);
+        let error = parse_blueprint(&invalid).unwrap_err();
+        assert!(error.message.starts_with("E205:"), "{error}");
         let error = error.control_attachment().unwrap();
         assert_eq!((error.tag, error.part), ("dialog", "content"));
         assert!(matches!(
@@ -1407,25 +1402,21 @@ fn missing_replacement_content_is_a_structured_error() {
 
 #[test]
 fn alert_dialog_rejects_a_candidate_with_the_safe_action_outside_content() {
-    let mut ui = Harness::new(&SKINS[0]);
+    let ui = Harness::new(&SKINS[0]);
     let alert = ui.control("warning");
     let safe = ui.part(alert, "safe_action");
     let invalid = QUARRY
-        .replace("as export part safe_action", "as export part other")
+        .replace(
+            "@wire(headless::AlertDialog::SafeAction) as export part safe_action",
+            "as export part other",
+        )
         .replace(
             r#"alert_dialog &warning(key: "warning", dismiss_on_backdrop: true) {"#,
             r#"alert_dialog &warning(key: "warning", dismiss_on_backdrop: true) {
-            row as export part safe_action"#,
+            row @wire(headless::AlertDialog::SafeAction) as export part safe_action"#,
         );
-    let error = ui
-        .runtime
-        .reload(
-            &mut ui.tree,
-            &mut ui.store,
-            &mut ui.mount,
-            parse_blueprint(&invalid).unwrap(),
-        )
-        .unwrap_err();
+    let error = parse_blueprint(&invalid).unwrap_err();
+    assert!(error.message.starts_with("E205:"), "{error}");
     let error = error.control_attachment().unwrap();
     assert_eq!((error.tag, error.part), ("alert_dialog", "safe_action"));
     assert!(matches!(
@@ -1481,6 +1472,7 @@ fn alert_controller_and_authored_alert_role_honor_explicit_autofocus() {
         if authored_role {
             source = source
                 .replace("alert_dialog &warning", "dialog &warning")
+                .replace("AlertDialog::", "Dialog::")
                 .replace("w: 120px, h: 72px", "role: .alertdialog, w: 120px, h: 72px");
         }
         let initial = QUARRY.replace(
@@ -1529,7 +1521,11 @@ fn overlay_exit_preserves_local_open_after_the_controller_detaches() {
     assert!(ui.tree.pseudo_state(content).contains(PseudoState::EXITING));
     assert!(!ui.tree.pseudo_state(content).contains(PseudoState::OPEN));
 
-    let source = QUARRY.replace("popover &sample", "row &sample");
+    let source = QUARRY
+        .replace("popover &sample", "row &sample")
+        .replace("@wire(headless::Popover::Trigger) ", "")
+        .replace("@wire(headless::Popover::Content) ", "")
+        .replace("@wire(headless::Popover::Close) ", "");
     ui.runtime
         .reload(
             &mut ui.tree,
@@ -1610,7 +1606,7 @@ fn meter_reading_uses_value_text() {
 extern level: Int
 export component Main() {
     meter(key:"gauge", value:level, maximum:100, value_text:"Ten percent") {
-        text("") as part value
+        text("") @wire(headless::Meter::Value) as part value
     }
 }"#,
         "Main",

@@ -143,12 +143,12 @@ fn wheel_input_synchronizes_virtual_rows_before_the_next_hit_test() {
                 h: 100dp,
             ) {
                 scroll_view &viewport(key: "viewport", axis: .y, w: 120dp, h: 100dp) {
-                    host_slot &rows(key: "rows", w: 120dp, h: .fit) as part content
+                    host_slot &rows(key: "rows", w: 120dp, h: .fit) @wire(headless::TreeView::Content) as part content
                 }
             }
         }
 
-        export component Row() {
+        export component Row() wraps headless::TreeView::Item {
             state row_key: RowKey = 0u64
             state label: String = ""
 

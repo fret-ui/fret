@@ -137,9 +137,9 @@ const LISTBOX: &str = r#"
 @fret(1)
 export component Main() {
     listbox(key: "control", multiple: true) {
-        text("A", key: "a", item_key: "a") as export part option
-        text("B", key: "b", item_key: "b") as export part option
-        text("C", key: "c", item_key: "c") as export part option
+        text("A", key: "a", item_key: "a") @wire(headless::Listbox::Option) as export part option
+        text("B", key: "b", item_key: "b") @wire(headless::Listbox::Option) as export part option
+        text("C", key: "c", item_key: "c") @wire(headless::Listbox::Option) as export part option
     }
 }
 "#;
@@ -152,7 +152,7 @@ export component Main() {
     listbox(key: "control", multiple: true, click_replaces: true, w: 120px, h: 72px) {
         col(w: 120px, h: 72px) {
             for item in ["a", "b", "c"] key item {
-                row(key: item, item_key: item, w: 120px, h: 24px) as part option
+                row(key: item, item_key: item, w: 120px, h: 24px) @wire(headless::Listbox::Option) as part option
             }
         }
     }
@@ -247,8 +247,8 @@ fn listbox_reanchors_a_removed_anchor_in_presentation_order() {
     let source = LISTBOX
         .replace("@fret(1)", "@fret(1)\nextern readonly show_b: Bool")
         .replace(
-            r#"text("B", key: "b", item_key: "b") as export part option"#,
-            r#"if (show_b) { text("B", key: "b", item_key: "b") as export part option }"#,
+            r#"text("B", key: "b", item_key: "b") @wire(headless::Listbox::Option) as export part option"#,
+            r#"if (show_b) { text("B", key: "b", item_key: "b") @wire(headless::Listbox::Option) as export part option }"#,
         );
     let mut scene = Scene::new(&source);
     let show_b = scene.store.path("show_b");
@@ -334,14 +334,14 @@ fn tree_scene(rows: impl IntoIterator<Item = TreeRow>) -> Scene {
     export component Main() {
         tree_view(key: "control", selection_mode: .multiple, row_height: 20, row_template: "Row", row_capacity: 4, drag_kind: 7, w: 180px, h: 100px) {
             scroll_view(w: 180px, h: 100px, axis: .y) {
-                host_slot(key: "content") as export part content
+                host_slot(key: "content") @wire(headless::TreeView::Content) as export part content
             }
         }
     }
-    export component Row() {
+    export component Row() wraps headless::TreeView::Item {
         state row_key: String = ""
         state label: String = ""
-        row(w: 180px, h: 20px) as export part item {
+        row(w: 180px, h: 20px)  as export part item {
             row(w: 180px, h: 20px)
         }
     }

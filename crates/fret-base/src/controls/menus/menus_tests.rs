@@ -62,13 +62,13 @@ fn radio_loser_settles_through_its_writer_authority() {
             export component Main() {
                 state mounted_checked: Bool = false
                 menu {
-                    frame &trigger(w: 100px, h: 32px) as export part trigger
-                    col as export part content {
-                        menu_item_radio &host(value <=> host_checked, h: 24px) as export part entry
-                        menu_item_radio &projected(key: "projected", value <=> rows[0].checked, h: 24px) as export part entry
-                        menu_item_radio &local(h: 24px) as export part entry
-                        menu_item_radio &next(value <=> next_checked, h: 24px) as export part entry
-                        menu_item_radio &mounted(value <=> mounted_checked, h: 24px) as export part entry
+                    frame &trigger(w: 100px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+                    col @wire(headless::Menu::Content) as export part content {
+                        menu_item_radio &host(value <=> host_checked, h: 24px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item_radio &projected(key: "projected", value <=> rows[0].checked, h: 24px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item_radio &local(h: 24px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item_radio &next(value <=> next_checked, h: 24px) @wire(headless::Menu::Entry) as export part entry
+                        menu_item_radio &mounted(value <=> mounted_checked, h: 24px) @wire(headless::Menu::Entry) as export part entry
                     }
                 }
             }
@@ -319,29 +319,29 @@ fn menu_bar_respects_horizontal_axis_disabled_home_end_and_seat_typeahead_space(
             action pick(String)
             export component Main() {
                 menu_bar &bar(key: "bar") {
-                    menu &disabled_first(disabled: true) as export part entry {
-                        frame(key: "disabled_first", w: 60px, h: 28px, a11y_label: "Alpha") as export part trigger
-                        col as export part content {
-                            menu_item(key: "a1", h: 24px, a11y_label: "One") as export part entry
+                    menu &disabled_first(disabled: true) @wire(headless::MenuBar::Entry) as export part entry {
+                        frame(key: "disabled_first", w: 60px, h: 28px, a11y_label: "Alpha") @wire(headless::Menu::Trigger) as export part trigger
+                        col @wire(headless::Menu::Content) as export part content {
+                            menu_item(key: "a1", h: 24px, a11y_label: "One") @wire(headless::Menu::Entry) as export part entry
                         }
                     }
-                    menu_item &direct_a(key: "direct_a", w: 60px, h: 28px, a11y_label: "Direct One") as export part entry {
+                    menu_item &direct_a(key: "direct_a", w: 60px, h: 28px, a11y_label: "Direct One") @wire(headless::MenuBar::Entry) as export part entry {
                         on select => emit pick("direct_a")
                     }
-                    menu &file as export part entry {
-                        frame &file_trigger(w: 60px, h: 28px, a11y_label: "File") as export part trigger
-                        col as export part content {
-                            menu_item(key: "save_all", h: 24px, a11y_label: "Save All") as export part entry
-                            menu_item(key: "save_as", h: 24px, a11y_label: "Save As") as export part entry
+                    menu &file @wire(headless::MenuBar::Entry) as export part entry {
+                        frame &file_trigger(w: 60px, h: 28px, a11y_label: "File") @wire(headless::Menu::Trigger) as export part trigger
+                        col @wire(headless::Menu::Content) as export part content {
+                            menu_item(key: "save_all", h: 24px, a11y_label: "Save All") @wire(headless::Menu::Entry) as export part entry
+                            menu_item(key: "save_as", h: 24px, a11y_label: "Save As") @wire(headless::Menu::Entry) as export part entry
                         }
                     }
-                    menu_item &direct_b(key: "direct_b", w: 60px, h: 28px, a11y_label: "Direct Two") as export part entry {
+                    menu_item &direct_b(key: "direct_b", w: 60px, h: 28px, a11y_label: "Direct Two") @wire(headless::MenuBar::Entry) as export part entry {
                         on select => emit pick("direct_b")
                     }
-                    menu &disabled_last(disabled: true) as export part entry {
-                        frame(key: "disabled_last", w: 60px, h: 28px, a11y_label: "Omega") as export part trigger
-                        col as export part content {
-                            menu_item(key: "z1", h: 24px, a11y_label: "Last") as export part entry
+                    menu &disabled_last(disabled: true) @wire(headless::MenuBar::Entry) as export part entry {
+                        frame(key: "disabled_last", w: 60px, h: 28px, a11y_label: "Omega") @wire(headless::Menu::Trigger) as export part trigger
+                        col @wire(headless::Menu::Content) as export part content {
+                            menu_item(key: "z1", h: 24px, a11y_label: "Last") @wire(headless::Menu::Entry) as export part entry
                         }
                     }
                 }

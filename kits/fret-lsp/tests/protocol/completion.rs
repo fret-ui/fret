@@ -705,7 +705,7 @@ tokens Private { hidden: Length = 5px }
 import "./barrel.fret" as ui
 context editing: Bool = false
 skin CardSkin(quiet: Bool = false) { opacity: 0.5 }
-export component Card(label: String = "Label", inout optional: String = "Optional", inout! writer: String) {
+export component Card(label: String = "Label", inout optional: String = state("Optional"), inout! writer: String) {
     event activated(String)
     col {
         text(label) as export part caption: Skin<Typography>

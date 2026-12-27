@@ -21,22 +21,22 @@ export component PaperMachine() {
     col {
         toggle(default_value: false) {
             row {
-                text &reed("Relay", key: "reed", checked: true) as export part trigger
+                text &reed("Relay", key: "reed", checked: true) @wire(headless::Toggle::Trigger) as export part trigger
             }
         }
         tabs(default_value: "ink") {
-            row as export part strip {
-                text &amber("Ink", item_key: "ink") as export part tab
-                text &alder("Wax", key: "alder", item_key: "wax") as export part tab
+            row @wire(headless::Tabs::Strip) as export part strip {
+                text &amber("Ink", item_key: "ink") @wire(headless::Tabs::Tab) as export part tab
+                text &alder("Wax", key: "alder", item_key: "wax") @wire(headless::Tabs::Tab) as export part tab
             }
             row {
-                text &inkwell("Inkwell", key: "inkwell", item_key: "ink") as export part panel
-                text &seal("Seal", key: "seal", item_key: "wax") as export part panel
+                text &inkwell("Inkwell", key: "inkwell", item_key: "ink") @wire(headless::Tabs::Panel) as export part panel
+                text &seal("Seal", key: "seal", item_key: "wax") @wire(headless::Tabs::Panel) as export part panel
             }
         }
         drag_number(default_value: 10, min: 0, max: 100, step: 2) {
             row {
-                text_input &etch(key: "etch", a11y_label: "Gauge") as export part input
+                text_input &etch(key: "etch", a11y_label: "Gauge") @wire(headless::DragNumber::Input) as export part input
             }
         }
     }
@@ -57,63 +57,63 @@ export component FieldCabinet() {
     col(w: 480px, h: 600px) {
         radio_group &specimens(key: "specimens", default_value: "copper") {
             row(h: 28px) {
-                text &shard("Copper", key: "shard", item_key: "copper", w: 80px) as export part item
-                text &foil("Tin", key: "foil", item_key: "tin", w: 80px) as export part item
+                text &shard("Copper", key: "shard", item_key: "copper", w: 80px) @wire(headless::RadioGroup::Item) as export part item
+                text &foil("Tin", key: "foil", item_key: "tin", w: 80px) @wire(headless::RadioGroup::Item) as export part item
             }
         }
         switch(default_value: true) {
             row {
-                text &lamp("Light", key: "lamp", skin: Carved, h: 28px) as export part trigger
+                text &lamp("Light", key: "lamp", skin: Carved, h: 28px) @wire(headless::Switch::Trigger) as export part trigger
             }
         }
         checkbox_group &crates(key: "crates", default_value: packed) {
             col {
-                text &manifest("All crates", key: "manifest", h: 26px) as export part trigger
-                text("Large", item_key: "large", h: 26px) as export part item
-                text("Small", item_key: "small", h: 26px) as export part item
+                text &manifest("All crates", key: "manifest", h: 26px) @wire(headless::CheckboxGroup::Trigger) as export part trigger
+                text("Large", item_key: "large", h: 26px) @wire(headless::CheckboxGroup::Item) as export part item
+                text("Small", item_key: "small", h: 26px) @wire(headless::CheckboxGroup::Item) as export part item
             }
         }
         combobox &mineral(key: "mineral") {
             row {
-                text_input &entry(key: "entry", a11y_label: "Find a mineral", w: 210px, h: 30px) as export part input
+                text_input &entry(key: "entry", a11y_label: "Find a mineral", w: 210px, h: 30px) @wire(headless::Combobox::Input) as export part input
             }
-            col &suggestions(w: 210px, h: 56px) as export part content {
-                text &quartz("Quartz", key: "quartz", item_key: "quartz", h: 28px) as export part option
-                text &flint("Flint", item_key: "flint", h: 28px) as export part option
+            col &suggestions(w: 210px, h: 56px) @wire(headless::Combobox::Content) as export part content {
+                text &quartz("Quartz", key: "quartz", item_key: "quartz", h: 28px) @wire(headless::Combobox::Option) as export part option
+                text &flint("Flint", item_key: "flint", h: 28px) @wire(headless::Combobox::Option) as export part option
             }
         }
         menu &inventory {
-            text &inventory_trigger("Inventory", key: "inventory_trigger", h: 28px, w: 120px) as export part trigger
-            col &inventory_contents(key: "inventory_contents", h: 56px, w: 120px) as export part content {
-                menu_item &archived(key: "archived", disabled: true, a11y_label: "Archived", h: 28px) as export part entry
+            text &inventory_trigger("Inventory", key: "inventory_trigger", h: 28px, w: 120px) @wire(headless::Menu::Trigger) as export part trigger
+            col &inventory_contents(key: "inventory_contents", h: 56px, w: 120px) @wire(headless::Menu::Content) as export part content {
+                menu_item &archived(key: "archived", disabled: true, a11y_label: "Archived", h: 28px) @wire(headless::Menu::Entry) as export part entry
                 menu_item_checkbox &flagged(
                     key: "flagged",
                     default_value: true,
                     a11y_label: "Flagged",
                     h: 28px,
-                ) as export part entry
+                ) @wire(headless::Menu::Entry) as export part entry
             }
         }
         dialog &invoice {
-            text &invoice_trigger("Invoice", key: "invoice_trigger", w: 110px, h: 28px) as export part trigger
-            row &invoice_body(key: "invoice_body", w: 150px, h: 60px, a11y_label: "Invoice approval") as export part content {
-                text &invoice_close("Close", key: "invoice_close", w: 70px, h: 26px) as export part close
+            text &invoice_trigger("Invoice", key: "invoice_trigger", w: 110px, h: 28px) @wire(headless::Dialog::Trigger) as export part trigger
+            row &invoice_body(key: "invoice_body", w: 150px, h: 60px, a11y_label: "Invoice approval") @wire(headless::Dialog::Content) as export part content {
+                text &invoice_close("Close", key: "invoice_close", w: 70px, h: 26px) @wire(headless::Dialog::Close) as export part close
             }
         }
         alert_dialog &removal {
-            text &removal_trigger("Remove", key: "removal_trigger", w: 110px, h: 28px) as export part trigger
-            row &warning(key: "warning", w: 150px, h: 72px, a11y_label: "Discard invoice?") as export part content {
+            text &removal_trigger("Remove", key: "removal_trigger", w: 110px, h: 28px) @wire(headless::AlertDialog::Trigger) as export part trigger
+            row &warning(key: "warning", w: 150px, h: 72px, a11y_label: "Discard invoice?") @wire(headless::AlertDialog::Content) as export part content {
                 button(value: "Delete", w: 58px, h: 26px)
-                text &keep_invoice("Keep", key: "keep_invoice", w: 58px, h: 26px) as export part safe_action
+                text &keep_invoice("Keep", key: "keep_invoice", w: 58px, h: 26px) @wire(headless::AlertDialog::SafeAction) as export part safe_action
             }
         }
         row {
             Humidity
         }
         slider(default_value: 40, min: 10, max: 90, step: 5, w: 190px, h: 36px) {
-            row(w: 180px, h: 14px) as export part track
+            row(w: 180px, h: 14px) @wire(headless::Slider::Track) as export part track
             row {
-                row &handle(key: "handle", a11y_label: "Ceiling", w: 18px, h: 20px) as export part thumb
+                row &handle(key: "handle", a11y_label: "Ceiling", w: 18px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
         tree_view &archives(
@@ -126,12 +126,12 @@ export component FieldCabinet() {
             h: 70px,
         ) {
             scroll_view(w: 200px, h: 66px, axis: .y) {
-                host_slot &shelves(key: "shelves") as export part content
+                host_slot &shelves(key: "shelves") @wire(headless::TreeView::Content) as export part content
             }
         }
     }
 }
-export component Dovetail() {
+export component Dovetail() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(a11y_label: label, w: 180px, h: 18px) as export part item {
@@ -311,16 +311,16 @@ fn select_publishes_the_selected_label_and_field_validation_on_the_trigger() {
             field &field(key: "field", required: true, described_by: &hint) {
                 col {
                     text &hint("Choose a mineral", key: "hint")
-                    row as export part input {
+                    row @wire(headless::Field::Input) as export part input {
                         select &picker(value: selection) {
-                            row &trigger(key: "trigger", a11y_label: "Mineral", w: 160px, h: 30px) as export part trigger
-                            col as export part content {
-                                text("Blue flint", item_key: "flint") as export part option
-                                text("Rose quartz", item_key: "quartz") as export part option
+                            row &trigger(key: "trigger", a11y_label: "Mineral", w: 160px, h: 30px) @wire(headless::Select::Trigger) as export part trigger
+                            col @wire(headless::Select::Content) as export part content {
+                                text("Blue flint", item_key: "flint") @wire(headless::Select::Option) as export part option
+                                text("Rose quartz", item_key: "quartz") @wire(headless::Select::Option) as export part option
                             }
                         }
                     }
-                    text &error("", key: "error", h: 24px) as export part error
+                    text &error("", key: "error", h: 24px) @wire(headless::Field::Error) as export part error
                 }
             }
         }
@@ -403,10 +403,10 @@ fn pressed_buttons_update_the_live_consumer_without_republishing_plain_buttons()
         export component Main() {
             col {
                 toggle {
-                    button &toggle(key: "toggle", value: "Toggle") as export part trigger
+                    button &toggle(key: "toggle", value: "Toggle") @wire(headless::Toggle::Trigger) as export part trigger
                 }
                 toggle_group {
-                    button &group(key: "group", value: "Group item", item_key: "one") as export part item
+                    button &group(key: "group", value: "Group item", item_key: "one") @wire(headless::ToggleGroup::Item) as export part item
                 }
                 button &plain(key: "plain", value: "Plain")
             }

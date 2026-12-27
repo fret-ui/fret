@@ -1948,7 +1948,7 @@ action capture_cancelled()
 export component Main() {
     row { input_capture(key: "capture", value <=> binding) {
         on cancel => emit capture_cancelled()
-        button(key: "trigger", w: 100px, h: 32px) as export part trigger
+        button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     } }
 }"#,
             )
@@ -2003,8 +2003,8 @@ export component Main() {
     row {
         popover(key: "parent", open: parent_open) {
             on open_change(open) => emit request_close(open)
-            button(key: "anchor", w: 80px, h: 32px) as export part trigger
-            col(key: "parent-panel", w: 180px, h: 100px) as export part content { text("draft") }
+            button(key: "anchor", w: 80px, h: 32px) @wire(headless::Popover::Trigger) as export part trigger
+            col(key: "parent-panel", w: 180px, h: 100px) @wire(headless::Popover::Content) as export part content { text("draft") }
         }
     }
 }"#,

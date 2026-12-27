@@ -41,15 +41,22 @@ fn wrapped_controls_resolve_against_the_project_catalog() {
 fn collection_part_key_diagnostic_defers_projected_result_rows() {
     let catalog = ProjectCatalog::default();
     for (content, expects_error) in [
-        (r#"text("Authored") as part option"#, true),
-        (r#"slot results { text("") as part option }"#, false),
         (
-            r#"text("Authored", item_key: "first") as part option"#,
+            r#"text("Authored") @wire(headless::CommandPalette::Option)"#,
+            true,
+        ),
+        (r#"text("Visual") as part option"#, false),
+        (
+            r#"slot results { text("") @wire(headless::CommandPalette::Option) }"#,
+            false,
+        ),
+        (
+            r#"text("Authored", item_key: "first") @wire(headless::CommandPalette::Option)"#,
             false,
         ),
     ] {
         let source = format!(
-            "@fret(1)\nexport component Palette() wraps headless::CommandPalette {{\n    col {{\n        text_input as part input\n        col as part content {{ {content} }}\n    }}\n}}\n"
+            "@fret(1)\nexport component Palette() wraps headless::CommandPalette {{\n    col {{\n        text_input @wire(headless::CommandPalette::Input)\n        col @wire(headless::CommandPalette::Content) {{ {content} }}\n    }}\n}}\n"
         );
         let index = DocumentIndex::new("palette.fret", &source);
         let diagnostics = source_diagnostics(&index, catalog.descriptors(), &TagScope::default());

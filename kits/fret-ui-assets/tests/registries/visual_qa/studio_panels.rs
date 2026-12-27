@@ -478,7 +478,7 @@ export component Scene() {
                         asset_key: 1u64,
                         label: "vault-lighting.scene.ron",
                         truncate_caption: single_line,
-                    ) as part option = option
+                    ) @wire(headless::Listbox::Option) as part option = option
                 }
             }
         }
@@ -492,7 +492,7 @@ export component Scene() {
             fill virtual_rows {
                 row(w: 1fr, h: 100dp) {
                     AssetTile(asset_key: 2u64, label: "legacy-caller.scene.ron")
-                        as part option = option
+                        @wire(headless::Listbox::Option) as part option = option
                 }
             }
         }

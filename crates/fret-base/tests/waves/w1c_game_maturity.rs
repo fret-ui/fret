@@ -75,8 +75,8 @@ fn typewriter_requires_a_confirmed_click_on_the_advance_button_or_body() {
         col(w: 260px, h: 240px, text: "A message", paused: true) {
             on complete => emit revealed()
             on advance => emit continued()
-            text &body("A message", w: 160px, h: 32px, hit: .opaque) as part text
-            row(w: 120px, h: 36px) as part advance {
+            text &body("A message", w: 160px, h: 32px, hit: .opaque) @wire(headless::Typewriter::Text) as part text
+            row(w: 120px, h: 36px) @wire(headless::Typewriter::Advance) as part advance {
                 text &label("Advance", w: 84px, h: 28px)
             }
             frame &outside(w: 160px, h: 48px, hit: .opaque)
@@ -140,8 +140,8 @@ fn typewriter_continue_retries_after_veto_and_parks_without_projecting() {
     export component Main() wraps headless::Typewriter {
         col(text: line, reduced_motion: true) {
             on advance => emit continued()
-            text &line_text(line) as part text
-            row &next(w: 120px, h: 36px) as part advance { text("Continue") }
+            text &line_text(line) @wire(headless::Typewriter::Text) as part text
+            row &next(w: 120px, h: 36px) @wire(headless::Typewriter::Advance) as part advance { text("Continue") }
         }
     }"#;
     let mut store = DataStore::new();
@@ -203,7 +203,7 @@ fn nine_active_typewriters_do_not_allocate_during_steady_state_advance() {
         col {
             for i in [1, 2, 3, 4, 5, 6, 7, 8, 9] key i {
                 typewriter(key: f"writer-{i}", text: line, speed: 2) {
-                    text("") as part text
+                    text("") @wire(headless::Typewriter::Text) as part text
                 }
             }
         }
@@ -250,8 +250,8 @@ fn slot_transfer_uses_raw_numpad_enter_for_pickup_and_placement() {
     export component Main() wraps headless::SlotTransfer {
         row &inventory {
             on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
-            frame &left(item_key: "shield", w: 40px, h: 40px) as part slot
-            frame &right(item_key: "sword", w: 40px, h: 40px) as part slot
+            frame &left(item_key: "shield", w: 40px, h: 40px) @wire(headless::SlotTransfer::Slot) as part slot
+            frame &right(item_key: "sword", w: 40px, h: 40px) @wire(headless::SlotTransfer::Slot) as part slot
         }
     }"#;
     let (mut tree, mut store, mut mounted, mut runtime) = mount_base(source);
@@ -294,7 +294,7 @@ fn keybind_capture_arms_on_raw_numpad_enter_without_recording_it() {
     extern binding: String
     export component Main() wraps headless::InputCapture {
         col &capture(value <=> binding) {
-            row &trigger(w: 120px, h: 32px) as export part trigger {
+            row &trigger(w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger {
                 text("Capture")
             }
         }
@@ -360,7 +360,7 @@ action fired()
 export component Main() {
     hold_button(hold_ms: 400, decay_rate: 0.000000001) {
         on press => emit fired()
-        row(key: "trigger", w: 100px, h: 40px) as export part trigger
+        row(key: "trigger", w: 100px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
     }
 }
 "#;
@@ -421,11 +421,11 @@ action fired()
 export component Main() {
     hold_button(key: "hold_e", hold_ms: 400, decay_rate: 1.0, hold_key: "e") {
         on press => emit fired()
-        row(key: "trig_e", w: 100px, h: 40px) as export part trigger
+        row(key: "trig_e", w: 100px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
     }
     hold_button(key: "hold_r2", hold_ms: 300, decay_rate: 0.0, hold_key: "r2") {
         on press => emit fired()
-        row(key: "trig_r2", w: 100px, h: 40px) as export part trigger
+        row(key: "trig_r2", w: 100px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
     }
 }
     "#;
@@ -533,7 +533,7 @@ action fired()
 export component Main() {
     hold_button(key: "hold_ptr", hold_ms: 400, decay_rate: 1.0) {
         on press => emit fired()
-        row(key: "trig_ptr", w: 100px, h: 40px) as export part trigger
+        row(key: "trig_ptr", w: 100px, h: 40px) @wire(headless::HoldButton::Trigger) as export part trigger
     }
 }
     "#;
@@ -712,10 +712,10 @@ export component Main() {
                 emit picked(id ?? "")
             }
         }
-        row(key: "east", item_key: "east", w: 40px, h: 24px) as export part item
-        row(key: "south", item_key: "south", w: 40px, h: 24px) as export part item
-        row(key: "west", item_key: "west", w: 40px, h: 24px) as export part item
-        row(key: "north", item_key: "north", w: 40px, h: 24px) as export part item
+        row(key: "east", item_key: "east", w: 40px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "south", item_key: "south", w: 40px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "west", item_key: "west", w: 40px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "north", item_key: "north", w: 40px, h: 24px) @wire(headless::RadialMenu::Item) as export part item
     }
 }
     "#;
@@ -840,11 +840,11 @@ export component Main() {
     typewriter(key: "tw", text: "Hi, hero!", speed: 20) {
         on complete => emit done()
         on advance => emit next_line()
-        text("Hi, hero!", key: "tw_text", w: 120px) as export part text
-        button(key: "tw_btn", w: 60px, h: 24px) as export part advance
+        text("Hi, hero!", key: "tw_text", w: 120px) @wire(headless::Typewriter::Text) as export part text
+        button(key: "tw_btn", w: 60px, h: 24px) @wire(headless::Typewriter::Advance) as export part advance
     }
     typewriter(key: "tw_rm", text: "Instant text", speed: 5, reduced_motion: true) {
-        text("Instant text", key: "tw_rm_text") as export part text
+        text("Instant text", key: "tw_rm_text") @wire(headless::Typewriter::Text) as export part text
     }
 }
     "#;
@@ -930,8 +930,8 @@ export component Main() {
         on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
         on cancel(k) => emit cancelled(k)
         row {
-            row(key: "s0", item_key: "sword", w: 50px, h: 50px) as export part slot
-            row(key: "s1", item_key: "shield", w: 50px, h: 50px) as export part slot
+            row(key: "s0", item_key: "sword", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
+            row(key: "s1", item_key: "shield", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
         }
     }
 }
@@ -1070,7 +1070,7 @@ action cancelled()
 export component Main() {
     input_capture(key: "cap", value <=> bind_key) {
         on cancel => emit cancelled()
-        button(key: "cap_trig", w: 100px, h: 32px) as export part trigger
+        button(key: "cap_trig", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
     "#;
@@ -1170,11 +1170,11 @@ export component Main() {
     col {
         input_capture(key: "cap_a", value <=> bind_a) {
             on cancel => emit cancel_a()
-            button(key: "trig_a", w: 100px, h: 32px) as export part trigger
+            button(key: "trig_a", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
         }
         input_capture(key: "cap_b", value <=> bind_b) {
             on cancel => emit cancel_b()
-            button(key: "trig_b", w: 100px, h: 32px) as export part trigger
+            button(key: "trig_b", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
         }
         button(key: "other", w: 100px, h: 32px)
     }
@@ -1328,7 +1328,7 @@ extern line: String = "dlg.line"
 extern paused: Bool = "dlg.paused"
 export component Main() {
     typewriter(key: "tw", text: line, paused: paused, speed: 10) {
-        text("initial", key: "tw_text", w: 120px) as export part text
+        text("initial", key: "tw_text", w: 120px) @wire(headless::Typewriter::Text) as export part text
     }
 }
     "#;
@@ -1420,14 +1420,14 @@ export component Main() {
     col {
         button(key: "primary_btn", w: 80px, h: 24px)
         carousel(key: "car", page <=> page) {
-            row(key: "s1") as export part slide {
+            row(key: "s1") @wire(headless::Carousel::Slide) as export part slide {
                 button(key: "s1_btn", w: 80px, h: 24px)
             }
-            row(key: "s2") as export part slide {
+            row(key: "s2") @wire(headless::Carousel::Slide) as export part slide {
                 button(key: "s2_btn", w: 80px, h: 24px)
             }
-            button(key: "d1", w: 20px, h: 20px) as export part dot
-            button(key: "d2", w: 20px, h: 20px) as export part dot
+            button(key: "d1", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as export part dot
+            button(key: "d2", w: 20px, h: 20px) @wire(headless::Carousel::Dot) as export part dot
         }
     }
 }
@@ -1487,25 +1487,25 @@ extern ro_page: Int = "ro.page"
 export component Main() {
     row {
         carousel(key: "car_readonly", page: ro_page, focus_mode: .all, w: 100px) {
-            row(key: "c1", w: 100px, h: 40px) as export part slide
-            row(key: "c2", w: 100px, h: 40px) as export part slide
-            button(key: "dot_c1", w: 16px, h: 16px) as export part dot
-            button(key: "dot_c2", w: 16px, h: 16px) as export part dot
+            row(key: "c1", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as export part slide
+            row(key: "c2", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as export part slide
+            button(key: "dot_c1", w: 16px, h: 16px) @wire(headless::Carousel::Dot) as export part dot
+            button(key: "dot_c2", w: 16px, h: 16px) @wire(headless::Carousel::Dot) as export part dot
         }
         col {
         carousel(key: "car_with_dots") {
-            row(key: "a1", w: 100px, h: 40px) as export part slide
-            row(key: "a2", w: 100px, h: 40px) as export part slide
-            button(key: "prev_a", w: 40px, h: 24px) as export part previous
-            button(key: "next_a", w: 40px, h: 24px) as export part next
-            button(key: "dot_a1", w: 16px, h: 16px) as export part dot
-            button(key: "dot_a2", w: 16px, h: 16px) as export part dot
+            row(key: "a1", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as export part slide
+            row(key: "a2", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as export part slide
+            button(key: "prev_a", w: 40px, h: 24px) @wire(headless::Carousel::Previous) as export part previous
+            button(key: "next_a", w: 40px, h: 24px) @wire(headless::Carousel::Next) as export part next
+            button(key: "dot_a1", w: 16px, h: 16px) @wire(headless::Carousel::Dot) as export part dot
+            button(key: "dot_a2", w: 16px, h: 16px) @wire(headless::Carousel::Dot) as export part dot
         }
         carousel(key: "car_dotless") {
-            row(key: "b1", w: 100px, h: 40px) as export part slide
-            row(key: "b2", w: 100px, h: 40px) as export part slide
-            button(key: "prev_b", w: 40px, h: 24px) as export part previous
-            button(key: "next_b", w: 40px, h: 24px) as export part next
+            row(key: "b1", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as export part slide
+            row(key: "b2", w: 100px, h: 40px) @wire(headless::Carousel::Slide) as export part slide
+            button(key: "prev_b", w: 40px, h: 24px) @wire(headless::Carousel::Previous) as export part previous
+            button(key: "next_b", w: 40px, h: 24px) @wire(headless::Carousel::Next) as export part next
         }
         }
     }
@@ -1603,17 +1603,17 @@ export component Main() {
             on pickup(k) => emit picked(k)
             on cancel(k) => emit cancelled(k)
             row {
-                row(key: "s0", item_key: "sword", w: 50px, h: 50px) as export part slot
-                row(key: "s1", item_key: "locked", disabled: true, w: 50px, h: 50px) as export part slot
-                row(key: "s2", item_key: "shield", w: 50px, h: 50px) as export part slot
+                row(key: "s0", item_key: "sword", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
+                row(key: "s1", item_key: "locked", disabled: true, w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
+                row(key: "s2", item_key: "shield", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
             }
         }
         slot_transfer(key: "inv_rtl", direction: .rtl) {
             on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
             row {
-                row(key: "r0", item_key: "a", w: 50px, h: 50px) as export part slot
-                row(key: "r1", item_key: "b", disabled: true, w: 50px, h: 50px) as export part slot
-                row(key: "r2", item_key: "c", w: 50px, h: 50px) as export part slot
+                row(key: "r0", item_key: "a", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
+                row(key: "r1", item_key: "b", disabled: true, w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
+                row(key: "r2", item_key: "c", w: 50px, h: 50px) @wire(headless::SlotTransfer::Slot) as export part slot
             }
         }
     }
@@ -1783,12 +1783,12 @@ keymap {
 export component Main() {
     col {
         input_capture(key: "cap", value <=> bind_key) {
-            button(key: "trig", w: 120px, h: 32px) as export part trigger {
+            button(key: "trig", w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger {
                 text("Bind", key: "trig_label", w: 60px, h: 20px)
             }
         }
         input_capture(key: "cap_disabled", value <=> disabled_key, disabled: true) {
-            button(key: "trig_disabled", w: 120px, h: 32px) as export part trigger
+            button(key: "trig_disabled", w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
         }
     }
 }
@@ -1911,7 +1911,7 @@ fn slow_typewriter_uses_monotonic_deadlines_and_keeps_the_remaining_wait_on_paus
 extern paused: Bool = "paused"
 export component Main() {
     typewriter(key: "tw", text: "AB", speed: 2, paused: paused) {
-        text(key: "text") as export part text
+        text(key: "text") @wire(headless::Typewriter::Text) as export part text
     }
 }
     "#;
@@ -1970,7 +1970,7 @@ extern reduced: Bool = "reduced"
 export component Main() {
     typewriter(key: "writer", text: "Hello", speed: 1, paused: true, reduced_motion: reduced) {
         on complete => emit done()
-        text(key: "text") as export part text
+        text(key: "text") @wire(headless::Typewriter::Text) as export part text
     }
 }
     "#;
@@ -2031,15 +2031,15 @@ export component Main() {
         typewriter(key: "tw", text: "Hello world!", speed: 10) {
             on complete => emit done()
             on advance => emit next_line()
-            text("Hello world!", key: "tw_text", w: 160px, h: 24px) as export part text
-            button(key: "tw_btn", w: 80px, h: 24px) as export part advance {
+            text("Hello world!", key: "tw_text", w: 160px, h: 24px) @wire(headless::Typewriter::Text) as export part text
+            button(key: "tw_btn", w: 80px, h: 24px) @wire(headless::Typewriter::Advance) as export part advance {
                 text("Next", key: "tw_btn_label", w: 40px, h: 16px)
             }
         }
         typewriter(key: "tw_disabled", text: "Locked line", speed: 10, disabled: true) {
             on advance => emit disabled_next()
-            text("Locked line", key: "tw_dis_text", w: 160px, h: 24px) as export part text
-            button(key: "tw_dis_btn", w: 80px, h: 24px) as export part advance
+            text("Locked line", key: "tw_dis_text", w: 160px, h: 24px) @wire(headless::Typewriter::Text) as export part text
+            button(key: "tw_dis_btn", w: 80px, h: 24px) @wire(headless::Typewriter::Advance) as export part advance
         }
     }
 }
@@ -2177,8 +2177,8 @@ export component Main() {
                     emit chose(value ?? "")
                 }
             }
-            row(key: "east", item_key: "east", w: 30px, h: 30px) as export part item
-            row(key: "west", item_key: "west", w: 30px, h: 30px) as export part item
+            row(key: "east", item_key: "east", w: 30px, h: 30px) @wire(headless::RadialMenu::Item) as export part item
+            row(key: "west", item_key: "west", w: 30px, h: 30px) @wire(headless::RadialMenu::Item) as export part item
         }
         button(key: "outside", w: 100px, h: 28px)
     }
@@ -2291,7 +2291,7 @@ export component Main() {
     radial_menu(key: "wheel", w: 240px, h: 240px, value: "") {
         on cancel => emit closed()
         on change => emit selected()
-        frame(item_key: "map", w: 40px, h: 30px) as part item
+        frame(item_key: "map", w: 40px, h: 30px) @wire(headless::RadialMenu::Item) as part item
     }
 }"#,
     );
@@ -2346,7 +2346,7 @@ action cancelled()
 export component Main() {
     input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
         on cancel => emit cancelled()
-        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger
+        button(key: "cap_trig", w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
 "#;
@@ -2551,7 +2551,7 @@ action normal_key()
 export component Main() {
     input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
         on cancel => emit cancelled()
-        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger {
+        button(key: "cap_trig", w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger {
             on key_down => emit normal_key()
         }
     }
@@ -2667,7 +2667,7 @@ action cancelled()
 export component Main() {
     input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
         on cancel => emit cancelled()
-        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger
+        button(key: "cap_trig", w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
 "#;
@@ -2779,7 +2779,7 @@ fn input_capture_rearm_releases_pending_timer_and_clock_rebase_fixes_wake_deadli
 extern bind_key: String = "settings.chord"
 export component Main() {
     input_capture(key: "cap", value <=> bind_key, max_strokes: 2, chord_timeout_ms: 800) {
-        button(key: "cap_trig", w: 120px, h: 32px) as export part trigger
+        button(key: "cap_trig", w: 120px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
     }
 }
 "#;

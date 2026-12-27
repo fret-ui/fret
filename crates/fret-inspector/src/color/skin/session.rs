@@ -254,7 +254,11 @@ impl<T> ColorPickerSession<T> {
             && tree
                 .controller_capture_token_for_device(device, id)
                 .is_none()
-            && let Some(target) = self.part(tree, mount, "close")
+            && let Some(target) = mount.live_nodes().find(|&node| {
+                mount.controller_part(node) == Some("close")
+                    && successors(Some(node), |&n| tree.parent(n))
+                        .any(|n| n == controller.parts.root)
+            })
         {
             let route = PointerRoute::new(surface, seat, device, event);
             if let Some(press) = PointerLease::claim_pre_dispatch_pointer(

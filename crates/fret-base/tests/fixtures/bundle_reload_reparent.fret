@@ -5,7 +5,7 @@ export component Main() {
     col &main(key: "main") {
         frame &entering
         toggle &toggle(key: "toggle") {
-            row &trigger(key: "trigger") as export part trigger
+            row &trigger(key: "trigger") @wire(headless::Toggle::Trigger) as export part trigger
         }
         text_input &editor(key: "editor", value <=> draft using .enter)
         frame &paint(key: "paint", opacity: 0.5) {

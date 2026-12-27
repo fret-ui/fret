@@ -17,8 +17,8 @@ const SOURCE: &str = r#"@fret(1)
 component Slider() wraps headless::Slider {
     state level: Number = 10
     slider(key: "slider", value <=> level, min: 0, max: 100, step: 1, w: 300px, h: 40px) {
-        row(key: "rail", w: 300px, h: 24px) as export part track {
-            row(key: "thumb", w: 12px, h: 18px, a11y_label: "Level") as export part thumb
+        row(key: "rail", w: 300px, h: 24px) @wire(headless::Slider::Track) as export part track {
+            row(key: "thumb", w: 12px, h: 18px, a11y_label: "Level") @wire(headless::Slider::Thumb) as export part thumb
         }
         // SLIDER_HELP
     }
@@ -27,25 +27,25 @@ component ScrubNumber() wraps headless::DragNumber {
     state reading: Number = 20
     drag_number(key: "scrub", value <=> reading, min: 0, max: 300, step: 1, drag_speed: 1, w: 300px, h: 40px) {
         row(w: 300px, h: 40px) {
-            text_input(key: "number", w: 160px, h: 36px) as export part input
-            row(key: "handle", w: 60px, h: 36px) as export part handle
+            text_input(key: "number", w: 160px, h: 36px) @wire(headless::DragNumber::Input) as export part input
+            row(key: "handle", w: 60px, h: 36px) @wire(headless::DragNumber::Handle) as export part handle
         }
     }
 }
 component Checkbox() wraps headless::Checkbox {
     state checked: Bool = false
-    row(key: "check", value <=> checked, w: 160px, h: 32px) as export part trigger
+    row(key: "check", value <=> checked, w: 160px, h: 32px) @wire(headless::Checkbox::Trigger) as export part trigger
 }
 component Switch() wraps headless::Switch {
     state enabled: Bool = false
-    row(key: "switch", value <=> enabled, w: 160px, h: 32px) as export part trigger
+    row(key: "switch", value <=> enabled, w: 160px, h: 32px) @wire(headless::Switch::Trigger) as export part trigger
 }
 component Tabs() wraps headless::Tabs {
     state selected: String? = "first"
     tabs(key: "tabs", value <=> selected, w: 300px, h: 40px) {
-        row(w: 300px, h: 32px) as export part strip {
-            row(key: "first", item_key: "first", w: 100px, h: 32px) as export part tab
-            row(key: "second", item_key: "second", w: 100px, h: 32px) as export part tab
+        row(w: 300px, h: 32px) @wire(headless::Tabs::Strip) as export part strip {
+            row(key: "first", item_key: "first", w: 100px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
+            row(key: "second", item_key: "second", w: 100px, h: 32px) @wire(headless::Tabs::Tab) as export part tab
         }
     }
 }
@@ -262,10 +262,10 @@ fn slider_drag_survives_twenty_progressive_chunks_without_snap_back() {
         match chunk {
             1..=8 => write!(prefix, " 東京{chunk}").unwrap(),
             9 => prefix.push_str("\", key: \"prose\")\n"),
-            21 => prefix.push_str("checkbox(key: \"finish\") { row as export part trigger }\n"),
+            21 => prefix.push_str("checkbox(key: \"finish\") { row @wire(headless::Checkbox::Trigger) as export part trigger }\n"),
             _ => writeln!(
                 prefix,
-                "frame {{ col {{ text(\"Card {chunk}\"); switch {{ row as export part trigger }} }} }}"
+                "frame {{ col {{ text(\"Card {chunk}\"); switch {{ row @wire(headless::Switch::Trigger) as export part trigger }} }} }}"
             )
             .unwrap(),
         }

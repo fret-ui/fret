@@ -81,9 +81,9 @@ export component Main() {
                         w: 200px,
                         h: 120px,
                         pad: 8px,
-                    ) as part content {
+                    ) @wire(headless::Dialog::Content) as part content {
                         on dismiss => emit close_p1()
-                        button(key: "p1_close", autofocus: true, a11y_label: "Close P1", w: 100px, h: 32px) as part close
+                        button(key: "p1_close", autofocus: true, a11y_label: "Close P1", w: 100px, h: 32px) @wire(headless::Dialog::Close) as part close
                     }
                 }
             }
@@ -100,9 +100,9 @@ export component Main() {
                 w: 240px,
                 h: 130px,
                 pad: 12px,
-            ) as part content {
+            ) @wire(headless::Dialog::Content) as part content {
                 on dismiss => emit close_global()
-                button(key: "global_resume", autofocus: true, a11y_label: "Resume", w: 110px, h: 34px) as part close
+                button(key: "global_resume", autofocus: true, a11y_label: "Resume", w: 110px, h: 34px) @wire(headless::Dialog::Close) as part close
             }
         }
     }
@@ -346,13 +346,13 @@ export component Main() {
             row_template: "Row", row_capacity: 6,
         ) {
             scroll_view(key: "scroll", w: 280px, h: 160px, axis: .y) {
-                host_slot(key: "content", w: 100%) as part content
+                host_slot(key: "content", w: 100%) @wire(headless::TreeView::Content) as part content
             }
         }
     }
 }
 
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     frame(w: 100%, h: 28px) as part item {
@@ -582,25 +582,25 @@ export component Main() {
     col(w: 480px, h: 360px, pad: 12px, gap: 12px) {
         hold_button(key: "hold", a11y_label: "Hold to Salvage", hold_duration: 200ms) {
             on click => emit fired()
-            button(key: "hold_trigger", a11y_label: "Hold to Salvage", w: 150px, h: 32px) as part trigger
+            button(key: "hold_trigger", a11y_label: "Hold to Salvage", w: 150px, h: 32px) @wire(headless::HoldButton::Trigger) as part trigger
         }
         typewriter(key: "tw", text: "勇者⚔️勝利！", speed: 4) {
             on advance => emit next_line()
             frame(w: 300px, h: 40px) {
-                text("勇者⚔️勝利！", key: "tw_text", w: 280px, h: 32px) as part text
+                text("勇者⚔️勝利！", key: "tw_text", w: 280px, h: 32px) @wire(headless::Typewriter::Text) as part text
             }
-            button(key: "tw_next", a11y_label: "Next", w: 80px, h: 28px) as part advance
+            button(key: "tw_next", a11y_label: "Next", w: 80px, h: 28px) @wire(headless::Typewriter::Advance) as part advance
         }
         slot_transfer(key: "xfer") {
             on transfer(from, to) => emit moved(from: from, to: to)
             row(gap: 8px) {
-                button(key: "slot_a", item_key: "sword", a11y_label: "Sword", w: 80px, h: 32px) as part slot
-                button(key: "slot_b", item_key: "shield", a11y_label: "Shield", w: 80px, h: 32px) as part slot
+                button(key: "slot_a", item_key: "sword", a11y_label: "Sword", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as part slot
+                button(key: "slot_b", item_key: "shield", a11y_label: "Shield", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as part slot
             }
         }
         input_capture(key: "cap") {
             on change(b) => emit bound(b)
-            button(key: "cap_trigger", a11y_label: "Rebind Jump", w: 130px, h: 32px) as part trigger
+            button(key: "cap_trigger", a11y_label: "Rebind Jump", w: 130px, h: 32px) @wire(headless::InputCapture::Trigger) as part trigger
         }
     }
 }

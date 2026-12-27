@@ -27,8 +27,8 @@ export component Test() {
                 on context_menu => set count = count + 10
             }
             drag_number &rough(key: "rough", value <=> roughness, min: 0.0, max: 1.0, offset_y: 40px) {
-                frame(w: 20px, h: 20px) as part handle
-                text_input(a11y_label: "Roughness", w: 60px, h: 20px) as part input
+                frame(w: 20px, h: 20px) @wire(headless::DragNumber::Handle) as part handle
+                text_input(a11y_label: "Roughness", w: 60px, h: 20px) @wire(headless::DragNumber::Input) as part input
             }
         }
         stack(key: "clip", w: 100px, h: 10px, overflow: .clip) {
@@ -239,12 +239,12 @@ export component Test() {
     tree_view(key: "outline", w: 120px, h: 110px, row_height: 24px,
               selection_mode: .multiple, row_template: "Row", row_capacity: 4) {
         scroll_view(w: 120px, h: 110px, axis: .y) as part viewport {
-            host_slot(key: "rows", w: 100%) as part content
+            host_slot(key: "rows", w: 100%) @wire(headless::TreeView::Content) as part content
         }
     }
 }
 
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     frame(w: 100%, h: 24px) as part item {
@@ -374,13 +374,13 @@ export component Main() {
     col(w: 240px, h: 220px) {
         text_input(key: "editor", value <=> draft, w: 180px, h: 24px)
         collapsible(key: "detail", default_open: false) {
-            button(key: "expand", a11y_label: "Details", w: 90px, h: 24px) as part trigger
-            frame(h: 24px) as part content
+            button(key: "expand", a11y_label: "Details", w: 90px, h: 24px) @wire(headless::Collapsible::Trigger) as part trigger
+            frame(h: 24px) @wire(headless::Collapsible::Content) as part content
         }
         tabs(default_value: "first") {
-            row(w: 240px, h: 24px) as part strip {
-                frame(item_key: "first", a11y_label: "First", w: 1fr) as part tab
-                frame(item_key: "second", a11y_label: "Second", w: 1fr) as part tab
+            row(w: 240px, h: 24px) @wire(headless::Tabs::Strip) as part strip {
+                frame(item_key: "first", a11y_label: "First", w: 1fr) @wire(headless::Tabs::Tab) as part tab
+                frame(item_key: "second", a11y_label: "Second", w: 1fr) @wire(headless::Tabs::Tab) as part tab
             }
         }
         scroll_view(key: "scroll", axis: .y, w: 180px, h: 64px) {

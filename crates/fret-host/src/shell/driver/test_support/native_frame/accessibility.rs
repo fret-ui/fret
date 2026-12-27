@@ -423,8 +423,8 @@ fn accesskit_blur_resumes_a_toast_from_the_action_time() {
                 r#"@fret(1)
         export component Main() {
             toast_viewport(key: "deck", w: 140dp, default_expanded: true) {
-                row(w: 140dp, h: 40dp) as part item {
-                    button(key: "dismiss", w: 40dp, h: 40dp) as part toast_dismiss
+                row(w: 140dp, h: 40dp) @wire(headless::ToastViewport::Item) as part item {
+                    button(key: "dismiss", w: 40dp, h: 40dp) @wire(headless::ToastViewport::ToastDismiss) as part toast_dismiss
                 }
             }
         }

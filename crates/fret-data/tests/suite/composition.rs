@@ -433,13 +433,15 @@ computed caption: String = message ?? "default"
 export component Main() wraps headless::AlertDialog {
     out opened: Bool = open
     stack &surface(w: 200px, h: 160px) @portal_host(space: .local, clip: .panel, modal: .local) {
-        button &trigger(w: 80px, h: 20px) as part trigger { text("Open") }
+        button &trigger(w: 80px, h: 20px) @wire(headless::AlertDialog::Trigger) as part trigger { text("Open") }
         if open {
-            col &popup(w: 100px, h: 60px) @portal(to: &surface) @anchor_to(&trigger, placement: .bottom_start) @focus(scope: .trap, remember: true) as part content {
+            col &popup(w: 100px, h: 60px) @portal(to: &surface) @anchor_to(&trigger, placement: .bottom_start) @focus(scope: .trap, remember: true) @wire(headless::AlertDialog::Content) as part content {
                 on dismiss => emit write_intent(open, false)
-                button &accept(w: 30px, h: 20px) as part safe_action { text("OK") }
+                button &accept(w: 30px, h: 20px) @wire(headless::AlertDialog::SafeAction) as part safe_action { text("OK") }
                 text &label(caption)
             }
+        } else {
+            frame(display: .none) @wire(headless::AlertDialog::Content)
         }
     }
 }

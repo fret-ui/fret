@@ -192,7 +192,12 @@ fn part_in(ui: &FretTester, root: NodeId, name: &str) -> NodeId {
     let mut pending = vec![root];
     let mut found = Vec::new();
     while let Some(node) = pending.pop() {
-        if mount.part(node) == Some(name) {
+        if (if name == "handle" {
+            mount.controller_part(node)
+        } else {
+            mount.part(node)
+        }) == Some(name)
+        {
             found.push(node);
         }
         pending.extend(ui.tree.children(node));

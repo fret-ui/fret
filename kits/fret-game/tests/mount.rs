@@ -529,7 +529,7 @@ component Bag() wraps headless::SlotTransfer {
         frame(key: "transfer-cancelled", display: .none, a11y_label: "Transfer abgebrochen")
         frame(key: "transfer-dropped", display: .none, a11y_label: "Gegenstand abgelegt")
         frame(key: "transfer-held", display: .none, a11y_label: held)
-        frame(key: "slot", w: 48dp, h: 48dp, item_key: 1u64) as export part slot: Skin<Paint>
+        frame(key: "slot", w: 48dp, h: 48dp, item_key: 1u64) @wire(headless::SlotTransfer::Slot) as export part slot: Skin<Paint>
     }
 }
 export component Scene() { Bag() }"#;

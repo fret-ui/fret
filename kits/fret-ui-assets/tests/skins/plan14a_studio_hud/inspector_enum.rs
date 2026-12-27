@@ -303,12 +303,12 @@ export component MinimalInspector() {
                                     a11y_label: row.label,
                                     disabled: row.read_only ?? false,
                                     aria_describedby: &reason,
-                                ) as part trigger {
+                                ) @wire(headless::Select::Trigger) as part trigger {
                                     text(row.value ?? "Mixed", key: "select_placeholder")
                                 }
-                                col(w: 140px) as part content {
+                                col(w: 140px) @wire(headless::Select::Content) as part content {
                                     for option in (row.options ?? []) key option {
-                                        frame(item_key: option, a11y_label: option, h: 26px) as part option
+                                        frame(item_key: option, a11y_label: option, h: 26px) @wire(headless::Select::Option) as part option
                                     }
                                 }
                             }

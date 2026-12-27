@@ -215,8 +215,8 @@ const RADIAL: &str = r#"@fret(1)
 export component Main() {
     row(w: 480px, h: 320px) {
         radial_menu(key: "wheel", w: 200px, h: 160px) {
-            row(key: "east", item_key: "east", w: 30px, h: 20px) as export part item
-            row(key: "west", item_key: "west", w: 30px, h: 20px) as export part item
+            row(key: "east", item_key: "east", w: 30px, h: 20px) @wire(headless::RadialMenu::Item) as export part item
+            row(key: "west", item_key: "west", w: 30px, h: 20px) @wire(headless::RadialMenu::Item) as export part item
         }
     }
 }
@@ -367,23 +367,23 @@ action a_request(Bool)
 export component Main() {
     row(w: 480px, h: 320px) {
         menu {
-            row(key: "root-trigger", w: 100px, h: 30px) as export part trigger
-            col(key: "root-panel", w: 120px, h: 120px) as export part content {
-                menu(key: "a", open: a_open) as export part entry {
+            row(key: "root-trigger", w: 100px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "root-panel", w: 120px, h: 120px) @wire(headless::Menu::Content) as export part content {
+                menu(key: "a", open: a_open) @wire(headless::Menu::Entry) as export part entry {
                     on open_change(open) => emit a_request(open)
-                    row(key: "a-trigger", w: 120px, h: 30px) as export part trigger
-                    row(key: "a-panel", w: 100px, h: 30px) as export part content {
-                        row(key: "a-item", w: 100px, h: 30px) as export part item
+                    row(key: "a-trigger", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "a-panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content {
+                        row(key: "a-item", w: 100px, h: 30px) @wire(headless::Menu::Item) as export part item
                     }
                 }
-                menu as export part entry {
-                    row(key: "b-trigger", w: 120px, h: 30px) as export part trigger
-                    row(key: "b-panel", w: 100px, h: 30px) as export part content
+                menu @wire(headless::Menu::Entry) as export part entry {
+                    row(key: "b-trigger", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "b-panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content
                 }
-                menu as export part entry {
-                    row(key: "c-trigger", w: 120px, h: 30px) as export part trigger
-                    row(key: "c-panel", w: 100px, h: 30px) as export part content {
-                        row(key: "c-item", w: 100px, h: 30px) as export part item
+                menu @wire(headless::Menu::Entry) as export part entry {
+                    row(key: "c-trigger", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "c-panel", w: 100px, h: 30px) @wire(headless::Menu::Content) as export part content {
+                        row(key: "c-item", w: 100px, h: 30px) @wire(headless::Menu::Item) as export part item
                     }
                 }
             }
@@ -423,15 +423,15 @@ fn menu_submenu_and_tooltip_close_in_the_same_logical_branch() {
 export component Main() {
     col(w: 480px, h: 320px) {
         menu {
-            row(key: "root-trigger", w: 100px, h: 30px) as export part trigger
-            col(key: "menu", w: 120px, h: 100px) as export part content {
-                menu as export part entry {
-                    row(key: "sub-trigger", w: 120px, h: 30px) as export part trigger
-                    col(key: "submenu", w: 120px, h: 80px) as export part content {
-                        row(key: "item", w: 110px, h: 30px) as export part item {
+            row(key: "root-trigger", w: 100px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+            col(key: "menu", w: 120px, h: 100px) @wire(headless::Menu::Content) as export part content {
+                menu @wire(headless::Menu::Entry) as export part entry {
+                    row(key: "sub-trigger", w: 120px, h: 30px) @wire(headless::Menu::Trigger) as export part trigger
+                    col(key: "submenu", w: 120px, h: 80px) @wire(headless::Menu::Content) as export part content {
+                        row(key: "item", w: 110px, h: 30px) @wire(headless::Menu::Item) as export part item {
                             tooltip(open: true) {
-                                row(w: 90px, h: 24px) as export part trigger
-                                text("Item help", key: "tooltip", w: 80px, h: 20px) as export part content
+                                row(w: 90px, h: 24px) @wire(headless::Tooltip::Trigger) as export part trigger
+                                text("Item help", key: "tooltip", w: 80px, h: 20px) @wire(headless::Tooltip::Content) as export part content
                             }
                         }
                     }
@@ -481,16 +481,16 @@ export component Main() {
     col(w: 480px, h: 320px) {
         menu_bar(h: 32px) {
             row {
-                menu as export part entry {
-                    row(key: "a-trigger", w: 80px, h: 32px) as export part trigger
-                    row(key: "a-panel", w: 160px, h: 60px) as export part content {
-                        row(w: 100px, h: 30px) as export part item
+                menu @wire(headless::MenuBar::Entry) as export part entry {
+                    row(key: "a-trigger", w: 80px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "a-panel", w: 160px, h: 60px) @wire(headless::Menu::Content) as export part content {
+                        row(w: 100px, h: 30px) @wire(headless::Menu::Item) as export part item
                     }
                 }
-                menu(key: "b") as export part entry {
-                    row(key: "b-trigger", w: 80px, h: 32px) as export part trigger
-                    row(key: "b-panel", w: 100px, h: 60px) as export part content {
-                        row(key: "b-item", w: 100px, h: 30px) as export part item
+                menu(key: "b") @wire(headless::MenuBar::Entry) as export part entry {
+                    row(key: "b-trigger", w: 80px, h: 32px) @wire(headless::Menu::Trigger) as export part trigger
+                    row(key: "b-panel", w: 100px, h: 60px) @wire(headless::Menu::Content) as export part content {
+                        row(key: "b-item", w: 100px, h: 30px) @wire(headless::Menu::Item) as export part item
                     }
                 }
             }
@@ -502,8 +502,8 @@ export component Main() {
 #[test]
 fn menubar_hover_open_receipt_is_stale_after_pointer_leave() {
     let source = MENU_BAR.replace(
-        "menu(key: \"b\") as export part entry {",
-        "menu(key: \"b\", open: b_open) as export part entry {\n                on open_change(open) => emit b_request(open)",
+        "menu(key: \"b\") @wire(headless::MenuBar::Entry) as export part entry {",
+        "menu(key: \"b\", open: b_open) @wire(headless::MenuBar::Entry) as export part entry {\n                on open_change(open) => emit b_request(open)",
     );
     let mut ui = Scene::new(&source, &[("b_open", false.into())]);
     ui.activate("a-trigger");
@@ -561,12 +561,12 @@ export component Main() {
         text &alpha_caption("Alpha", key: "alpha-caption")
         text &beta_caption("Beta", key: "beta-caption")
         context_menu {
-            row(key: "target", w: 180px, h: 32px) as export part trigger
-            col(key: "panel", w: 100px, h: 60px) as export part content {
-                menu_item(key: "alpha", a11y_label: "Alpha", h: 30px) as export part entry {
+            row(key: "target", w: 180px, h: 32px) @wire(headless::ContextMenu::Trigger) as export part trigger
+            col(key: "panel", w: 100px, h: 60px) @wire(headless::ContextMenu::Content) as export part content {
+                menu_item(key: "alpha", a11y_label: "Alpha", h: 30px) @wire(headless::ContextMenu::Entry) as export part entry {
                     on select => emit chosen()
                 }
-                menu_item(key: "beta", a11y_label: "Beta", h: 30px) as export part entry
+                menu_item(key: "beta", a11y_label: "Beta", h: 30px) @wire(headless::ContextMenu::Entry) as export part entry
             }
         }
     }
@@ -636,9 +636,9 @@ const TOASTS: &str = r#"@fret(1)
 export component Main() {
     col(w: 480px, h: 320px) {
         toast_viewport(key: "deck", w: 140px, visible_count: 1, swipe_motion: true) {
-            row(key: "slot", w: 140px, h: 40px) as export part item {
+            row(key: "slot", w: 140px, h: 40px) @wire(headless::ToastViewport::Item) as export part item {
                 row(key: "body", w: 100px, h: 40px)
-                row(key: "close", w: 40px, h: 40px) as export part toast_dismiss
+                row(key: "close", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
         }
     }
@@ -888,18 +888,18 @@ export component Main() {
 component ToastDeck() wraps headless::ToastViewport {
         grid(key: "deck", w: 200px, cols: [1fr], rows: [.fit, .fit, .fit, .fit],
             gap: 4px, anchor: .bottom_end, hit: .passthrough, peek_size: 6) {
-            row(key: "trigger", grid_row: 1, w: 60px, h: 24px) as export part trigger
-            row(key: "front", grid_row: 4, h: 48px) as export part item {
+            row(key: "trigger", grid_row: 1, w: 60px, h: 24px) @wire(headless::ToastViewport::Trigger) as export part trigger
+            row(key: "front", grid_row: 4, h: 48px) @wire(headless::ToastViewport::Item) as export part item {
                 row(w: 160px)
-                row(key: "front-x", w: 40px, h: 40px) as export part toast_dismiss
+                row(key: "front-x", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
-            row(key: "back", grid_row: 3, h: 72px) as export part item {
+            row(key: "back", grid_row: 3, h: 72px) @wire(headless::ToastViewport::Item) as export part item {
                 row(w: 160px)
-                row(key: "back-x", w: 40px, h: 40px) as export part toast_dismiss
+                row(key: "back-x", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
-            row(key: "last", grid_row: 2, h: 60px) as export part item {
+            row(key: "last", grid_row: 2, h: 60px) @wire(headless::ToastViewport::Item) as export part item {
                 row(w: 160px)
-                row(key: "last-x", w: 40px, h: 40px) as export part toast_dismiss
+                row(key: "last-x", w: 40px, h: 40px) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss
             }
         }
 }
@@ -1071,10 +1071,10 @@ action cancelled()
 export component Main() {
     col(w: 480px, h: 320px) {
         carousel(key: "carousel", w: 180px, wrap: true, autoplay: 100) {
-            row(key: "first", w: 180px, h: 60px) as export part slide
-            row(w: 180px, h: 60px) as export part slide
-            row(w: 180px, h: 60px) as export part slide
-            row(key: "next", w: 40px, h: 20px) as export part next {
+            row(key: "first", w: 180px, h: 60px) @wire(headless::Carousel::Slide) as export part slide
+            row(w: 180px, h: 60px) @wire(headless::Carousel::Slide) as export part slide
+            row(w: 180px, h: 60px) @wire(headless::Carousel::Slide) as export part slide
+            row(key: "next", w: 40px, h: 20px) @wire(headless::Carousel::Next) as export part next {
                 on cancel => emit cancelled()
             }
         }

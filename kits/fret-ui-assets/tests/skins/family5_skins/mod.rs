@@ -98,7 +98,7 @@ export component StudioTest() {
         }
         button &after(key: "after", a11y_label: "After", h: 24px)
         toolbar() {
-            frame(key: "icon_button_control") as part item {
+            frame(key: "icon_button_control") @wire(headless::Toolbar::Item) as part item {
                 icon::IconButton(key: "icon_button", label: "Save", icon: $Icons.check) {
                     on activate => emit press_payload("studio")
                 }
@@ -132,12 +132,12 @@ export component ControlledTest() {
 export component AutomaticTest() {
     tabs &automatic(value: tab_selection) {
         on change(value) => emit select(value)
-        row() as part strip {
-            frame &tab_a(key: "tab_a", item_key: 1u64, w: 80px, h: 24px) as part tab {
+        row() @wire(headless::Tabs::Strip) as part strip {
+            frame &tab_a(key: "tab_a", item_key: 1u64, w: 80px, h: 24px) @wire(headless::Tabs::Tab) as part tab {
                 on click => emit close(1u64)
             }
-            frame &tab_b(key: "tab_b", item_key: 2u64, w: 80px, h: 24px) as part tab
-            frame &tab_c(key: "tab_c", item_key: 3u64, w: 80px, h: 24px) as part tab {
+            frame &tab_b(key: "tab_b", item_key: 2u64, w: 80px, h: 24px) @wire(headless::Tabs::Tab) as part tab
+            frame &tab_c(key: "tab_c", item_key: 3u64, w: 80px, h: 24px) @wire(headless::Tabs::Tab) as part tab {
                 on click => emit close(3u64)
                 button &destination(key: "destination", a11y_label: "Destination", w: 80px, h: 24px)
             }
@@ -158,7 +158,7 @@ export component TabsTest() {
                     h: 28px,
                     w: 130px,
                     closable: true,
-                ) as part tab
+                ) @wire(headless::Tabs::Tab) as part tab
                 if (middle) {
                     frame &tab_b(
                         key: "tab_b",
@@ -168,7 +168,7 @@ export component TabsTest() {
                         w: 130px,
                         closable: true,
                         disabled: blocked,
-                    ) as part tab
+                    ) @wire(headless::Tabs::Tab) as part tab
                 }
                 frame &tab_c(
                     key: "tab_c",
@@ -177,7 +177,7 @@ export component TabsTest() {
                     h: 28px,
                     w: 130px,
                     closable: true,
-                ) as part tab
+                ) @wire(headless::Tabs::Tab) as part tab
             }
             fill panel(tab) {
                 text(tab.content)
@@ -251,10 +251,10 @@ extern enabled: Bool
 export component TabsTest() {
     col(w: 320px) {
         button &before(key: "before", a11y_label: "Before", h: 24px)
-        tabs &tabs(key: "tabs", value <=> tab_selection, activation: "manual", orientation: .vertical) {
+        tabs &tabs(key: "tabs", value <=> tab_selection, activation: .manual, orientation: .vertical) {
             on close(key: key) => emit close(key)
-            col &tabs_list(key: "tabs_list") as part strip {
-                text &tab_a("Alpha", key: "tab_a", item_key: first_key, h: 28px, w: 130px, closable: true, hit: .opaque) as part tab
+            col &tabs_list(key: "tabs_list") @wire(headless::Tabs::Strip) as part strip {
+                text &tab_a("Alpha", key: "tab_a", item_key: first_key, h: 28px, w: 130px, closable: true, hit: .opaque) @wire(headless::Tabs::Tab) as part tab
                 if (middle) {
                     text &tab_b(
                         "Beta",
@@ -265,13 +265,13 @@ export component TabsTest() {
                         closable: true,
                         disabled: blocked,
                         hit: .opaque,
-                    ) as part tab
+                    ) @wire(headless::Tabs::Tab) as part tab
                 }
-                text &tab_c("Gamma", key: "tab_c", item_key: 3u64, h: 28px, w: 130px, closable: true, hit: .opaque) as part tab
+                text &tab_c("Gamma", key: "tab_c", item_key: 3u64, h: 28px, w: 130px, closable: true, hit: .opaque) @wire(headless::Tabs::Tab) as part tab
             }
-            text &panel_a("Alpha content", item_key: 1u64, h: 24px) as part panel
-            text &panel_b("Beta content", item_key: 2u64, h: 24px) as part panel
-            text &panel_c("Gamma content", item_key: 3u64, h: 24px) as part panel
+            text &panel_a("Alpha content", item_key: 1u64, h: 24px) @wire(headless::Tabs::Panel) as part panel
+            text &panel_b("Beta content", item_key: 2u64, h: 24px) @wire(headless::Tabs::Panel) as part panel
+            text &panel_c("Gamma content", item_key: 3u64, h: 24px) @wire(headless::Tabs::Panel) as part panel
         }
         button &after(key: "after", a11y_label: "After", h: 24px)
     }
@@ -290,20 +290,20 @@ export component DisclosureTest() {
             col() {
                 for row in (rows) key (row.id) {
                     col() {
-                        frame() as part heading {
-                            text &accordion_toggle(row.label, item_key: row.id, h: 32px) as part trigger
+                        frame() @wire(headless::Accordion::Heading) as part heading {
+                            text &accordion_toggle(row.label, item_key: row.id, h: 32px) @wire(headless::Accordion::Trigger) as part trigger
                         }
                         frame &accordion_mark(key: "accordion_mark", w: 14px, h: 14px, hit: .none) @visual_from(&accordion_toggle, .open) {
                             when .open { rotate: 180deg }
                         }
-                        text &accordion_body(row.content, item_key: row.id, h: 22px) as part content
+                        text &accordion_body(row.content, item_key: row.id, h: 22px) @wire(headless::Accordion::Content) as part content
                     }
                 }
             }
         }
         collapsible(open <=> disclosure_open, reveal_duration: 0) {
-            text &collapsible_toggle("Details", key: "collapsible_toggle", w: 180px, h: 28px) as part trigger
-            text &collapsible_body("More details", key: "collapsible_body", w: 180px, h: 24px) as part content
+            text &collapsible_toggle("Details", key: "collapsible_toggle", w: 180px, h: 28px) @wire(headless::Collapsible::Trigger) as part trigger
+            text &collapsible_body("More details", key: "collapsible_body", w: 180px, h: 24px) @wire(headless::Collapsible::Content) as part content
         }
     }
 }
@@ -311,12 +311,12 @@ export component DisclosureTest() {
 export component ButtonsTest() {
     row(w: 320px, gap: 12px) {
         base_button() {
-            text &button("Save", key: "button", w: 96px, h: 36px) as part trigger {
+            text &button("Save", key: "button", w: 96px, h: 36px) @wire(headless::Button::Trigger) as part trigger {
                 on press => emit press_payload("save")
             }
         }
         hold_button(hold_ms: 100) {
-            frame &hold_button(key: "hold_button", h: 42px, w: 110px, a11y_label: "Commit") as part trigger {
+            frame &hold_button(key: "hold_button", h: 42px, w: 110px, a11y_label: "Commit") @wire(headless::HoldButton::Trigger) as part trigger {
                 on press => emit press_payload("commit")
                 frame(align_y: .center) {
                     text &caption("Commit", key: "caption", w: 60px, h: 28px)
@@ -329,27 +329,27 @@ export component ButtonsTest() {
 export component ChoicesTest() {
     col(w: 320px, gap: 8px) {
         toggle(value <=> pressed) {
-            text &toggle_trigger("Toggle", key: "toggle_trigger", h: 26px) as part trigger
+            text &toggle_trigger("Toggle", key: "toggle_trigger", h: 26px) @wire(headless::Toggle::Trigger) as part trigger
         }
         toggle_group &toggle_group(key: "toggle_group", value <=> toggles, allow_empty: false) {
             for row in (choices) key (row.id) {
-                text &toggle_item(row.label, item_key: row.id, disabled: row.disabled, w: 85px, h: 26px) as part item
+                text &toggle_item(row.label, item_key: row.id, disabled: row.disabled, w: 85px, h: 26px) @wire(headless::ToggleGroup::Item) as part item
             }
         }
         checkbox(value <=> checked) {
-            frame &checkbox(key: "checkbox", a11y_label: "Show grid", h: 28px) as part trigger {
-                frame &checkbox_glyph(key: "checkbox_glyph", w: 16px, h: 16px, hit: .none) as part glyph
+            frame &checkbox(key: "checkbox", a11y_label: "Show grid", h: 28px) @wire(headless::Checkbox::Trigger) as part trigger {
+                frame &checkbox_glyph(key: "checkbox_glyph", w: 16px, h: 16px, hit: .none) @wire(headless::Checkbox::Glyph) as part glyph
             }
         }
         checkbox_group &checkbox_group(key: "checkbox_group", value <=> checks) {
-            text &checkbox_group_all("Select all", key: "checkbox_group_all", h: 26px) as part trigger
+            text &checkbox_group_all("Select all", key: "checkbox_group_all", h: 26px) @wire(headless::CheckboxGroup::Trigger) as part trigger
             for row in (choices) key (row.id) {
-                text &checkbox_group_item(row.label, item_key: row.id, disabled: row.disabled, h: 26px) as part item
+                text &checkbox_group_item(row.label, item_key: row.id, disabled: row.disabled, h: 26px) @wire(headless::CheckboxGroup::Item) as part item
             }
         }
         switch(value <=> enabled) {
-            frame &switch(key: "switch", a11y_label: "Auto-save", h: 28px) as part trigger {
-                frame &switch_thumb(key: "switch_thumb", w: 14px, h: 14px, hit: .none) as part thumb
+            frame &switch(key: "switch", a11y_label: "Auto-save", h: 28px) @wire(headless::Switch::Trigger) as part trigger {
+                frame &switch_thumb(key: "switch_thumb", w: 14px, h: 14px, hit: .none) @wire(headless::Switch::Thumb) as part thumb
             }
         }
         button &before(key: "before", a11y_label: "Before", h: 24px)
@@ -357,11 +357,11 @@ export component ChoicesTest() {
             key: "radio_options",
             value: radio_selection,
             orientation: .vertical,
-            activation: "manual",
+            activation: .manual,
         ) {
             for row in (choices) key (row.id) {
-                frame &radio_option(item_key: row.id, disabled: row.disabled, a11y_label: row.label, h: 26px) as part item {
-                    frame &radio_dot(key: "radio_dot", w: 12px, h: 12px, hit: .none) as part dot
+                frame &radio_option(item_key: row.id, disabled: row.disabled, a11y_label: row.label, h: 26px) @wire(headless::RadioGroup::Item) as part item {
+                    frame &radio_dot(key: "radio_dot", w: 12px, h: 12px, hit: .none) @wire(headless::RadioGroup::Dot) as part dot
                 }
             }
         }

@@ -65,8 +65,8 @@ export component Scene() {{
             hide_scrub_cursor: {hide_scrub_cursor},
         ) {{
             row(gap: 4dp) {{
-                frame &handle(key: "handle", w: 48dp, h: 28dp, a11y_label: "Scrub") as part handle
-                text_input &editor(key: "editor", w: 120dp, h: 28dp, a11y_label: "Exposure") as part input
+                frame &handle(key: "handle", w: 48dp, h: 28dp, a11y_label: "Scrub") @wire(headless::DragNumber::Handle) as part handle
+                text_input &editor(key: "editor", w: 120dp, h: 28dp, a11y_label: "Exposure") @wire(headless::DragNumber::Input) as part input
             }}
         }}
     }}

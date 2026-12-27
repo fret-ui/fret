@@ -321,7 +321,7 @@ fn a_settled_disabled_row_releases_the_next_seats_reveal() {
 fn successive_tree_reveals_keep_the_original_unselected_range_anchor() {
     let source = SCENE.replace(
         "row_height: 20",
-        "row_height: 20, selection_mode: \"multiple\"",
+        "row_height: 20, selection_mode: .multiple",
     );
     let mut scene = Scene::from_source(&source);
     scene.set_rows((0..12).map(|index| TreeRow::new(row_key(index), "Specimen")));

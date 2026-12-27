@@ -474,6 +474,7 @@ pub(crate) const CONTROLLER_ENUMS: &[(&str, &str)] = &[
     ("collision_detection", "CollisionDetection"),
     ("displacement", "Displacement"),
     ("presentation", "Presentation"),
+    ("input_mode", "TextInputMode"),
 ];
 pub(crate) fn controller_enum(key: &str) -> Option<&'static str> {
     CONTROLLER_ENUMS
@@ -482,6 +483,9 @@ pub(crate) fn controller_enum(key: &str) -> Option<&'static str> {
 }
 pub(crate) fn controller_cases(name: &str) -> Option<&'static [&'static str]> {
     let &(key, _) = CONTROLLER_ENUMS.iter().find(|(_, n)| *n == name)?;
+    if key == "input_mode" {
+        return builtin_property_keywords(key);
+    }
     if key == "presentation" {
         return Some(PRESENTATION);
     }
@@ -620,6 +624,7 @@ impl Controller {
                     .find_map(|&(key, names)| (key == property).then_some(names))?,
             ),
             (CommandPalette, "presentation") => Keyword(PRESENTATION),
+            (TextEdit, "input_mode") => Keyword(builtin_property_keywords(property)?),
             (Carousel, "snap_align") => Keyword(fret_loader::schema::controller_keywords::ALIGN),
             (Rating, "item_label") | (Carousel, "page_prefix") => Exact(TY_STRING_ID),
             (Button | HoldButton | Toggle | Form | RadialMenu, "cue_asset") => {
@@ -788,7 +793,6 @@ impl Controller {
                 | "deselect_on_focus_loss"
                 | "middle_mouse_paste"
                 | "selectable"
-                | "input_mode"
                 | "enter_key_hint"
                 | "ime_purpose",
             ) => Style,
@@ -808,13 +812,30 @@ pub(crate) enum NativeProperty {
     Keyword(&'static [&'static str]),
 }
 
-pub(crate) fn native_keyword(value: Expr, cases: &[&str]) -> Option<Expr> {
+pub(crate) fn native_keyword(value: Expr, cases: &[&str], editor: bool) -> Option<Expr> {
+    let case_value = |name: &str| {
+        if editor {
+            constant(TY_U64_ID, blake3_64(name.as_bytes()))
+        } else {
+            string_expr(name.into())
+        }
+    };
     // Base consumes canonical keyword strings. Fold literals and preserve
     // dynamic parameters as a closed selection in the verified DAG.
     if let ExprKind::Enum { variant, .. } = value.kind {
-        return Some(string_expr(cases.get(usize::from(variant))?.to_string()));
+        return Some(case_value(cases.get(usize::from(variant))?));
     }
-    let mut result = string_expr(cases.first()?.to_string());
+    // Lower each arm once. Repeating a whole match for every variant can
+    // exhaust the v1 expression DAG budget even for small controller enums.
+    if !optional(value.ty)
+        && let ExprKind::Branch { condition, yes, no } = value.kind
+    {
+        let yes = native_keyword(*yes, cases, editor)?;
+        let no = native_keyword(*no, cases, editor)?;
+        return Some(branch(yes.ty, *condition, yes, no));
+    }
+    let mut result = case_value(cases.first()?);
+    let output = result.ty;
     let ty = base(value.ty);
     let present = if optional(value.ty) {
         unary(ty, OP_UNWRAP_OPT, 0, value.clone())
@@ -831,17 +852,17 @@ pub(crate) fn native_keyword(value: Expr, cases: &[&str]) -> Option<Expr> {
         // The 18 Placement variants exceed v1's branch nesting limit.
         // All arms are constants, so a select is safe and needs no branch frame.
         result = Expr {
-            ty: TY_STRING_ID,
+            ty: output,
             kind: ExprKind::Apply {
                 opcode: OP_SELECT,
                 mode: 0,
-                args: vec![string_expr((*case).into()), result, test],
+                args: vec![case_value(case), result, test],
             },
         };
     }
     if optional(value.ty) {
         result = branch(
-            nullable(TY_STRING_ID),
+            nullable(output),
             unary(TY_BOOL_ID, OP_IS_NULL, 0, value),
             constant(TY_NULL_LITERAL, 0),
             result,

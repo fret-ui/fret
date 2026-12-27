@@ -128,12 +128,12 @@ export component Main() {
     col(w: 480px, h: 320px, gap: 8px, pad: 12px) {
         button(key: "page_btn", a11y_label: "Page Action", w: 120px, h: 32px)
         dialog(key: "outer_dialog") {
-            button(key: "outer_trigger", a11y_label: "Open Outer", w: 120px, h: 32px) as part trigger
-            frame(key: "outer_panel", role: .dialog, a11y_label: "Outer Modal", w: 300px, h: 180px, pad: 12px) as part content {
+            button(key: "outer_trigger", a11y_label: "Open Outer", w: 120px, h: 32px) @wire(headless::Dialog::Trigger) as part trigger
+            frame(key: "outer_panel", role: .dialog, a11y_label: "Outer Modal", w: 300px, h: 180px, pad: 12px) @wire(headless::Dialog::Content) as part content {
                 col(gap: 8px) {
                     button(key: "outer_first", autofocus: true, a11y_label: "Outer Action", w: 120px, h: 32px)
                     alert_dialog(key: "inner_dialog") {
-                        button(key: "inner_trigger", a11y_label: "Open Inner", w: 120px, h: 32px) as part trigger
+                        button(key: "inner_trigger", a11y_label: "Open Inner", w: 120px, h: 32px) @wire(headless::AlertDialog::Trigger) as part trigger
                         frame(
                             key: "inner_panel",
                             role: .alertdialog,
@@ -141,7 +141,7 @@ export component Main() {
                             w: 220px,
                             h: 110px,
                             pad: 12px,
-                        ) as part content {
+                        ) @wire(headless::AlertDialog::Content) as part content {
                             col(gap: 8px) {
                                 button(
                                     key: "inner_cancel",
@@ -149,11 +149,11 @@ export component Main() {
                                     a11y_label: "Cancel",
                                     w: 90px,
                                     h: 32px,
-                                ) as part close
+                                ) @wire(headless::AlertDialog::Close) as part close
                             }
                         }
                     }
-                    button(key: "outer_close", a11y_label: "Close Outer", w: 100px, h: 32px) as part close
+                    button(key: "outer_close", a11y_label: "Close Outer", w: 100px, h: 32px) @wire(headless::Dialog::Close) as part close
                 }
             }
         }
@@ -259,7 +259,7 @@ export component Main() {
         button(key: "fallback_btn", a11y_label: "Fallback", w: 100px, h: 32px)
         dialog(key: "dlg", open: dialog_open) {
             if (show_opener) {
-                button(key: "ephemeral_trigger", a11y_label: "Open Ephemeral", w: 130px, h: 32px) as part trigger
+                button(key: "ephemeral_trigger", a11y_label: "Open Ephemeral", w: 130px, h: 32px) @wire(headless::Dialog::Trigger) as part trigger
             }
             frame(
                 key: "dlg_panel",
@@ -268,9 +268,9 @@ export component Main() {
                 w: 240px,
                 h: 120px,
                 pad: 12px,
-            ) as part content {
+            ) @wire(headless::Dialog::Content) as part content {
                 on dismiss => emit close_ephemeral()
-                button(key: "dlg_close", autofocus: true, a11y_label: "Close", w: 88px, h: 32px) as part close
+                button(key: "dlg_close", autofocus: true, a11y_label: "Close", w: 88px, h: 32px) @wire(headless::Dialog::Close) as part close
             }
         }
     }
@@ -345,7 +345,7 @@ export component Main() {
     col(w: 440px, h: 280px, gap: 8px, pad: 12px) {
         button(key: "outside_btn", a11y_label: "Outside", w: 100px, h: 32px)
         dialog(key: "dlg") {
-            button(key: "trigger", a11y_label: "Open", w: 100px, h: 32px) as part trigger
+            button(key: "trigger", a11y_label: "Open", w: 100px, h: 32px) @wire(headless::Dialog::Trigger) as part trigger
             frame(
                 key: "panel",
                 role: .dialog,
@@ -353,11 +353,11 @@ export component Main() {
                 w: 260px,
                 h: 150px,
                 pad: 12px,
-            ) as part content {
+            ) @wire(headless::Dialog::Content) as part content {
                 col(gap: 8px) {
                     row(display: .contents) {
                         button(key: "first_in_contents", autofocus: true, a11y_label: "First", w: 100px, h: 32px)
-                        button(key: "second_in_contents", a11y_label: "Second", w: 100px, h: 32px) as part close
+                        button(key: "second_in_contents", a11y_label: "Second", w: 100px, h: 32px) @wire(headless::Dialog::Close) as part close
                     }
                 }
             }
@@ -434,7 +434,7 @@ export component Main() {
     col(w: 440px, h: 280px, pad: 12px) {
         dialog(key: "ctrl_dlg", open: locked_open) {
             on open_change(next) => emit close_attempt(next)
-            button(key: "ctrl_trigger", a11y_label: "Open Controlled", w: 140px, h: 32px) as part trigger
+            button(key: "ctrl_trigger", a11y_label: "Open Controlled", w: 140px, h: 32px) @wire(headless::Dialog::Trigger) as part trigger
             frame(
                 key: "ctrl_panel",
                 role: .dialog,
@@ -442,8 +442,8 @@ export component Main() {
                 w: 240px,
                 h: 120px,
                 pad: 12px,
-            ) as part content {
-                button(key: "ctrl_close", autofocus: true, a11y_label: "Close", w: 90px, h: 32px) as part close
+            ) @wire(headless::Dialog::Content) as part content {
+                button(key: "ctrl_close", autofocus: true, a11y_label: "Close", w: 90px, h: 32px) @wire(headless::Dialog::Close) as part close
             }
         }
     }
@@ -517,7 +517,7 @@ export component Main() {
     col(w: 480px, h: 300px, pad: 20px, gap: 24px) {
         button &shared_btn(key: "shared_btn", a11y_label: "Inspect", w: 120px, h: 36px)
         tooltip(key: "shared_tip", delay: 40ms) @attach_to(&shared_btn) {
-            frame(key: "tip_panel", w: 140px, h: 32px) as part content {
+            frame(key: "tip_panel", w: 140px, h: 32px) @wire(headless::Tooltip::Content) as part content {
                 text("Inspect details")
             }
         }
@@ -529,13 +529,13 @@ export component Main() {
                 w: 180px,
                 h: 80px,
                 pad: 8px,
-            ) as part content {
-                button(key: "pop_close", autofocus: true, a11y_label: "Done", w: 80px, h: 30px) as part close
+            ) @wire(headless::Popover::Content) as part content {
+                button(key: "pop_close", autofocus: true, a11y_label: "Done", w: 80px, h: 30px) @wire(headless::Popover::Close) as part close
             }
         }
         button &card_btn(key: "card_btn", a11y_label: "Author", w: 120px, h: 36px)
         hover_card(key: "author_card", delay: 40ms) @attach_to(&card_btn) {
-            frame(key: "card_panel", w: 160px, h: 50px) as part content {
+            frame(key: "card_panel", w: 160px, h: 50px) @wire(headless::HoverCard::Content) as part content {
                 text("Author bio")
             }
         }
@@ -634,22 +634,22 @@ fn submenu_safe_corridor_protects_diagonal_move_and_rtl_flips_submenu_arrows() {
 export component Main() {
     frame(w: 520px, h: 300px, pad: 16px) {
         menu(key: "root_menu") {
-            button(key: "menu_trigger", a11y_label: "File", w: 80px, h: 32px) as part trigger
-            col(key: "menu_panel", w: 150px, pad: 4px) as part content {
-                menu(key: "export_sub") as part entry {
-                    frame(key: "sub_trigger", a11y_label: "Export", w: 100%, h: 32px) as part trigger {
+            button(key: "menu_trigger", a11y_label: "File", w: 80px, h: 32px) @wire(headless::Menu::Trigger) as part trigger
+            col(key: "menu_panel", w: 150px, pad: 4px) @wire(headless::Menu::Content) as part content {
+                menu(key: "export_sub") @wire(headless::Menu::Entry) as part entry {
+                    frame(key: "sub_trigger", a11y_label: "Export", w: 100%, h: 32px) @wire(headless::Menu::Trigger) as part trigger {
                         text("Export")
                     }
-                    col(key: "sub_panel", w: 140px, pad: 4px) as part content {
-                        menu_item(key: "sub_png", a11y_label: "PNG", h: 30px) as part entry {
+                    col(key: "sub_panel", w: 140px, pad: 4px) @wire(headless::Menu::Content) as part content {
+                        menu_item(key: "sub_png", a11y_label: "PNG", h: 30px) @wire(headless::Menu::Entry) as part entry {
                             text("PNG")
                         }
-                        menu_item(key: "sub_svg", a11y_label: "SVG", h: 30px) as part entry {
+                        menu_item(key: "sub_svg", a11y_label: "SVG", h: 30px) @wire(headless::Menu::Entry) as part entry {
                             text("SVG")
                         }
                     }
                 }
-                menu_item(key: "sibling_item", a11y_label: "Print", h: 32px) as part entry {
+                menu_item(key: "sibling_item", a11y_label: "Print", h: 32px) @wire(headless::Menu::Entry) as part entry {
                     text("Print")
                 }
                 menu_item_checkbox(
@@ -657,10 +657,10 @@ export component Main() {
                     a11y_label: "Locked Option",
                     disabled: true,
                     h: 32px,
-                ) as part entry {
+                ) @wire(headless::Menu::Entry) as part entry {
                     text("Locked Option")
                 }
-                menu_item_checkbox(key: "enabled_check", a11y_label: "Auto Save", h: 32px) as part entry {
+                menu_item_checkbox(key: "enabled_check", a11y_label: "Auto Save", h: 32px) @wire(headless::Menu::Entry) as part entry {
                     text("Auto Save")
                 }
             }
@@ -811,8 +811,8 @@ fn non_modal_popover_click_outside_dismisses_and_restores_focus() {
 export component Main() {
     col(w: 440px, h: 280px, pad: 16px, gap: 16px) {
         popover(key: "pop") {
-            button(key: "pop_trigger", a11y_label: "Options", w: 100px, h: 32px) as part trigger
-            frame(key: "pop_panel", role: .dialog, a11y_label: "Options Popover", w: 180px, h: 80px, pad: 8px) as part content {
+            button(key: "pop_trigger", a11y_label: "Options", w: 100px, h: 32px) @wire(headless::Popover::Trigger) as part trigger
+            frame(key: "pop_panel", role: .dialog, a11y_label: "Options Popover", w: 180px, h: 80px, pad: 8px) @wire(headless::Popover::Content) as part content {
                 button(key: "pop_action", autofocus: true, a11y_label: "Apply", w: 80px, h: 30px)
             }
         }

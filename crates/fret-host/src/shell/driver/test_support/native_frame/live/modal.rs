@@ -283,11 +283,11 @@ action pressed()
 export component Main() {
     col {
         input_capture {
-            button(key: "trigger", w: 100px, h: 32px) as part trigger
+            button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as part trigger
         }
         hold_button(hold_ms: 100) {
             on press => emit pressed()
-            text(label, key: "hold", w: 100px, h: 24px) as part trigger
+            text(label, key: "hold", w: 100px, h: 24px) @wire(headless::HoldButton::Trigger) as part trigger
         }
     }
 }

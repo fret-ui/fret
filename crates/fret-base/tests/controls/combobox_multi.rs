@@ -16,16 +16,16 @@ export component Main() {
     col(gap: 120px) {
         combobox(key: "combo", w: 240px, multiple: true@ARGS@) {
             row {
-                col(item_key: "existing") as export part chip {
+                col(item_key: "existing") @wire(headless::Combobox::Chip) as export part chip {
                     row {
-                        row(key: "remove", w: 24px, h: 24px, a11y_label: "Remove Existing") as export part chip_remove
+                        row(key: "remove", w: 24px, h: 24px, a11y_label: "Remove Existing") @wire(headless::Combobox::ChipRemove) as export part chip_remove
                     }
                 }
-                text_input(key: "search", w: 160px, h: 24px) as export part input
+                text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
             }
-            col(key: "options") as export part content {
-                text("Existing", hit: .opaque, selectable: false, key: "existing", item_key: "existing", w: 160px, h: 24px) as export part option
-                text("Birch", hit: .opaque, selectable: false, key: "birch", item_key: 42, w: 160px, h: 24px) as export part option
+            col(key: "options") @wire(headless::Combobox::Content) as export part content {
+                text("Existing", hit: .opaque, selectable: false, key: "existing", item_key: "existing", w: 160px, h: 24px) @wire(headless::Combobox::Option) as export part option
+                text("Birch", hit: .opaque, selectable: false, key: "birch", item_key: 42, w: 160px, h: 24px) @wire(headless::Combobox::Option) as export part option
             }
         }
         button(key: "outside", w: 24px, h: 24px)
@@ -39,14 +39,14 @@ export component Main() {
         combobox(key: "combo", w: 240px, multiple: true@ARGS@) {
             col {
                 row {
-                    button(key: "trigger", w: 180px, h: 24px) as export part trigger
-                    button(key: "remove", item_key: "existing", w: 24px, h: 24px, a11y_label: "Remove Existing") as export part chip_remove
+                    button(key: "trigger", w: 180px, h: 24px) @wire(headless::Combobox::Trigger) as export part trigger
+                    button(key: "remove", item_key: "existing", w: 24px, h: 24px, a11y_label: "Remove Existing") @wire(headless::Combobox::ChipRemove) as export part chip_remove
                 }
-                col(key: "options") as export part content {
-                    row { text_input(key: "search", w: 160px, h: 24px) as export part input }
-                    col as export part group {
-                        row(key: "existing", item_key: "existing", w: 160px, h: 24px, a11y_label: "Existing") as export part option
-                        row(key: "birch", item_key: 42, w: 160px, h: 24px, a11y_label: "Birch") as export part option
+                col(key: "options") @wire(headless::Combobox::Content) as export part content {
+                    row { text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input }
+                    col @wire(headless::Combobox::Group) as export part group {
+                        row(key: "existing", item_key: "existing", w: 160px, h: 24px, a11y_label: "Existing") @wire(headless::Combobox::Option) as export part option
+                        row(key: "birch", item_key: 42, w: 160px, h: 24px, a11y_label: "Birch") @wire(headless::Combobox::Option) as export part option
                     }
                 }
             }
@@ -71,17 +71,17 @@ export component Main() {
             for tag, index in selected key tag {
                 if local {
                     if let label = &combo.selected_labels?.[index] {
-                        frame(key: f"{tag}", item_key: tag) as part chip {
+                        frame(key: f"{tag}", item_key: tag) @wire(headless::Combobox::Chip) as part chip {
                             text(label)
                         }
                     }
                 } else {
-                    text(f"{tag}", key: f"{tag}", item_key: tag) as part chip
+                    text(f"{tag}", key: f"{tag}", item_key: tag) @wire(headless::Combobox::Chip) as part chip
                 }
             }
-            text_input as part input
+            text_input @wire(headless::Combobox::Input) as part input
         }
-        col as part content
+        col @wire(headless::Combobox::Content) as part content
     }
 }
 "#;
@@ -528,11 +528,11 @@ export component Main() {
     combobox(key: "combo", multiple: true, default_value: ["free", "locked", "filtered"],
         selected_items: [{ id: "locked", label: "Locked", removable: false }]) {
         row {
-            frame(key: "free", item_key: "free", w: 40px, h: 24px) as export part chip
-            frame(key: "locked", item_key: "locked", w: 40px, h: 24px) as export part chip
-            text_input(key: "search", w: 160px, h: 24px) as export part input
+            frame(key: "free", item_key: "free", w: 40px, h: 24px) @wire(headless::Combobox::Chip) as export part chip
+            frame(key: "locked", item_key: "locked", w: 40px, h: 24px) @wire(headless::Combobox::Chip) as export part chip
+            text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
         }
-        col as export part content
+        col @wire(headless::Combobox::Content) as export part content
     }
 }
 "#,
@@ -953,21 +953,21 @@ action submit_form() = "tags.submit"
 component TagPicker() wraps headless::Combobox {
     event create(String)
     combobox(key: "combo", multiple: true) {
-        text_input(key: "search", w: 160px, h: 24px) as export part input
-        col(key: "options", w: 160px, h: 24px) as export part content
+        text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
+        col(key: "options", w: 160px, h: 24px) @wire(headless::Combobox::Content) as export part content
     }
 }
 export component Main() {
     form {
         on submit => emit submit_form()
         field {
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 TagPicker {
                     @HANDLER@
                 }
             }
         }
-        button(w: 24px, h: 24px) as export part trigger
+        button(w: 24px, h: 24px) @wire(headless::Form::Trigger) as export part trigger
     }
 }
 "#;
@@ -998,8 +998,11 @@ fn raw_multi_combobox_never_backspaces_unmounted_keys() {
     for skin in [
         INLINE.to_owned(),
         INLINE
-            .replace("as export part chip_remove", "")
-            .replace("as export part chip", ""),
+            .replace(
+                "@wire(headless::Combobox::ChipRemove) as export part chip_remove",
+                "",
+            )
+            .replace("@wire(headless::Combobox::Chip) as export part chip", ""),
     ] {
         let mut fixture = Fixture::local(&skin, r#"default_value: ["host-only"]"#, "");
         fixture.open();
@@ -1021,11 +1024,11 @@ export component Main() {
         selected_items: [{ id: "d3d5cb3b-8036-438f-a04f-e4bfb6de4400", label: "A", removable: false },
                          { id: "d3d5cb3b-8036-438f-a04f-e4bfb6de4401", label: "B", removable: false }]) {
         row {
-            frame(key: "a", item_key: "d3d5cb3b-8036-438f-a04f-e4bfb6de4400", w: 40px, h: 24px) as export part chip
-            frame(key: "b", item_key: "d3d5cb3b-8036-438f-a04f-e4bfb6de4401", w: 40px, h: 24px) as export part chip
-            text_input(key: "search", w: 160px, h: 24px) as export part input
+            frame(key: "a", item_key: "d3d5cb3b-8036-438f-a04f-e4bfb6de4400", w: 40px, h: 24px) @wire(headless::Combobox::Chip) as export part chip
+            frame(key: "b", item_key: "d3d5cb3b-8036-438f-a04f-e4bfb6de4401", w: 40px, h: 24px) @wire(headless::Combobox::Chip) as export part chip
+            text_input(key: "search", w: 160px, h: 24px) @wire(headless::Combobox::Input) as export part input
         }
-        col as export part content
+        col @wire(headless::Combobox::Content) as export part content
     }
 }
 "#,

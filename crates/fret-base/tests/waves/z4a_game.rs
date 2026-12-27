@@ -31,8 +31,8 @@ export component Main() {
         on transfer(from: source, to: destination) => emit moved({ from: source, to: destination })
         on cancel(key) => emit cancelled(key)
         row {
-            row(key: "source", item_key: "sword", w: 80px, h: 32px) as export part slot
-            row(key: "destination", item_key: "shield", w: 80px, h: 32px) as export part slot
+            row(key: "source", item_key: "sword", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
+            row(key: "destination", item_key: "shield", w: 80px, h: 32px) @wire(headless::SlotTransfer::Slot) as export part slot
         }
     }
 }
@@ -45,7 +45,7 @@ export component Main() {
         input_capture(key: "capture", value <=> binding) {
             on cancel => emit cancelled()
             col {
-                button(key: "trigger", w: 100px, h: 32px) as export part trigger
+                button(key: "trigger", w: 100px, h: 32px) @wire(headless::InputCapture::Trigger) as export part trigger
                 text_input(key: "editor", w: 100px, h: 32px)
             }
         }
@@ -62,8 +62,8 @@ export component Main() {
                 emit chose(value ?? "")
             }
         }
-        row(key: "east", item_key: "east", w: 30px, h: 30px) as export part item
-        row(key: "west", item_key: "west", w: 30px, h: 30px) as export part item
+        row(key: "east", item_key: "east", w: 30px, h: 30px) @wire(headless::RadialMenu::Item) as export part item
+        row(key: "west", item_key: "west", w: 30px, h: 30px) @wire(headless::RadialMenu::Item) as export part item
     }
 }
 "#;

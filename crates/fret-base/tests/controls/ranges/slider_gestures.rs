@@ -11,7 +11,7 @@ fn slider_range_fill_always_spans_the_outer_thumb_centers() {
             .replace("@COLLISION@", "none")
             .replace(
                 "slider &beam(",
-                &format!("slider &beam(direction: .{direction}, orientation: \"{axis}\","),
+                &format!("slider &beam(direction: .{direction}, orientation: .{axis},"),
             )
             .replace("w: 300px, h: 24px", "w: 300px, h: 100px")
             .replace(
@@ -50,10 +50,10 @@ export component Orrery() {
         w: 24px,
         h: 100px,
     ) {
-        row &groove(key: "groove", w: 10px, h: 100px) as export part track {
-            row &band(key: "band", hit: .none) as export part fill
+        row &groove(key: "groove", w: 10px, h: 100px) @wire(headless::Slider::Track) as export part track {
+            row &band(key: "band", hit: .none) @wire(headless::Slider::Fill) as export part fill
         }
-        row(key: "peg-a", w: 12px, h: 10px, anchor: .top_start) as export part thumb
+        row(key: "peg-a", w: 12px, h: 10px, anchor: .top_start) @wire(headless::Slider::Thumb) as export part thumb
     }
 }
 "#;
@@ -91,8 +91,8 @@ export component Orrery() {{
                 w: 280px,
                 h: 30px,
             ) {{
-                row &groove(key: "groove", w: 280px, h: 30px) as export part track {{
-                    row(key: "peg-a", w: 20px, h: 20px) as export part thumb
+                row &groove(key: "groove", w: 280px, h: 30px) @wire(headless::Slider::Track) as export part track {{
+                    row(key: "peg-a", w: 20px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
                 }}
             }}
         }}
@@ -126,7 +126,7 @@ export component Orrery() {{
     ] {
         let source = source(maximum).replace(
             "default_value: 50.0",
-            &format!("default_value: 50.0, orientation: \"{orientation}\""),
+            &format!("default_value: 50.0, orientation: .{orientation}"),
         );
         let mut ui = Surface::new(&source, &[]);
         let viewport = ui.node("shelf");
@@ -182,7 +182,7 @@ export component Orrery() {{
         .replace("axis: .y", "axis: .x")
         .replace("h: 500px", "w: 600px, h: 160px")
         .replace("pad_top: 50px", "pad_start: 60px")
-        .replace("key: \"beam\"", "key: \"beam\", orientation: \"vertical\"")
+        .replace("key: \"beam\"", "key: \"beam\", orientation: .vertical")
         .replace("w: 280px", "w: 30px")
         .replace("h: 30px", "h: 110px");
     let mut ui = Surface::new(&vertical, &[]);
@@ -217,7 +217,7 @@ fn a_failed_dynamic_part_reload_keeps_the_slider_dragging() {
 @fret(1)
 extern volume: Number
 component Track() {
-    row(w: 100px, h: 24px) as export part track {
+    row(w: 100px, h: 24px) @wire(headless::Slider::Track) as export part track {
         slot thumb
     }
 }
@@ -225,12 +225,12 @@ export component Main() {
     slider &volume(key: "volume", w: 100px, h: 24px, value <=> volume) {
         Track {
             fill thumb {
-                row &grip(key: "grip", w: 12px, h: 24px) as export part thumb
+                row &grip(key: "grip", w: 12px, h: 24px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
         slider &nested(display: .none) {
-            row as export part track
-            row as export part thumb
+            row @wire(headless::Slider::Track) as export part track
+            row @wire(headless::Slider::Thumb) as export part thumb
         }
     }
 }
@@ -243,7 +243,7 @@ export component Main() {
     assert!(store.set(value, UiValue::F64(0.25)));
     assert!(store.set(valid_part, "thumb".into()));
     assert!(store.set(invalid_part, "handle".into()));
-    let mut mounted = parse_blueprint(source)
+    let mounted = parse_blueprint(source)
         .unwrap()
         .compile(CONTROL_TAGS)
         .unwrap()
@@ -290,13 +290,14 @@ export component Main() {
             )
             .consumed
     );
-    let candidate = source.replace("as export part thumb\n", "as export part replacement\n");
-    let candidate =
+    let candidate = source.replace(
+        "@wire(headless::Slider::Thumb) as export part thumb\n",
+        "as export part replacement\n",
+    );
+    let error =
         parse_blueprint(&candidate.replace("@fret(1)", "@fret(1)\nstate discarded: Int = 1"))
-            .unwrap();
-    let error = controls
-        .reload(&mut tree, &mut store, &mut mounted, candidate)
-        .unwrap_err();
+            .unwrap_err();
+    assert!(error.message.starts_with("E205:"));
     assert!(error.message.contains("requires part `thumb`"), "{error}");
     assert_eq!(
         find_by_key(&tree, &store, &mounted, slider, "grip"),

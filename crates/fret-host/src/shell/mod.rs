@@ -2802,14 +2802,14 @@ fn numeric_relative_accessibility_actions_ignore_stale_numeric_proposals() {
 export component Main() {
     col {
         drag_number &number(default_value: 10.0, min: 0, max: 100, step: 1, w: 160px, h: 32px) {
-            text_input &editor(w: 160px, h: 32px) as part input
+            text_input &editor(w: 160px, h: 32px) @wire(headless::DragNumber::Input) as part input
         }
         rating &rating(default_value: 10.0, count: 20, w: 160px, h: 32px) {
-            row as part item
+            row @wire(headless::Rating::Item) as part item
         }
         slider &range(default_value: 10.0, min: 0, max: 100, step: 1, w: 160px, h: 32px) {
-            row as part track
-            row &thumb as part thumb
+            row @wire(headless::Slider::Track) as part track
+            row &thumb @wire(headless::Slider::Thumb) as part thumb
         }
     }
 }

@@ -53,8 +53,8 @@ export component Row() {
     col &row(key: "row", w: .fill, h: 70dp) {
         drag_number &number(key: "number", value <=> amount) {
             row {
-                frame &handle(key: "handle", w: 50dp, h: 22dp) as part handle
-                text_input(w: 75dp, h: 22dp) as part input
+                frame &handle(key: "handle", w: 50dp, h: 22dp) @wire(headless::DragNumber::Handle) as part handle
+                text_input(w: 75dp, h: 22dp) @wire(headless::DragNumber::Input) as part input
             }
         }
         text_input &editor(key: "editor", value <=> caption, w: 130dp, h: 22dp)

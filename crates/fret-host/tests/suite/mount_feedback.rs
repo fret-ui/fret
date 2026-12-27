@@ -124,8 +124,8 @@ export component Main() {
     col(w: 100vw, h: 80px) @container(axis: .inline) {
         frame &button(w: 20px, h: 12px) { on click => emit activated() }
         toggle &toggle(value: false) {
-            if container.w > 100px { frame &wide(w: 40px, h: 20px) as part trigger }
-            else { frame &narrow(w: 20px, h: 20px) as part trigger }
+            if container.w > 100px { frame &wide(w: 40px, h: 20px) @wire(headless::Toggle::Trigger) as part trigger }
+            else { frame &narrow(w: 20px, h: 20px) @wire(headless::Toggle::Trigger) as part trigger }
         }
     }
 }
@@ -211,7 +211,7 @@ fn removing_host_slot_retires_child_mount_and_flushes_later_sibling() {
             export component Main() {
                 kit_panel(w: 80dp, panel_height: height)
                 toggle(w: 80dp, h: 8dp) {
-                    button as part trigger
+                    button @wire(headless::Toggle::Trigger) as part trigger
                 }
             }
             "#,

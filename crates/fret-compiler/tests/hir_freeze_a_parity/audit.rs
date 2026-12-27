@@ -618,7 +618,7 @@ fn lint(src: &str, rule: &str) -> CompileOutput {
 }
 #[test]
 fn fallback_selection_is_not_an_independent_read() {
-    let src = r#"export component App(inout checked: Bool = false) {
+    let src = r#"export component App(inout checked: Bool = state(false)) {
         state local: Bool = false
         toggle(checked: is_provided(checked) ? checked : local) {
             on change(v) => { set local = v; emit write_intent(checked, v) }

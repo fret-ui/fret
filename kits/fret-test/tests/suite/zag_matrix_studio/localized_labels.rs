@@ -35,7 +35,11 @@ const fn hidden(name: &'static str) -> Target {
 fn assert_label(ui: &FretTester, frame: &AccessFrame, target: Target, label: &str) {
     let mount = ui.mounted().unwrap();
     let mut matching = ui.tree.node_ids().filter(|&id| {
-        if mount.part(id) != target.part {
+        let name = match target.part {
+            Some("thumb" | "input" | "handle") => mount.controller_part(id),
+            _ => mount.part(id),
+        };
+        if name != target.part {
             return false;
         }
         if let Some(role) = target.role {

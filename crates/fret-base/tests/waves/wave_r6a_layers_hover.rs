@@ -21,8 +21,8 @@ const HOVER_CARD: &str = r#"@fret(1)
 export component Main() {
     col(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px) {
         hover_card(delay_ms: 25, placement_gap: 40) {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 120px, h: 70px) as export part content
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger) as export part trigger
+            row(key: "panel", w: 120px, h: 70px) @wire(headless::HoverCard::Content) as export part content
         }
     }
 }"#;
@@ -219,8 +219,8 @@ export component Main() {
     col &host(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px)
         @portal_host(space: .local, clip: .surface, modal: .local) {
         hover_card(delay_ms: 25, close_delay: 60, placement_gap: 40) {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            col(key: "panel", w: 120px, h: 40px) as export part content {
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger) as export part trigger
+            col(key: "panel", w: 120px, h: 40px) @wire(headless::HoverCard::Content) as export part content {
                 row &anchor(w: 110px, h: 38px)
             }
         }
@@ -285,8 +285,8 @@ fn retiring_the_secondary_seat_immediately_clears_its_corridor_only() {
 export component Main() {
     row(w: 480px, h: 360px, pad_start: 80px, pad_top: 60px, gap: 80px) {
         hover_card(delay_ms: 25, placement_gap: 40) {
-            row(key: "trigger", w: 100px, h: 30px) as export part trigger
-            row(key: "panel", w: 120px, h: 70px) as export part content
+            row(key: "trigger", w: 100px, h: 30px) @wire(headless::HoverCard::Trigger) as export part trigger
+            row(key: "panel", w: 120px, h: 70px) @wire(headless::HoverCard::Content) as export part content
         }
         row(key: "secondary-trigger", w: 100px, h: 30px)
         row(key: "secondary-panel", w: 120px, h: 70px)
@@ -370,8 +370,8 @@ export component Main() {
     row(w: 480px, h: 360px) {
         dialog(key: "dialog", open: opened) {
             on open_change(open) => emit request_open(open)
-            row(key: "panel", w: 180px, h: 120px) as export part content {
-                row(key: "close", w: 100px, h: 30px) as export part close
+            row(key: "panel", w: 180px, h: 120px) @wire(headless::Dialog::Content) as export part content {
+                row(key: "close", w: 100px, h: 30px) @wire(headless::Dialog::Close) as export part close
             }
         }
     }
@@ -423,9 +423,9 @@ fn rtl_carousel_arrows_and_swipes_move_one_logical_page() {
 export component Main() {
     col(w: 480px, h: 360px, direction: .rtl) {
         carousel(key: "carousel", w: 180px) {
-            row(key: "first", w: 180px, h: 100px) as export part slide
-            row(key: "second", w: 180px, h: 100px) as export part slide
-            row(key: "dot", w: 18px, h: 18px) as export part dot
+            row(key: "first", w: 180px, h: 100px) @wire(headless::Carousel::Slide) as export part slide
+            row(key: "second", w: 180px, h: 100px) @wire(headless::Carousel::Slide) as export part slide
+            row(key: "dot", w: 18px, h: 18px) @wire(headless::Carousel::Dot) as export part dot
         }
     }
 }"#,
@@ -471,11 +471,11 @@ fn rtl_tree_view_expands_left_and_collapses_right() {
 export component Main() {
     tree_view(key: "tree", direction: .rtl, w: 180px, h: 80px, row_height: 20, row_template: "Row", row_capacity: 4) {
         scroll_view(w: 180px, h: 80px, axis: .y) {
-            host_slot(key: "rows") as export part content
+            host_slot(key: "rows") @wire(headless::TreeView::Content) as export part content
         }
     }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(w: 180px, h: 20px) as export part item

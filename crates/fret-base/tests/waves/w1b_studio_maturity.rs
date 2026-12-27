@@ -35,26 +35,26 @@ export component Main() {
             wrap_around: true,
         ) {
             row {
-                row(key: "angle_handle", w: 120px, h: 32px, hit: .opaque) as export part handle
-                text_input(key: "angle_input", w: 120px, h: 32px) as export part input
+                row(key: "angle_handle", w: 120px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(key: "angle_input", w: 120px, h: 32px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         drag_number &single_ctrl(key: "single", value <=> single, min: -100.0, max: 100.0, scrub_input: true) {
             row {
-                row(key: "single_handle", w: 120px, h: 32px, hit: .opaque) as export part handle
-                text_input(key: "single_input", w: 120px, h: 32px) as export part input
+                row(key: "single_handle", w: 120px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(key: "single_input", w: 120px, h: 32px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         drag_number &rel_ctrl(key: "rel", value <=> host_single, relative: true, min: -100.0, max: 100.0) {
             row {
-                row(key: "rel_handle", w: 120px, h: 32px, hit: .opaque) as export part handle
-                text_input(key: "rel_input", w: 120px, h: 32px) as export part input
+                row(key: "rel_handle", w: 120px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(key: "rel_input", w: 120px, h: 32px) @wire(headless::DragNumber::Input) as export part input
             }
         }
         drag_number &mixed_ctrl(key: "mixed", value <=> host_mixed, relative: true) {
             row {
-                row(key: "mixed_handle", w: 120px, h: 32px, hit: .opaque) as export part handle
-                text_input(key: "mixed_input", w: 120px, h: 32px) as export part input
+                row(key: "mixed_handle", w: 120px, h: 32px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+                text_input(key: "mixed_input", w: 120px, h: 32px) @wire(headless::DragNumber::Input) as export part input
             }
         }
     }
@@ -294,7 +294,7 @@ component AssetTree() wraps headless::TreeView {
     event drop(external: Bool, kind: u64, handles: List<u64>, text: String?, target: String, zone: String)
     col(key: "tv", w: 300px, h: 72px, row_height: 24) {
         scroll_view(key: "scroll", w: 300px, h: 72px, axis: .y) {
-            host_slot(key: "content", w: .fill, h: .fit) as part content
+            host_slot(key: "content", w: .fill, h: .fit) @wire(headless::TreeView::Content) as part content
         }
     }
 }
@@ -308,7 +308,7 @@ export component Main() {
         }
     }
 }
-export component Row() {
+export component Row() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
     row(w: 100%, h: 24px) as export part item {

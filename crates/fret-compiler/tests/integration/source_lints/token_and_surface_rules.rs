@@ -40,21 +40,21 @@ fn overlay_in_pane_surface_respects_portals_and_overlay_roots() {
     );
     assert_lint_levels(
         rule,
-        "export component DockPane(open: Bool) { col { dialog(open: open) } }",
+        "export component DockPane(open: Bool) { col { dialog(open: open) { row @wire(headless::Dialog::Content) } } }",
         Some(Severity::Warning),
     );
     expect_warnings(
         r#"export component Pane(open: Bool) {
         stack &host @portal_host(space: .surface, clip: .surface, modal: .surface) {
-            row { dialog(open: open) }
-            box(open: open) @portal(to: &host) { dialog(open: open) }
+            row { dialog(open: open) { row @wire(headless::Dialog::Content) } }
+            box(open: open) @portal(to: &host) { dialog(open: open) { row @wire(headless::Dialog::Content) } }
         }
     }"#,
         rule,
         0,
     );
     expect_warnings(
-        "export component App(open: Bool) { dialog(open: open) }",
+        "export component App(open: Bool) { dialog(open: open) { row @wire(headless::Dialog::Content) } }",
         rule,
         0,
     );
@@ -180,7 +180,11 @@ fn design_token_rules_warn_by_default_for_nodes_and_skins() {
 #[test]
 fn icon_only_control_checks_concrete_calls_and_forwarded_labels() {
     let rule = "icon_only_control_missing_a11y_label";
-    expect_warnings("export component App() { toggle { frame } }", rule, 1);
+    expect_warnings(
+        "export component App() { toggle { frame @wire(headless::Toggle::Trigger) } }",
+        rule,
+        1,
+    );
     assert_lint_levels(
         rule,
         r#"export component App() { button { icon(path: "M0 0H1", view_box: (0.0, 0.0, 1.0, 1.0)) } }"#,
@@ -494,9 +498,9 @@ fn surfaces_and_narrow_bar_handle_multi_hop_wrappers_tokens_size_shorthand_and_r
                 r#"component CommandDialog() wraps headless::CommandPalette {{
             col {{
                 {trigger}
-                col as export part content {{
+                col @wire(headless::CommandPalette::Content) as export part content {{
                     {content}
-                    text_input as export part input
+                    text_input @wire(headless::CommandPalette::Input) as export part input
                 }}
             }}
         }}
@@ -510,8 +514,8 @@ fn surfaces_and_narrow_bar_handle_multi_hop_wrappers_tokens_size_shorthand_and_r
         r#"component CommandDialog() wraps headless::CommandPalette {
             col {
                 slot trigger
-                col as export part content {
-                    text_input as export part input
+                col @wire(headless::CommandPalette::Content) as export part content {
+                    text_input @wire(headless::CommandPalette::Input) as export part input
                 }
             }
         }

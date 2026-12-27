@@ -228,13 +228,13 @@ fn carousel(properties: &str, first_slide: &str) -> String {
     format!(
         r#"
         carousel(key: "carousel", w: 180px, {properties}) {{
-            col(key: "first", w: 180px, h: 100px, hit: .opaque) as part slide {{ {first_slide} }}
-            col(key: "second", w: 180px, h: 100px, hit: .opaque) as part slide
-            col(key: "third", w: 180px, h: 100px, hit: .opaque) as part slide
+            col(key: "first", w: 180px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide {{ {first_slide} }}
+            col(key: "second", w: 180px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
+            col(key: "third", w: 180px, h: 100px, hit: .opaque) @wire(headless::Carousel::Slide) as part slide
             row {{
-                row(key: "previous", w: 35px, h: 28px) as part previous
-                text("", key: "status", w: 35px, h: 28px) as part status
-                row(key: "next", w: 35px, h: 28px) as part next
+                row(key: "previous", w: 35px, h: 28px) @wire(headless::Carousel::Previous) as part previous
+                text("", key: "status", w: 35px, h: 28px) @wire(headless::Carousel::Status) as part status
+                row(key: "next", w: 35px, h: 28px) @wire(headless::Carousel::Next) as part next
             }}
         }}
     "#
@@ -245,7 +245,7 @@ fn drawer(properties: &str, content: &str) -> String {
     format!(
         r#"
         drawer(key: "drawer", default_open: true, {properties}) {{
-            col(key: "panel", w: 240px, h: 200px, hit: .opaque) as part content {{ {content} }}
+            col(key: "panel", w: 240px, h: 200px, hit: .opaque) @wire(headless::Drawer::Content) as part content {{ {content} }}
         }}
     "#
     )
@@ -261,7 +261,7 @@ fn scene_source(externs: &str, body: &str) -> String {
 fn nested_carousel_wins_over_drawer_and_yields_at_its_boundary() {
     for (page, owner, committed) in [(1, "carousel", "carousel"), (3, "panel", "drawer")] {
         let carousel = carousel(&format!("default_page: {page}"), "");
-        let source = scene_source("", &drawer("side: \"left\"", &carousel));
+        let source = scene_source("", &drawer("side: .left", &carousel));
         let mut scene = Scene::new(&source, &[]);
         let opening = scene.opening("panel").unwrap();
         let slide = if page == 1 { "first" } else { "third" };
@@ -317,7 +317,7 @@ fn carousel_release_uses_the_direction_registered_with_the_gesture() {
 
 #[test]
 fn drawer_press_parks_until_input_and_only_recovery_demands_continuous_frames() {
-    let source = scene_source("", &drawer("side: \"left\"", ""));
+    let source = scene_source("", &drawer("side: .left", ""));
     let mut scene = Scene::new(&source, &[]);
     let panel = scene.node("panel");
     let opening = scene.opening("panel").unwrap();
@@ -440,7 +440,15 @@ fn non_swipe_edge_panels_ignore_partial_snap_points() {
             r#"side: .bottom, snap_points: [0.4, 1.0], default_snap_point: 0.4"#,
             "",
         )
-        .replace("drawer(", control);
+        .replace("drawer(", control)
+        .replace(
+            "Drawer::",
+            if control == "sheet(" {
+                "Sheet::"
+            } else {
+                "Drawer::"
+            },
+        );
         let scene = Scene::new(&scene_source("", &body), &[]);
         let panel = scene.node("panel");
         assert_eq!(scene.tree.state_attr(panel, "data-snap-point"), None);
@@ -621,7 +629,7 @@ fn controlled_drawer_dismiss_veto_recovers_to_the_active_snap_point() {
 
 #[test]
 fn drawer_fling_keeps_its_sample_age_across_the_first_monotonic_sample() {
-    let source = scene_source("", &drawer("side: \"left\"", ""));
+    let source = scene_source("", &drawer("side: .left", ""));
     for (sample_age, epoch, dismisses) in [(0, 10_000, true), (101, 0, false)] {
         let mut scene = Scene::new(&source, &[]);
         let opening = scene.opening("panel").unwrap();
@@ -696,7 +704,7 @@ const DRAWER_ORIGIN: &str = r#"col(key: "origin", w: 100px, h: 70px, hit: .opaqu
 
 fn dynamic_drawer() -> Scene {
     let body = drawer(
-        r#"open <=> shown, swipe: swipe_enabled, side: vertical ? "bottom" : "right""#,
+        r#"open <=> shown, swipe: swipe_enabled, side: vertical ? .bottom : .right"#,
         DRAWER_ORIGIN,
     );
     Scene::new(
@@ -810,7 +818,7 @@ fn drawer_config_changes_discard_offset_and_release_only_the_owned_capture() {
 
 fn dynamic_carousel() -> Scene {
     let body = carousel(
-        r#"page <=> current, swipe: swipe_enabled, orientation: vertical ? "vertical" : "horizontal""#,
+        r#"page <=> current, swipe: swipe_enabled, orientation: vertical ? .vertical : .horizontal"#,
         DRAWER_ORIGIN,
     );
     Scene::new(
@@ -965,14 +973,14 @@ fn another_seat_and_same_pointer_id_do_not_cancel_the_owners_swipe() {
 
 #[test]
 fn keep_prior_trigger_opens_for_the_secondary_pointer_seat() {
-    for tag in ["dialog", "popover"] {
+    for (tag, controller) in [("dialog", "Dialog"), ("popover", "Popover")] {
         let source = scene_source(
             "",
             &format!(
                 r#"
             {tag}(key: "overlay") {{
-                row(key: "trigger", w: 90px, h: 40px) as part trigger
-                col(key: "panel", w: 120px, h: 80px) as part content
+                row(key: "trigger", w: 90px, h: 40px) @wire(headless::{controller}::Trigger) as part trigger
+                col(key: "panel", w: 120px, h: 80px) @wire(headless::{controller}::Content) as part content
             }}
         "#
             ),
@@ -1008,8 +1016,8 @@ fn hover_card(controls: &str, events: &str, content: &str) -> String {
         r#"
         hover_card(key: "card", side: .right, {controls}) {{
             {events}
-            row(key: "anchor", w: 100px, h: 50px) as part trigger
-            col(key: "card-panel", w: 120px, h: 70px, hit: .opaque) as part content {{ {content} }}
+            row(key: "anchor", w: 100px, h: 50px) @wire(headless::HoverCard::Trigger) as part trigger
+            col(key: "card-panel", w: 120px, h: 70px, hit: .opaque) @wire(headless::HoverCard::Content) as part content {{ {content} }}
         }}
     "#
     )
@@ -1160,7 +1168,7 @@ fn final_non_looping_autoplay_page_is_silent_and_manual_navigation_announces_onc
 fn drawer_accepts_fresh_stationary_release_and_displacement_only_release() {
     for moved in [false, true] {
         let mut scene = Scene::new(
-            &scene_source("", &drawer("side: \"left\", swipe_threshold: 45", "")),
+            &scene_source("", &drawer("side: .left, swipe_threshold: 45", "")),
             &[],
         );
         let start = scene.point("panel");

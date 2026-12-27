@@ -1790,29 +1790,6 @@ fn call_order(b: &BodyHir, pruned_ifs: &HashMap<Block, bool>) -> Result<Vec<(Ste
 
 impl Image {
     pub(super) fn prelude(&mut self, name: &str) -> Result<u16> {
-        if let Ok(ty) = self.types.prelude_enum(name) {
-            return Ok(ty);
-        }
-        // The controller catalog extends the five core schema enums. Use a
-        // reserved declaration namespace, keeping distinct unit enums nominal.
-        let index = crate::model::nodes::CONTROLLER_ENUMS
-            .iter()
-            .position(|&(_, n)| n == name)
-            .ok_or(INVALID)?;
-        let cases = crate::model::nodes::controller_cases(name).ok_or(INVALID)?;
-        let ty = self
-            .types
-            .reserve_nominal(
-                (usize::MAX, count(index)?),
-                NominalTypeKind::Enum,
-                name.into(),
-                Vec::new(),
-            )
-            .map_err(|_| CAP)?;
-        let fields = cases.iter().map(|&n| (n.to_owned(), TY_BOOL_ID)).collect();
-        self.types
-            .define_nominal(ty, fields, (0..short(cases.len())?).collect())
-            .map_err(|_| CAP)?;
-        Ok(ty)
+        self.types.prelude_enum(name).map_err(|_| INVALID)
     }
 }

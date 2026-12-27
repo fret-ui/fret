@@ -43,7 +43,7 @@ extern readonly palette_shortcut: String? = "showcase.palette_shortcut"
 
 extern readonly palette_results: List<CommandOptionData>? = "showcase.palette_results"
 
-extern preview_password: Secret<String> = "gallery.password"
+state preview_password: Secret<String> = ""
 
 state export_open: Bool = false
 

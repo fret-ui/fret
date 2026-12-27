@@ -17,7 +17,7 @@ export component Main() {
                 described_by: &heading
             }
             scroll_view(w: 160px, h: 80px, axis: .y) {
-                host_slot(key: "rows") as export part content
+                host_slot(key: "rows") @wire(headless::TreeView::Content) as export part content
             }
             button(key: "inside", w: 120px, h: 24px)
         }
@@ -25,10 +25,10 @@ export component Main() {
         text &heading("Files")
     }
 }
-export component Entry() {
+export component Entry() wraps headless::TreeView::Item {
     state row_key: String = ""
     state label: String = ""
-    row(w: 160px, h: 24px, skin: EntrySkin) as export part item {
+    row(w: 160px, h: 24px, skin: EntrySkin)  as export part item {
         text(label)
         button(key: "extra", w: 40px, h: 24px)
     }

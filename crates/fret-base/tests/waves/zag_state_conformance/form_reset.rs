@@ -16,53 +16,53 @@ export component Main() {
     col {
         ResettableForm {
             field(key: "checkbox-field") {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     checkbox(key: "checkbox", default_value: false) {
-                        button(key: "check", w: 60px, h: 20px) as export part trigger
+                        button(key: "check", w: 60px, h: 20px) @wire(headless::Checkbox::Trigger) as export part trigger
                     }
                 }
             }
             field {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     switch(key: "switch", default_value: true) {
-                        button(key: "switch-button", w: 60px, h: 20px) as export part trigger
+                        button(key: "switch-button", w: 60px, h: 20px) @wire(headless::Switch::Trigger) as export part trigger
                     }
                 }
             }
             field {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     radio_group(key: "radio", default_value: "first") {
-                        button(key: "first", item_key: "first", w: 60px, h: 20px) as export part item
-                        button(key: "second", item_key: "second", w: 60px, h: 20px) as export part item
+                        button(key: "first", item_key: "first", w: 60px, h: 20px) @wire(headless::RadioGroup::Item) as export part item
+                        button(key: "second", item_key: "second", w: 60px, h: 20px) @wire(headless::RadioGroup::Item) as export part item
                     }
                 }
             }
             field(key: "managed", default_value: "Title") {
-                text_input(key: "title", w: 100px, h: 20px) as export part input
+                text_input(key: "title", w: 100px, h: 20px) @wire(headless::Field::Input) as export part input
             }
             field(key: "native-field") {
-                text_input(key: "native", value <=> native_value using .blur, w: 100px, h: 20px) as export part input
+                text_input(key: "native", value <=> native_value using .blur, w: 100px, h: 20px) @wire(headless::Field::Input) as export part input
             }
             field {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     pin_input(key: "pin", default_value: "12", length: 4) {
-                        text_input(key: "digits", w: 100px, h: 20px) as export part input
+                        text_input(key: "digits", w: 100px, h: 20px) @wire(headless::PinInput::Input) as export part input
                     }
                 }
             }
             field {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     slider(key: "slider", default_value: 2.0, min: 0, max: 10) {
-                        row(w: 100px, h: 20px) as export part track {
-                            row(key: "thumb", w: 12px, h: 20px) as export part thumb
+                        row(w: 100px, h: 20px) @wire(headless::Slider::Track) as export part track {
+                            row(key: "thumb", w: 12px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
                         }
                     }
                 }
             }
             field(key: "amount-field") {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     drag_number(key: "amount", value <=> amount) {
-                        text_input(key: "number", w: 100px, h: 20px) as export part input
+                        text_input(key: "number", w: 100px, h: 20px) @wire(headless::DragNumber::Input) as export part input
                     }
                 }
             }
@@ -403,24 +403,24 @@ component ResettableForm() wraps headless::Form {
 export component Main() {
     ResettableForm {
         field(key: "member") {
-            row as export part input {
+            row @wire(headless::Field::Input) as export part input {
                 if (!swap) {
                     toggle(key: "old", default_value: false) {
-                        button(key: "old-button", w: 80px, h: 24px) as export part trigger
+                        button(key: "old-button", w: 80px, h: 24px) @wire(headless::Toggle::Trigger) as export part trigger
                     }
                 }
                 if (swap) {
                     toggle(key: "replacement", default_value: true) {
-                        button(key: "replacement-button", w: 80px, h: 24px) as export part trigger
+                        button(key: "replacement-button", w: 80px, h: 24px) @wire(headless::Toggle::Trigger) as export part trigger
                     }
                 }
             }
         }
         if (added) {
             field {
-                row as export part input {
+                row @wire(headless::Field::Input) as export part input {
                     toggle(key: "added", default_value: false) {
-                        button(key: "added-button", w: 80px, h: 24px) as export part trigger
+                        button(key: "added-button", w: 80px, h: 24px) @wire(headless::Toggle::Trigger) as export part trigger
                     }
                 }
             }
@@ -467,9 +467,9 @@ extern limit: Number
 export component Main() {
     form(key: "form") {
         field {
-            row as part input {
+            row @wire(headless::Field::Input) as part input {
                 rating(key: "score", value <=> score, count: limit, allow_half: half) {
-                    row as part item
+                    row @wire(headless::Rating::Item) as part item
                 }
             }
         }

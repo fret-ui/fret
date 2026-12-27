@@ -96,8 +96,8 @@ const NUMBER: &str = r#"
 export component Main() {
     drag_number(key: "number", default_value: 20.0, precision: 2) {
         row {
-            row(key: "handle", w: 40px, h: 24px, hit: .opaque) as export part handle
-            text_input(key: "editor", w: 100px, h: 24px) as export part input
+            row(key: "handle", w: 40px, h: 24px, hit: .opaque) @wire(headless::DragNumber::Handle) as export part handle
+            text_input(key: "editor", w: 100px, h: 24px) @wire(headless::DragNumber::Input) as export part input
         }
     }
 }
@@ -237,8 +237,8 @@ fn touch_slider_delivers_live_then_restores_baseline_on_cancel() {
     extern position: Number
     export component Main() {
         slider(key: "slider", value <=> position, w: 160px, h: 32px) {
-            row(w: 160px, h: 32px) as export part track {
-                row(key: "thumb", w: 20px, h: 20px) as export part thumb
+            row(w: 160px, h: 32px) @wire(headless::Slider::Track) as export part track {
+                row(key: "thumb", w: 20px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
             }
         }
     }
@@ -312,8 +312,8 @@ export component Main() {
         col {
             fieldset(key: "group") {
                 field(key: "field", skin: FieldSkin, required: true) {
-                    text_input(key: "editor", value: secret(""), w: 120px, h: 30px) as export part input
-                    text("", key: "error") as export part error
+                    text_input(key: "editor", value: secret(""), w: 120px, h: 30px) @wire(headless::Field::Input) as export part input
+                    text("", key: "error") @wire(headless::Field::Error) as export part error
                 }
             }
             button(key: "sibling", w: 80px, h: 20px)
@@ -577,12 +577,12 @@ fn a_new_wrapped_editor_displaces_old_field_projections() {
 state show: Bool = false
 export component Main() {
     field(key: "field", required: true, error: "Host feedback", error_code: "host") {
-        row as export part input {
+        row @wire(headless::Field::Input) as export part input {
             if (show) {
                 text_input(key: "first")
             }
         }
-        row as export part input {
+        row @wire(headless::Field::Input) as export part input {
             text_input(key: "second", a11y_label: "Secondary editor")
         }
     }
@@ -640,8 +640,8 @@ fn host_owned_segmented_value_waits_for_a_receipt() {
     extern selected: String?
     export component Main() {
         toggle_group(key: "group", value <=> selected, allow_empty: false) {
-            row(key: "first", item_key: "first", w: 120px, h: 28px) as export part item
-            row(key: "second", item_key: "second", w: 120px, h: 28px) as export part item
+            row(key: "first", item_key: "first", w: 120px, h: 28px) @wire(headless::ToggleGroup::Item) as export part item
+            row(key: "second", item_key: "second", w: 120px, h: 28px) @wire(headless::ToggleGroup::Item) as export part item
         }
     }
     "#;
