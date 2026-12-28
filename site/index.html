@@ -425,9 +425,9 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
             <div class="dl-row">
               <dt>
                 <strong>Official registries</strong>
-                <span>Reusable skins for desktop applications and dense studio tools, plus shared icons.</span>
+                <span>Skins for desktop apps, dense studio tools and game HUDs, with a shared set of icons.</span>
               </dt>
-              <dd><code>App</code> <code>Studio</code> <code>Icons</code></dd>
+              <dd><code>App</code> <code>Studio</code> <code>Game</code> <code>Icons</code></dd>
             </div>
           </dl>
         </div>
@@ -471,6 +471,11 @@ renderer.render_screen(&amp;pass_state, &amp;mut ui_pass)?;</code></pre>
                 <th scope="row"><span class="gate-pill">L3</span></th>
                 <td>Stateful <code>UiOp</code> replay</td>
                 <td>Compare retained layout with a fresh Taffy pass, shrink failures with <code>ddmin</code>, and replay the corpus.</td>
+              </tr>
+              <tr>
+                <th scope="row"><span class="gate-pill">L4</span></th>
+                <td>Universal UX Craft Oracle</td>
+                <td>Sample frames at 0, 16 and 50 ms to check that themes switch atomically and leave no ghost pixels. Verify a single focus ring, test cursor fallbacks and scroll clipping across platforms, and run deterministic interaction sweeps alongside 160 real-adapter GPU goldens.</td>
               </tr>
             </tbody>
           </table>

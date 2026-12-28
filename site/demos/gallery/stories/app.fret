@@ -3,127 +3,186 @@
 
 // Gallery: App | Project settings | Edit the project name, switch guides and drag the sample range.
 
-export tokens SettingsTokens as app {
-    surface: Color = #18181b
-    field: Color = #111114
-    hover: Color = #27272a
-    border: Color = #71717a
+export tokens Paper as ui {
+    surface: Color = #09090b
+    card: Color = #18181b
+    raised: Color = #414146
+    line: Color = #36363b
+    edge: Color = #7f7f88
     ink: Color = #fafafa
-    muted: Color = #a1a1aa
-    focus: Color = #a5b4fc
-    accent: Color = #818cf8
-    radius_xs: Length = 2dp
-    radius_sm: Length = 4dp
-    radius_dot: Length = 5dp
-    radius_md: Length = 6dp
-    heading_size: Length = 1.5rem
+    muted: Color = #c2c2cb
+    focus: Color = #93c5fd
+    shadow: Color = #00000055
+    rim: Color = #ffffff10
+    body_size: Length = 0.875rem
+    label_size: Length = 0.8125rem
+    radius_card: Length = 16dp
+    radius_control: Length = 8dp
+    radius_medium: Length = 6dp
+    radius_pill: Length = 999dp
+    slide: Duration = 150ms
+    title_size: Length = 1.375rem
 }
 
-export theme light for SettingsTokens {
+export theme light for Paper {
     surface = #fafafa
-    field = #fff
-    hover = #e4e4e7
-    border = #71717a
+    card = #ffffff
+    raised = #ffffff
+    line = #dedee3
+    edge = #797981
     ink = #18181b
-    muted = #52525b
-    focus = #4338ca
-    accent = #4f46e5
+    muted = #484850
+    focus = #1d4ed8
+    shadow = #18181b14
+    rim = #ffffffcc
 }
 
-export theme high_contrast for SettingsTokens {
-    surface = #000
-    field = #000
-    hover = #292929
-    border = #fff
-    ink = #fff
-    muted = #fff
+export theme high_contrast for Paper @high_contrast {
+    surface = #000000
+    card = #000000
+    raised = #383838
+    line = #ffffff
+    edge = #888888
+    ink = #ffffff
+    muted = #ffffff
     focus = #ffdf6b
-    accent = #ffdf6b
+    shadow = #00000000
+    rim = #00000000
 }
 
-skin SettingsControl {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 12dp
-    bg: $app.field
-    radius: $app.radius_md
-    border: { width: 1px, color: $app.border }
-    when .hover && !.disabled { bg: $app.hover }
-    when .focus_visible { outline: { width: 2dp, color: $app.focus } }
+skin Card {
+    bg: $ui.card
+    radius: $ui.radius_card
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $ui.line }
+    box_shadow: [
+        { offset_y: 1px, inset: true, color: $ui.rim },
+        { offset_y: 2dp, blur: 4dp, color: $ui.shadow },
+        { offset_y: 14dp, blur: 28dp, spread: -10dp, color: $ui.shadow },
+    ]
+}
+
+skin Field {
+    h: 32dp
+    pad_x: 10dp
+    radius: $ui.radius_control
+    corner_smoothing: 0.6
+    bg: $ui.card
+    border: { width: 1px, color: $ui.edge }
+    when .hover { border_color: $ui.ink }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
 }
 
 component ProjectInput(inout value: String) {
-    text_input(
-        w: .fill,
-        skin: SettingsControl,
-        align_y: .center,
-        a11y_label: "Project name",
-        value <=> value,
-    ) as export part field: Skin<Paint>
+    text_input(w: .fill, skin: Field, align_y: .center, a11y_label: "Project name", value <=> value)
+        as export part field: Skin<Paint>
 }
 
-component GuideSwitch(inout value: Bool) wraps headless::Toggle {
+component SaveButton(label: String) wraps headless::Button {
+    event activate()
     row(
-        skin: SettingsControl,
-        value <=> value,
+        h: 32dp,
+        pad_x: 15dp,
         align_y: .center,
-        gap: 8dp,
-        a11y_label: "Show guides",
-    ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint> {
-        frame(
-            w: 10dp,
-            h: 10dp,
-            radius: $app.radius_dot,
-            bg: value ? $app.accent : $app.border,
-            a11y: .decorative,
-        )
-        text(value ? "Guides on" : "Guides off", selectable: false)
+        radius: $ui.radius_control,
+        corner_smoothing: 0.6,
+        bg: $ui.ink,
+        color: $ui.card,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        when .pressed { transform: { scale_x: 0.97, scale_y: 0.97 } }
+        else when .hover { outline: { width: 1px, offset: 1dp, color: $ui.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, font_weight: 600, font_size: $ui.label_size)
     }
 }
 
-skin RangeThumb {
-    w: 16dp
-    h: 20dp
-    radius: $app.radius_sm
-    bg: $app.accent
-    when .focus_visible { outline: { width: 2dp, color: $app.focus } }
-}
-
-component SampleRange(inout value: List<Number>, min: Number = 0.0, max: Number = 100.0) wraps headless::Slider {
-    stack(w: .fill, h: 44dp, value <=> value, min: min, max: max, a11y_label: "Sample window")
-        @wire(headless::Slider::Track)
-        as export part track: Skin<Paint> {
-        frame(
-            w: .fill,
-            h: 4dp,
-            bg: $app.border,
-            radius: $app.radius_xs,
-            anchor: .center,
+component Switch(label: String, inout value: Bool) wraps headless::Switch {
+    row &trigger(
+        w: .fill,
+        h: 32dp,
+        align_y: .center,
+        cursor: .pointer,
+        hit: .opaque,
+        value <=> value,
+        a11y_label: label,
+        radius: $ui.radius_medium,
+    ) @wire(headless::Switch::Trigger) {
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, w: 1fr, font_weight: 550)
+        row(
+            w: 36dp,
+            h: 20dp,
+            pad_x: 2dp,
+            align_y: .center,
+            radius: $ui.radius_pill,
+            bg: value ? $ui.ink : $ui.edge,
             hit: .none,
             a11y: .decorative,
-        )
-        frame &lower(
-            skin: RangeThumb,
-            self_align_x: .start,
-            self_align_y: .center,
-            a11y_label: "Minimum samples",
-        ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
-        frame &upper(
-            skin: RangeThumb,
-            self_align_x: .end,
-            self_align_y: .center,
-            a11y_label: "Maximum samples",
-        ) @wire(headless::Slider::Thumb) as export part thumb: Skin<Paint>
+        ) @wire(headless::Switch::Track) {
+            when &trigger.hover { outline: { width: 1px, offset: 1dp, color: $ui.edge } }
+            frame(
+                w: 16dp,
+                h: 16dp,
+                radius: $ui.radius_pill,
+                bg: $ui.card,
+                transform: { x: value ? 16dp : 0dp },
+                hit: .none,
+                a11y: .decorative,
+            )
+                @wire(headless::Switch::Thumb)
+                @visual_from(&trigger, .pressed)
+                @transition(prop: .x, duration: $ui.slide, curve: .ease_out) {
+                when .rtl { transform: { x: value ? -16dp : 0dp } }
+                when .pressed { transform: { scale_x: 1.12 } }
+            }
+        }
     }
 }
 
-component SaveButton() wraps headless::Button {
-    event activate()
+skin Thumb {
+    w: 16dp
+    h: 16dp
+    radius: $ui.radius_pill
+    bg: $ui.card
+    border: { width: 2dp, color: $ui.ink }
+    hit: .opaque
+    cursor: .ew_resize
+    when .hover { bg: $ui.raised }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+}
 
-    row(skin: SettingsControl, align_y: .center)
-        @wire(headless::Button::Trigger)
-        as export part trigger: Skin<Paint> {
-        on press => emit self::activate()
-        text("Save settings", selectable: false)
+component SampleRange(inout value: List<Number>) wraps headless::Slider {
+    stack(w: .fill, h: 28dp, value <=> value, min: 0.0, max: 100.0, a11y_label: "Sample window") {
+        stack(w: 100% - 16dp, h: 5dp, anchor: .center, hit_slop: 10dp)
+            @wire(headless::Slider::Track)
+            as export part track: Skin<Paint> {
+            frame(
+                w: .fill,
+                h: .fill,
+                bg: $ui.edge,
+                radius: $ui.radius_pill,
+                hit: .none,
+                a11y: .decorative,
+            )
+            frame(
+                w: 0px,
+                h: .fill,
+                bg: $ui.ink,
+                radius: $ui.radius_pill,
+                hit: .none,
+                a11y: .decorative,
+            ) @wire(headless::Slider::Fill)
+            frame &lower(skin: Thumb, anchor: .center, a11y_label: "Minimum samples")
+                @wire(headless::Slider::Thumb)
+                as export part thumb: Skin<Paint>
+            frame &upper(skin: Thumb, anchor: .center, a11y_label: "Maximum samples")
+                @wire(headless::Slider::Thumb)
+                as export part thumb: Skin<Paint>
+        }
     }
 }
 
@@ -133,42 +192,49 @@ export component Demo() {
     state samples: List<Number> = [25.0, 75.0]
     state saves: Int = 0
     state pairing_code: Secret<String> = "DEMO-42"
-
     col &settings(
         w: $view.w,
         h: $view.h,
-        pad: 20dp,
-        gap: 12dp,
-        bg: $app.surface,
-        color: $app.ink,
+        bg: $ui.surface,
+        color: $ui.ink,
+        font_size: $ui.body_size,
         line_height: 1.4x,
+        align_x: .center,
+        align_y: .center,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : SettingsTokens,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
         ) {
-        text("Project settings", font_size: $app.heading_size, font_weight: 650, selectable: false)
-        grid(w: .fill, cols: [.fit, 1fr], gap: 12dp, align_y: .center) {
-            text("Project name", color: $app.muted, selectable: false)
-            ProjectInput &title_field(value <=> title)
-            text("Pairing code", color: $app.muted, selectable: false)
-            row(w: 104dp, h: 1.4rem, align_y: .center, overflow: .clip) {
-                text(pairing_code, w: 100%, truncate: true, selectable: false)
+        col(w: clamp(0dp, 100% - 48dp, 588dp), skin: Card, pad: 24dp, gap: 15dp) {
+            text("Project settings", font_size: $ui.title_size, font_weight: 650)
+            grid(w: .fill, cols: [144dp, 1fr], gap: 12dp, align_y: .center) {
+                text("Project name", color: $ui.muted)
+                ProjectInput &title_field(value <=> title)
+                text("Pairing code", color: $ui.muted)
+                row(w: 112dp, h: 1.625rem, align_y: .center, overflow: .clip) {
+                    text(pairing_code, w: 100%, truncate: true, selectable: false)
+                }
             }
-        }
-        GuideSwitch &guides_switch(value <=> guides)
-        col(w: .fill, gap: 4dp) {
-            text(
-                f"Sample window · {samples[0]:.0}–{samples[1]:.0}",
-                color: $app.muted,
-                selectable: false,
-            )
-            SampleRange &sample_range(value <=> samples)
-        }
-        flow(dir: .row, wrap: true, gap: 10dp, align_y: .center) {
-            SaveButton &save_button() {
-                on activate => set saves = saves + 1
+            frame(w: .fill, h: 1px, bg: $ui.line)
+            Switch &guides_switch(label: "Show guides", value <=> guides)
+            col(w: .fill, gap: 4dp) {
+                row(w: .fill, align_y: .center) {
+                    text("Sample window", w: 1fr, font_weight: 550)
+                    text(
+                        f"{samples[0]:.0} – {samples[1]:.0}",
+                        font_numeric: .tabular,
+                        color: $ui.muted,
+                    )
+                }
+                SampleRange &sample_range(value <=> samples)
             }
-            text(f"Saves: {saves}", color: $app.muted, selectable: false)
+            frame(w: .fill, h: 1px, bg: $ui.line)
+            row(w: .fill, align_y: .center) {
+                text(f"Saves: {saves}", w: 1fr, color: $ui.muted, font_size: $ui.label_size)
+                SaveButton &save_button(label: "Save settings") {
+                    on activate => set saves = saves + 1
+                }
+            }
         }
     }
 }

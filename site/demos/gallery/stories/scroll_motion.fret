@@ -3,35 +3,72 @@
 
 // Gallery: Rendering & Motion | Scroll & motion | Switch routes and scroll the stops to reveal both edge fades.
 
-export tokens Palette as ui {
-    paper: Color = #111822
-    panel: Color = #213047
-    ink: Color = #f1f7ff
-    muted: Color = #b8c9e0
-    accent: Color = #74dfd2
-    edge: Color = #8aaafc
-    radius: Length = 12dp
+export tokens Paper as ui {
     clear: Color = #0000
     opaque: Color = #fff
-    title: Length = 1.5rem
+    route: Color = #7de2c0
+    surface: Color = #09090b
+    card: Color = #18181b
+    tray: Color = #27272a
+    raised: Color = #414146
+    line: Color = #36363b
+    edge: Color = #85858f
+    ink: Color = #fafafa
+    muted: Color = #c2c2cb
+    focus: Color = #93c5fd
+    shadow: Color = #00000055
+    rim: Color = #ffffff10
+    body_size: Length = 0.875rem
+    caption_size: Length = 0.75rem
+    label_size: Length = 0.8125rem
+    radius_card: Length = 16dp
+    radius_option: Length = 7dp
+    radius_pill: Length = 999dp
+    radius_tray: Length = 10dp
+    selection: Duration = 160ms
+    title_size: Length = 1.5625rem
 }
 
-export theme light for Palette {
-    paper = #f2f5fa
-    panel = #dfe8f5
-    ink = #132541
-    muted = #364c69
-    accent = #00675f
-    edge = #2847b6
+export theme light for Paper {
+    route = #00533e
+    surface = #fafafa
+    card = #ffffff
+    tray = #f0f0f2
+    raised = #ffffff
+    line = #dedee3
+    edge = #71717a
+    ink = #18181b
+    muted = #484850
+    focus = #1d4ed8
+    shadow = #18181b14
+    rim = #ffffffcc
 }
 
-export theme high_contrast for Palette {
-    paper = #000
-    panel = #171717
-    ink = #fff
-    muted = #fff
-    accent = #ffdf6b
-    edge = #fff
+export theme high_contrast for Paper @high_contrast {
+    route = #ffdf6b
+    surface = #000000
+    card = #000000
+    tray = #141414
+    raised = #383838
+    line = #ffffff
+    edge = #ffffff
+    ink = #ffffff
+    muted = #ffffff
+    focus = #ffdf6b
+    shadow = #00000000
+    rim = #00000000
+}
+
+skin Card {
+    bg: $ui.card
+    radius: $ui.radius_card
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $ui.line }
+    box_shadow: [
+        { offset_y: 1px, inset: true, color: $ui.rim },
+        { offset_y: 2dp, blur: 4dp, color: $ui.shadow },
+        { offset_y: 14dp, blur: 28dp, spread: -10dp, color: $ui.shadow },
+    ]
 }
 
 struct Stop {
@@ -52,21 +89,47 @@ const stops: List<Stop> = [
     { id: 8u64, number: "08", outbound: "North summit", inbound: "Harbor station" },
 ]
 
-skin Action {
-    pad_x: 14dp
-    h: 44dp
-    radius: $ui.radius
-    bg: $ui.panel
-    when .hover { border: { width: 1px, color: $ui.accent } }
-    when .pressed { opacity: 0.8 }
-    when .focus_visible { outline: { width: 2dp, color: $ui.edge } }
-}
-
-component Choice(label: String) wraps headless::Button {
+component Tab(label: String, active: Bool) wraps headless::Button {
     event activate()
-    row(skin: Action, align_y: .center, a11y_label: label) @wire(headless::Button::Trigger) {
+    stack(
+        w: 1fr,
+        h: 30dp,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+        radius: $ui.radius_option,
+    ) @wire(headless::Button::Trigger) {
         on press => emit self::activate()
-        text(label, selectable: false)
+        when .focus_visible { outline: { width: 2dp, offset: 1dp, color: $ui.focus } }
+        when .pressed { bg: $ui.raised }
+        else when .hover && !active { border: { width: 1px, color: $ui.edge } }
+        if active {
+            frame(
+                w: .fill,
+                h: .fill,
+                radius: $ui.radius_option,
+                corner_smoothing: 0.6,
+                bg: $ui.raised,
+                border: { width: 1px, color: $ui.edge },
+                box_shadow: { offset_y: 1dp, blur: 3dp, color: $ui.shadow },
+                hit: .none,
+                a11y: .decorative,
+            )
+                @flip(
+                    key: "selection",
+                    duration: $env.prefers_reduced_motion ? 0ms : $ui.selection,
+                    curve: .ease_out,
+                    mode: .redraw,
+                )
+        }
+        text(
+            label,
+            anchor: .center,
+            font_weight: 600,
+            font_size: $ui.label_size,
+            color: active ? $ui.ink : $ui.muted,
+            hit: .none,
+        )
     }
 }
 
@@ -75,89 +138,119 @@ export component Demo() {
     col(
         w: $view.w,
         h: $view.h,
-        gap: 16dp,
-        pad: 24dp,
-        bg: $ui.paper,
+        bg: $ui.surface,
         color: $ui.ink,
+        font_size: $ui.body_size,
         line_height: 1.4x,
+        align_x: .center,
+        align_y: .center,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Palette,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
         ) {
-        text("Coastal line", font_size: $ui.title, font_weight: 700)
-        row(gap: 12dp) {
-            col(gap: 5dp) {
-                Choice(label: "Outbound") {
-                    on activate => set return_trip = false
+        row(w: clamp(0dp, 100% - 48dp, 764dp), h: 336dp, skin: Card, pad: 26dp, gap: 30dp) {
+            col(w: 260dp, h: .fill, gap: 16dp) {
+                text(
+                    "COASTAL LINE",
+                    color: $ui.route,
+                    letter_spacing: 1.4px,
+                    font_size: $ui.caption_size,
+                    font_weight: 700,
+                )
+                text(
+                    return_trip ? "To Harbor station" : "To North summit",
+                    font_weight: 650,
+                    font_size: $ui.title_size,
+                )
+                row(
+                    w: .fill,
+                    pad: 3dp,
+                    radius: $ui.radius_tray,
+                    corner_smoothing: 0.6,
+                    bg: $ui.tray,
+                ) {
+                    Tab(label: "Outbound", active: !return_trip) {
+                        on activate => set return_trip = false
+                    }
+                    Tab(label: "Return", active: return_trip) {
+                        on activate => set return_trip = true
+                    }
                 }
-                if !return_trip {
-                    frame(w: .fill, h: 3dp, bg: $ui.accent)
-                        @flip(key: "selection", duration: 180ms, curve: .ease_out)
-                }
+                frame(w: .fill, h: 1fr)
+                text("8 stops", font_weight: 600)
+                text("Scroll to see the full route.", color: $ui.muted, font_size: $ui.label_size)
             }
-            col(gap: 5dp) {
-                Choice(label: "Return") {
-                    on activate => set return_trip = true
-                }
-                if return_trip {
-                    frame(w: .fill, h: 3dp, bg: $ui.accent)
-                        @flip(key: "selection", duration: 180ms, curve: .ease_out)
-                }
-            }
-        }
-        text(return_trip ? "To Harbor station" : "To North summit", color: $ui.muted)
-        stack(w: .fill, h: 1fr, isolation: .isolate) @scroll_scope {
-            scroll_view(
-                w: .fill,
-                h: .fill,
-                axis: .y,
-                scroll_bounce: {
-                    enabled: true,
-                    resistance: ratio(0.4),
-                    max_overscroll: 48dp,
-                    response: 12.0,
-                    damping: 0.8,
-                },
-            ) {
-                col(w: .fill, h: .fit, pad_x: 18dp, bg: $ui.panel, radius: $ui.radius) {
-                    for stop in stops key stop.id {
-                        row(w: .fill, h: 48dp, align_y: .center, gap: 16dp) {
-                            text(stop.number, color: $ui.accent)
-                            text(return_trip ? stop.inbound : stop.outbound)
+            frame(w: 1px, h: .fill, bg: $ui.line)
+            stack(w: 1fr, h: .fill, isolation: .isolate) @scroll_scope {
+                scroll_view(
+                    w: .fill,
+                    h: .fill,
+                    axis: .y,
+                    scroll_bounce: {
+                        enabled: true,
+                        resistance: ratio(0.4),
+                        max_overscroll: 48dp,
+                        response: 12.0,
+                        damping: 0.8,
+                    },
+                ) {
+                    col(w: .fill, h: .fit, pad_x: 4dp) {
+                        for stop in stops key stop.id {
+                            row(w: .fill, h: 47dp, align_y: .center, gap: 18dp) {
+                                text(stop.number, w: 24dp, color: $ui.muted, font_numeric: .tabular)
+                                stack(w: 14dp, h: .fill, a11y: .decorative, hit: .none) {
+                                    frame(
+                                        w: 2dp,
+                                        h: stop.id == 1u64 || stop.id == 8u64 ? 50% : 100%,
+                                        self_align_x: .center,
+                                        self_align_y: stop.id == 1u64 ? .end : .start,
+                                        bg: $ui.edge,
+                                    )
+                                    frame(
+                                        w: 12dp,
+                                        h: 12dp,
+                                        radius: $ui.radius_pill,
+                                        anchor: .center,
+                                        border: { width: 2dp, color: $ui.route },
+                                        bg: stop.id == 1u64 || stop.id == 8u64 ? $ui.route : $ui.card,
+                                    )
+                                }
+                                text(return_trip ? stop.inbound : stop.outbound, font_weight: 550)
+                            }
                         }
                     }
                 }
+                frame(
+                    w: .fill,
+                    h: .fill,
+                    hit: .none,
+                    a11y: .decorative,
+                    blend_mode: .dst_in,
+                    bg: linear_gradient(
+                        90deg,
+                        [
+                            (
+                                scroll.can_scroll_y ? mix_color(
+                                    $ui.opaque,
+                                    $ui.clear,
+                                    scroll.progress_y,
+                                ) : $ui.opaque,
+                                0%,
+                            ),
+                            ($ui.opaque, 10%),
+                            ($ui.opaque, 90%),
+                            (
+                                scroll.can_scroll_y ? mix_color(
+                                    $ui.clear,
+                                    $ui.opaque,
+                                    scroll.progress_y,
+                                ) : $ui.opaque,
+                                100%,
+                            ),
+                        ],
+                    ),
+                )
             }
-            frame(
-                w: .fill,
-                h: .fill,
-                hit: .none,
-                a11y: .decorative,
-                blend_mode: .dst_in,
-                bg: linear_gradient(
-                    90deg,
-                    [
-                        (
-                            scroll.can_scroll_y ? mix_color(
-                                $ui.opaque,
-                                $ui.clear,
-                                scroll.progress_y,
-                            ) : $ui.opaque,
-                            0%,
-                        ),
-                        ($ui.opaque, 14%),
-                        ($ui.opaque, 86%),
-                        (
-                            scroll.can_scroll_y ? mix_color(
-                                $ui.clear,
-                                $ui.opaque,
-                                scroll.progress_y,
-                            ) : $ui.opaque,
-                            100%,
-                        ),
-                    ],
-                ),
-            )
         }
     }
 }

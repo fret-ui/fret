@@ -3879,7 +3879,7 @@ fn capture_p88_showcase(out_dir: &Path) -> Result<()> {
     let mut renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
     renderer.set_max_new_glyphs_per_frame(std::num::NonZeroU32::MAX);
 
-    // 1. Capture all 5 Playground presets (Dark + Light) at 2x Retina scale.
+    // 1. Capture the Playground presets (Dark + Light) at 2x Retina scale.
     let mut preset_fonts = showcase_fonts(true);
     code_highlight::capture_playground_presets(
         &device,
@@ -4221,6 +4221,10 @@ pub(super) fn run() -> Result<()> {
             "--capture-dir" => {
                 let path = args.next().ok_or("--capture-dir requires a path")?;
                 return capture::run(Some(Path::new(&path)));
+            }
+            "--capture-site" => {
+                let path = args.next().ok_or("--capture-site requires a path")?;
+                return code_highlight::capture_site(Path::new(&path));
             }
             "--capture-p88" => {
                 let path = args.next().ok_or("--capture-p88 requires a path")?;

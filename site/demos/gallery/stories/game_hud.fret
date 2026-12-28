@@ -3,79 +3,100 @@
 
 // Gallery: Game & HUD | Combat relay | Manage shields and cover with Tab and Space.
 
-export tokens FlightTokens as hud {
-    surface: Color = #0c1820
-    panel: Color = #142630
-    track: Color = #2f4651
-    border: Color = #35535c
-    ink: Color = #e0f6f2
-    muted: Color = #9ac1c6
-    accent: Color = #57d4b7
-    hover: Color = #244653
-    pressed: Color = #1b3540
-    focus: Color = #f4c887
-    radius_xs: Length = 2dp
-    radius_dot: Length = 4dp
-    radius_md: Length = 5dp
-    label_size: Length = 0.75rem
-    heading_size: Length = 1.625rem
+export tokens Flight as hud {
+    surface: Color = #080f15
+    panel: Color = #101f29
+    line: Color = #354854
+    track: Color = #344754
+    ink: Color = #f5fbff
+    muted: Color = #b5cbd7
+    teal: Color = #60efd0
+    amber: Color = #ffd18a
+    edge: Color = #829da9
+    body_size: Length = 0.875rem
+    caption_size: Length = 0.75rem
+    display_size: Length = 1.625rem
+    label_size: Length = 0.8125rem
+    panel_shadow: Color = #00000038
+    radius_button: Length = 5dp
+    radius_panel: Length = 12dp
+    radius_pill: Length = 999dp
+    radius_track: Length = 2dp
+    title_size: Length = 1.875rem
 }
 
-export theme light for FlightTokens {
-    surface = #dce7ea
-    panel = #f6fafb
-    track = #bdd0d8
-    border = #577984
-    ink = #19323d
-    muted = #365563
-    accent = #007f6b
-    hover = #d6e8ec
-    pressed = #bfd8de
-    focus = #894a0c
+export theme light for Flight {
+    surface = #e6eef0
+    panel = #ffffff
+    line = #bdccd1
+    track = #d3dfe3
+    ink = #101c25
+    muted = #314855
+    teal = #005247
+    amber = #773700
+    edge = #526b77
 }
 
-export theme high_contrast for FlightTokens {
-    surface = #000
-    panel = #000
-    track = #545454
-    border = #fff
-    ink = #fff
-    muted = #fff
-    hover = #263342
-    pressed = #17212b
-    focus = #ffdf6b
-}
-
-skin ConsoleControl {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 12dp
-    radius: $hud.radius_md
-    bg: $hud.panel
-    border: { width: 1px, color: $hud.border }
-    when .hover && !.disabled { bg: $hud.hover }
-    when .pressed && !.disabled { bg: $hud.pressed }
-    when .focus_visible { outline: { width: 2dp, color: $hud.focus } }
+export theme high_contrast for Flight @high_contrast {
+    surface = #000000
+    panel = #000000
+    line = #ffffff
+    track = #444444
+    ink = #ffffff
+    muted = #ffffff
+    teal = #7affee
+    amber = #ffe16c
+    edge = #ffffff
 }
 
 component Meter(label: String, reading: String, tint: Color, level: Size) {
-    col(w: 1fr, pad: 10dp, gap: 6dp, bg: $hud.panel, radius: $hud.radius_md)
-        as export part surface: Skin<Paint> {
-        text(label, color: $hud.muted, font_size: $hud.label_size, selectable: false)
-        text(reading, w: .fill, truncate: true, selectable: false)
-        frame(w: .fill, h: 5dp, bg: $hud.track, radius: $hud.radius_xs, a11y: .decorative) {
-            frame(w: level, h: .fill, bg: tint, radius: $hud.radius_xs)
+    col(w: 1fr, gap: 12dp) as export part surface: Skin<Paint> {
+        row(w: .fill, align_y: .center, gap: 7dp) {
+            text(
+                label,
+                w: 1fr,
+                color: tint,
+                font_size: $hud.label_size,
+                letter_spacing: 1.2px,
+                font_weight: 700,
+            )
+            text(reading, font_weight: 650, font_size: $hud.display_size)
+            text("/ 100", color: $hud.muted, font_weight: 550)
+        }
+        stack(w: .fill, h: 12dp, a11y: .decorative, hit: .none) {
+            frame(w: .fill, h: .fill, bg: $hud.track, radius: $hud.radius_track) {
+                frame(w: level, h: .fill, bg: tint, radius: $hud.radius_track)
+            }
+            row(w: .fill, h: .fill) {
+                for mark in [1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64, 10u64] key mark {
+                    frame(w: 1fr, h: .fill, border_end: { width: 2dp, color: $hud.panel })
+                }
+            }
         }
     }
 }
 
-component PulseButton(label: String) wraps headless::Button {
+component PulseButton(label: String, primary: Bool = false) wraps headless::Button {
     event activate()
-
-    row(skin: ConsoleControl, align_y: .center, a11y_label: label)
-        @wire(headless::Button::Trigger)
-        as export part trigger: Skin<Paint> {
+    row(
+        h: 36dp,
+        w: 132dp,
+        align_y: .center,
+        align_x: .center,
+        bg: primary ? $hud.teal : $hud.panel,
+        color: primary ? $hud.panel : $hud.ink,
+        radius: $hud.radius_button,
+        corner_smoothing: 0.6,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text(label, selectable: false)
+        when !primary { border: { width: 1px, color: $hud.edge } }
+        when .pressed { transform: { scale_x: 0.97, scale_y: 0.97 } }
+        else when .hover { outline: { width: 1px, offset: 2dp, color: $hud.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $hud.amber } }
+        text(label, hit: .none, max_lines: 1, font_weight: 650)
     }
 }
 
@@ -85,45 +106,80 @@ export component Demo() {
     col(
         w: $view.w,
         h: $view.h,
-        pad: 22dp,
-        gap: 14dp,
         bg: $hud.surface,
         color: $hud.ink,
+        font_size: $hud.body_size,
         line_height: 1.4x,
+        align_x: .center,
+        align_y: .center,
+        font_numeric: .tabular,
+        gap: 18dp,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : FlightTokens,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Flight,
         ) {
-        row(w: .fill, align_y: .center) {
-            text("DELTA   /   07", w: 1fr, color: $hud.accent, font_weight: 700)
-            row(bg: $hud.track, radius: $hud.radius_md, pad: 6dp) {
-                text(cover ? "IN COVER" : "EXPOSED", font_size: $hud.label_size, selectable: false)
+        col(
+            w: clamp(0dp, 100% - 56dp, 764dp),
+            gap: 22dp,
+            pad: 28dp,
+            bg: $hud.panel,
+            radius: $hud.radius_panel,
+            corner_smoothing: 0.6,
+            border: { width: 1px, color: $hud.line },
+            box_shadow: { offset_y: 12dp, blur: 32dp, spread: -10dp, color: $hud.panel_shadow },
+        ) {
+            row(w: .fill, align_y: .center, gap: 10dp) {
+                frame(w: 22dp, h: 3dp, bg: $hud.teal)
+                text(
+                    "DELTA   /   07",
+                    w: 1fr,
+                    letter_spacing: 1.5px,
+                    color: $hud.teal,
+                    font_size: $hud.caption_size,
+                    font_weight: 700,
+                )
+                frame(w: 7dp, h: 7dp, radius: $hud.radius_pill, bg: cover ? $hud.teal : $hud.amber)
+                text(
+                    cover ? "IN COVER" : "EXPOSED",
+                    font_size: $hud.caption_size,
+                    font_weight: 700,
+                    letter_spacing: 1px,
+                )
+            }
+            text("Hold the relay", font_size: $hud.title_size, font_weight: 700)
+            row(w: .fill, gap: 30dp) {
+                Meter(
+                    label: "ARMOR",
+                    reading: cover ? "84" : "36",
+                    tint: $hud.amber,
+                    level: cover ? 84% : 36%,
+                )
+                Meter(
+                    label: "SHIELD",
+                    reading: fired ? "25" : "100",
+                    tint: $hud.teal,
+                    level: fired ? 25% : 100%,
+                )
+            }
+            frame(w: .fill, h: 1px, bg: $hud.line)
+            row(w: .fill, align_y: .center, gap: 12dp) {
+                text(
+                    fired ? "Pulse cooling down · 1 turn" : "Pulse ready",
+                    w: 1fr,
+                    color: $hud.muted,
+                )
+                PulseButton(label: fired ? "Next turn" : "Fire pulse", primary: true) {
+                    on activate => set fired = !fired
+                }
+                PulseButton(label: cover ? "Advance" : "Take cover") {
+                    on activate => set cover = !cover
+                }
             }
         }
-        text("Hold the relay", font_size: $hud.heading_size, font_weight: 700)
-        row(w: .fill, gap: 10dp) {
-            Meter(
-                label: "ARMOR",
-                reading: cover ? "84 / 100" : "36 / 100",
-                tint: $hud.focus,
-                level: cover ? 84% : 36%,
-            )
-            Meter(
-                label: "SHIELD",
-                reading: fired ? "25 / 100" : "100 / 100",
-                tint: $hud.accent,
-                level: fired ? 25% : 100%,
-            )
-        }
-        text(fired ? "Pulse cooling down · 1 turn" : "Pulse ready", color: $hud.muted)
-        row(w: .fill, gap: 12dp) {
-            PulseButton(label: fired ? "Next turn" : "Fire pulse") {
-                on activate => set fired = !fired
-            }
-            PulseButton(label: cover ? "Advance" : "Take cover") {
-                on activate => set cover = !cover
-            }
-        }
-        text("Tab to select an action. Press Space to execute.", w: .fill, color: $hud.muted)
+        text(
+            "Tab to select an action. Press Space to execute.",
+            color: $hud.muted,
+            font_size: $hud.label_size,
+        )
     }
 }

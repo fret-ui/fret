@@ -98,6 +98,7 @@ REQUIRED_FILES = (
     "demos/playground/presets/focus-draft.fret",
     "demos/playground/presets/backdrop-blur.fret",
     "demos/playground/presets/dual-skin.fret",
+    "demos/playground/presets/nova-themes.fret",
     "demos/playground/presets/virtual-list.fret",
     "docs/authoring/best-practices.md",
     "docs/authoring/recipes.md",

@@ -3,50 +3,107 @@
 
 // Gallery: Localization | Localization & RTL | Mirror the route while keeping times and the booking code left to right.
 
-export tokens Palette as ui {
-    paper: Color = #111822
-    panel: Color = #213047
-    ink: Color = #f1f7ff
-    muted: Color = #b8c9e0
-    accent: Color = #74dfd2
-    edge: Color = #8aaafc
-    radius: Length = 12dp
-    title: Length = 1.5rem
+export tokens Paper as ui {
+    route: Color = #7de2c0
+    surface: Color = #09090b
+    card: Color = #18181b
+    tray: Color = #27272a
+    line: Color = #36363b
+    edge: Color = #85858f
+    ink: Color = #fafafa
+    muted: Color = #c2c2cb
+    focus: Color = #93c5fd
+    shadow: Color = #00000055
+    rim: Color = #ffffff10
+    body_size: Length = 0.875rem
+    label_size: Length = 0.8125rem
+    radius_card: Length = 16dp
+    radius_control: Length = 8dp
+    radius_pill: Length = 999dp
+    time_size: Length = 2rem
+    title_size: Length = 1.4375rem
 }
 
-export theme light for Palette {
-    paper = #f2f5fa
-    panel = #dfe8f5
-    ink = #132541
-    muted = #364c69
-    accent = #00675f
-    edge = #2847b6
+export theme light for Paper {
+    route = #00533e
+    surface = #fafafa
+    card = #ffffff
+    tray = #f0f0f2
+    line = #dedee3
+    edge = #71717a
+    ink = #18181b
+    muted = #484850
+    focus = #1d4ed8
+    shadow = #18181b14
+    rim = #ffffffcc
 }
 
-export theme high_contrast for Palette {
-    paper = #000
-    panel = #171717
-    ink = #fff
-    muted = #fff
-    accent = #ffdf6b
-    edge = #fff
+export theme high_contrast for Paper @high_contrast {
+    route = #ffdf6b
+    surface = #000000
+    card = #000000
+    tray = #141414
+    line = #ffffff
+    edge = #ffffff
+    ink = #ffffff
+    muted = #ffffff
+    focus = #ffdf6b
+    shadow = #00000000
+    rim = #00000000
 }
 
-skin Action {
-    pad_x: 14dp
-    h: 44dp
-    radius: $ui.radius
-    bg: $ui.panel
-    when .hover { border: { width: 1px, color: $ui.accent } }
-    when .pressed { opacity: 0.8 }
-    when .focus_visible { outline: { width: 2dp, color: $ui.edge } }
+skin Card {
+    bg: $ui.card
+    radius: $ui.radius_card
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $ui.line }
+    box_shadow: [
+        { offset_y: 1px, inset: true, color: $ui.rim },
+        { offset_y: 2dp, blur: 4dp, color: $ui.shadow },
+        { offset_y: 14dp, blur: 28dp, spread: -10dp, color: $ui.shadow },
+    ]
 }
 
 component Choice(label: String) wraps headless::Button {
     event activate()
-    row(skin: Action, align_y: .center, a11y_label: label) @wire(headless::Button::Trigger) {
+    row(
+        h: 32dp,
+        pad_x: 15dp,
+        align_y: .center,
+        radius: $ui.radius_control,
+        corner_smoothing: 0.6,
+        bg: $ui.route,
+        color: $ui.card,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text(label, selectable: false)
+        when .pressed { transform: { scale_x: 0.97, scale_y: 0.97 } }
+        else when .hover { outline: { width: 1px, offset: 1dp, color: $ui.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, font_weight: 600, font_size: $ui.label_size)
+    }
+}
+
+component Stop(label: String, station: String, time: String) {
+    col(w: 1fr, gap: 6dp) {
+        text(
+            label,
+            w: .fill,
+            text_align: .start,
+            color: $ui.muted,
+            font_size: $ui.label_size,
+            font_weight: 550,
+        )
+        text(
+            time,
+            direction: .ltr,
+            font_numeric: .tabular,
+            font_size: $ui.time_size,
+            font_weight: 650,
+        )
+        text(station, w: .fill, text_align: .start, color: $ui.muted)
     }
 }
 
@@ -55,44 +112,88 @@ export component Demo() {
     col(
         w: $view.w,
         h: $view.h,
-        gap: 16dp,
-        pad: 24dp,
-        bg: $ui.paper,
+        bg: $ui.surface,
         color: $ui.ink,
+        font_size: $ui.body_size,
         line_height: 1.4x,
+        align_x: .center,
+        align_y: .center,
+        gap: 18dp,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Palette,
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
         ) {
-        text(
-            t("trip-dispatch"),
-            font_size: $ui.title,
-            font_weight: 700,
-            text_align: .start,
-            w: .fill,
-        )
-        text("Switch RTL above to mirror the itinerary.", color: $ui.muted, w: .fill)
         col(
-            w: .fill,
-            gap: 16dp,
-            bg: $ui.panel,
-            pad_start: 18dp,
-            pad_end: 26dp,
-            pad_y: 18dp,
-            radius: $ui.radius,
+            w: clamp(0dp, 100% - 48dp, 644dp),
+            skin: Card,
+            pad_start: 28dp,
+            pad_end: 28dp,
+            pad_y: 24dp,
+            gap: 20dp,
         ) {
-            row(w: .fill, gap: 12dp) {
-                text(t("trip-departure"), w: 1fr, text_align: .start)
-                text("08:45", direction: .ltr, color: $ui.accent)
+            row(w: .fill, align_y: .center) {
+                text(
+                    t("trip-dispatch"),
+                    font_size: $ui.title_size,
+                    font_weight: 650,
+                    text_align: .start,
+                    w: 1fr,
+                )
+                row(
+                    pad_x: 12dp,
+                    h: 26dp,
+                    align_y: .center,
+                    radius: $ui.radius_pill,
+                    bg: $ui.tray,
+                    border: { width: 1px, color: $ui.line },
+                ) {
+                    text(
+                        "TR-742 / B-06",
+                        direction: .ltr,
+                        font_size: $ui.label_size,
+                        font_numeric: .tabular,
+                        selectable: true,
+                    )
+                }
             }
-            row(w: .fill, gap: 12dp) {
-                text(t("trip-arrival"), w: 1fr, text_align: .start)
-                text("12:20", direction: .ltr, color: $ui.accent)
+            frame(w: .fill, h: 1px, bg: $ui.line)
+            row(w: .fill, align_y: .center, gap: 28dp) {
+                Stop(label: t("trip-departure"), station: "Harbor station", time: "08:45")
+                col(w: 180dp, gap: 6dp, align_x: .center) {
+                    text(
+                        "3 h 35 min",
+                        direction: .ltr,
+                        font_size: $ui.label_size,
+                        font_numeric: .tabular,
+                        color: $ui.route,
+                        font_weight: 600,
+                    )
+                    row(w: .fill, align_y: .center, a11y: .decorative) {
+                        frame(
+                            w: 10dp,
+                            h: 10dp,
+                            radius: $ui.radius_pill,
+                            border: { width: 2dp, color: $ui.route },
+                        )
+                        frame(w: 1fr, h: 2dp, bg: $ui.route)
+                        frame(w: 10dp, h: 10dp, radius: $ui.radius_pill, bg: $ui.route)
+                    }
+                }
+                Stop(label: t("trip-arrival"), station: "North summit", time: "12:20")
             }
-        }
-        text("TR-742 / B-06", direction: .ltr, color: $ui.muted)
-        Choice(label: sent ? t("trip-confirmed") : t("trip-confirm")) {
-            on activate => set sent = !sent
+            frame(w: .fill, h: 1px, bg: $ui.line)
+            row(w: .fill, align_y: .center, gap: 12dp) {
+                text(
+                    "Use RTL above to mirror the itinerary",
+                    w: 1fr,
+                    text_align: .start,
+                    color: $ui.muted,
+                    font_size: $ui.label_size,
+                )
+                Choice(label: sent ? t("trip-confirmed") : t("trip-confirm")) {
+                    on activate => set sent = !sent
+                }
+            }
         }
     }
 }

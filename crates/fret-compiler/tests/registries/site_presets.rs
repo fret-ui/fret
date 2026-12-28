@@ -102,6 +102,7 @@ fn all_site_demo_modules_compile_format_and_verify() {
         "playground/presets/dual-skin.fret",
         "playground/presets/focus-draft.fret",
         "playground/presets/game-hud.fret",
+        "playground/presets/nova-themes.fret",
         "playground/presets/virtual-list.fret",
     ];
     assert_eq!(

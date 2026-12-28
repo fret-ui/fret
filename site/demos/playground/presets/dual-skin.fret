@@ -1,378 +1,347 @@
 @fret(1)
-export tokens StudioTokens as studio {
-    surface: Color = #0b0e14
-    card: Color = #121722
-    elevated: Color = #1a2232
-    border: Color = #253044
-    rim: Color = #ffffff14
-    shadow_key: Color = #00000066
-    ink: Color = #f1f5f9
-    secondary: Color = #b6c4d8
-    muted: Color = #8295b0
-    accent: Color = #38bdf8
-    accent_end: Color = #818cf8
-    accent_tint: Color = #38bdf822
-    accent_border: Color = #38bdf850
-    radius_sm: Length = 6dp
-    radius_md: Length = 10dp
-    radius_lg: Length = 14dp
-    radius_pill: Length = 999dp
-    micro_size: Length = 0.6875rem
-    label_size: Length = 0.75rem
+export tokens Paper as ui {
+    surface: Color = #09090b
+    card: Color = #18181b
+    line: Color = #36363b
+    edge: Color = #85858f
+    ink: Color = #fafafa
+    muted: Color = #c2c2cb
+    focus: Color = #93c5fd
+    shadow: Color = #00000055
+    rim: Color = #ffffff10
     body_size: Length = 0.875rem
-    heading_size: Length = 1.375rem
+    caption_size: Length = 0.75rem
+    display_size: Length = 1.625rem
+    label_size: Length = 0.8125rem
+    radius_card: Length = 16dp
+    radius_control: Length = 8dp
+    section_size: Length = 1.1875rem
 }
 
-export tokens AppTokens as app {
-    surface: Color = #151922
-    card: Color = #1c222e
-    field: Color = #11151d
-    handle: Color = #242c3b
-    handle_hover: Color = #2f3a4f
-    handle_pressed: Color = #1b2230
-    ink: Color = #f4f7fb
-    secondary: Color = #c5d1e0
-    muted: Color = #8e9eb4
-    border: Color = #334155
-    border_subtle: Color = #253041
-    accent: Color = #6366f1
-    accent_tint: Color = #6366f124
-    accent_pressed_tint: Color = #6366f13c
-    focus: Color = #818cf8
-    rim: Color = #ffffff14
-    shadow_key: Color = #00000055
-    radius_xs: Length = 5dp
-    radius_sm: Length = 8dp
-    radius_lg: Length = 14dp
-    radius_pill: Length = 999dp
-    motion_fast: Duration = 90ms
-}
-
-export theme light for AppTokens {
-    surface = #f8fafc
+export theme light for Paper {
+    surface = #fafafa
     card = #ffffff
-    field = #ffffff
-    handle = #f1f5f9
-    handle_hover = #e2e8f0
-    handle_pressed = #cbd5e1
-    ink = #0f172a
-    secondary = #334155
-    muted = #475569
-    border = #cbd5e1
-    border_subtle = #e2e8f0
-    accent = #4338ca
-    accent_tint = #4338ca14
-    accent_pressed_tint = #4338ca28
-    focus = #4f46e5
+    line = #dedee3
+    edge = #71717a
+    ink = #18181b
+    muted = #484850
+    focus = #1d4ed8
+    shadow = #18181b14
     rim = #ffffffcc
-    shadow_key = #0f172a1c
 }
 
-export theme high_contrast for AppTokens {
+export theme high_contrast for Paper @high_contrast {
     surface = #000000
     card = #000000
-    field = #000000
-    handle = #1a1a1a
-    handle_hover = #333333
-    handle_pressed = #404040
+    line = #ffffff
+    edge = #ffffff
     ink = #ffffff
-    secondary = #ffffff
-    muted = #e5e5e5
-    border = #ffffff
-    border_subtle = #ffffff
-    accent = #ffdf6b
-    accent_tint = #292200
-    accent_pressed_tint = #473b00
+    muted = #ffffff
     focus = #ffdf6b
+    shadow = #00000000
     rim = #00000000
-    shadow_key = #00000000
 }
 
-skin AppInspectorCard {
-    pad: 16dp
-    gap: 12dp
-    bg: $app.card
-    color: $app.ink
-    radius: $app.radius_lg
+skin Card {
+    bg: $ui.card
+    radius: $ui.radius_card
     corner_smoothing: 0.6
-    border: { width: 1px, color: $app.border_subtle }
-    when !.high_contrast {
-        box_shadow: [
-            { offset_y: 1px, inset: true, color: $app.rim },
-            { offset_y: 12dp, blur: 28dp, spread: -8dp, color: $app.shadow_key },
-        ]
-    }
+    border: { width: 1px, color: $ui.line }
+    box_shadow: [
+        { offset_y: 1px, inset: true, color: $ui.rim },
+        { offset_y: 2dp, blur: 4dp, color: $ui.shadow },
+        { offset_y: 14dp, blur: 28dp, spread: -10dp, color: $ui.shadow },
+    ]
 }
 
-skin AppField {
-    h: clamp(38dp, .fit, 64dp)
-    pad_x: 11dp
-    bg: $app.field
-    color: $app.ink
-    radius: $app.radius_sm
-    corner_smoothing: 0.6
-    border: { width: 1px, color: $app.border }
-    @transition(prop: .border_color, duration: $app.motion_fast, curve: .ease_out)
-    when .hover && !.disabled { border_color: $app.focus }
-    when .focus_visible {
-        border_color: $app.focus
-        outline: { width: 2dp, offset: 1dp, color: $app.focus }
-    }
-}
-
-skin ScrubHandleSkin {
-    w: 36dp
-    h: clamp(38dp, .fit, 64dp)
-    bg: $app.handle
-    color: $app.secondary
-    radius: $app.radius_sm
-    corner_smoothing: 0.6
-    border: { width: 1px, color: $app.border }
-    @transition(prop: .bg, duration: $app.motion_fast, curve: .ease_out)
-    when .hover && !.disabled { bg: $app.handle_hover }
-    when .pressed && !.disabled {
-        bg: $app.handle_pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
-    }
-}
-
-skin PresetChipSkin(active: Bool = false) {
-    h: clamp(28dp, .fit, 44dp)
+skin Field {
+    h: 32dp
     pad_x: 10dp
-    radius: $app.radius_pill
-    bg: $app.handle
-    color: $app.secondary
-    border: { width: 1px, color: $app.border_subtle }
-    when active {
-        bg: $app.accent_tint
-        color: $app.accent
-        border_color: $app.accent
-    }
-    when .hover && !.disabled && !active { bg: $app.handle_hover }
-    when .pressed && !.disabled {
-        bg: active ? $app.accent_pressed_tint : $app.handle_pressed
-        border_color: active ? $app.accent : $app.border
-    }
-    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $app.focus } }
+    radius: $ui.radius_control
+    corner_smoothing: 0.6
+    bg: $ui.card
+    border: { width: 1px, color: $ui.edge }
+    when .hover { border_color: $ui.ink }
+    when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
 }
 
 component ProjectInput(inout value: String) {
-    text_input(
-        w: .fill,
-        align_y: .center,
-        skin: AppField,
-        a11y_label: "Project name",
-        value <=> value,
-    ) as export part field: Skin<Paint>
+    text_input(w: .fill, skin: Field, align_y: .center, a11y_label: "Project name", value <=> value)
+        as export part field: Skin<Paint>
 }
 
-component SampleNumber(inout value: Number, min: Number = 1.0, max: Number = 64.0) wraps headless::DragNumber {
+component SaveButton(label: String) wraps headless::Button {
+    event activate()
+    row(
+        h: 32dp,
+        pad_x: 15dp,
+        align_y: .center,
+        radius: $ui.radius_control,
+        corner_smoothing: 0.6,
+        bg: $ui.ink,
+        color: $ui.card,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
+        on press => emit self::activate()
+        when .pressed { transform: { scale_x: 0.97, scale_y: 0.97 } }
+        else when .hover { outline: { width: 1px, offset: 1dp, color: $ui.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, font_weight: 600, font_size: $ui.label_size)
+    }
+}
+
+export tokens Inspector as studio {
+    radius_small: Length = 4dp
+    radius_medium: Length = 6dp
+    radius_track: Length = 2dp
+    panel_shadow: Color = #00000028
+    subtitle_size: Length = 1.0625rem
+    micro_size: Length = 0.6875rem
+    panel: Color = #202226
+    bar: Color = #2c3036
+    well: Color = #15171b
+    line: Color = #454950
+    edge: Color = #888f9a
+    ink: Color = #f6f7fa
+    muted: Color = #c5ccd6
+    accent: Color = #8ecbff
+}
+
+export theme daylight for Inspector {
+    panel = #f3f4f6
+    bar = #e3e6ea
+    well = #ffffff
+    line = #c6cad0
+    edge = #656c75
+    ink = #16191d
+    muted = #404754
+    accent = #064680
+}
+
+export theme contrast for Inspector @high_contrast {
+    panel = #000000
+    bar = #141414
+    well = #000000
+    line = #ffffff
+    edge = #ffffff
+    ink = #ffffff
+    muted = #ffffff
+    accent = #ffdf6b
+}
+
+skin Workbench {
+    radius: $studio.radius_medium
+    corner_smoothing: 0.6
+    bg: $studio.panel
+    color: $studio.ink
+    font_size: $ui.label_size
+    font_numeric: .tabular
+    border: { width: 1px, color: $studio.line }
+    box_shadow: { offset_y: 8dp, blur: 20dp, spread: -6dp, color: $studio.panel_shadow }
+}
+
+component ScrubValue(label: String, inout value: Number) wraps headless::DragNumber {
     row(
         w: .fill,
-        gap: 6dp,
-        value <=> value,
-        min: min,
-        max: max,
-        step: 1.0,
-        integer: true,
+        h: 26dp,
         align_y: .center,
+        value <=> value,
+        min: 1.0,
+        max: 64.0,
+        integer: true,
+        step: 1.0,
     ) {
-        frame(skin: ScrubHandleSkin, align_x: .center, align_y: .center)
-            @wire(headless::DragNumber::Handle) {
-            text("↔", font_weight: 600, selectable: false, hit: .none)
+        row(
+            w: 94dp,
+            h: 26dp,
+            pad_x: 8dp,
+            align_y: .center,
+            radius_start: $studio.radius_small,
+            bg: $studio.bar,
+            cursor: .ew_resize,
+            border: { width: 1px, color: $studio.edge },
+        ) @wire(headless::DragNumber::Handle) {
+            when .pressed { border_color: $studio.accent }
+            else when .hover { color: $studio.accent }
+            text(label, max_lines: 1, w: 1fr, hit: .none)
+            row(gap: 2dp, hit: .none, a11y: .decorative) {
+                frame(w: 1px, h: 9dp, bg: $studio.muted)
+                frame(w: 1px, h: 9dp, bg: $studio.muted)
+                frame(w: 1px, h: 9dp, bg: $studio.muted)
+            }
         }
-        text_input(
-            w: 1fr,
-            direction: .ltr,
-            font_numeric: .tabular,
-            skin: AppField,
-            a11y_label: "Samples",
-        ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography>
+        stack(w: 1fr, h: 26dp) {
+            text_input(
+                w: .fill,
+                h: 26dp,
+                direction: .ltr,
+                font_numeric: .tabular,
+                pad_x: 10dp,
+                align_y: .center,
+                bg: $studio.well,
+                radius_end: $studio.radius_small,
+                border: { width: 1px, color: $studio.edge },
+                a11y_label: label,
+            ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography> {
+                when .focus_visible { outline: { width: 2dp, offset: 1dp, color: $studio.accent } }
+            }
+            frame(
+                w: 100% - 6dp,
+                h: 2dp,
+                self_align_x: .center,
+                self_align_y: .end,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                frame(
+                    w: pct(ratio(min(1.0, max(0.0, value / 64.0))) * 100.0),
+                    h: .fill,
+                    bg: $studio.accent,
+                    hit: .none,
+                )
+            }
+        }
     }
 }
 
 component SampleChip(label: String, active: Bool) wraps headless::Button {
     event activate()
-
-    row(skin: PresetChipSkin(active: active), align_y: .center, a11y_label: f"{label} samples")
-        @wire(headless::Button::Trigger)
-        as export part trigger: Skin<Paint> {
+    row(
+        w: 1fr,
+        h: 32dp,
+        align_x: .center,
+        align_y: .center,
+        radius: $ui.radius_control,
+        corner_smoothing: 0.6,
+        bg: active ? $ui.ink : $ui.card,
+        color: active ? $ui.card : $ui.ink,
+        border: { width: 1px, color: $ui.edge },
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: f"{label} samples",
+    ) @wire(headless::Button::Trigger) {
         on press => emit self::activate()
-        text(
-            label,
-            direction: .ltr,
-            font_size: $studio.label_size,
-            font_weight: 600,
-            font_numeric: .tabular,
-            selectable: false,
-        )
+        when .pressed { transform: { scale_x: 0.95, scale_y: 0.95 } }
+        else when .hover { border_color: $ui.ink }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, font_numeric: .tabular, font_weight: 550)
     }
 }
 
 export component Demo() {
     state project: String = "Atlas"
-    state samples: Number = 8.0
-
-    scroll_view(
+    state samples: Number = 16.0
+    state queued: Int = 0
+    col(
         w: $view.w,
         h: $view.h,
-        axis: .y,
-        bg: $studio.surface,
-        color: $studio.ink,
-        font_size: $studio.body_size,
+        bg: $ui.surface,
+        color: $ui.ink,
+        font_size: $ui.body_size,
         line_height: 1.4x,
-    ) {
-        col &workspace(w: .fill, h: .fit, pad: 20dp, gap: 14dp) {
-            row(w: .fill, align_y: .center, gap: 10dp) {
-                col(w: 1fr, gap: 2dp) {
-                    text(
-                        "SCOPED @THEME COEXISTENCE",
-                        font_size: $studio.micro_size,
-                        font_weight: 600,
-                        letter_spacing: 0.9px,
-                        color: $studio.muted,
-                        selectable: false,
-                    )
-                    text(
-                        "Two skins, one surface",
-                        font_size: $studio.heading_size,
-                        font_weight: 700,
-                        selectable: false,
-                    )
-                }
-                frame(
-                    pad_x: 9dp,
-                    pad_y: 4dp,
-                    radius: $studio.radius_pill,
-                    bg: $studio.accent_tint,
-                    border: { width: 1px, color: $studio.accent_border },
-                ) {
-                    text(
-                        "STUDIO + APP",
-                        font_size: $studio.micro_size,
-                        font_weight: 700,
-                        letter_spacing: 0.6px,
-                        color: $studio.accent,
-                        selectable: false,
-                    )
-                }
-            }
-            col(
-                w: .fill,
-                pad: 14dp,
-                gap: 10dp,
-                bg: $studio.card,
-                radius: $studio.radius_md,
-                corner_smoothing: 0.6,
-                border: { width: 1px, color: $studio.border },
-            ) {
-                row(w: .fill, align_y: .center, gap: 8dp) {
-                    frame(
-                        w: 7dp,
-                        h: 7dp,
-                        radius: $studio.radius_pill,
-                        bg: $studio.accent,
-                        a11y: .decorative,
-                    )
-                    text(project, w: 1fr, font_weight: 700, truncate: true, selectable: false)
-                    frame(
-                        pad_x: 8dp,
-                        pad_y: 2dp,
-                        radius: $studio.radius_pill,
-                        bg: $studio.elevated,
-                    ) {
-                        text(
-                            f"{samples:.0} SPP",
-                            direction: .ltr,
-                            font_size: $studio.label_size,
-                            font_weight: 600,
-                            font_numeric: .tabular,
-                            color: $studio.accent,
-                            selectable: false,
-                        )
-                    }
-                }
-                frame(
-                    w: .fill,
-                    h: 6dp,
-                    bg: $studio.elevated,
-                    radius: $studio.radius_pill,
-                    overflow: .clip,
-                    a11y: .decorative,
-                ) {
-                    frame(
-                        w: pct(ratio(samples / 64.0) * 100.0),
-                        h: .fill,
-                        radius: $studio.radius_pill,
-                        bg: linear_gradient(
-                            90deg,
-                            [($studio.accent, 0%), ($studio.accent_end, 100%)],
-                        ),
-                    )
-                }
-                row(w: .fill, align_y: .center) {
-                    text(
-                        "Studio dark viewport telemetry",
-                        w: 1fr,
-                        font_size: $studio.label_size,
-                        color: $studio.muted,
-                        selectable: false,
-                    )
-                    text(
-                        f"~{samples * 2.5:.0} ms / frame",
-                        direction: .ltr,
-                        font_size: $studio.label_size,
-                        font_numeric: .tabular,
-                        color: $studio.secondary,
-                        selectable: false,
-                    )
-                }
-            }
-            col(w: .fill, skin: AppInspectorCard)
-                @theme(apply: $env.prefers_high_contrast ? high_contrast : light) {
-                row(w: .fill, align_y: .center) {
-                    col(w: 1fr, gap: 2dp) {
-                        text(
-                            "APP INSPECTOR · @theme(apply: light)",
-                            font_size: $studio.micro_size,
-                            font_weight: 700,
-                            letter_spacing: 0.7px,
-                            color: $app.accent,
-                            selectable: false,
-                        )
-                        text(
-                            "Edit below to drive the Studio header in real time.",
-                            font_size: $studio.label_size,
-                            color: $app.muted,
-                            selectable: false,
-                        )
-                    }
-                }
-                grid(w: .fill, cols: [.fit, 1fr], gap: 10dp, align_y: .center) {
-                    text("Project", font_weight: 500, color: $app.secondary, selectable: false)
+        align_x: .center,
+        align_y: .center,
+        pad_x: 22dp,
+        gap: 22dp,
+    )
+        @theme(
+            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
+        ) {
+        col(w: .fill, gap: 5dp) {
+            text("One project, two skins", font_size: $ui.display_size, font_weight: 650)
+            text("Edit the name or drag Samples to update both views.", color: $ui.muted)
+        }
+        row(w: .fill, gap: 16dp) {
+            col(w: 1fr, h: 288dp, pad: 20dp, gap: 18dp, skin: Card) {
+                text("App Nova", font_size: $ui.section_size, font_weight: 650)
+                col(w: .fill, gap: 7dp) {
+                    text("Project name", font_size: $ui.label_size, color: $ui.muted)
                     ProjectInput &project_name(value <=> project)
-                    text("Samples", font_weight: 500, color: $app.secondary, selectable: false)
-                    SampleNumber &sample_count(value <=> samples)
                 }
-                row(w: .fill, gap: 6dp, align_y: .center) {
+                col(w: .fill, gap: 7dp) {
+                    text("Samples per pixel", font_size: $ui.label_size, color: $ui.muted)
+                    row(w: .fill, gap: 6dp) {
+                        SampleChip(label: "8", active: samples == 8.0) {
+                            on activate => set samples = 8.0
+                        }
+                        SampleChip(label: "16", active: samples == 16.0) {
+                            on activate => set samples = 16.0
+                        }
+                        SampleChip(label: "32", active: samples == 32.0) {
+                            on activate => set samples = 32.0
+                        }
+                        SampleChip(label: "64", active: samples == 64.0) {
+                            on activate => set samples = 64.0
+                        }
+                    }
+                }
+                frame(w: .fill, h: 1px, bg: $ui.line)
+                row(w: .fill, align_y: .center) {
+                    text(f"Queued: {queued}", w: 1fr, font_size: $ui.caption_size, color: $ui.muted)
+                    SaveButton(label: "Queue render") {
+                        on activate => set queued = queued + 1
+                    }
+                }
+            }
+            col(w: 1fr, h: 288dp, skin: Workbench)
+                @theme(
+                    apply: $env.prefers_high_contrast ? contrast : $env.color_scheme == "light" ? daylight : Inspector,
+                ) {
+                row(
+                    w: .fill,
+                    h: 40dp,
+                    pad_x: 14dp,
+                    align_y: .center,
+                    bg: $studio.bar,
+                    radius_top: $studio.radius_medium,
+                ) {
+                    text("Studio Inspector", font_weight: 650, w: 1fr)
                     text(
-                        "Presets",
-                        w: 1fr,
-                        font_size: $studio.label_size,
-                        color: $app.muted,
-                        selectable: false,
+                        "DCC",
+                        color: $studio.accent,
+                        font_size: $studio.micro_size,
+                        font_weight: 650,
+                        letter_spacing: 1px,
                     )
-                    SampleChip(label: "8", active: samples == 8.0) {
-                        on activate => set samples = 8.0
+                }
+                frame(w: .fill, h: 1px, bg: $studio.line)
+                col(w: .fill, pad: 15dp, gap: 12dp) {
+                    text(
+                        project,
+                        w: .fill,
+                        truncate: true,
+                        font_size: $studio.subtitle_size,
+                        font_weight: 600,
+                    )
+                    ScrubValue &sample_count(label: "Samples", value <=> samples)
+                    row(w: .fill) {
+                        text("Sample budget", w: 1fr, color: $studio.muted)
+                        text(f"{samples:.0} / 64", color: $studio.accent)
                     }
-                    SampleChip(label: "16", active: samples == 16.0) {
-                        on activate => set samples = 16.0
+                    frame(w: .fill, h: 5dp, radius: $studio.radius_track, bg: $studio.well) {
+                        frame(
+                            w: pct(ratio(samples / 64.0) * 100.0),
+                            h: .fill,
+                            bg: $studio.accent,
+                            radius: $studio.radius_track,
+                        )
                     }
-                    SampleChip(label: "32", active: samples == 32.0) {
-                        on activate => set samples = 32.0
+                }
+                frame(w: .fill, h: 1px, bg: $studio.line)
+                col(w: .fill, pad: 15dp, gap: 10dp) {
+                    row(w: .fill) {
+                        text("Frame estimate", w: 1fr, color: $studio.muted)
+                        text(f"{samples * 2.5:.1} ms")
                     }
-                    SampleChip(label: "64", active: samples == 64.0) {
-                        on activate => set samples = 64.0
+                    row(w: .fill) {
+                        text("Render queue", w: 1fr, color: $studio.muted)
+                        text(queued == 1 ? "1 job" : f"{queued} jobs")
+                    }
+                    row(w: .fill) {
+                        text("Output", w: 1fr, color: $studio.muted)
+                        text("1920 × 1080")
                     }
                 }
             }

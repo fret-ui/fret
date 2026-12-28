@@ -3,103 +3,165 @@
 
 // Gallery: Studio | Scene inspector | Drag the handles beside Depth and Zoom or type a precise value.
 
-export tokens InspectorTokens as studio {
-    surface: Color = #111114
-    panel: Color = #18181b
-    control: Color = #27272a
-    hover: Color = #3f3f46
-    active: Color = #373069
-    border: Color = #71717a
-    ink: Color = #fafafa
-    muted: Color = #a1a1aa
-    focus: Color = #a5b4fc
-    radius_sm: Length = 4dp
-    radius_md: Length = 6dp
-    heading_size: Length = 1.5rem
+export tokens Inspector as studio {
+    panel: Color = #202226
+    bar: Color = #2c3036
+    well: Color = #15171b
+    line: Color = #454950
+    edge: Color = #888f9a
+    ink: Color = #f6f7fa
+    muted: Color = #c5ccd6
+    accent: Color = #8ecbff
+    body_size: Length = 0.875rem
+    caption_size: Length = 0.75rem
+    label_size: Length = 0.8125rem
+    panel_shadow: Color = #00000028
+    radius_medium: Length = 6dp
+    radius_pill: Length = 999dp
+    radius_small: Length = 4dp
+    section_size: Length = 1.1875rem
+    subtitle_size: Length = 1.0625rem
 }
 
-export theme light for InspectorTokens {
-    surface = #f4f4f5
-    panel = #e4e4e7
-    control = #fafafa
-    hover = #d4d4d8
-    active = #e0e7ff
-    border = #71717a
-    ink = #18181b
-    muted = #3f3f46
-    focus = #4338ca
+export theme daylight for Inspector {
+    panel = #f3f4f6
+    bar = #e3e6ea
+    well = #ffffff
+    line = #c6cad0
+    edge = #656c75
+    ink = #16191d
+    muted = #404754
+    accent = #064680
 }
 
-export theme high_contrast for InspectorTokens {
-    surface = #000
-    panel = #000
-    control = #000
-    hover = #2c2c2c
-    active = #303b51
-    border = #fff
-    ink = #fff
-    muted = #fff
-    focus = #ffdf6b
+export theme contrast for Inspector @high_contrast {
+    panel = #000000
+    bar = #141414
+    well = #000000
+    line = #ffffff
+    edge = #ffffff
+    ink = #ffffff
+    muted = #ffffff
+    accent = #ffdf6b
 }
 
-struct Tool {
-    id: RowKey
-    label: String
+skin Workbench {
+    radius: $studio.radius_medium
+    corner_smoothing: 0.6
+    bg: $studio.panel
+    color: $studio.ink
+    font_size: $studio.label_size
+    font_numeric: .tabular
+    border: { width: 1px, color: $studio.line }
+    box_shadow: { offset_y: 8dp, blur: 20dp, spread: -6dp, color: $studio.panel_shadow }
 }
 
-const tools: List<Tool> = [{ id: 1u64, label: "Move" }, { id: 2u64, label: "Frame" }]
-
-skin InspectorControl(selected: Bool = false) {
-    h: clamp(44dp, .fit, 72dp)
-    pad_x: 10dp
-    bg: $studio.control
-    border: { width: 1px, color: $studio.border }
-    radius: $studio.radius_sm
-    when .hover && !.disabled && !selected { bg: $studio.hover }
-    when selected { bg: $studio.active }
-    when .focus_visible { outline: { width: 2dp, color: $studio.focus } }
+component ScrubValue(label: String, scale: Number, inout value: Number) wraps headless::DragNumber {
+    row(
+        w: .fill,
+        h: 26dp,
+        align_y: .center,
+        value <=> value,
+        step: 0.1,
+        precision: 2,
+        drag_speed: 0.05,
+    ) {
+        row(
+            w: 86dp,
+            h: 26dp,
+            pad_x: 8dp,
+            align_y: .center,
+            radius_start: $studio.radius_small,
+            bg: $studio.bar,
+            cursor: .ew_resize,
+            border: { width: 1px, color: $studio.edge },
+        ) @wire(headless::DragNumber::Handle) {
+            when .pressed { border_color: $studio.accent }
+            else when .hover { color: $studio.accent }
+            text(label, max_lines: 1, w: 1fr, hit: .none)
+            row(gap: 2dp, hit: .none, a11y: .decorative) {
+                frame(w: 1px, h: 9dp, bg: $studio.muted)
+                frame(w: 1px, h: 9dp, bg: $studio.muted)
+                frame(w: 1px, h: 9dp, bg: $studio.muted)
+            }
+        }
+        stack(w: 1fr, h: 26dp) {
+            text_input(
+                w: .fill,
+                h: 26dp,
+                direction: .ltr,
+                font_numeric: .tabular,
+                pad_x: 10dp,
+                align_y: .center,
+                bg: $studio.well,
+                radius_end: $studio.radius_small,
+                border: { width: 1px, color: $studio.edge },
+                a11y_label: label,
+            ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography> {
+                when .focus_visible { outline: { width: 2dp, offset: 1dp, color: $studio.accent } }
+            }
+            frame(
+                w: 100% - 6dp,
+                h: 2dp,
+                self_align_x: .center,
+                self_align_y: .end,
+                hit: .none,
+                a11y: .decorative,
+            ) {
+                frame(
+                    w: pct(ratio(min(1.0, max(0.0, value / scale))) * 100.0),
+                    h: .fill,
+                    bg: $studio.accent,
+                    hit: .none,
+                )
+            }
+        }
+    }
 }
 
 component ToolButton(label: String, selected: Bool) wraps headless::Button {
     event activate()
-
-    row(skin: InspectorControl(selected: selected), align_y: .center, a11y_label: label)
-        @wire(headless::Button::Trigger)
-        as export part trigger: Skin<Paint> {
+    row(
+        h: 26dp,
+        pad_x: 14dp,
+        radius: $studio.radius_small,
+        align_y: .center,
+        bg: selected ? $studio.accent : $studio.well,
+        color: selected ? $studio.well : $studio.ink,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        text(label, selectable: false)
+        when .pressed { transform: { scale_x: 0.96 } }
+        else when .hover { outline: { width: 1px, offset: 1dp, color: $studio.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $studio.accent } }
+        text(label, hit: .none, max_lines: 1, font_weight: 600)
     }
 }
 
 component CameraSection(inout open: Bool) wraps headless::Collapsible {
-    col(w: .fill, gap: 8dp, open <=> open) {
-        row(w: .fill, skin: InspectorControl, align_y: .center, a11y_label: "Camera")
-            @wire(headless::Collapsible::Trigger)
-            as export part trigger: Skin<Paint> {
-            text(open ? "Camera ▾" : "Camera ▸", selectable: false)
-        }
-        col(
+    col(w: .fill, open <=> open) {
+        row(
             w: .fill,
-            pad: 10dp,
-            gap: 8dp,
-            bg: $studio.panel,
-            radius: $studio.radius_md,
-            display: open ? .auto : .none,
-        ) @wire(headless::Collapsible::Content) as export part content: Skin<Paint> {
+            h: 32dp,
+            pad_x: 14dp,
+            align_y: .center,
+            bg: $studio.bar,
+            cursor: .pointer,
+            hit: .opaque,
+            a11y_label: "Camera",
+        ) @wire(headless::Collapsible::Trigger) as export part trigger: Skin<Paint> {
+            when .hover { color: $studio.accent }
+            when .focus_visible { outline: { width: 2dp, offset: -2dp, color: $studio.accent } }
+            text("Camera", w: 1fr, font_weight: 600)
+            text(open ? "−" : "+", max_lines: 1, font_size: $studio.subtitle_size)
+        }
+        col(w: .fill, pad: 14dp, gap: 10dp, display: open ? .auto : .none)
+            @wire(headless::Collapsible::Content)
+            as export part content: Skin<Paint> {
             slot
         }
-    }
-}
-
-component ScrubValue(label: String, inout value: Number) wraps headless::DragNumber {
-    row(w: .fill, value <=> value, step: 0.1, precision: 2, drag_speed: 0.05, align_y: .center) {
-        frame(w: 32dp, h: 32dp, align_x: .center, align_y: .center)
-            @wire(headless::DragNumber::Handle) {
-            text("↔", selectable: false, hit: .none)
-        }
-        text_input(w: 1fr, direction: .ltr, skin: InspectorControl, a11y_label: label)
-            @wire(headless::DragNumber::Input)
-            as export part input: Skin<Paint, Typography>
     }
 }
 
@@ -108,49 +170,117 @@ export component Demo() {
     state depth: Number = 12.0
     state zoom: Number = 1.0
     state active_tool: RowKey = 1u64
-
     col &inspector(
         w: $view.w,
         h: $view.h,
-        pad: 16dp,
-        gap: 10dp,
-        bg: $studio.surface,
+        bg: $studio.well,
         color: $studio.ink,
+        font_size: $studio.body_size,
         line_height: 1.4x,
+        align_x: .center,
+        align_y: .center,
     )
         @theme(
-            apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : InspectorTokens,
+            apply: $env.prefers_high_contrast ? contrast : $env.color_scheme == "light" ? daylight : Inspector,
         ) {
-        text(
-            "Scene inspector",
-            font_size: $studio.heading_size,
-            font_weight: 650,
-            selectable: false,
-        )
-        row(
-            w: .fill,
-            pad: 8dp,
-            gap: 8dp,
-            align_y: .center,
-            bg: $studio.panel,
-            radius: $studio.radius_sm,
-        ) {
-            text("Scene · Orbital Relay", w: 1fr, truncate: true, selectable: false)
-            text(f"Depth {depth:.2}", color: $studio.muted, selectable: true)
-        }
-        flow &tools(dir: .row, wrap: true, gap: 6dp) {
-            for tool in tools key tool.id {
-                ToolButton &tool_button(label: tool.label, selected: tool.id == active_tool) {
-                    on activate => set active_tool = tool.id
+        col(w: clamp(0dp, 100% - 48dp, 776dp), skin: Workbench) {
+            row(w: .fill, h: 58dp, pad_x: 18dp, align_y: .center, gap: 14dp) {
+                text("Scene inspector", font_size: $studio.section_size, font_weight: 650, w: 1fr)
+                row &tools(gap: 6dp) {
+                    ToolButton(label: "Move", selected: active_tool == 1u64) {
+                        on activate => set active_tool = 1u64
+                    }
+                    ToolButton(label: "Frame", selected: active_tool == 2u64) {
+                        on activate => set active_tool = 2u64
+                    }
                 }
             }
-        }
-        CameraSection &camera(open <=> expanded) {
-            grid(w: .fill, cols: [.fit, 1fr], gap: 8dp, align_y: .center) {
-                text("Depth", color: $studio.muted, selectable: false)
-                ScrubValue &depth_field(label: "Depth", value <=> depth)
-                text("Zoom", color: $studio.muted, selectable: false)
-                ScrubValue &zoom_field(label: "Zoom", value <=> zoom)
+            frame(w: .fill, h: 1px, bg: $studio.line)
+            row(w: .fill, h: 242dp) {
+                col(w: 1fr, h: .fill, pad: 16dp, bg: $studio.well) {
+                    row(w: .fill) {
+                        text("Orbital Relay", font_weight: 600, w: 1fr)
+                        text(active_tool == 1u64 ? "Move" : "Frame", color: $studio.accent)
+                    }
+                    stack(w: .fill, h: 1fr, a11y: .decorative, hit: .none) {
+                        frame(w: .fill, h: 1px, bg: $studio.line, anchor: .center)
+                        frame(w: 1px, h: .fill, bg: $studio.line, anchor: .center)
+                        frame(
+                            w: 164dp,
+                            h: 164dp,
+                            anchor: .center,
+                            radius: $studio.radius_pill,
+                            border: { width: 1px, color: $studio.edge },
+                        )
+                        frame(
+                            w: 122dp,
+                            h: 122dp,
+                            anchor: .center,
+                            radius: $studio.radius_pill,
+                            border: { width: 1px, color: $studio.accent },
+                        )
+                        frame(
+                            w: 74dp,
+                            h: 74dp,
+                            anchor: .center,
+                            radius: $studio.radius_pill,
+                            border: { width: 1px, color: $studio.edge },
+                        )
+                        frame(
+                            w: 44dp,
+                            h: 44dp,
+                            anchor: .center,
+                            radius: $studio.radius_pill,
+                            bg: linear_gradient(130deg, [($studio.accent, 0%), ($studio.bar, 95%)]),
+                        )
+                        frame(
+                            w: 10dp,
+                            h: 10dp,
+                            anchor: .center,
+                            radius: $studio.radius_pill,
+                            bg: $studio.accent,
+                            transform: { x: 49dp, y: -36dp },
+                        )
+                    }
+                    row(w: .fill, color: $studio.muted) {
+                        text(f"Depth   {depth:.2}", w: 1fr, selectable: true)
+                        text(f"{zoom:.2}×")
+                    }
+                }
+                frame(w: 1px, h: .fill, bg: $studio.line)
+                col(w: 306dp, h: .fill) {
+                    CameraSection &camera(open <=> expanded) {
+                        ScrubValue &depth_field(label: "Depth", scale: 20.0, value <=> depth)
+                        ScrubValue &zoom_field(label: "Zoom", scale: 4.0, value <=> zoom)
+                    }
+                    frame(w: .fill, h: 1px, bg: $studio.line)
+                    col(w: .fill, pad: 14dp, gap: 10dp) {
+                        row(w: .fill) {
+                            text("Projection", w: 1fr, color: $studio.muted)
+                            text("Perspective")
+                        }
+                        row(w: .fill) {
+                            text("Frame size", w: 1fr, color: $studio.muted)
+                            text("1920 × 1080")
+                        }
+                        row(w: .fill) {
+                            text("Aspect ratio", w: 1fr, color: $studio.muted)
+                            text("16 : 9")
+                        }
+                    }
+                }
+            }
+            frame(w: .fill, h: 1px, bg: $studio.line)
+            row(
+                w: .fill,
+                h: 36dp,
+                align_y: .center,
+                pad_x: 16dp,
+                color: $studio.muted,
+                font_size: $studio.caption_size,
+            ) {
+                text("Drag a label to scrub or type a value in the field.", w: 1fr)
+                text("Camera 01", color: $studio.accent)
             }
         }
     }

@@ -1,0 +1,471 @@
+@fret(1)
+export tokens Paper as ui {
+    is_light: Bool = false
+    surface: Color = #09090b
+    card: Color = #18181b
+    tray: Color = #27272a
+    raised: Color = #414146
+    line: Color = #36363b
+    edge: Color = #85858f
+    ink: Color = #fafafa
+    muted: Color = #c2c2cb
+    focus: Color = #93c5fd
+    shadow: Color = #00000055
+    rim: Color = #ffffff10
+    amber_dot: Color = #d97706
+    blue_dot: Color = #3b82f6
+    body_size: Length = 0.875rem
+    caption_size: Length = 0.75rem
+    label_size: Length = 0.8125rem
+    pine_dot: Color = #059669
+    radius_card: Length = 16dp
+    radius_medium: Length = 6dp
+    radius_option: Length = 7dp
+    radius_pill: Length = 999dp
+    radius_tray: Length = 10dp
+    rose_dot: Color = #f43f5e
+    section_size: Length = 1.125rem
+    selection: Duration = 160ms
+    slide: Duration = 150ms
+    title_size: Length = 1.4375rem
+}
+
+export theme light for Paper {
+    is_light = true
+    surface = #fafafa
+    card = #ffffff
+    tray = #f0f0f2
+    raised = #ffffff
+    line = #dedee3
+    edge = #71717a
+    ink = #18181b
+    muted = #484850
+    focus = #1d4ed8
+    shadow = #18181b14
+    rim = #ffffffcc
+}
+
+export theme high_contrast for Paper @high_contrast {
+    surface = #000000
+    card = #000000
+    tray = #141414
+    raised = #383838
+    line = #ffffff
+    edge = #ffffff
+    ink = #ffffff
+    muted = #ffffff
+    focus = #ffdf6b
+    shadow = #00000000
+    rim = #00000000
+}
+
+skin Card {
+    bg: $ui.card
+    radius: $ui.radius_card
+    corner_smoothing: 0.6
+    border: { width: 1px, color: $ui.line }
+    box_shadow: [
+        { offset_y: 1px, inset: true, color: $ui.rim },
+        { offset_y: 2dp, blur: 4dp, color: $ui.shadow },
+        { offset_y: 14dp, blur: 28dp, spread: -10dp, color: $ui.shadow },
+    ]
+}
+
+export tokens Density as size {
+    height: Length = 32dp
+    space: Length = 12dp
+    caption: String = "32dp"
+}
+
+export theme compact for Density {
+    height = 28dp
+    space = 8dp
+    caption = "28dp"
+}
+
+export theme comfortable for Density {
+    height = 36dp
+    space = 16dp
+    caption = "36dp"
+}
+
+export tokens Geometry as shape {
+    radius: Length = 8dp
+    smoothing: Ratio = 0.6
+    caption: String = "8dp"
+}
+
+export theme sharp for Geometry {
+    radius = 2dp
+    smoothing = 0.0
+    caption = "2dp"
+}
+
+export theme pill for Geometry {
+    radius = 999dp
+    smoothing = 0.0
+    caption = "999dp"
+}
+
+// Each brand has a bright fill for dark surfaces and a deep fill for light surfaces.
+export tokens Accent as brand {
+    bright: Color = #fafafa
+    deep: Color = #18181b
+}
+
+export theme blue for Accent {
+    bright = #93c5fd
+    deep = #1d4ed8
+}
+
+export theme rose for Accent {
+    bright = #fda4af
+    deep = #be123c
+}
+
+export theme amber for Accent {
+    bright = #fbbf24
+    deep = #92400e
+}
+
+export theme pine for Accent {
+    bright = #6ee7b7
+    deep = #065f46
+}
+
+fn primary() -> Color = $ui.is_light ? $brand.deep : $brand.bright
+
+component Option(label: String, active: Bool, swatch: Color = #00000000) wraps headless::Button {
+    event activate()
+    row(
+        w: 1fr,
+        h: 30dp,
+        align_x: .center,
+        align_y: .center,
+        gap: 5dp,
+        radius: $ui.radius_option,
+        corner_smoothing: 0.6,
+        cursor: .pointer,
+        hit: .opaque,
+        bg: active ? $ui.raised : $ui.tray,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        when active {
+            box_shadow: { offset_y: 1dp, blur: 3dp, color: $ui.shadow }
+            border: { width: 1px, color: $ui.edge }
+        }
+        when .pressed { border: { width: 1px, color: $ui.ink } }
+        else when .hover { border: { width: 1px, color: $ui.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 1dp, color: $ui.focus } }
+        if swatch != #00000000 {
+            frame(
+                w: 8dp,
+                h: 8dp,
+                radius: $ui.radius_pill,
+                bg: swatch,
+                hit: .none,
+                a11y: .decorative,
+            )
+        }
+        text(
+            label,
+            hit: .none,
+            max_lines: 1,
+            color: active ? $ui.ink : $ui.muted,
+            font_weight: 550,
+            font_size: $ui.caption_size,
+        )
+    }
+}
+
+component Token(label: String) {
+    row(
+        h: 24dp,
+        pad_x: 10dp,
+        align_y: .center,
+        radius: $ui.radius_pill,
+        bg: $ui.tray,
+        border: { width: 1px, color: $ui.line },
+    ) {
+        text(
+            label,
+            hit: .none,
+            max_lines: 1,
+            color: $ui.ink,
+            font_size: $ui.caption_size,
+            font_numeric: .tabular,
+        )
+    }
+}
+
+component Tab(label: String, active: Bool) wraps headless::Button {
+    event activate()
+    stack(
+        w: 1fr,
+        h: $size.height,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+        radius: $shape.radius,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        when .focus_visible { outline: { width: 2dp, offset: 1dp, color: $ui.focus } }
+        when .pressed { bg: $ui.raised }
+        else when .hover && !active { border: { width: 1px, color: $ui.edge } }
+        if active {
+            frame(
+                w: .fill,
+                h: .fill,
+                radius: $shape.radius,
+                corner_smoothing: $shape.smoothing,
+                bg: $ui.raised,
+                border: { width: 1px, color: $ui.edge },
+                box_shadow: { offset_y: 1dp, blur: 3dp, color: $ui.shadow },
+                hit: .none,
+                a11y: .decorative,
+            )
+                @flip(
+                    key: "selection",
+                    duration: $env.prefers_reduced_motion ? 0ms : $ui.selection,
+                    curve: .ease_out,
+                    mode: .redraw,
+                )
+        }
+        text(
+            label,
+            anchor: .center,
+            font_weight: 600,
+            font_size: $ui.label_size,
+            color: active ? $ui.ink : $ui.muted,
+            hit: .none,
+        )
+    }
+}
+
+component Switch(label: String, inout value: Bool) wraps headless::Switch {
+    row &trigger(
+        w: .fill,
+        h: $size.height,
+        align_y: .center,
+        cursor: .pointer,
+        hit: .opaque,
+        value <=> value,
+        a11y_label: label,
+        radius: $ui.radius_medium,
+    ) @wire(headless::Switch::Trigger) {
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, w: 1fr, font_weight: 550)
+        row(
+            w: 36dp,
+            h: 20dp,
+            pad_x: 2dp,
+            align_y: .center,
+            radius: $ui.radius_pill,
+            bg: value ? primary() : $ui.edge,
+            hit: .none,
+            a11y: .decorative,
+        ) @wire(headless::Switch::Track) {
+            when &trigger.hover { outline: { width: 1px, offset: 1dp, color: $ui.edge } }
+            frame(
+                w: 16dp,
+                h: 16dp,
+                radius: $ui.radius_pill,
+                bg: $ui.card,
+                transform: { x: value ? 16dp : 0dp },
+                hit: .none,
+                a11y: .decorative,
+            )
+                @wire(headless::Switch::Thumb)
+                @visual_from(&trigger, .pressed)
+                @transition(prop: .x, duration: $ui.slide, curve: .ease_out) {
+                when .rtl { transform: { x: value ? -16dp : 0dp } }
+                when .pressed { transform: { scale_x: 1.12 } }
+            }
+        }
+    }
+}
+
+component Action(label: String, solid: Bool = false) wraps headless::Button {
+    event activate()
+    row(
+        h: $size.height,
+        pad_x: 16dp,
+        align_y: .center,
+        radius: $shape.radius,
+        corner_smoothing: $shape.smoothing,
+        bg: solid ? primary() : $ui.card,
+        color: solid ? $ui.card : $ui.ink,
+        cursor: .pointer,
+        hit: .opaque,
+        a11y_label: label,
+    ) @wire(headless::Button::Trigger) {
+        on press => emit self::activate()
+        when !solid { border: { width: 1px, color: $ui.edge } }
+        when .pressed { transform: { scale_x: 0.97, scale_y: 0.97 } }
+        else when .hover { outline: { width: 1px, offset: 1dp, color: $ui.edge } }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $ui.focus } }
+        text(label, hit: .none, max_lines: 1, font_weight: 600, font_size: $ui.label_size)
+    }
+}
+
+export component Demo() {
+    state density: String = "Regular"
+    state radius: String = "Nova"
+    state accent: String = "Blue"
+    state cloud: Bool = true
+    state automatic: Bool = true
+    state cloud_done: Bool = false
+    state local_done: Bool = false
+    let synced = cloud ? cloud_done : local_done
+    let appearance = $env.prefers_high_contrast ? "High Contrast" : $env.color_scheme == "light" ? "Light" : "Dark"
+    col(
+        w: $view.w,
+        h: $view.h,
+        bg: $ui.surface,
+        color: $ui.ink,
+        font_size: $ui.body_size,
+        line_height: 1.4x,
+        align_x: .center,
+        align_y: .center,
+        pad_x: 26dp,
+        gap: 16dp,
+    )
+        @theme(
+            apply: [
+                $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : Paper,
+                density == "Compact" ? compact : density == "Comfortable" ? comfortable : Density,
+                radius == "Sharp" ? sharp : radius == "Pill" ? pill : Geometry,
+                accent == "Blue" ? blue : accent == "Rose" ? rose : accent == "Amber" ? amber : accent == "Pine" ? pine : Accent,
+            ],
+        ) {
+        row(w: .fill, align_y: .center, gap: 6dp) {
+            text("Nova themes", w: 1fr, font_size: $ui.title_size, font_weight: 650)
+            Token(label: appearance)
+            Token(label: $size.caption)
+            Token(label: $shape.caption)
+            Token(label: accent)
+        }
+        col(w: .fill, gap: 8dp) {
+            row(w: .fill, align_y: .center) {
+                text("Density", w: 90dp, color: $ui.muted, font_weight: 550)
+                row(
+                    w: 1fr,
+                    pad: 3dp,
+                    bg: $ui.tray,
+                    radius: $ui.radius_tray,
+                    corner_smoothing: 0.6,
+                ) {
+                    Option(label: "Compact", active: density == "Compact") {
+                        on activate => set density = "Compact"
+                    }
+                    Option(label: "Regular", active: density == "Regular") {
+                        on activate => set density = "Regular"
+                    }
+                    Option(label: "Comfortable", active: density == "Comfortable") {
+                        on activate => set density = "Comfortable"
+                    }
+                }
+            }
+            row(w: .fill, align_y: .center) {
+                text("Radius", w: 90dp, color: $ui.muted, font_weight: 550)
+                row(
+                    w: 1fr,
+                    pad: 3dp,
+                    bg: $ui.tray,
+                    radius: $ui.radius_tray,
+                    corner_smoothing: 0.6,
+                ) {
+                    Option(label: "Sharp", active: radius == "Sharp") {
+                        on activate => set radius = "Sharp"
+                    }
+                    Option(label: "Nova", active: radius == "Nova") {
+                        on activate => set radius = "Nova"
+                    }
+                    Option(label: "Pill", active: radius == "Pill") {
+                        on activate => set radius = "Pill"
+                    }
+                }
+            }
+            row(w: .fill, align_y: .center) {
+                text("Accent", w: 90dp, color: $ui.muted, font_weight: 550)
+                row(
+                    w: 1fr,
+                    pad: 3dp,
+                    bg: $ui.tray,
+                    radius: $ui.radius_tray,
+                    corner_smoothing: 0.6,
+                ) {
+                    Option(label: "Monochrome", active: accent == "Monochrome") {
+                        on activate => set accent = "Monochrome"
+                    }
+                    Option(label: "Blue", active: accent == "Blue", swatch: $ui.blue_dot) {
+                        on activate => set accent = "Blue"
+                    }
+                    Option(label: "Rose", active: accent == "Rose", swatch: $ui.rose_dot) {
+                        on activate => set accent = "Rose"
+                    }
+                    Option(label: "Amber", active: accent == "Amber", swatch: $ui.amber_dot) {
+                        on activate => set accent = "Amber"
+                    }
+                    Option(label: "Pine", active: accent == "Pine", swatch: $ui.pine_dot) {
+                        on activate => set accent = "Pine"
+                    }
+                }
+            }
+        }
+        col(w: .fill, pad: 20dp, gap: $size.space, skin: Card) {
+            row(w: .fill, align_y: .center) {
+                text("Workspace backup", font_weight: 650, font_size: $ui.section_size, w: 1fr)
+                row(
+                    w: 204dp,
+                    pad: 3dp,
+                    bg: $ui.tray,
+                    radius: $shape.radius,
+                    corner_smoothing: $shape.smoothing,
+                ) {
+                    Tab(label: "Cloud", active: cloud) {
+                        on activate => set cloud = true
+                    }
+                    Tab(label: "Local", active: !cloud) {
+                        on activate => set cloud = false
+                    }
+                }
+            }
+            Switch(label: "Automatic backups", value <=> automatic)
+            col(w: .fill, gap: 7dp) {
+                row(w: .fill, color: $ui.muted, font_size: $ui.label_size, font_numeric: .tabular) {
+                    text(cloud ? "Cloud backup" : "Local backup", w: 1fr)
+                    text(synced ? "100%" : cloud ? "68%" : "42%")
+                }
+                frame(
+                    w: .fill,
+                    h: 7dp,
+                    radius: $shape.radius,
+                    bg: $env.prefers_high_contrast ? $ui.raised : $ui.tray,
+                ) {
+                    frame(
+                        w: synced ? 100% : cloud ? 68% : 42%,
+                        h: .fill,
+                        radius: $shape.radius,
+                        bg: primary(),
+                    )
+                }
+            }
+            row(w: .fill, align_x: .end, align_y: .center, gap: $size.space) {
+                Action(label: "Reset") {
+                    on activate => {
+                        set cloud_done = false
+                        set local_done = false
+                    }
+                }
+                Action(label: synced ? "Backed up" : "Back up now", solid: true) {
+                    on activate => {
+                        set cloud_done = cloud || cloud_done
+                        set local_done = !cloud || local_done
+                    }
+                }
+            }
+        }
+    }
+}
