@@ -13,8 +13,8 @@ use crate::layout::{
     AlignContent, AlignItems, AlignSelf, CalcId, CalcLengths, Direction, Display, EdgeInsets,
     FitTolerance, FlexDirection, FlexWrap, GridAutoFlow, GridLanesDirection, GridPlacement,
     GridTrack, InlineEdgePrecedence, JustifyContent, JustifyItems, JustifySelf, LayoutDirection,
-    Length, Line, Overflow, OverflowAnchor, OverscrollBehavior, Position, ScrollMode, TrackSize,
-    parse_auto_tracks, parse_grid_placement, parse_grid_tracks,
+    Length, Line, Overflow, OverflowAnchor, OverscrollBehavior, Position, ScrollMode, StyleCalcs,
+    TrackSize, parse_auto_tracks, parse_grid_placement, parse_grid_tracks,
 };
 use crate::runtime::{AxisSizing, ContainerTopology, DisplayMode, LayoutAxis};
 
@@ -204,7 +204,7 @@ macro_rules! style_columns {
             pub grid_auto_columns: Vec<TrackSize>,
             /// Cursor override consulted during pointer routing.
             pub cursor: Option<CursorIcon>,
-            pub(crate) calcs: CalcLengths,
+            pub(crate) calcs: StyleCalcs,
         }
 
         impl Default for NodeStyle {
@@ -228,7 +228,7 @@ macro_rules! style_columns {
                     grid_auto_rows: Vec::new(),
                     grid_auto_columns: Vec::new(),
                     cursor: None,
-                    calcs: CalcLengths::default(),
+                    calcs: StyleCalcs::default(),
                 }
             }
         }
@@ -260,7 +260,7 @@ macro_rules! style_columns {
             $(pub(crate) $ocolumn: Column<$oty>,)+
             pub(crate) grid: Column<GridStyle>,
             pub(crate) calcs: Column<CalcLengths>,
-            projection_calcs: CalcLengths,
+            projection_calcs: Option<Box<CalcLengths>>,
             cursors: Column<NodeCursor>,
         }
 
@@ -288,10 +288,10 @@ macro_rules! style_columns {
                     $($($sname => self.$sfield = if *$value == UiValue::Null { $sdefault } else { $sread },)?) +
                     $($($oname => self.$ofield = if *$value == UiValue::Null { None } else { $oread },)?) +
                     "cursor" => self.cursor = read_cursor($value)?,
-                    "grid-template-rows" => self.grid_template_rows = parse_grid_tracks($value, &mut self.calcs)?,
-                    "grid-template-columns" => self.grid_template_columns = parse_grid_tracks($value, &mut self.calcs)?,
-                    "grid-auto-rows" => self.grid_auto_rows = parse_auto_tracks($value, &mut self.calcs)?,
-                    "grid-auto-columns" => self.grid_auto_columns = parse_auto_tracks($value, &mut self.calcs)?,
+                    "grid-template-rows" => self.grid_template_rows = parse_grid_tracks($value, self.calcs.get_or_insert_mut())?,
+                    "grid-template-columns" => self.grid_template_columns = parse_grid_tracks($value, self.calcs.get_or_insert_mut())?,
+                    "grid-auto-rows" => self.grid_auto_rows = parse_auto_tracks($value, self.calcs.get_or_insert_mut())?,
+                    "grid-auto-columns" => self.grid_auto_columns = parse_auto_tracks($value, self.calcs.get_or_insert_mut())?,
                     "scroll-axis" => {
                         (self.overflow_x, self.overflow_y) = scroll_overflow($value)?;
                     }
@@ -415,6 +415,30 @@ macro_rules! style_columns {
             }
 
             pub(super) fn snapshot(&self, id: NodeId) -> Option<NodeStyle> {
+                let calcs = StyleCalcs(
+                    self.calc_lengths(id)
+                        .filter(|calcs| !calcs.is_empty())
+                        .cloned()
+                        .map(Box::new),
+                );
+                self.snapshot_with_calcs(id, calcs)
+            }
+
+            pub(super) fn style_for_edit(&mut self, id: NodeId) -> Option<NodeStyle> {
+                self.flags.get(id)?;
+                let slot = self.projection_calcs.take();
+                let calcs = if let Some(existing) = self.calc_lengths(id).filter(|c| !c.is_empty())
+                {
+                    let mut slot = slot.unwrap_or_default();
+                    slot.copy_from(existing);
+                    StyleCalcs(Some(slot))
+                } else {
+                    StyleCalcs(slot)
+                };
+                self.snapshot_with_calcs(id, calcs)
+            }
+
+            fn snapshot_with_calcs(&self, id: NodeId, calcs: StyleCalcs) -> Option<NodeStyle> {
                 self.flags.get(id)?;
                 $(let $column = &self.$column[id];)+
                 let grid = self.grid_style(id);
@@ -439,7 +463,7 @@ macro_rules! style_columns {
                     grid_auto_rows: grid.map_or_else(Vec::new, |grid| grid.grid_auto_rows.clone()),
                     grid_auto_columns: grid.map_or_else(Vec::new, |grid| grid.grid_auto_columns.clone()),
                     cursor: self.authored_cursor(id),
-                    calcs: self.calc_lengths(id).cloned().unwrap_or_default(),
+                    calcs,
                 })
             }
 
@@ -483,7 +507,7 @@ macro_rules! style_columns {
                 if store_cold!(self, id, grid, (!grid.is_empty()).then_some(grid)) {
                     flags |= STYLE_LAYOUT;
                 }
-                flags |= self.store_calcs(id, style.calcs);
+                flags |= self.store_style_calcs(id, style.calcs);
                 if self.set_authored_cursor(id, style.cursor) { flags |= Dirty::HIT; }
                 flags
             }
@@ -1130,18 +1154,18 @@ impl NodeStyle {
 
     /// Parses a composite length for use in this style's dimensions, edges, or grid tracks.
     pub fn calc_length(&mut self, expression: &str) -> Option<Length> {
-        self.calcs.parse(expression)
+        self.calcs.get_or_insert_mut().parse(expression)
     }
 
     /// Validates and interns a bounded postfix expression in this style's calc table.
     pub fn calc_program(&mut self, ops: &[crate::layout::CalcOp]) -> Option<Length> {
-        self.calcs.program(ops)
+        self.calcs.get_or_insert_mut().program(ops)
     }
 
     /// Interns a sum of signed, finite unit lengths in this style's calc table.
     /// Rejects empty sums, keywords, nested handles and sums over 64 terms.
     pub fn linear_length(&mut self, terms: impl IntoIterator<Item = Length>) -> Option<Length> {
-        self.calcs.linear(terms)
+        self.calcs.get_or_insert_mut().linear(terms)
     }
 
     fn normalized(mut self) -> Self {
@@ -1584,7 +1608,74 @@ impl StyleColumns {
         self.sizing.rust_lengths(id)
     }
 
-    fn store_calcs(&mut self, id: NodeId, mut calcs: CalcLengths) -> Dirty {
+    fn recycle_projection_box(&mut self, mut calcs: Box<CalcLengths>) {
+        calcs.reset();
+        let replace = self
+            .projection_calcs
+            .as_deref()
+            .is_none_or(|cached| calcs.spilled() && !cached.spilled());
+        if replace {
+            self.projection_calcs = Some(calcs);
+        }
+    }
+
+    fn store_style_calcs(&mut self, id: NodeId, calcs: StyleCalcs) -> Dirty {
+        let Some(mut boxed) = calcs.0 else {
+            if !Cold::calcs.present(self.presence_bits[id]) {
+                return Dirty::empty();
+            }
+            let empty = CalcLengths::default();
+            let same_layout = empty.same_layout(self.calcs.get(id));
+            self.presence_bits[id] &= !Cold::calcs.mask();
+            self.calcs.remove(id);
+            return if same_layout {
+                Dirty::PAINT
+            } else {
+                STYLE_LAYOUT
+            };
+        };
+        self.prune_calcs(id, &mut boxed);
+        let same_layout = boxed.same_layout(self.calcs.get(id));
+        if boxed.is_empty() && !self.calcs.contains_key(id) {
+            self.recycle_projection_box(boxed);
+            return Dirty::empty();
+        }
+        let changed = if boxed.is_empty() {
+            if let Some(current) = self.calcs.get_mut(id) {
+                let was_non_empty = !current.is_empty();
+                if current.spilled() {
+                    current.reset();
+                } else {
+                    self.presence_bits[id] &= !Cold::calcs.mask();
+                    self.calcs.remove(id);
+                }
+                was_non_empty
+            } else {
+                false
+            }
+        } else if let Some(entry) = self.calcs.entry(id) {
+            let current = entry.or_default();
+            let changed = *current != *boxed;
+            if changed {
+                current.copy_from(&boxed);
+            }
+            self.presence_bits[id] |= Cold::calcs.mask();
+            changed
+        } else {
+            false
+        };
+        self.recycle_projection_box(boxed);
+        if !changed {
+            return Dirty::empty();
+        }
+        if same_layout {
+            Dirty::PAINT
+        } else {
+            STYLE_LAYOUT
+        }
+    }
+
+    fn prune_calcs(&self, id: NodeId, calcs: &mut CalcLengths) {
         if !calcs.is_empty() {
             let mut used = smallvec::SmallVec::<[CalcId; 8]>::new();
             let mut add = |length| {
@@ -1653,29 +1744,12 @@ impl StyleColumns {
             }
             calcs.retain(&used);
         }
+    }
+
+    fn store_calcs(&mut self, id: NodeId, mut calcs: CalcLengths) -> Dirty {
+        self.prune_calcs(id, &mut calcs);
         let same_layout = calcs.same_layout(self.calcs.get(id));
-        // Keep the high-water capacities of both the unpublished projection and
-        // the committed table, including across a completely empty cascade.
-        if calcs.spilled() && !self.projection_calcs.spilled() {
-            if calcs.is_empty() && !self.calcs.contains_key(id) {
-                self.projection_calcs = calcs;
-                return Dirty::empty();
-            }
-            let Some(entry) = self.calcs.entry(id) else {
-                return Dirty::empty();
-            };
-            let current = entry.or_default();
-            let changed = *current != calcs;
-            if changed {
-                current.copy_from(&calcs);
-            }
-            self.presence_bits[id] |= Cold::calcs.mask();
-            calcs.reset();
-            self.projection_calcs = calcs;
-            if !changed {
-                return Dirty::empty();
-            }
-        } else if !store_cold!(self, id, calcs, (!calcs.is_empty()).then_some(calcs)) {
+        if !store_cold!(self, id, calcs, (!calcs.is_empty()).then_some(calcs)) {
             return Dirty::empty();
         }
         if same_layout {
@@ -1907,18 +1981,17 @@ fn read_edge(mut edges: EdgeInsets, side: &str, length: Length, clear: bool) -> 
 }
 
 impl crate::UiTree {
-    pub(super) fn recycle_style_projection(&mut self, mut style: NodeStyle) {
-        if style.calcs.spilled() && !self.styles.projection_calcs.spilled() {
-            style.calcs.reset();
-            self.styles.projection_calcs = style.calcs;
+    pub(super) fn recycle_style_projection(&mut self, style: NodeStyle) {
+        if let Some(calcs) = style.calcs.0 {
+            self.styles.recycle_projection_box(calcs);
         }
     }
 
     /// Lend the next live style projection the previous cascade's cleared storage.
     /// The published style remains readable until the caller commits the new one.
     pub fn prepare_style_projection(&mut self, style: &mut NodeStyle) {
-        if style.calcs.is_empty() {
-            style.calcs = std::mem::take(&mut self.styles.projection_calcs);
+        if style.calcs.0.is_none() {
+            style.calcs.0 = self.styles.projection_calcs.take();
         }
     }
 }

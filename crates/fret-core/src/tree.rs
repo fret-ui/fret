@@ -1226,7 +1226,7 @@ impl UiTree {
         };
         /// Applies a style edit with the same invalidation as [`Self::set_style`].
         pub(crate) fn style_mut(&mut self, id: NodeId, edit: impl FnOnce(&mut NodeStyle)) -> Result<(), TreeError> = {
-            let mut style = self.style(id).ok_or(TreeError::MissingNode)?;
+            let mut style = self.styles.style_for_edit(id).ok_or(TreeError::MissingNode)?;
             let authored_focus = style.focus_mode;
             let previous_focus = self.focus_mode(id);
             style.focus_mode = previous_focus;

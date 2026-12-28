@@ -42,6 +42,7 @@ pub use alignment::{
     AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, GridAutoFlow, JustifyContent,
     JustifyItems, JustifySelf,
 };
+pub(crate) use calc::StyleCalcs;
 pub use calc::{CalcId, CalcLengths, Op as CalcOp, Operator as CalcOperator, PercentBasis};
 pub use geometry::{AvailableSpace, Edges, Line, Size};
 pub use grid::{

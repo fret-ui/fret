@@ -650,7 +650,7 @@ export component Main() {
         indicator_duration: 160,
         default_value: "a",
     ) {
-        row(key: "strip", w: 260px, h: 210px, pad: 4px, border: 2px) @wire(headless::Tabs::Strip) as export part strip {
+        row(key: "strip", w: 260px, h: 210px, pad: 4px, border_width: 2px) @wire(headless::Tabs::Strip) as export part strip {
             row(key: "c", item_key: "c", w: 54px, h: 30px) @wire(headless::Tabs::Tab) as export part tab
             row(key: "a", item_key: "a", w: 66px, h: 42px) @wire(headless::Tabs::Tab) as export part tab
             row(key: "b", item_key: "b", w: 82px, h: 52px) @wire(headless::Tabs::Tab) as export part tab
@@ -776,9 +776,9 @@ fn transformed_tab_indicator_tracks_an_animated_header_without_layout() {
 #[test]
 fn transformed_tab_indicator_shares_the_headers_scroll_overshoot() {
     let source = INDICATOR.replace(
-        r#"row(key: "strip", w: 260px, h: 210px, pad: 4px, border: 2px) @wire(headless::Tabs::Strip) as export part strip {"#,
+        r#"row(key: "strip", w: 260px, h: 210px, pad: 4px, border_width: 2px) @wire(headless::Tabs::Strip) as export part strip {"#,
         r#"scroll_view(key: "strip", w: 155px, h: 210px, axis: .x) @wire(headless::Tabs::Strip) as export part strip {
-            row(w: 260px, h: 210px, pad: 4px, border: 2px) {"#,
+            row(w: 260px, h: 210px, pad: 4px, border_width: 2px) {"#,
     ).replace(
         "@wire(headless::Tabs::Indicator) as export part indicator\n        }",
         "@wire(headless::Tabs::Indicator) as export part indicator\n            }\n        }",

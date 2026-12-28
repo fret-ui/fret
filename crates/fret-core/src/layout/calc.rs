@@ -17,6 +17,69 @@ type Ops = SmallVec<[Op; 16]>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CalcId(u32);
 
+/// Compact `NodeStyle` calc storage: 8 bytes when a node has no `calc()` or
+/// deferred `%` rules, while reusing one boxed table across live projections.
+#[derive(Debug, Default)]
+pub(crate) struct StyleCalcs(pub(crate) Option<Box<CalcLengths>>);
+
+impl Clone for StyleCalcs {
+    fn clone(&self) -> Self {
+        match self.0.as_deref() {
+            Some(calcs) if !calcs.is_empty() => Self(Some(Box::new(calcs.clone()))),
+            _ => Self(None),
+        }
+    }
+}
+
+impl PartialEq for StyleCalcs {
+    fn eq(&self, other: &Self) -> bool {
+        fn active(calcs: &StyleCalcs) -> Option<&CalcLengths> {
+            calcs.0.as_deref().filter(|c| !c.is_empty())
+        }
+        active(self) == active(other)
+    }
+}
+
+impl StyleCalcs {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.as_deref().is_none_or(CalcLengths::is_empty)
+    }
+
+    pub(crate) fn as_deref(&self) -> Option<&CalcLengths> {
+        self.0.as_deref()
+    }
+
+    pub(crate) fn as_deref_mut(&mut self) -> Option<&mut CalcLengths> {
+        self.0.as_deref_mut()
+    }
+
+    pub(crate) fn get_or_insert_mut(&mut self) -> &mut CalcLengths {
+        self.0.get_or_insert_with(Box::default)
+    }
+
+    pub(crate) fn clear_overridden(&mut self, name: &str) -> bool {
+        self.0
+            .as_deref_mut()
+            .is_some_and(|calcs| calcs.clear_overridden(name))
+    }
+
+    pub(crate) fn read(&mut self, value: &UiValue) -> Option<Length> {
+        if let Some(length) = value.length() {
+            return match length {
+                Length::Calc(id) => self.0.as_deref()?.get(id).map(|_| length),
+                _ => Some(length),
+            };
+        }
+        if let Some(text) = value.as_str() {
+            let ops = parse_ops(text)?;
+            let info = inspect(ops.iter().copied().map(Some))?;
+            return self.get_or_insert_mut().intern(&ops, info, false);
+        }
+        let (ops, info) = decode_expression(value)?;
+        self.get_or_insert_mut().intern(&ops, info, false)
+    }
+}
+
 /// The expression table owned by an authored style. Use `NodeStyle::apply_property` to add lengths.
 #[derive(Debug, Default, Clone, PartialEq)]
 // Stable slot indices are exposed to the solver. Instructions share a single
@@ -529,16 +592,16 @@ impl crate::NodeStyle {
     /// Authored translation for an implicit keyframe, before the border box
     /// is known. Preserve the same encoding as an explicit keyframe stop.
     pub fn relative_translation(&self, axis: usize) -> Option<UiValue> {
+        let calcs = self.calcs.as_deref()?;
         let target = PaintLength::Translate(u8::try_from(axis).ok()?);
-        let entry = self
-            .calcs
+        let entry = calcs
             .slots
             .iter()
             .flatten()
             .find(|e| e.target() == Some(target))?;
         match entry {
             Entry::Percent(_, part) => Some(UiValue::Length(Length::Percent(*part))),
-            Entry::Program(p) => CalcLengths::encode_program(&self.calcs.ops[p.ops.clone()]),
+            Entry::Program(p) => CalcLengths::encode_program(&calcs.ops[p.ops.clone()]),
         }
     }
 
@@ -584,31 +647,37 @@ impl crate::NodeStyle {
     }
 
     fn set_relative_length(&mut self, target: PaintLength, ops: &[Op]) -> Option<()> {
-        let slots = &mut self.calcs.slots;
-        let existing = slots
-            .iter()
-            .position(|s| s.as_ref().and_then(Entry::target) == Some(target));
         if ops.is_empty() {
-            if let Some(i) = existing {
-                self.calcs.clear_slot(i);
+            if let Some(calcs) = self.calcs.as_deref_mut()
+                && let Some(i) = calcs
+                    .slots
+                    .iter()
+                    .position(|s| s.as_ref().and_then(Entry::target) == Some(target))
+            {
+                calcs.clear_slot(i);
             }
             return Some(());
         }
         let info = inspect(ops.iter().copied().map(Some))?;
         (ops.len() <= MAX_OPS && info.result == Dimension::Length).then_some(())?;
+        let calcs = self.calcs.get_or_insert_mut();
+        let existing = calcs
+            .slots
+            .iter()
+            .position(|s| s.as_ref().and_then(Entry::target) == Some(target));
         // Preserve layout indices and reuse any spilled instruction buffer.
         let i = existing
-            .or_else(|| slots.iter().position(Option::is_none))
+            .or_else(|| calcs.slots.iter().position(Option::is_none))
             .unwrap_or_else(|| {
-                slots.push(None);
-                slots.len() - 1
+                calcs.slots.push(None);
+                calcs.slots.len() - 1
             });
-        self.calcs.clear_slot(i);
-        self.calcs.slots[i] = Some(if let [Op::Length(Length::Percent(part))] = ops {
+        calcs.clear_slot(i);
+        calcs.slots[i] = Some(if let [Op::Length(Length::Percent(part))] = ops {
             Entry::Percent(target, *part)
         } else {
             Entry::Program(Expression {
-                ops: self.calcs.append_ops(ops),
+                ops: calcs.append_ops(ops),
                 units: info.units,
                 percent: info.percent,
                 min_wins: true,
@@ -1292,4 +1361,10 @@ fn retained_style_size_budget() {
     assert!(size_of::<crate::NodeStyle>() <= 1840);
     assert!(size_of::<super::solve::LayoutNode>() <= 120);
     assert!(size_of::<CalcLengths>() <= 232);
+    assert_eq!(size_of::<StyleCalcs>(), size_of::<usize>());
+    assert!(
+        size_of::<crate::NodeStyle>() <= 1664,
+        "NodeStyle regressed to {} B",
+        size_of::<crate::NodeStyle>()
+    );
 }

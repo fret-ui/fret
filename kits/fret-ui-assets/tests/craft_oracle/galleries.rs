@@ -372,7 +372,7 @@ export component Scene() {
         Frame(title: "Frame title", description: "Frame desc") {
             Input(label: "Project name", description: "Export folder", value <=> text_val)
             NumberField(label: "Samples", value <=> num_val, min: 1, max: 64)
-            Select::<RowKey>(label: "Quality", options: [{ id: 1u64, label: "High" }], selected <=> choice)
+            Select::<RowKey>(label: "Quality", options: [{ id: 1u64, label: "High" }], value <=> choice)
             Slider(label: "Scale", value <=> slider_val)
             Checkbox(label: "Show grid", checked <=> checked)
             CheckboxGroup(items: [{ id: 1u64, label: "Alpha" }], selected <=> checks)

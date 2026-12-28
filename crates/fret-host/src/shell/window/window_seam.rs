@@ -6,6 +6,7 @@ use fret_core::{CursorIcon, SurfaceMapping, UiScalePolicy, UiScaleSnap, layout::
 use fret_render::UiSurface;
 #[cfg(any(
     test,
+    target_os = "linux",
     all(
         not(target_os = "windows"),
         any(feature = "backend-cpu", feature = "backend-wgpu")
@@ -38,6 +39,7 @@ use crate::records;
 // Winit's constructor accepts lengths strictly below its advertised limit.
 #[cfg(any(
     test,
+    target_os = "linux",
     all(
         not(target_os = "windows"),
         any(feature = "backend-cpu", feature = "backend-wgpu")
