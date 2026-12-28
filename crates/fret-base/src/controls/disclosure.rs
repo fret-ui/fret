@@ -196,7 +196,7 @@ impl FrozenSize {
     }
 
     fn apply(&mut self, style: &mut NodeStyle, first: bool) {
-        let imposed = fret_core::layout::AxisSizing::Fixed(self.size);
+        let imposed = fret_core::layout::AxisSizing::Length(self.size);
         let slot = Self::slot(self.axis, style);
         if first || *slot != Some(imposed) {
             self.slot = *slot;
@@ -218,7 +218,7 @@ impl FrozenSize {
 
     fn restore(self, style: &mut NodeStyle) {
         let slot = Self::slot(self.axis, style);
-        if *slot == Some(fret_core::layout::AxisSizing::Fixed(self.size)) {
+        if *slot == Some(fret_core::layout::AxisSizing::Length(self.size)) {
             *slot = self.slot;
         }
         for (index, field) in Self::fields(self.axis, style).into_iter().enumerate() {

@@ -1,3 +1,4 @@
+use fret_core::text::RevealLimit;
 use std::collections::BTreeMap;
 
 use fret_core::{
@@ -74,8 +75,12 @@ pub fn inspect_text_contrast(input: TextContrastInput<'_>) -> Option<OracleFindi
     let style = tree.style(node)?;
     let text_style = tree.text_style(node);
     if style.text_color.a == 0.0
-        || text_style
-            .is_some_and(|style| style.visible_chars == Some(0) || style.visible_ratio == Some(0.0))
+        || text_style.is_some_and(|style| {
+            matches!(
+                style.reveal,
+                RevealLimit::Chars(0) | RevealLimit::Ratio(0.0)
+            )
+        })
     {
         return None;
     }

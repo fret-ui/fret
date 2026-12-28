@@ -109,7 +109,7 @@ export component Main() {
         assert_eq!(view.named_node("trigger"), Some(button));
         assert_eq!(
             width(&tree, button),
-            Some(AxisSizing::Fixed(Length::Px(pixels)))
+            Some(AxisSizing::Length(Length::Px(pixels)))
         );
         assert_eq!(view.state_path(Some(button), "count"), Some(count));
         assert_eq!(view.state_path(None, "saved"), Some(saved));
@@ -276,7 +276,10 @@ export component Main() {
                 assert_eq!(text(tree, label), key);
                 assert_eq!(tree.style(label).unwrap().text_color, GREEN);
                 assert_eq!(background(tree, fill), ink);
-                assert_eq!(width(tree, fill), Some(AxisSizing::Fixed(Length::Px(span))));
+                assert_eq!(
+                    width(tree, fill),
+                    Some(AxisSizing::Length(Length::Px(span)))
+                );
 
                 let children = tree.children(fill);
                 assert_eq!(children.len(), if shown { 2 } else { 1 });

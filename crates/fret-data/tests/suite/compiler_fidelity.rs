@@ -243,7 +243,7 @@ export component Main() {
     let mount = bundle
         .mount("Main", &mut tree, &mut DataStore::new(), Default::default())
         .unwrap();
-    let px = |value| Some(AxisSizing::Fixed(fret_core::layout::Length::Px(value)));
+    let px = |value| Some(AxisSizing::Length(fret_core::layout::Length::Px(value)));
     let plain = tree.style(mount.named_node("plain").unwrap()).unwrap();
     assert_eq!((plain.w, plain.h), (px(32.0), px(15.0)));
     let styled = tree.style(mount.named_node("styled").unwrap()).unwrap();

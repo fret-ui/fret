@@ -283,7 +283,7 @@ export component Orrery() {{
             .node_mut(ui.node("chart"))
             .unwrap()
             .edit_style(|style| {
-                style.h = Some(AxisSizing::Fixed(Length::Px(70.0)));
+                style.h = Some(AxisSizing::Length(Length::Px(70.0)));
             });
         ui.layout();
         assert_eq!(ui.tree.scroll_limit(viewport)[1], 0.0);
@@ -403,8 +403,8 @@ export component Orrery() {
             .node_mut(content)
             .unwrap()
             .edit_style(|style| {
-                style.w = Some(AxisSizing::Fixed(Length::Px(width)));
-                style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+                style.w = Some(AxisSizing::Length(Length::Px(width)));
+                style.h = Some(AxisSizing::Length(Length::Px(height)));
             })
             .unwrap();
         ui.layout();

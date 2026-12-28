@@ -1,3 +1,4 @@
+use fret_core::text::RevealLimit;
 use std::time::Duration;
 
 use fret_base::{BaseRuntime, CONTROL_TAGS, ControlId};
@@ -854,21 +855,23 @@ export component Main() {
     let tw_text = tree.find_by_key(root, "tw_text").unwrap();
     let tw_rm_text = tree.find_by_key(root, "tw_rm_text").unwrap();
 
-    // Reduced-motion typewriter immediately shows full text (visible_chars == None).
+    // Reduced-motion typewriter immediately shows full text (RevealLimit::All).
     assert_eq!(
-        tree.text_style(tw_rm_text).and_then(|s| s.visible_chars),
-        None
+        tree.text_style(tw_rm_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::All
     );
 
-    // Normal typewriter keeps full authored text on node and advances visible_chars via OneShotDeadline.
+    // Normal typewriter keeps full authored text on node and advances the reveal limit via OneShotDeadline.
     runtime.arm_typewriter(&tree, tw_id);
     assert_eq!(
         tree.text_content(tw_text).map(|text| text.as_str()),
         Some("Hi, hero!")
     );
     assert_eq!(
-        tree.text_style(tw_text).and_then(|s| s.visible_chars),
-        Some(0)
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::Chars(0)
     );
 
     let stale_ratio = |tree: &mut UiTree| {
@@ -891,8 +894,7 @@ export component Main() {
     );
 
     let style = tree.text_style(tw_text).unwrap();
-    assert_eq!(style.visible_chars, Some(revealed as u32));
-    assert_eq!(style.visible_ratio, None);
+    assert_eq!(style.reveal, RevealLimit::Chars(revealed as u32));
     stale_ratio(&mut tree);
 
     // Confirm once skips to complete; confirm again emits advance.
@@ -908,8 +910,11 @@ export component Main() {
             seat: SeatId::PRIMARY,
         },
     );
-    assert_eq!(tree.text_style(tw_text).and_then(|s| s.visible_chars), None);
-    assert_eq!(tree.text_style(tw_text).and_then(|s| s.visible_ratio), None);
+    assert_eq!(
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::All
+    );
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()
@@ -1382,22 +1387,28 @@ export component Main() {
         "mounted typewriter with non-empty text must schedule an initial wake demand automatically"
     );
     assert_eq!(
-        tree.text_style(tw_text).and_then(|s| s.visible_chars),
-        Some(0)
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::Chars(0)
     );
 
     // Advance 1 grapheme cluster ("e\u{0301}") at 10 chars/sec (100ms).
     runtime.advance(&mut tree, &mut store, 1, Duration::from_millis(100));
     assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(1));
     assert_eq!(
-        tree.text_style(tw_text).and_then(|s| s.visible_chars),
-        Some(1)
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::Chars(1)
     );
 
     // Advance second grapheme ("X") -> completes cleanly at 2 graphemes (not 3 scalars!).
     runtime.advance(&mut tree, &mut store, 2, Duration::from_millis(100));
     assert_eq!(runtime.typewriter_visible_chars(tw_id), Some(2));
-    assert_eq!(tree.text_style(tw_text).and_then(|s| s.visible_chars), None);
+    assert_eq!(
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::All
+    );
 
     // Explicitly setting text to "" must clear the owned text node instead of leaving old line.
     let _ = store.set(line_path, "".into());
@@ -2011,8 +2022,9 @@ export component Main() {
             Some(5)
         );
         assert_eq!(
-            tree.text_style(text).and_then(|style| style.visible_chars),
-            None
+            tree.text_style(text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::All
         );
         let actions = store
             .publish_frame(&mut tree, [&mut mounted])
@@ -2068,8 +2080,9 @@ export component Main() {
     // 1. Clicking child `<text>` inside `@part(advance)` reveals the full line cleanly.
     runtime.arm_typewriter(&tree, tw_id);
     assert_eq!(
-        tree.text_style(tw_text).and_then(|s| s.visible_chars),
-        Some(0)
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::Chars(0)
     );
     let btn_label_bounds = tree.bounds(tw_btn_label).unwrap();
     let click_pt = [
@@ -2099,8 +2112,9 @@ export component Main() {
         },
     );
     assert_eq!(
-        tree.text_style(tw_text).and_then(|s| s.visible_chars),
-        None,
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::All,
         "clicking child text inside @part(advance) must reveal the complete line"
     );
     let _ = store.publish_frame(&mut tree, [&mut mounted]).unwrap();
@@ -2152,8 +2166,9 @@ export component Main() {
     runtime.arm_typewriter(&tree, tw_id);
     runtime.advance(&mut tree, &mut store, 1, Duration::from_millis(16));
     assert_eq!(
-        tree.text_style(tw_text).and_then(|s| s.visible_chars),
-        None,
+        tree.text_style(tw_text)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::All,
         "host tree.reduced_motion() must immediately reveal typewriter text"
     );
     let _ = store.publish_frame(&mut tree, [&mut mounted]).unwrap();

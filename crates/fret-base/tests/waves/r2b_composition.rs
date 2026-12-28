@@ -140,7 +140,7 @@ export component Main() {
         let root = tree.find_by_key(mount.root(), key).unwrap();
         assert_eq!(
             tree.style(root).unwrap().w,
-            Some(AxisSizing::Fixed(Length::Px(width)))
+            Some(AxisSizing::Length(Length::Px(width)))
         );
         assert!(runtime.control(root).is_some());
     }

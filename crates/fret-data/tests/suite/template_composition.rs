@@ -189,7 +189,7 @@ export component Main() {
         let node = mount.named_node(handle).unwrap();
         assert_eq!(
             tree.style(node).unwrap().w,
-            Some(AxisSizing::Fixed(Length::Px(width)))
+            Some(AxisSizing::Length(Length::Px(width)))
         );
     }
 }
@@ -577,14 +577,14 @@ export component Main() {
     assert!(tree.children(button).is_empty());
     assert_eq!(
         tree.style(button).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(18.0)))
+        Some(AxisSizing::Length(Length::Px(18.0)))
     );
     assert!(store.set(extent, UiValue::Length(Length::Px(26.0))));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.children(parent), &[button]);
     assert_eq!(
         tree.style(button).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(26.0)))
+        Some(AxisSizing::Length(Length::Px(26.0)))
     );
     assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
     let emitted = actions(&mut tree, &mut store);
@@ -657,7 +657,7 @@ export component Main() {
     assert_eq!(mount.tag(editor), Some("text_input"));
     assert_eq!(
         tree.style(editor).unwrap().h,
-        Some(AxisSizing::Fixed(Length::Px(30.0)))
+        Some(AxisSizing::Length(Length::Px(30.0)))
     );
     assert_eq!(text(&tree, editor), "provided");
     assert_eq!(text(&tree, inherited), "default");

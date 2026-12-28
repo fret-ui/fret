@@ -67,8 +67,8 @@ fn assert_core_fixture(tree: &UiTree, root: NodeId) {
     });
     let cell_style = NodeStyle::default().with(|style| {
         style.topology = Some(ContainerTopology::Frame);
-        style.w = Some(AxisSizing::Fixed(Length::Px(24.0)));
-        style.h = Some(AxisSizing::Fixed(Length::Px(16.0)));
+        style.w = Some(AxisSizing::Length(Length::Px(24.0)));
+        style.h = Some(AxisSizing::Length(Length::Px(16.0)));
         style.padding = EdgeInsets::all(Length::Px(2.0));
         style.background = Color::WHITE;
     });
@@ -514,7 +514,7 @@ fn mount_releases_previous_asset_revision() {
     let child = tree.children(mounted.root())[0];
     assert_eq!(
         tree.style(child).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(36.0)))
+        Some(AxisSizing::Length(Length::Px(36.0)))
     );
     assert!(old_snapshot.upgrade().is_none());
     assert!(old_bytes_weak.upgrade().is_none());

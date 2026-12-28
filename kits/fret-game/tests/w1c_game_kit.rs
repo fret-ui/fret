@@ -1,3 +1,4 @@
+use fret_core::text::RevealLimit;
 use std::{
     fmt::Write as _,
     sync::{
@@ -640,8 +641,9 @@ fn dialog_box_apply_to_tree_uses_after_shaping_visible_chars_without_relayout() 
         "Welcome back, commander!"
     );
     assert_eq!(
-        tree.text_style(text_node).and_then(|s| s.visible_chars),
-        Some(0)
+        tree.text_style(text_node)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::Chars(0)
     );
 
     let mut cache = TextLayoutCache::new();
@@ -668,8 +670,9 @@ fn dialog_box_apply_to_tree_uses_after_shaping_visible_chars_without_relayout() 
     // Reduced-motion snaps immediately to full line (None).
     assert!(dialog.apply_to_tree(&mut tree, text_node, true));
     assert_eq!(
-        tree.text_style(text_node).and_then(|s| s.visible_chars),
-        None
+        tree.text_style(text_node)
+            .map_or(RevealLimit::All, |s| s.reveal),
+        RevealLimit::All
     );
     assert_eq!(
         dialog.press_advance(),
@@ -683,7 +686,10 @@ fn dialog_box_apply_to_tree_uses_after_shaping_visible_chars_without_relayout() 
     );
     dialog.set_line("Welcome back, commander!");
     assert!(dialog.apply_to_tree(&mut tree, text_node, false));
-    assert_eq!(tree.text_style(text_node).unwrap().visible_chars, Some(0));
+    assert_eq!(
+        tree.text_style(text_node).unwrap().reveal,
+        RevealLimit::Chars(0)
+    );
     assert_eq!(dialog.press_advance(), Some(DialogAdvance::CompletedLine));
 }
 

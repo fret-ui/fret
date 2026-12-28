@@ -5,6 +5,7 @@
 #[path = "property_projection_parity/builtin_props.rs"]
 mod builtin_props;
 
+use fret_core::text::RevealLimit;
 use std::{collections::BTreeSet, fmt::Write};
 
 use fret_compiler::{
@@ -353,7 +354,7 @@ export component Main() {
         ("after_dot", VisibleCharsMode::AfterShaping),
     ] {
         let style = scene.tree.text_style(scene.node(name)).unwrap();
-        assert_eq!(style.visible_chars, Some(3), "{name}");
+        assert_eq!(style.reveal, RevealLimit::Chars(3), "{name}");
         assert_eq!(style.visible_chars_mode, mode, "{name}");
     }
     assert_eq!(
@@ -1902,7 +1903,10 @@ export component Main() {
     );
     for name in ["relative", "surface"] {
         assert!(
-            matches!(scene.style(name).w, Some(AxisSizing::Calc(Length::Calc(_)))),
+            matches!(
+                scene.style(name).w,
+                Some(AxisSizing::Length(Length::Calc(_)))
+            ),
             "{name}"
         );
     }
@@ -2198,18 +2202,18 @@ export component Main() {
     );
     assert_eq!(
         tree.style(nested).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(20.0)))
+        Some(AxisSizing::Length(Length::Px(20.0)))
     );
     assert_eq!(
         tree.style(component).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(10.0)))
+        Some(AxisSizing::Length(Length::Px(10.0)))
     );
     let dense = mount.state_path(None, "dense").unwrap();
     assert!(store.set(dense, false.into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         tree.style(nested).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(24.0)))
+        Some(AxisSizing::Length(Length::Px(24.0)))
     );
     let nested_context = tree.node_theme_context(nested).unwrap();
     let base_context = tree.node_theme_context(base).unwrap();

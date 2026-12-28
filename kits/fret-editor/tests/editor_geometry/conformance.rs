@@ -1,4 +1,5 @@
 use super::*;
+use fret_core::text::RevealLimit;
 use fret_core::text::{LineHeight, TextOverflow, TextStyle, VisibleCharsMode, WhiteSpace};
 
 fn styled_node(
@@ -216,12 +217,12 @@ fn hidden_source_rejected_before_any_callback_or_mutation() {
             s.white_space = WhiteSpace::NoWrap;
             s.text_overflow = TextOverflow::MiddleEllipsis;
         }),
-        TextStyle::default().with(|s| s.visible_chars = Some(2)),
+        TextStyle::default().with(|s| s.reveal = RevealLimit::Chars(2)),
         TextStyle::default().with(|s| {
-            s.visible_chars = Some(2);
+            s.reveal = RevealLimit::Chars(2);
             s.visible_chars_mode = VisibleCharsMode::BeforeShaping;
         }),
-        TextStyle::default().with(|s| s.visible_ratio = Some(0.5)),
+        TextStyle::default().with(|s| s.reveal = RevealLimit::Ratio(0.5)),
     ] {
         let (tree, node, mut cache) = styled_node("one two three four", 40., style);
         let mut b = EditorGeometryBuilder::new(REV);
@@ -242,7 +243,7 @@ fn hidden_source_rejected_before_any_callback_or_mutation() {
         140.,
         TextStyle::default().with(|s| {
             s.text_overflow = TextOverflow::Ellipsis;
-            s.visible_chars = Some(4);
+            s.reveal = RevealLimit::Chars(4);
             s.max_lines = std::num::NonZeroU32::new(1);
         }),
     );

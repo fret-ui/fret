@@ -767,7 +767,7 @@ fn revealing_an_unrealized_tree_row_preserves_a_horizontal_scrollbar_lease() {
         .unwrap()
         .edit_style(|style| style.overflow_x = Overflow::Scroll);
     let _ = scene.tree.node_mut(content).unwrap().edit_style(|style| {
-        style.w = Some(fret_core::layout::AxisSizing::Fixed(Length::Px(400.0)));
+        style.w = Some(fret_core::layout::AxisSizing::Length(Length::Px(400.0)));
     });
     scene.layout();
     assert!(scene.tree.scroll_limit(scene.viewport)[0] > 0.0);

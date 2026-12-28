@@ -1,3 +1,4 @@
+use fret_core::text::RevealLimit;
 use fret_core::{NodeKind, NodeStyle, UiTree, UiValue};
 use fret_core::{
     layout::{Direction, LayoutPass, Length, ViewportMetrics},
@@ -227,10 +228,23 @@ fn an_unfocused_editable_text_leaf_pushes_its_padding_clip_even_when_the_draft_f
 fn visible_chars_and_max_lines_accept_u64_and_clear_on_null() {
     let mut style = TextStyle::default();
     assert!(style.apply_property("visible-chars", &UiValue::U64(12)));
-    assert_eq!(style.visible_chars, Some(12));
+    assert_eq!(style.reveal, RevealLimit::Chars(12));
     assert!(!style.apply_property("visible-chars", &UiValue::U64(u64::MAX)));
     assert!(style.apply_property("visible-chars", &UiValue::Null));
-    assert_eq!(style.visible_chars, None);
+    assert_eq!(style.reveal, RevealLimit::All);
+
+    assert!(style.apply_property("visible-ratio", &UiValue::F64(0.25)));
+    assert!(style.apply_property("visible-chars", &UiValue::Null));
+    assert_eq!(style.reveal, RevealLimit::Ratio(0.25));
+    for invalid in [f64::NAN, f64::INFINITY, -0.1, 1.1, 1.0 + f64::EPSILON] {
+        assert!(!style.apply_property("visible-ratio", &UiValue::F64(invalid)));
+    }
+    assert_eq!(style.reveal, RevealLimit::Ratio(0.25));
+    assert!(style.apply_property("visible-ratio", &UiValue::Null));
+    assert_eq!(style.reveal, RevealLimit::All);
+    assert!(style.apply_property("visible-chars", &UiValue::I64(2)));
+    assert!(style.apply_property("visible-ratio", &UiValue::Null));
+    assert_eq!(style.reveal, RevealLimit::Chars(2));
 
     assert!(style.apply_property("max-lines", &UiValue::U64(3)));
     assert_eq!(style.max_lines.map(std::num::NonZeroU32::get), Some(3));

@@ -31,6 +31,7 @@ mod retirement_tests;
 mod rom;
 pub(crate) mod row_pool;
 mod style;
+pub use style::{LowerFault, LowerFaultKind};
 mod tables;
 mod token_readback;
 mod typography;
@@ -1208,6 +1209,7 @@ pub struct MountedBundle {
     focus_sites: Vec<u32>,
     focus_policy_sites: Vec<u32>,
     last_flush_nodes: usize,
+    lower_faults: style::LowerFaults,
     motion_faults: [usize; 2],
     // The patch layer drains these publication queues by field.
     pub(crate) changed_properties: FxHashSet<NodeId>,
@@ -1742,6 +1744,7 @@ impl FretBundle {
             focus_sites: Vec::new(),
             focus_policy_sites: Vec::new(),
             last_flush_nodes: 0,
+            lower_faults: Default::default(),
             motion_faults: [0; 2],
             changed_properties: FxHashSet::default(),
             reset_sessions: BTreeSet::new(),

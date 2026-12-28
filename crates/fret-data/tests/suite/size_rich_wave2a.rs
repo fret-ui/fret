@@ -52,7 +52,7 @@ export component Main() { row &box(w: bound, h: .fit) }
     assert_eq!(tree.bounds(node).unwrap().width, 70.0);
     assert_ne!(
         tree.style(node).unwrap().h,
-        Some(AxisSizing::Fixed(Length::Px(70.0)))
+        Some(AxisSizing::Length(Length::Px(70.0)))
     );
     assert!(
         FretBundle::compile_single_module(&source.replace("w: bound", "w: bound + 1px")).is_err()

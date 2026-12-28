@@ -80,7 +80,7 @@ export component Fixture() {
     for (key, width) in [("shell", 20.0), ("authored", 40.0), ("caller", 60.0)] {
         assert_eq!(
             tester.tree.style(keyed(&tester, key)).unwrap().w,
-            Some(AxisSizing::Fixed(Length::Px(width))),
+            Some(AxisSizing::Length(Length::Px(width))),
             "{key}"
         );
     }
@@ -91,7 +91,7 @@ export component Fixture() {
     assert_eq!(tester.tree.style(keyed(&tester, "shell")).unwrap().h, None);
     assert_eq!(
         tester.tree.style(keyed(&tester, "authored")).unwrap().h,
-        Some(AxisSizing::Fixed(Length::Px(24.0)))
+        Some(AxisSizing::Length(Length::Px(24.0)))
     );
 }
 

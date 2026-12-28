@@ -3,17 +3,22 @@ use super::*;
 #[test]
 fn atomic_sizes_resolve_percent_calc_clamp_fill_and_weighted_fractions() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Row, Fill, Fixed(Px(40.))));
+    let root = tree.spawn(
+        NodeKind::Box,
+        topology(Row, Fr(1.0), AxisSizing::Length(Px(40.))),
+    );
     let percent = child(
         &mut tree,
         root,
-        fixed(0., 20.).with(|style| style.w = Some(Percent(10.))),
+        fixed(0., 20.).with(|style| style.w = Some(AxisSizing::Length(Length::Percent(10.)))),
     );
     let calc = child(
         &mut tree,
         root,
         fixed(0., 20.).with(|style| {
-            style.w = style.calc_length("calc(10% + 12px)").map(AxisSizing::Calc);
+            style.w = style
+                .calc_length("calc(10% + 12px)")
+                .map(AxisSizing::Length);
         }),
     );
     let inverted = child(
@@ -32,7 +37,7 @@ fn atomic_sizes_resolve_percent_calc_clamp_fill_and_weighted_fractions() {
     let a = child(
         &mut tree,
         root,
-        fixed(0., 20.).with(|style| style.w = Some(Fill)),
+        fixed(0., 20.).with(|style| style.w = Some(Fr(1.0))),
     );
     let b = child(
         &mut tree,
@@ -68,7 +73,8 @@ fn auto_stretches_fit_hugs_and_bounded_intrinsic_probes_respect_the_border_box()
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
-        topology(Col, Fixed(Px(100.)), Fit).with(|style| style.align_items = AlignItems::STRETCH),
+        topology(Col, AxisSizing::Length(Px(100.)), Fit)
+            .with(|style| style.align_items = AlignItems::STRETCH),
     );
     let a = child(
         &mut tree,
@@ -135,7 +141,7 @@ fn revealing_a_node_projects_against_the_current_effective_parent() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
-        topology(Stack, Fill, Fixed(Px(60.))).with(|style| {
+        topology(Stack, Fr(1.0), AxisSizing::Length(Px(60.))).with(|style| {
             style.justify_items = Some(AlignItems::STRETCH);
         }),
     );
@@ -147,7 +153,7 @@ fn revealing_a_node_projects_against_the_current_effective_parent() {
     let item = child(
         &mut tree,
         wrapper,
-        topology(Frame, Auto, Fixed(Px(12.))).with(|style| {
+        topology(Frame, Auto, AxisSizing::Length(Px(12.))).with(|style| {
             style.display_mode = DisplayMode::None;
         }),
     );
@@ -178,7 +184,7 @@ fn aspect_ratio_padding_floor_never_inflates_the_external_dimension() {
         let child = child(
             &mut tree,
             root,
-            topology(Frame, Fixed(Px(80.)), Auto).with(|style| {
+            topology(Frame, AxisSizing::Length(Px(80.)), Auto).with(|style| {
                 style.aspect_ratio = Some(2.);
                 style.padding = EdgeInsets {
                     top: Px(30.),
@@ -196,7 +202,7 @@ fn aspect_ratio_padding_floor_never_inflates_the_external_dimension() {
         assert_eq!(geometry(&tree, root).width, 80., "{parent:?}");
     }
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Row, Fill, Fit));
+    let root = tree.spawn(NodeKind::Box, topology(Row, Fr(1.0), Fit));
     let preview = child(
         &mut tree,
         root,
@@ -205,7 +211,10 @@ fn aspect_ratio_padding_floor_never_inflates_the_external_dimension() {
     tree.layout(pass(180., 240.));
     assert_eq!(geometry(&tree, preview), Rect::new(0., 0., 180., 90.));
 
-    let root = tree.spawn(NodeKind::Box, topology(Stack, Fixed(Px(160.)), Fit));
+    let root = tree.spawn(
+        NodeKind::Box,
+        topology(Stack, AxisSizing::Length(Px(160.)), Fit),
+    );
     let preview = child(
         &mut tree,
         root,

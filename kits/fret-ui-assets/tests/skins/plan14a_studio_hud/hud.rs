@@ -1,3 +1,4 @@
+use fret_core::text::RevealLimit;
 use std::time::Duration;
 
 use fret_a11y::accesskit;
@@ -71,9 +72,9 @@ fn dialog_reveal_uses_supplied_progress_and_respects_reduced_motion() {
     );
     let line = part(&ui, "line");
     let status = part(&ui, "announcement");
-    let reveal = |ui: &FretTester| ui.tree.text_style(line).unwrap().visible_ratio;
+    let reveal = |ui: &FretTester| ui.tree.text_style(line).unwrap().reveal;
     let mut a11y = A11y::new(&ui);
-    assert_eq!(reveal(&ui), Some(0.25));
+    assert_eq!(reveal(&ui), RevealLimit::Ratio(0.25));
     assert_eq!(a11y.node(status).role(), accesskit::Role::Status);
     assert_eq!(
         a11y.node(status).label().as_deref(),
@@ -83,7 +84,7 @@ fn dialog_reveal_uses_supplied_progress_and_respects_reduced_motion() {
     let progress = ui.store.path("progress");
     assert!(ui.store.set(progress, 0.5.into()));
     pump(&mut ui);
-    assert_eq!(reveal(&ui), Some(0.5));
+    assert_eq!(reveal(&ui), RevealLimit::Ratio(0.5));
     a11y.update_with(&ui, &mut changes);
     assert!(changes.0.is_empty());
     let speaker = ui.store.path("speaker");
@@ -100,7 +101,7 @@ fn dialog_reveal_uses_supplied_progress_and_respects_reduced_motion() {
     assert_eq!(part(&ui, "announcement"), status);
     ui.tree.set_reduced_motion(true);
     pump(&mut ui);
-    assert_eq!(reveal(&ui), Some(1.0));
+    assert_eq!(reveal(&ui), RevealLimit::Ratio(1.0));
 }
 
 #[test]

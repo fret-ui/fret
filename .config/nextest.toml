@@ -6,6 +6,9 @@ max-threads = 2
 [test-groups.gpu-sw]
 max-threads = 1
 
+[test-groups.heavy-gallery]
+max-threads = 2
+
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
@@ -29,6 +32,18 @@ filter = """
     | (package(=fret-host) & binary(=editor) & test(=native::stack_gate::workbench_and_deep_blueprint_fit_a_one_mib_stack))
 """
 threads-required = 4
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    package(=fret-host) & binary(=gallery) & (
+        test(=native::tests::app_host_bootstrap_registers_gallery_surfaces)
+        | test(=native::tests::catalog_index_and_all_story_shells_compile_without_errors)
+        | test(/^native::tests::catalog_surfaces_follow_the_showcase_theme/)
+        | test(/^native::tests::full_catalog_/)
+    )
+"""
+test-group = "heavy-gallery"
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 [profile.fast]

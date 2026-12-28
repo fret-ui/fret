@@ -232,6 +232,7 @@ macro_rules! text_styles {
                 Some(match (name, $value) {
                     $( $(($name, UiValue::Null) => update(&mut self.$field, $default),)? )+
                     $( $(($name, _) => update(&mut self.$field, $read),)? )+
+                    ("visible-chars" | "visible-ratio", _) => return self.update_reveal(name, $value),
                     ("font-family", UiValue::Null) => update(&mut self.font_family, DEFAULT_TEXT_STYLE.font_family.clone()),
                     ("font-family", UiValue::Str(value)) => update_str(&mut self.font_family, value),
                     _ => return self.update_effect(name, $value),
@@ -329,13 +330,8 @@ text_styles! {
     selection_color: Option<Color> = None; "selection-color" => Some(value.as_color()?),
     /// Optional placeholder ink override for an empty editor.
     placeholder_color: Option<Color> = None; "placeholder-color" => Some(value.as_color()?),
-    /// Optional maximum count of visible grapheme clusters in the logical prefix.
-    /// When both raw limits are present the shorter prefix wins. Use
-    /// [`TextStyle::set_reveal_limit`] for exclusive control.
-    visible_chars: Option<u32> = None; "visible-chars" => reveal::visible_chars(value)?,
-    /// Optional visible fraction of the text's grapheme clusters in `0..=1`.
-    visible_ratio: Option<f32> = None; "visible-ratio" =>
-        Some(value.pixel_scalar().filter(|ratio| (0.0..=1.0).contains(ratio))?),
+    /// The visible prefix in extended grapheme clusters.
+    reveal: RevealLimit = RevealLimit::All,
     /// Whether visibility affects shaping or only the resulting display.
     visible_chars_mode: VisibleCharsMode = VisibleCharsMode::AfterShaping; "visible-chars-mode" =>
         parse_enum!(value, VisibleCharsMode, "after-shaping" => AfterShaping, "before-shaping" => BeforeShaping),
@@ -425,8 +421,7 @@ impl ResolvedTextStyle<'_> {
         self = self.for_measurement();
         self.stroke = None;
         self.shadow = None;
-        self.visible_chars = None;
-        self.visible_ratio = None;
+        self.reveal = RevealLimit::All;
         self.visible_chars_mode = VisibleCharsMode::AfterShaping;
         (self, positive_or(scale, 1.0))
     }
@@ -442,17 +437,16 @@ impl ResolvedTextStyle<'_> {
         self.text_modifier_range = None;
         self.inline_token_paints = &[];
         if self.visible_chars_mode == VisibleCharsMode::AfterShaping {
-            self.visible_chars = None;
-            self.visible_ratio = None;
+            self.reveal = RevealLimit::All;
         }
-        if self.visible_chars.is_none() && self.visible_ratio.is_none() {
+        if self.reveal == RevealLimit::All {
             self.visible_chars_mode = VisibleCharsMode::AfterShaping;
         }
         self
     }
 
     fn reveal_limit(self, text: &str) -> Option<usize> {
-        reveal::byte_limit(text, self.visible_chars, self.visible_ratio)
+        reveal::byte_limit(text, self.reveal)
     }
 }
 

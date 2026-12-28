@@ -1,4 +1,5 @@
 //! Match painted elision boundaries to Core's retained display clusters and clip visibility.
+use fret_core::text::RevealLimit;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use fret_core::{
@@ -33,7 +34,7 @@ pub(super) fn candidate(tree: &UiTree, node: NodeId, metrics: FullTextMetrics) -
         && presents_public_text(tree, node)
         && tree
             .text_style(node)
-            .is_none_or(|style| style.visible_chars.is_none() && style.visible_ratio.is_none())
+            .is_none_or(|style| style.reveal == RevealLimit::All)
 }
 
 fn is_contents(tree: &UiTree, node: NodeId) -> bool {

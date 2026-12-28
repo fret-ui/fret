@@ -3,7 +3,10 @@ use super::*;
 #[test]
 fn rtl_inherits_lexically_and_relative_offsets_use_the_parent_inline_axis() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fixed(Px(60.))));
+    let root = tree.spawn(
+        NodeKind::Box,
+        topology(Stack, Fr(1.0), AxisSizing::Length(Px(60.))),
+    );
     let wrapper = child(
         &mut tree,
         root,
@@ -12,7 +15,12 @@ fn rtl_inherits_lexically_and_relative_offsets_use_the_parent_inline_axis() {
     let row = child(
         &mut tree,
         wrapper,
-        topology(Row, Fixed(Px(80.)), Fixed(Px(40.))).with(|s| {
+        topology(
+            Row,
+            AxisSizing::Length(Px(80.)),
+            AxisSizing::Length(Px(40.)),
+        )
+        .with(|s| {
             s.direction = LayoutDirection::Ltr;
             s.offset_x = Some(Px(7.));
             s.offset_y = Some(Px(4.));
@@ -42,7 +50,7 @@ fn rtl_inherits_lexically_and_relative_offsets_use_the_parent_inline_axis() {
 #[test]
 fn scoped_and_full_layout_restore_the_requested_direction_on_shared_nodes() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Row, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Row, Fr(1.0), Fr(1.0)));
     let first = child(&mut tree, surface, fixed(20., 10.));
     let second = child(&mut tree, surface, fixed(30., 10.));
     let scoped = || {
@@ -82,7 +90,7 @@ fn scoped_and_full_layout_restore_the_requested_direction_on_shared_nodes() {
 fn clean_layout_uses_current_root_language_unless_the_surface_overrode_it() {
     for override_direction in [false, true] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(Row, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(Row, Fr(1.0), Fr(1.0)));
         let first = child(&mut tree, surface, fixed(20., 10.));
         let _second = child(&mut tree, surface, fixed(30., 10.));
         let layout_pass = || {
@@ -119,13 +127,17 @@ fn directional_surface_pass(surface: NodeId, direction: Direction) -> LayoutPass
 
 fn cross_surface_direction_fixture() -> (UiTree, NodeId, NodeId, NodeId, NodeId) {
     let mut tree = UiTree::new();
-    let lexical_surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
-    let presenting_surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let lexical_surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
+    let presenting_surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let ancestor = child(&mut tree, lexical_surface, fixed(80., 40.));
     let popup = child(
         &mut tree,
         ancestor,
-        topology(Row, Fixed(Px(60.)), Fixed(Px(20.))),
+        topology(
+            Row,
+            AxisSizing::Length(Px(60.)),
+            AxisSizing::Length(Px(20.)),
+        ),
     );
     let first = child(&mut tree, popup, fixed(10., 10.));
     child(&mut tree, popup, fixed(20., 10.));

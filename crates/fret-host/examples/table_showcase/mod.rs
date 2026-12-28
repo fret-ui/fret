@@ -882,8 +882,8 @@ impl TableShowcaseApp {
                 style.overflow_y = Overflow::Clip;
                 style.inset.left = Some(Length::Px(x));
                 style.inset.top = Length::Px(0.0);
-                style.w = Some(AxisSizing::Fixed(Length::Px(w)));
-                style.h = Some(AxisSizing::Fixed(Length::Px(band_h)));
+                style.w = Some(AxisSizing::Length(Length::Px(w)));
+                style.h = Some(AxisSizing::Length(Length::Px(band_h)));
             })?;
         }
 
@@ -953,8 +953,8 @@ impl TableShowcaseApp {
                     style.position = Position::Absolute;
                     style.inset.left = Some(Length::Px(local_x));
                     style.inset.top = Length::Px(0.0);
-                    style.w = Some(AxisSizing::Fixed(Length::Px(cell.width as f32)));
-                    style.h = Some(AxisSizing::Fixed(Length::Px(band_h)));
+                    style.w = Some(AxisSizing::Length(Length::Px(cell.width as f32)));
+                    style.h = Some(AxisSizing::Length(Length::Px(band_h)));
                     style.padding.left = Some(Length::Px(10.0));
                     style.padding.right = Some(Length::Px(10.0));
                 })?;
@@ -982,8 +982,8 @@ impl TableShowcaseApp {
                 style.position = Position::Absolute;
                 style.inset.left = Some(Length::Px(2.0));
                 style.inset.top = Length::Px(thumb_y as f32);
-                style.w = Some(AxisSizing::Fixed(Length::Px(8.0)));
-                style.h = Some(AxisSizing::Fixed(Length::Px(thumb_h as f32)));
+                style.w = Some(AxisSizing::Length(Length::Px(8.0)));
+                style.h = Some(AxisSizing::Length(Length::Px(thumb_h as f32)));
             })?;
         }
         if let (Some(track), Some(thumb)) = (self.hscroll_track, self.hscroll_thumb)
@@ -1003,8 +1003,8 @@ impl TableShowcaseApp {
                 style.position = Position::Absolute;
                 style.inset.left = Some(Length::Px(thumb_x as f32));
                 style.inset.top = Length::Px(2.0);
-                style.w = Some(AxisSizing::Fixed(Length::Px(thumb_w as f32)));
-                style.h = Some(AxisSizing::Fixed(Length::Px(8.0)));
+                style.w = Some(AxisSizing::Length(Length::Px(thumb_w as f32)));
+                style.h = Some(AxisSizing::Length(Length::Px(8.0)));
             })?;
         }
         Ok(())

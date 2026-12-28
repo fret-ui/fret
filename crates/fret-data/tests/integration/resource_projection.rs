@@ -64,7 +64,6 @@ fn background_textures(tree: &mut UiTree, root: NodeId) -> Vec<TextureId> {
 
 #[test]
 fn tree_flush_updates_compiled_textures_and_defers_hidden_ancestors() {
-    use fret_core::layout::Display;
     use fret_data::patch::mount_blueprint;
 
     let source = blueprint(
@@ -91,10 +90,7 @@ export component Main() {
         ["photo", "later", "unrelated", "hidden"].map(|name| mount.named_node(name).unwrap());
     assert_eq!(tree.resource_status(photo), Some(ResourceStatus::Loading));
     assert_eq!(tree.resource_status(later), Some(ResourceStatus::Loading));
-    tree.node_mut(hidden)
-        .unwrap()
-        .edit_style(|style| style.display = Display::None)
-        .unwrap();
+    tree.set_control_hidden(hidden, true);
     let ready = TextureResolution::Ready(TextureId(21));
     assert!(store.set_texture_resolution(&first, ready));
     assert_eq!(store.flush(&mut tree).bindings_patched, 1);
@@ -113,10 +109,7 @@ export component Main() {
     );
     assert_eq!(store.flush(&mut tree).bindings_patched, 0);
 
-    tree.node_mut(hidden)
-        .unwrap()
-        .edit_style(|style| style.display = Display::Flex)
-        .unwrap();
+    tree.set_control_hidden(hidden, false);
     assert_eq!(store.flush(&mut tree).bindings_patched, 1);
     assert_eq!(
         tree.texture_resource(later).unwrap().resolution,

@@ -226,7 +226,7 @@ export component Main() {
     let node = scene.node("translated");
     assert_eq!(
         scene.tree.style(node).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(20.0)))
+        Some(AxisSizing::Length(Length::Px(20.0)))
     );
     let transform = scene.tree.transform(node).unwrap();
     assert_eq!(transform.translate, [7.0, 4.0]);

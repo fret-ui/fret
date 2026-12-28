@@ -1,4 +1,4 @@
-//! Headless typewriter reveal controller over `fret-core` post-shaping `visible_chars`.
+//! Headless typewriter reveal controller over `fret-core` post-shaping `RevealLimit`.
 //!
 //! Keeps the complete string on the `text` part so wrapped multi-line dialogue never reflows
 //! or jumps words mid-reveal, and reveals instantaneously when `reduced-motion` is enabled.
@@ -66,7 +66,7 @@ pub(crate) struct Typewriter {
     has_text_prop: bool,
     text: SmolStr,
     total_chars: usize,
-    visible_chars: usize,
+    revealed_graphemes: usize,
     visible_bytes: usize,
     chars_per_sec: f64,
     punctuation_pause: f64,
@@ -83,7 +83,7 @@ impl Default for Typewriter {
             has_text_prop: false,
             text: SmolStr::default(),
             total_chars: 0,
-            visible_chars: 0,
+            revealed_graphemes: 0,
             visible_bytes: 0,
             chars_per_sec: 30.0,
             punctuation_pause: 3.0,
@@ -140,7 +140,7 @@ impl Typewriter {
     fn reset_for_line(&mut self, line: &str) {
         self.text = SmolStr::new(line);
         self.total_chars = fret_core::text::reveal_grapheme_count(line);
-        self.visible_chars = 0;
+        self.revealed_graphemes = 0;
         self.visible_bytes = 0;
         self.completed_emitted = self.total_chars == 0;
         self.until_next = self.char_delay(1.0);
@@ -148,7 +148,7 @@ impl Typewriter {
     }
 
     fn is_complete(&self) -> bool {
-        self.visible_chars >= self.total_chars
+        self.revealed_graphemes >= self.total_chars
     }
 
     fn effective_reduced_motion(&self, tree: &UiTree) -> bool {
@@ -156,7 +156,7 @@ impl Typewriter {
     }
 
     fn finish(&mut self) -> bool {
-        self.visible_chars = self.total_chars;
+        self.revealed_graphemes = self.total_chars;
         self.visible_bytes = self.text.len();
         self.until_next = Duration::ZERO;
         self.deadline = None;
@@ -205,7 +205,7 @@ impl Typewriter {
         let limit = if self.effective_reduced_motion(tree) || self.is_complete() {
             RevealLimit::All
         } else {
-            RevealLimit::Chars(u32::try_from(self.visible_chars).unwrap_or(u32::MAX))
+            RevealLimit::Chars(u32::try_from(self.revealed_graphemes).unwrap_or(u32::MAX))
         };
         let _ = tree.set_reveal_limit(text_node, limit);
     }
@@ -222,7 +222,7 @@ impl Typewriter {
         let progress = if complete || self.total_chars == 0 {
             SmolStr::new_inline("1.000")
         } else {
-            let ratio = self.visible_chars as f64 / self.total_chars as f64;
+            let ratio = self.revealed_graphemes as f64 / self.total_chars as f64;
             format_smolstr!("{ratio:.3}")
         };
         let mut root_proj = Projection {
@@ -498,7 +498,7 @@ impl Typewriter {
             };
             let delay = tw.char_delay(tw.pause_multiplier(grapheme));
             tw.visible_bytes += grapheme.len();
-            tw.visible_chars += 1;
+            tw.revealed_graphemes += 1;
             deadline = deadline.saturating_add(delay);
         }
         tw.deadline = Some(deadline);
@@ -564,7 +564,7 @@ impl BaseRuntime {
     /// Returns the number of characters currently revealed by a `typewriter` control.
     pub fn typewriter_visible_chars(&self, id: ControlId) -> Option<usize> {
         match &self.controls.get(id)?.behavior {
-            Behavior::Typewriter(tw) => Some(tw.visible_chars),
+            Behavior::Typewriter(tw) => Some(tw.revealed_graphemes),
             _ => None,
         }
     }

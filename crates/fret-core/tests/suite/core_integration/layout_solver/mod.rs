@@ -31,7 +31,7 @@ use fret_core::text::{ResolvedTextStyle, TextLayoutCache};
 use fret_core::{Direction, NodeId, NodeKind, NodeStyle, Transform2d, TreeError, UiTree, UiValue};
 use fret_render::{Color, Corners, DrawCmd, DrawList, Rect, SurfaceMapping};
 
-use AxisSizing::{Auto, Fill, Fit, Fixed, Fr, Percent};
+use AxisSizing::{Auto, Fit, Fr};
 use ContainerTopology::{Col, Flow, Frame, Grid, Row, Stack};
 use Length::Px;
 
@@ -45,8 +45,8 @@ fn topology(topology: ContainerTopology, w: AxisSizing, h: AxisSizing) -> NodeSt
 
 fn fixed(w: f32, h: f32) -> NodeStyle {
     NodeStyle::default().with(|style| {
-        style.w = Some(Fixed(Px(w)));
-        style.h = Some(Fixed(Px(h)));
+        style.w = Some(AxisSizing::Length(Px(w)));
+        style.h = Some(AxisSizing::Length(Px(h)));
     })
 }
 
@@ -100,11 +100,16 @@ fn query(
 
 fn portal_fixture() -> (UiTree, NodeId, NodeId, NodeId, NodeId) {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let panel = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(150.)), Fixed(Px(108.))).with(|s| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(150.)),
+            AxisSizing::Length(Px(108.)),
+        )
+        .with(|s| {
             s.offset_x = Some(Px(20.));
             s.offset_y = Some(Px(10.));
         }),

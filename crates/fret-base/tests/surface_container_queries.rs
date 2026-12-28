@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use fret_base::{BaseRuntime, UiSurfaceRuntime};
+use fret_core::text::RevealLimit;
 use fret_core::{
     ChangeSource, EventKind, NodeKind, SeatId, UiAction, UiTree,
     layout::{AvailableSpace, AxisSizing, Length, Size, ViewportMetrics},
@@ -434,8 +435,8 @@ export component Main() {
         scene
             .tree
             .text_style(body)
-            .and_then(|style| style.visible_chars),
-        Some(0)
+            .map_or(RevealLimit::All, |style| style.reveal),
+        RevealLimit::Chars(0)
     );
     assert!(!scene.tree.has_input_output());
 
@@ -452,8 +453,8 @@ export component Main() {
         scene
             .tree
             .text_style(body)
-            .and_then(|style| style.visible_chars),
-        None
+            .map_or(RevealLimit::All, |style| style.reveal),
+        RevealLimit::All
     );
     assert_eq!(wake(&scene, now), WakeDemand::Parked);
     assert!(scene.tree.has_anim_frame_request());
@@ -772,7 +773,7 @@ export component Main() {
             let width = if layouts % 2 == 1 { 160.0 } else { 80.0 };
             tree.node_mut(host)
                 .unwrap()
-                .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(width))))
+                .edit_style(|style| style.w = Some(AxisSizing::Length(Length::Px(width))))
                 .unwrap();
             input.layout(tree, text);
         })

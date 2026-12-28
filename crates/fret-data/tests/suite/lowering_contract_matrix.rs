@@ -29,7 +29,17 @@ extern readonly changed: Bool = "changed"
             BundleMountOptions::default().with_extern_paths(&[changed]),
         )
         .unwrap();
+    assert_clean(&mount);
     (tree, store, mount)
+}
+
+fn assert_clean(mount: &MountedBundle) {
+    assert!(
+        mount.lower_faults().is_empty(),
+        "{:?}",
+        mount.lower_faults()
+    );
+    assert_eq!(mount.lower_fault_count(), 0);
 }
 
 fn layout(tree: &mut UiTree) {
@@ -56,6 +66,7 @@ fn flex_cross_alignment_and_spacer() {
         let path = store.path("changed");
         let _ = store.set(path, rtl.into());
         mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
         layout(&mut tree);
         let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
         assert_eq!(rect("leaf").x, 40.);
@@ -116,6 +127,7 @@ fn percentage_extrema_use_the_live_parent_basis() {
         let path = store.path("changed");
         let _ = store.set(path, flag.into());
         mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
         layout(&mut tree);
         assert_eq!(
             ["a", "b"].map(|name| tree.bounds(mount.named_node(name).unwrap()).unwrap().width),
@@ -131,6 +143,7 @@ fn typography(body: &str) {
         let changed = store.path("changed");
         let _ = store.set(changed, flag.into());
         mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
         let mut seen = false;
         let mut measure = |node, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
             if node == leaf {
@@ -266,20 +279,20 @@ fn expected(
     // program receives a different ID, even if its current pixels coincide.
     let mut sum = |terms: [Length; 2]| style.linear_length(terms).unwrap();
     match expr {
-        "6px" => (A::Fixed(Px(6.)), 6.),
-        "20px" => (A::Fixed(Px(20.)), 20.),
-        "20dp" => (A::Fixed(Px(20. * density)), 20. * density),
-        "2rem" => (A::Fixed(Rem(2.)), 2. * rem),
-        "10vw" => (A::Fixed(Vw(10.)), w / 10.),
-        "10vh" => (A::Fixed(Vh(10.)), h / 10.),
-        "10%" => (A::Percent(10.), 40.),
+        "6px" => (A::Length(Px(6.)), 6.),
+        "20px" => (A::Length(Px(20.)), 20.),
+        "20dp" => (A::Length(Px(20. * density)), 20. * density),
+        "2rem" => (A::Length(Rem(2.)), 2. * rem),
+        "10vw" => (A::Length(Vw(10.)), w / 10.),
+        "10vh" => (A::Length(Vh(10.)), h / 10.),
+        "10%" => (A::Length(Percent(10.)), 40.),
         "100vh - 24dp" => (
-            A::Calc(sum([Px(-24. * density), Vh(100.)])),
+            A::Length(sum([Px(-24. * density), Vh(100.)])),
             h - 24. * density,
         ),
-        "100% - 12px" => (A::Calc(sum([Px(-12.), Percent(100.)])), 388.),
+        "100% - 12px" => (A::Length(sum([Px(-12.), Percent(100.)])), 388.),
         "2rem + 8dp" => (
-            A::Calc(sum([Px(8. * density), Rem(2.)])),
+            A::Length(sum([Px(8. * density), Rem(2.)])),
             2. * rem + 8. * density,
         ),
         ".fit" => (A::Fit, 8.),
@@ -370,6 +383,7 @@ fn check_matrix(prop: &str, expr: &str) {
             .with_hud_scale(density);
         mount.set_surface_environment(env);
         mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
         tree.layout(LayoutPass::new(env.viewport));
         for tag in CONTAINERS {
             for form in ["literal", "live", "skin", "guard"] {
@@ -472,6 +486,7 @@ fn scrolling_tracks_viewport_and_font_dependent_content() {
             .with_font_scale(scale);
         mount.set_surface_environment(env);
         mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
         tree.layout(LayoutPass::new(env.viewport));
         let extent = if changed { 20. } else { 16. } * env.viewport.root_font_size + 8.;
         assert_eq!(tree.bounds(port).unwrap().height, height - 24.);
@@ -485,10 +500,12 @@ fn scrolling_tracks_viewport_and_font_dependent_content() {
     let allocations = allocation_counter::measure(|| {
         for _ in 0..8 {
             mount.flush(&mut tree, &mut store).unwrap();
+            assert_clean(&mount);
             tree.layout(LayoutPass::new(ViewportMetrics::new([400., 180.])));
         }
     });
     assert_eq!(allocations.count_total, 0, "{allocations:?}");
+    assert_eq!(allocations.bytes_total, 0, "{allocations:?}");
 }
 
 #[test]
@@ -535,6 +552,7 @@ fn flow_spacers_follow_the_effective_axis_through_nested_contents() {
             let view = ViewportMetrics::new([if flag { 140. } else { 80. }, 180.]);
             for _ in 0..2 {
                 mount.flush(&mut tree, &mut store).unwrap();
+                assert_clean(&mount);
                 tree.layout(LayoutPass::new(view));
             }
             let rect = tree.bounds(id).unwrap();
@@ -545,4 +563,78 @@ fn flow_spacers_follow_the_effective_axis_through_nested_contents() {
             );
         }
     }
+}
+
+#[test]
+fn nullable_bindings_and_reveal_cascade_are_fault_free() {
+    use fret_core::text::RevealLimit;
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+            col {
+                text &label("abcd", visible_chars: 1) { when changed { visible_ratio: 0.75 } }
+                text &temporary("abcd") { when changed { visible_chars: 2 } }
+                text &nullable("abcd", visible_ratio: changed ? 0.5 : null)
+            }
+        }"#,
+    );
+    let path = store.path("changed");
+    for changed in [false, true, false] {
+        let _ = store.set(path, changed.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        let reveal = |name| {
+            tree.text_style(mount.named_node(name).unwrap())
+                .map_or(RevealLimit::All, |style| style.reveal)
+        };
+        assert_eq!(
+            reveal("label"),
+            if changed {
+                RevealLimit::Ratio(0.75)
+            } else {
+                RevealLimit::Chars(1)
+            }
+        );
+        assert_eq!(
+            reveal("temporary"),
+            if changed {
+                RevealLimit::Chars(2)
+            } else {
+                RevealLimit::All
+            }
+        );
+        assert_eq!(
+            reveal("nullable"),
+            if changed {
+                RevealLimit::Ratio(0.5)
+            } else {
+                RevealLimit::All
+            }
+        );
+    }
+}
+
+#[test]
+fn division_by_zero_falls_back_and_records_bounded_style_faults() {
+    use fret_data::{expr::EvalFault, runtime::LowerFaultKind};
+    let (mut tree, mut store, mut mount) =
+        mount("export component Main() { row &meter(opacity: 1.0 / (changed ? 0.0 : 2.0)) }");
+    let id = mount.named_node("meter").unwrap();
+    let path = store.path("changed");
+    for count in 1..=65 {
+        assert_eq!(tree.style(id).unwrap().opacity, 0.5);
+        assert!(store.set(path, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.style(id).unwrap().opacity, 1.0);
+        assert_eq!(mount.lower_fault_count(), count);
+        assert_eq!(mount.lower_faults().len(), (count as usize).min(64));
+        assert!(store.set(path, false.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+    }
+    for fault in mount.lower_faults() {
+        assert_eq!(fault.node(), id);
+        assert_eq!(fault.property(), "opacity");
+        assert_eq!(fault.kind(), LowerFaultKind::Vm(EvalFault::ZeroDivisor));
+    }
+    mount.clear_lower_faults();
+    assert_clean(&mount);
 }

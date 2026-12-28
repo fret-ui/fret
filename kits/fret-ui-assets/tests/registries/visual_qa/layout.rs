@@ -436,7 +436,7 @@ export theme special for Palette { base = 12dp }
         let node = itree.find_by_key(iroot, key).unwrap();
         assert_eq!(
             itree.style(node).unwrap().w,
-            Some(fret_core::layout::AxisSizing::Fixed(
+            Some(fret_core::layout::AxisSizing::Length(
                 fret_core::layout::Length::Px(expected_w)
             )),
             "indirect Mod token slot `{key}`"

@@ -10,7 +10,8 @@ pub use fret_loader::schema::{AnchorPlacementKeyword, controller_keywords};
 pub(crate) use mount::ExternType;
 pub use mount::{
     AnchorPlacementOverrides, BundleAction, BundleEntryPort, BundleExtern, BundleMaterialBinding,
-    BundleMountOptions, ModMount, MountedBundle, UnseededExtern, VirtualViewportSummary,
+    BundleMountOptions, LowerFault, LowerFaultKind, ModMount, MountedBundle, UnseededExtern,
+    VirtualViewportSummary,
 };
 pub(crate) use vm::is_portable_length;
 

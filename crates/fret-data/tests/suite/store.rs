@@ -1317,7 +1317,7 @@ export component Main() { frame &box(w: width) }
     let sizing = |tree: &UiTree| tree.style(node).unwrap().w;
     assert_eq!(
         sizing(&tree),
-        Some(fret_core::layout::AxisSizing::Fixed(Length::Px(8.0)))
+        Some(fret_core::layout::AxisSizing::Length(Length::Px(8.0)))
     );
     assert_eq!(
         store.edit_inspected_path(width, Length::Px(12.0).into()),
@@ -1326,7 +1326,7 @@ export component Main() { frame &box(w: width) }
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         sizing(&tree),
-        Some(fret_core::layout::AxisSizing::Fixed(Length::Px(12.0)))
+        Some(fret_core::layout::AxisSizing::Length(Length::Px(12.0)))
     );
     let revision = store.revision(width);
     assert_eq!(

@@ -497,8 +497,7 @@ fn layout_issue(
 
 fn explicit_zero((size, length): (Option<AxisSizing>, Length)) -> bool {
     let length = match size {
-        Some(AxisSizing::Length(value) | AxisSizing::Fixed(value)) => value,
-        Some(AxisSizing::Percent(value)) => Length::Percent(value),
+        Some(AxisSizing::Length(value)) => value,
         Some(_) => return false,
         None => length,
     };

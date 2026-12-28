@@ -2,6 +2,7 @@
 
 use fret_a11y::accesskit::{Action, Live, Role};
 use fret_base::{WriteOutcome, WriteRejection};
+use fret_core::text::RevealLimit;
 use fret_core::{Modifiers, PseudoState, input::GamepadAxis, semantics::SemanticsRole};
 use fret_data::patch::{EnvironmentScope, MountOptions};
 use fret_render::{BorderStyle, Color};
@@ -660,18 +661,22 @@ fn typewriter_reveals_graphemes_without_reflow_then_accesskit_skips_and_continue
     let text = part(&ui, "text");
     let advance = part(&ui, "advance");
     let bounds = ui.tree.local_bounds(text).unwrap();
-    let visible = |ui: &FretTester| ui.tree.text_style(text).unwrap().visible_chars;
-    assert_eq!(visible(&ui), Some(0));
+    let visible = |ui: &FretTester| ui.tree.text_style(text).unwrap().reveal;
+    assert_eq!(visible(&ui), RevealLimit::Chars(0));
     advance_ms(&mut ui, 99);
-    assert_eq!(visible(&ui), Some(0));
+    assert_eq!(visible(&ui), RevealLimit::Chars(0));
     advance_ms(&mut ui, 1);
     assert_eq!(
         visible(&ui),
-        Some(1),
+        RevealLimit::Chars(1),
         "letter and combining mark are one grapheme"
     );
     advance_ms(&mut ui, 100);
-    assert_eq!(visible(&ui), Some(2), "ZWJ emoji reveals as one grapheme");
+    assert_eq!(
+        visible(&ui),
+        RevealLimit::Chars(2),
+        "ZWJ emoji reveals as one grapheme"
+    );
     assert_eq!(ui.tree.local_bounds(text), Some(bounds));
     silent(&mut ui);
 
@@ -680,7 +685,7 @@ fn typewriter_reveals_graphemes_without_reflow_then_accesskit_skips_and_continue
     revealing.click(&mut ui, advance);
     take_trigger(&mut ui, "completed", P1, None);
     present(&mut ui);
-    assert_eq!(visible(&ui), None);
+    assert_eq!(visible(&ui), RevealLimit::All);
     assert_eq!(ui.tree.local_bounds(text), Some(bounds));
     assert_parked(&ui);
 
@@ -699,7 +704,10 @@ fn typewriter_live_reduced_motion_finishes_once_discards_wakes_and_does_not_rewi
     let text = part(&ui, "text");
     let advance = part(&ui, "advance");
     advance_ms(&mut ui, 100);
-    assert_eq!(ui.tree.text_style(text).unwrap().visible_chars, Some(1));
+    assert_eq!(
+        ui.tree.text_style(text).unwrap().reveal,
+        RevealLimit::Chars(1)
+    );
     assert!(matches!(
         ui.base
             .surface_timer_wake_demand(&ui.tree, ui.root(), ui.tree.frame_monotonic_ns())
@@ -715,7 +723,7 @@ fn typewriter_live_reduced_motion_finishes_once_discards_wakes_and_does_not_rewi
     ui.tree.set_reduced_motion(true);
     present(&mut ui);
     take_trigger(&mut ui, "completed", P1, None);
-    assert_eq!(ui.tree.text_style(text).unwrap().visible_chars, None);
+    assert_eq!(ui.tree.text_style(text).unwrap().reveal, RevealLimit::All);
     assert_eq!(
         AccessKitFrame::new(&ui).node(advance).label(),
         Some("Continue")
@@ -736,7 +744,10 @@ fn typewriter_live_reduced_motion_finishes_once_discards_wakes_and_does_not_rewi
     assert_parked(&ui);
     set(&mut ui, "line", "A new line");
     present(&mut ui);
-    assert_eq!(ui.tree.text_style(text).unwrap().visible_chars, Some(0));
+    assert_eq!(
+        ui.tree.text_style(text).unwrap().reveal,
+        RevealLimit::Chars(0)
+    );
     assert_eq!(AccessKitFrame::new(&ui).node(advance).label(), Some("Skip"));
 }
 

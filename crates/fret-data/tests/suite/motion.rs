@@ -734,7 +734,7 @@ export component Main() {
     assert!(result.is_err());
     assert_eq!(
         tree.style(id).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(48.0)))
+        Some(AxisSizing::Length(Length::Px(48.0)))
     );
     assert!(tree.tick_animations(1.0));
     assert_eq!(actions(&mut tree, &store), [(id, "ready".into())]);

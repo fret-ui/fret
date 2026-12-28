@@ -226,7 +226,7 @@ fn anchored_portal_has_twelve_logical_placements_in_both_direction_islands() {
 fn virtual_caret_layers_use_popup_direction_without_a_live_anchor() {
     use fret_core::behaviors::{Placement, PlacementAlign, PlacementTarget};
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let caret = Rect::new(110., 52., 0., 12.);
     let popup = tree.spawn(
         NodeKind::Box,
@@ -267,7 +267,7 @@ fn floating_legacy_resize_caps_local_layout_in_a_scaled_portal() {
         MeasurementPolicy::FitAvailable,
     ] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
         let panel = child(&mut tree, surface, fixed(50., 80.));
         tree.node_mut(panel)
             .unwrap()
@@ -312,7 +312,7 @@ fn floating_legacy_resize_caps_local_layout_in_a_scaled_portal() {
 #[test]
 fn floating_hide_reports_an_unclipped_anchor_outside_the_surface_viewport() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let anchor = child(
         &mut tree,
         surface,
@@ -342,11 +342,16 @@ fn floating_hide_reports_an_unclipped_anchor_outside_the_surface_viewport() {
 #[test]
 fn panel_local_floating_hide_and_flip_respect_the_inner_scrollport() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let panel = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(150.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(150.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.offset_x = Some(Px(20.));
             style.offset_y = Some(Px(10.));
         }),
@@ -354,7 +359,12 @@ fn panel_local_floating_hide_and_flip_respect_the_inner_scrollport() {
     let scrollport = child(
         &mut tree,
         panel,
-        topology(Stack, Fixed(Px(70.)), Fixed(Px(40.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(70.)),
+            AxisSizing::Length(Px(40.)),
+        )
+        .with(|style| {
             style.offset_x = Some(Px(10.));
             style.offset_y = Some(Px(10.));
             style.overflow_y = Overflow::Scroll;
@@ -412,7 +422,7 @@ fn panel_local_floating_hide_and_flip_respect_the_inner_scrollport() {
 #[test]
 fn scaled_overlay_panel_matches_the_surface_anchor_in_popup_local_units() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let anchor = child(
         &mut tree,
         surface,
@@ -458,7 +468,7 @@ fn scaled_overlay_panel_matches_the_surface_anchor_in_popup_local_units() {
 #[test]
 fn centered_floating_remeasures_to_fit_around_its_offset_center() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let popup = child(&mut tree, surface, fixed(30., 80.));
     let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
     let mut spec = bottom_start_floating(
@@ -485,7 +495,7 @@ fn centered_floating_remeasures_to_fit_around_its_offset_center() {
 #[test]
 fn a_declarative_portal_preserves_its_intrinsic_cap_without_placement_caps() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let panel = child(&mut tree, surface, fixed(200., 140.));
     let popup = child(&mut tree, panel, topology(Stack, Fit, Fit));
     child(&mut tree, popup, fixed(120., 20.));

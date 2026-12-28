@@ -150,7 +150,7 @@ impl Owner<'_, '_> {
         self.coerce_expr(value, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn coerce_expr(&self, value: Expr, want: Option<u16>) -> Result<Expr> {
         if want == Some(TY_NUMBER_ID) && value.ty == TY_INT_ID {
             return Ok(Expr {
@@ -259,7 +259,7 @@ impl Owner<'_, '_> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_block(
         &mut self,
         block: Block,
@@ -331,7 +331,7 @@ impl Owner<'_, '_> {
         value
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_number(&mut self, n: Symbol) -> Result<Expr> {
         let b = self.body;
         let value = b
@@ -343,7 +343,7 @@ impl Owner<'_, '_> {
         Ok(bits(TY_NUMBER_ID, value.to_bits()))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_handle(&mut self, k: Symbol) -> Result<Expr> {
         let b = self.body;
         Ok(bits(
@@ -352,7 +352,7 @@ impl Owner<'_, '_> {
         ))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_asset(&mut self, k: Symbol, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let asset_ty = want.ok_or(INVALID)?;
@@ -367,7 +367,7 @@ impl Owner<'_, '_> {
         Ok(bits(asset_ty, u64::from(index)))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_format(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let mut parts = Vec::new();
@@ -404,7 +404,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_match(&mut self, input: ExprId, arms: Block, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let value = self.expr(input, None)?;
@@ -437,7 +437,7 @@ impl Owner<'_, '_> {
         Ok(result)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_record(&mut self, id: ExprId, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let want = self
@@ -454,7 +454,7 @@ impl Owner<'_, '_> {
         self.inline_record(args, false)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_tuple(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let values = args
@@ -469,7 +469,7 @@ impl Owner<'_, '_> {
         self.pack_tuple(values)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_infer_list(&mut self, id: ExprId, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let args = args.get(b.args()).ok_or(INVALID)?;
@@ -481,7 +481,7 @@ impl Owner<'_, '_> {
         self.expr_inner(id, Some(ty), None)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_sequence(&mut self, args: Slice<HirArg>, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let ty = want.ok_or(INVALID)?;
@@ -517,7 +517,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_field(
         &mut self,
         id: ExprId,
@@ -600,7 +600,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_index(&mut self, base: ExprId, index: ExprId, optional: bool) -> Result<Expr> {
         let receiver = Box::new(self.expr(base, None)?);
         let ty = self.image.types.list_elem(receiver.ty).ok_or(INVALID)?
@@ -615,7 +615,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_variant(
         &mut self,
         id: ExprId,
@@ -673,7 +673,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_ratio(&mut self, k: Symbol) -> Result<Expr> {
         let b = self.body;
         let value = b
@@ -686,7 +686,7 @@ impl Owner<'_, '_> {
         Ok(bits(TY_RATIO_ID, (value / 100.).to_bits()))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_translation(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let [HirArg::Value(e), rest @ ..] = args.get(b.args()).ok_or(INVALID)? else {
@@ -733,7 +733,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_call(
         &mut self,
         id: ExprId,
@@ -794,7 +794,7 @@ impl Owner<'_, '_> {
         self.expr_constant(id, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_token(&mut self, segs: Slice<Symbol>, ns: u16, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let names = segs.get(b.names()).ok_or(INVALID)?;
@@ -876,7 +876,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_path(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let name = sema::body_path_string(b, id).ok_or(INVALID)?;
@@ -971,7 +971,7 @@ impl Owner<'_, '_> {
         self.expr_constant(id, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_member(&mut self, name: Symbol, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let name = b.text(name).ok_or(INVALID)?;
@@ -1013,7 +1013,7 @@ impl Owner<'_, '_> {
         Ok(bits(TY_U64_ID, blake3_64(name.as_bytes())))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_length(&mut self, id: ExprId, n: Symbol, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let raw = b.text(n).ok_or(INVALID)?;
@@ -1031,7 +1031,7 @@ impl Owner<'_, '_> {
         constant(v, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_ternary(
         &mut self,
         cond: ExprId,
@@ -1064,7 +1064,7 @@ impl Owner<'_, '_> {
         Ok(result)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_unary(&mut self, op: UnaryOp, expr: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         // The positive magnitude of i64::MIN cannot be lowered as an Int.
@@ -1095,7 +1095,7 @@ impl Owner<'_, '_> {
         }))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_binary(&mut self, op: Op, lhs: ExprId, rhs: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         let text_comparison = matches!(op, Op::Equal | Op::NotEqual)
@@ -1216,7 +1216,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_constant(&mut self, id: ExprId, want: Option<u16>) -> Result<Expr> {
         let b = self.body;
         constant(

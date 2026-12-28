@@ -472,7 +472,7 @@ impl<'a> LowerScratch<'a> {
         self.finish_node(b, n, parent, mode, frame)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn walk_children(
         &mut self,
         b: &mut Builder<'a>,
@@ -520,7 +520,7 @@ impl<'a> LowerScratch<'a> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn enter_node(
         &mut self,
         n: GreenCursor<'a>,
@@ -650,7 +650,7 @@ impl<'a> LowerScratch<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn lower_token(
         &mut self,
         b: &mut Builder<'a>,
@@ -741,7 +741,7 @@ impl<'a> LowerScratch<'a> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn before_child(
         &mut self,
         frame: &WalkFrame<'a>,
@@ -787,7 +787,7 @@ impl<'a> LowerScratch<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn after_child(
         &mut self,
         frame: &mut WalkFrame<'a>,
@@ -922,7 +922,7 @@ impl<'a> LowerScratch<'a> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn finish_node(
         &mut self,
         b: &mut Builder<'a>,

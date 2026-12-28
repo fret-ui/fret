@@ -1896,7 +1896,7 @@ impl UiTree {
         let fixed_len =
             |length| matches!(length, Length::Px(value) if value.is_finite() && value >= 0.0);
         let fixed_axis = |sizing: Option<AxisSizing>, legacy: Length| match sizing {
-            Some(AxisSizing::Fixed(length) | AxisSizing::Length(length)) => fixed_len(length),
+            Some(AxisSizing::Length(length)) => fixed_len(length),
             Some(AxisSizing::Clamp { min, value, max }) => {
                 fixed_len(value)
                     && (min == Length::Auto || fixed_len(min))
@@ -2464,15 +2464,26 @@ impl UiTree {
             }
             _ => {}
         }
+        self.update_text_property(id, prop, |style| {
+            style.update_property(prop, value) == Some(true)
+        })
+    }
+
+    fn update_text_property(
+        &mut self,
+        id: NodeId,
+        prop: &str,
+        update: impl FnOnce(&mut TextStyle) -> bool,
+    ) -> bool {
         let mut default = None;
         let stored = self.text_styles.get_mut(id);
         let style = stored.unwrap_or_else(|| default.insert(TextStyle::default()));
         let shapes_reveal = |style: &TextStyle| {
             style.visible_chars_mode == VisibleCharsMode::BeforeShaping
-                && (style.visible_chars.is_some() || style.visible_ratio.is_some())
+                && style.reveal != crate::text::RevealLimit::All
         };
         let old_reveal_shapes = shapes_reveal(style);
-        if style.update_property(prop, value) != Some(true) {
+        if !update(style) {
             return false;
         }
         let flags = match prop {

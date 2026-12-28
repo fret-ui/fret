@@ -2285,7 +2285,7 @@ impl Layers {
                         tree,
                         Some(content_occ),
                         axis_field,
-                        Some(AxisSizing::Fixed(Length::Px(clip.full_extent))),
+                        Some(AxisSizing::Length(Length::Px(clip.full_extent))),
                     );
                 }
             }
@@ -2389,7 +2389,7 @@ impl Layers {
             tree,
             Some(content_occ),
             axis_field,
-            Some(AxisSizing::Fixed(Length::Px(full_extent))),
+            Some(AxisSizing::Length(Length::Px(full_extent))),
         );
         let hidden = (1.0 - active) * full_extent;
         let (visible, margin_override) = match side {
@@ -2452,7 +2452,7 @@ impl Layers {
             tree,
             Some(viewport_occ),
             axis_field,
-            Some(AxisSizing::Fixed(Length::Px(visible))),
+            Some(AxisSizing::Length(Length::Px(visible))),
         );
         if let Some(margin) = margin_override {
             LayoutOverride::apply(

@@ -3,7 +3,7 @@ use std::time::Duration;
 use fret_base::{Toast, ToastTimer};
 use fret_core::{
     InputDeviceId, InputEvent, KeyCode, KeyStroke, Modifiers, NodeId, PointerButton, PointerId,
-    SeatId, behaviors::Interaction, input::PointerPhase, layout::Display,
+    SeatId, behaviors::Interaction, input::PointerPhase,
 };
 use fret_data::DataStore;
 
@@ -282,11 +282,7 @@ fn toast_timer(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     assert_eq!(timer(&ui), ToastTimer::Paused(remaining));
     assert_no_timers(&ui);
 
-    ui.tree
-        .node_mut(wrapper)
-        .unwrap()
-        .edit_style(|style| style.display = Display::None)
-        .unwrap();
+    ui.tree.set_control_hidden(wrapper, true);
     frames.present(
         &mut ui,
         STORM_STEP,
@@ -309,11 +305,7 @@ fn toast_timer(frames: &mut FrameAudit<'_>, observed: &mut Observations) {
     assert_eq!(timer(&ui), ToastTimer::Suspended(remaining));
     assert_no_timers(&ui);
 
-    ui.tree
-        .node_mut(wrapper)
-        .unwrap()
-        .edit_style(|style| style.display = Display::Flex)
-        .unwrap();
+    ui.tree.set_control_hidden(wrapper, false);
     frames.present(
         &mut ui,
         Duration::ZERO,

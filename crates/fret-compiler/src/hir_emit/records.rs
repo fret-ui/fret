@@ -684,7 +684,7 @@ impl Owner<'_, '_> {
         self.end(idx)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn export_events(&mut self) -> Result<()> {
         let b = self.body;
         // Native wrappers look up the exported event on the component body
@@ -711,7 +711,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn block_stmt(
         &mut self,
         st: HirStmt,
@@ -785,7 +785,7 @@ impl Owner<'_, '_> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn skin_part(&mut self, fields: Block, tag: Tag) -> Result<()> {
         let b = self.body;
         let name = target(b, fields).ok_or(INVALID)?;
@@ -794,7 +794,7 @@ impl Owner<'_, '_> {
         self.end(r)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn context_mask(&mut self, block: Block) -> Result<()> {
         let b = self.body;
         let key = target(b, block)
@@ -813,7 +813,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn skin_spread(&mut self, fields: Block) -> Result<()> {
         let b = self.body;
         let name = target(b, fields).ok_or(INVALID)?;
@@ -841,7 +841,7 @@ impl Owner<'_, '_> {
         self.end(r)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn export_group(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
         let b = self.body;
         for s in b.block(block).ok_or(INVALID)? {
@@ -853,7 +853,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn attribute(
         &mut self,
         a: Handle<HirAttr>,
@@ -1311,7 +1311,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn rule_arms(&self, st: HirStmt) -> Result<Vec<StyleArm>> {
         let b = self.body;
         Ok(match st {
@@ -1344,7 +1344,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn start_style_arm(
         &mut self,
         condition: Option<ExprId>,
@@ -1409,7 +1409,7 @@ impl Owner<'_, '_> {
         Ok(r)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn style_rule(&mut self, st: HirStmt, node: &mut Option<NodeContext<'_>>) -> Result<()> {
         let arms = self.rule_arms(st)?;
         let ladder = arms.len() > 1;
@@ -1452,7 +1452,7 @@ impl Owner<'_, '_> {
     // Native event types depend on all body properties. Check handlers last,
     // then restore their lexical record positions without reordering the DAG.
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn delayed_handlers(
         &mut self,
         delayed: Vec<DelayedHandler>,
@@ -1575,7 +1575,7 @@ impl Owner<'_, '_> {
         self.finish_node(node, n, record)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn start_node(&mut self, node: NodeId, n: &HirNode) -> Result<NodeRecord> {
         let b = self.body;
         let tag = sema::nominal_name(b, n.tag).ok_or(INVALID)?;
@@ -1650,7 +1650,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn node_child(
         &mut self,
         node: NodeId,
@@ -1711,7 +1711,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn node_part(&mut self, part: Handle<VisualPart>) -> Result<()> {
         let b = self.body;
         let part = b.parts().get(part).ok_or(INVALID)?;
@@ -1735,7 +1735,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn scroll_scope_refs(&mut self, start: usize) -> Result<()> {
         if start >= 2
             && self
@@ -1753,7 +1753,7 @@ impl Owner<'_, '_> {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn finish_node(&mut self, node: NodeId, n: &HirNode, record: NodeRecord) -> Result<()> {
         let NodeRecord {
             idx,

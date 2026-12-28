@@ -4177,10 +4177,7 @@ fn resolved_parent_gap_dp(parent_style: &fret_core::NodeStyle, axis: usize) -> f
 fn is_percent_axis(style: &fret_core::NodeStyle, axis: usize) -> bool {
     let slot = if axis == 0 { style.w } else { style.h };
     match slot {
-        Some(AxisSizing::Percent(_)) => true,
-        Some(AxisSizing::Length(Length::Percent(_)) | AxisSizing::Fixed(Length::Percent(_))) => {
-            true
-        }
+        Some(AxisSizing::Length(Length::Percent(_))) => true,
         Some(_) => false,
         None => {
             let len = if axis == 0 { style.width } else { style.height };

@@ -25,7 +25,7 @@ pub(in crate::runtime) fn project_guides(
             node
         };
         let start = Length::Px((depth as f32 + 0.5) * step - 0.5);
-        let height = Some(AxisSizing::Fixed(Length::Percent(100.0 * end)));
+        let height = Some(AxisSizing::Length(Length::Percent(100.0 * end)));
         if tree.style(stroke).is_some_and(|style| {
             style.inset.start != start || style.h != height || style.background != ink
         }) {
@@ -34,7 +34,7 @@ pub(in crate::runtime) fn project_guides(
                     style.position = Position::Absolute;
                     style.inset.start = start;
                     style.inset.top = Length::Px(0.0);
-                    style.w = Some(AxisSizing::Fixed(Length::Px(1.0)));
+                    style.w = Some(AxisSizing::Length(Length::Px(1.0)));
                     style.h = height;
                     style.background = ink;
                 })

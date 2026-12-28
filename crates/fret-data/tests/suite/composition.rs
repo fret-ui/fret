@@ -98,7 +98,7 @@ export component Main() {
     assert_eq!(text(&tree, caption), "Proceed");
     assert_eq!(
         tree.style(button).unwrap().h,
-        Some(AxisSizing::Fixed(Length::Px(32.0)))
+        Some(AxisSizing::Length(Length::Px(32.0)))
     );
     assert_eq!(
         tree.style(button).unwrap().background,
@@ -115,7 +115,7 @@ export component Main() {
     assert_eq!(tree.style(button).unwrap().background, Color::TRANSPARENT);
     assert_eq!(
         tree.style(button).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(52.0)))
+        Some(AxisSizing::Length(Length::Px(52.0)))
     );
 
     for (outline, payload, name, origin) in [

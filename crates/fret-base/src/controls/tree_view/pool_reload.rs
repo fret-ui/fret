@@ -462,7 +462,7 @@ impl BaseRuntime {
             tree.node_mut(rows.canvas)
                 .and_then(|mut canvas| {
                     canvas.edit_style(|style| {
-                        style.h = Some(fret_core::layout::AxisSizing::Fixed(Length::Px(
+                        style.h = Some(fret_core::layout::AxisSizing::Length(Length::Px(
                             axis.total_size() as f32,
                         )));
                     })

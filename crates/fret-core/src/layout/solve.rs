@@ -2093,7 +2093,7 @@ impl Solve<'_> {
             let sizing = self.authored.axis_sizing(node, self.queries.value(node));
             let fallback = [style.size.width, style.size.height].map(|dim| {
                 dim.into_option().map_or(AxisSizing::Auto, |n| {
-                    AxisSizing::Fixed(super::Length::Px(n))
+                    AxisSizing::Length(super::Length::Px(n))
                 })
             });
             let parent_stretch = self

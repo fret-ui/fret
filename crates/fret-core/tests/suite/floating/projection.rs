@@ -37,7 +37,7 @@ fn a_retained_popup_keeps_its_projection_when_detached_and_remeasures_when_reatt
     tree.detach_subtree(anchor).unwrap();
     tree.node_mut(popup)
         .unwrap()
-        .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(54.0))))
+        .edit_style(|style| style.w = Some(AxisSizing::Length(Length::Px(54.0))))
         .unwrap();
     tree.layout(full_pass());
     assert_eq!(tree.layer_placement(popup), Some(before));

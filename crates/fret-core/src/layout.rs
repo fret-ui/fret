@@ -989,7 +989,7 @@ impl StyleColumns {
             .control_widths
             .get(id)
             .copied()
-            .map(AxisSizing::Percent);
+            .map(|p| AxisSizing::Length(Length::Percent(p)));
         let axes = [control_width.or(query.w).or(axes[0]), query.h.or(axes[1])];
         if self.flags[id].topology.is_none() && axes == [None; 2] {
             return axes;

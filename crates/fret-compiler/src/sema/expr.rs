@@ -854,7 +854,7 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_let(&mut self, b: Block, env: &mut LocalEnv) {
         let stmts = self.body.block(b).unwrap_or_default();
         let pat = stmts.iter().find_map(|s| match *s {
@@ -903,7 +903,7 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_declaration(&mut self, kind: Declaration, b: Block, env: &mut LocalEnv) {
         let stmts = self.body.block(b).unwrap_or_default();
         let name = stmts
@@ -939,7 +939,7 @@ impl<'a> ExprChecker<'a> {
         env.bind(name, ty, kind == Declaration::State, false, false);
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_rule(&mut self, rid: Handle<crate::hir::RuleArm>, env: &LocalEnv) {
         if let Some(rule) = self.body.rules().get(rid) {
             let mut branch_env = env.clone();
@@ -973,7 +973,7 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_attr(&mut self, aid: Handle<HirAttr>, env: &LocalEnv, in_style: bool) {
         if let Some(HirAttr::Property(key, eid)) = self.body.attrs().get(aid) {
             let prop = key.and_then(|s| self.body.text(s)).unwrap_or_default();
@@ -1010,7 +1010,7 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_nested_block(&mut self, b: Block, env: &LocalEnv, in_style: bool) {
         let mut nested = env.clone();
         self.check_block_stmts(b, &mut nested, in_style);
@@ -1024,7 +1024,7 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_node_header(&mut self, nid: NodeId, env: &LocalEnv) -> Option<(Block, LocalEnv)> {
         let node = self.body.nodes().get(nid)?;
         let tag = nominal_name(self.body, node.tag).unwrap_or_default();
@@ -3392,7 +3392,7 @@ impl<'a> ExprChecker<'a> {
         ty
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn check_expr_block(
         &mut self,
         block: Block,

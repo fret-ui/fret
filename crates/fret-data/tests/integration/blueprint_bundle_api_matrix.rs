@@ -457,7 +457,7 @@ fn live_controller_query_and_phase_a_projection_share_the_same_output_port() {
                 candidate.vertical_scroll_viewport(&trigger, tree, mount, store),
                 Some((
                     mount.named_node("viewport"),
-                    Some(fret_core::layout::AxisSizing::Fixed(
+                    Some(fret_core::layout::AxisSizing::Length(
                         fret_core::layout::Length::Px(50.0)
                     ))
                 ))

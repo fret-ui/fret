@@ -27,8 +27,7 @@ impl<'a> MeasureInput<'a> {
         let TextContent::Plain(text) = content else {
             return None;
         };
-        if style.visible_chars.is_some()
-            || style.visible_ratio.is_some()
+        if style.reveal != crate::text::RevealLimit::All
             || style.text_effect.is_some()
             || style.text_modifier_range.is_some()
             || !style.inline_token_paints.is_empty()

@@ -1179,8 +1179,7 @@ impl TextShaper {
         let numeric_width = usage.numeric_width.filter(|_| {
             plain_public
                 && presentation == TextPresentation::default()
-                && style.visible_chars.is_none()
-                && style.visible_ratio.is_none()
+                && style.reveal == crate::text::RevealLimit::All
                 && style.text_modifier_range.is_none()
         });
         let presentation = presentation.shaping_key();
@@ -2219,7 +2218,7 @@ impl TextLayoutCache {
             )
             || tree
                 .text_style(id)
-                .is_some_and(|style| style.visible_chars.is_some() || style.visible_ratio.is_some())
+                .is_some_and(|style| style.reveal != crate::text::RevealLimit::All)
         {
             return None;
         }
@@ -4091,7 +4090,7 @@ mod tests {
         assert!(cache.set_bidi_isolates(&mut tree, id, std::slice::from_ref(&(0..'א'.len_utf8()))));
         let style = TextStyle::default().with(|style| {
             style.visible_chars_mode = VisibleCharsMode::BeforeShaping;
-            style.visible_chars = Some(6);
+            style.reveal = crate::text::RevealLimit::Chars(6);
         });
         let shape = |cache: &mut TextLayoutCache, rich| {
             let entry = cache.shape(

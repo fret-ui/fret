@@ -2,8 +2,9 @@ use fret_render::{Color, Corners, Rect, TextureFit, TextureSampling};
 use smol_str::SmolStr;
 
 use crate::{
-    CornerRadiusMode, CursorIcon, HitMode, TextColorSpec, UiValue, semantics::SemanticsNode,
-    text::TextStyle,
+    CornerRadiusMode, CursorIcon, HitMode, TextColorSpec, UiValue,
+    semantics::SemanticsNode,
+    text::{RevealLimit, TextStyle},
 };
 
 use super::{NodeId, NodeKind, NodeStyle, Transform2d, TreeError, UiTree};
@@ -24,6 +25,16 @@ impl UiTree {
 }
 
 impl NodeMut<'_> {
+    /// Replaces the visible prefix with a single shaping or paint invalidation.
+    pub fn set_reveal_limit(&mut self, limit: RevealLimit) -> bool {
+        self.tree.text_content(self.id).is_some()
+            && self
+                .tree
+                .update_text_property(self.id, "visible-chars", |style| {
+                    style.set_reveal_limit(limit)
+                })
+    }
+
     /// Updates authoring provenance without invalidating presentation or accessibility.
     pub fn set_source_span(&mut self, span: crate::semantics::SourceSpan) {
         if let Some(entry) = self.tree.semantics.entry(self.id) {

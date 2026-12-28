@@ -210,7 +210,7 @@ export component Main() {
     }
     assert_eq!(
         tree.style(body).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(28.0)))
+        Some(AxisSizing::Length(Length::Px(28.0)))
     );
     assert_eq!(tree.style(projected).unwrap().w, None);
 
@@ -381,7 +381,7 @@ export component Dense() { col @theme(apply: compact) { Controls() } }
             (right_compact, 28.0, right_contrast),
         ] {
             let style = tree.style(node).unwrap();
-            assert_eq!(style.h, Some(AxisSizing::Fixed(Length::Px(height))));
+            assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(height))));
             assert_eq!(
                 style.background,
                 if high_contrast { Color::WHITE } else { normal }
@@ -390,7 +390,7 @@ export component Dense() { col @theme(apply: compact) { Controls() } }
         for (node, width) in [(left_default, 10.0), (right_default, 20.0)] {
             assert_eq!(
                 tree.style(node).unwrap().w,
-                Some(AxisSizing::Fixed(Length::Px(width)))
+                Some(AxisSizing::Length(Length::Px(width)))
             );
         }
     };

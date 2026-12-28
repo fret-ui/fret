@@ -1,6 +1,7 @@
 //! Seat-isolation, radial menu, inventory transfer, keybind capture, and typewriter contracts.
 
 use fret_a11y::accesskit::Role;
+use fret_core::text::RevealLimit;
 use fret_core::{NavDirection, UiAction};
 use fret_data::UiValue;
 
@@ -251,8 +252,7 @@ pub fn run_typewriter_contract(session: &mut MatrixSession<'_>) -> Result<(), St
                 .tester()
                 .tree
                 .text_style(text_node)
-                .and_then(|style| style.visible_chars)
-                .is_none(),
+                .is_none_or(|style| style.reveal == RevealLimit::All),
             || "reduced-motion typewriter kept a visible_chars cap".into(),
         )?;
     } else {

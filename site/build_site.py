@@ -278,8 +278,9 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
         subprocess.run([
             wasm_opt,
             "-Oz",
-            # Group similar functions for gzip in the shared Playground/Gallery bundle.
-            *(["--reorder-functions-by-name"] if name == "fret_web_player" else []),
+            # Keep single-caller helpers together by name for better gzip compression.
+            *(["--one-caller-inline-max-function-size=0", "--reorder-functions-by-name"]
+              if name == "fret_web_player" else []),
             "--enable-bulk-memory",
             "--enable-nontrapping-float-to-int",
             "--enable-sign-ext",

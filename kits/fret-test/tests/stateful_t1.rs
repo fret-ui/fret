@@ -155,7 +155,6 @@ fn accesskit_text_run_on_translation() {
     use std::time::Duration;
 
     use fret_base::CONTROL_TAGS;
-    use fret_core::layout::Display;
     use fret_data::parse_blueprint;
     use fret_test::FretTester;
 
@@ -179,11 +178,7 @@ export component Scene() {
     ui.assert_surface_invariants();
 
     let spacer = ui.tree.find_by_key(ui.root(), "spacer").unwrap();
-    ui.tree
-        .node_mut(spacer)
-        .unwrap()
-        .edit_style(|style| style.display = Display::None)
-        .unwrap();
+    ui.tree.set_control_hidden(spacer, true);
     ui.pump(Duration::ZERO).unwrap();
     ui.assert_surface_invariants();
 }

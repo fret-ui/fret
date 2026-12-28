@@ -477,7 +477,7 @@ impl Rows {
             NodeKind::Box,
             NodeStyle::default().with(|style| {
                 style.topology = Some(ContainerTopology::Col);
-                style.w = Some(AxisSizing::Fixed(Length::Percent(100.0)));
+                style.w = Some(AxisSizing::Length(Length::Percent(100.0)));
                 style.overflow_anchor = OverflowAnchor::None;
                 style.pointer_filter = PointerFilter::IgnoreSelf;
             }),
@@ -806,7 +806,7 @@ impl Rows {
     ) -> Result<(), fret_core::TreeError> {
         if let Some(indent) = parts.indent {
             tree.node_mut(indent)?.edit_style(|style| {
-                style.w = Some(AxisSizing::Fixed(Length::Px(indentation)));
+                style.w = Some(AxisSizing::Length(Length::Px(indentation)));
             })?;
         }
         if let Some(toggle) = parts.toggle
@@ -830,12 +830,12 @@ impl Rows {
             style.inset.end = Length::Px(0.0);
             style.w = None;
             if fixed_height {
-                style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+                style.h = Some(AxisSizing::Length(Length::Px(height)));
             } else {
                 if wrapper_root {
                     style.h = Some(AxisSizing::Fit);
                     style.max_height = Length::Auto;
-                } else if matches!(style.h, Some(AxisSizing::Fixed(_) | AxisSizing::Length(_))) {
+                } else if matches!(style.h, Some(AxisSizing::Length(_))) {
                     style.h = None;
                 }
                 style.height = Length::Auto;
@@ -1102,7 +1102,7 @@ impl Rows {
                 self.geometry_dirty = false;
             }
         }
-        let height = Some(AxisSizing::Fixed(Length::Px(axis.total_size() as f32)));
+        let height = Some(AxisSizing::Length(Length::Px(axis.total_size() as f32)));
         let layout = tree.settled_layout_revision();
         if tree
             .style(self.canvas)
@@ -1160,21 +1160,13 @@ impl RowHost {
         let style = tree.style(viewport)?;
         let raw = style
             .h
-            .or_else(|| (style.height != Length::Auto).then_some(AxisSizing::Fixed(style.height)));
+            .or_else(|| (style.height != Length::Auto).then_some(AxisSizing::Length(style.height)));
         let percent_of = |sizing: Option<AxisSizing>| match sizing {
-            Some(AxisSizing::Percent(p) | AxisSizing::Fixed(Length::Percent(p)))
-                if p.is_finite() && p > 0.0 =>
-            {
-                Some(p)
-            }
+            Some(AxisSizing::Length(Length::Percent(p))) if p.is_finite() && p > 0.0 => Some(p),
             _ => None,
         };
         let definite_px = |s: &fret_core::NodeStyle| match s.h {
-            Some(AxisSizing::Fixed(Length::Px(px)) | AxisSizing::Length(Length::Px(px)))
-                if px.is_finite() && px > 0.0 =>
-            {
-                Some(px)
-            }
+            Some(AxisSizing::Length(Length::Px(px))) if px.is_finite() && px > 0.0 => Some(px),
             None => match s.height {
                 Length::Px(px) if px.is_finite() && px > 0.0 => Some(px),
                 _ => None,
@@ -1204,7 +1196,7 @@ impl RowHost {
             }
             let parent_raw = parent_style.h.or_else(|| {
                 (parent_style.height != Length::Auto)
-                    .then_some(AxisSizing::Fixed(parent_style.height))
+                    .then_some(AxisSizing::Length(parent_style.height))
             });
             let Some(next_percent) = percent_of(parent_raw) else {
                 return raw;
@@ -1226,7 +1218,7 @@ impl RowHost {
             let inner = (resolved - border - padding).max(0.0);
             resolved = inner * (percent / 100.0);
         }
-        Some(AxisSizing::Fixed(Length::Px(resolved)))
+        Some(AxisSizing::Length(Length::Px(resolved)))
     }
 
     pub(super) fn extent(
@@ -1237,7 +1229,7 @@ impl RowHost {
         measured
             .filter(|&height| height > 0.0)
             .unwrap_or(match sizing {
-                Some(AxisSizing::Fixed(Length::Px(height))) if height > 0.0 => height,
+                Some(AxisSizing::Length(Length::Px(height))) if height > 0.0 => height,
                 _ => row_height,
             })
     }
@@ -1668,7 +1660,7 @@ impl BaseRuntime {
                             let viewport = rows.viewport(tree, default_height);
                             let old_native = tree.scroll_offset_f64(rows.host.viewport)[1];
                             let canvas_height =
-                                Some(AxisSizing::Fixed(Length::Px(axis.total_size() as f32)));
+                                Some(AxisSizing::Length(Length::Px(axis.total_size() as f32)));
                             let canvas_grew = tree
                                 .style(rows.canvas)
                                 .is_some_and(|style| style.h != canvas_height);

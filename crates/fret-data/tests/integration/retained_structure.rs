@@ -1,5 +1,6 @@
 #![cfg(feature = "hot-reload")]
 
+use fret_core::text::RevealLimit;
 use fret_core::{
     NodeId, PseudoState, UiTree,
     layout::{LayoutPass, ViewportMetrics},
@@ -233,7 +234,7 @@ export component Main() {
                     .gradient
                     .is_some()
             );
-            assert_eq!(tree.text_style(text).unwrap().visible_chars, Some(3));
+            assert_eq!(tree.text_style(text).unwrap().reveal, RevealLimit::Chars(3));
         };
         assert_styled(&tree);
         set_items(&mut store, rows, &[]);
@@ -267,8 +268,9 @@ export component Main() {
                 .is_none()
         );
         assert_eq!(
-            tree.text_style(text).and_then(|style| style.visible_chars),
-            None
+            tree.text_style(text)
+                .map_or(RevealLimit::All, |style| style.reveal),
+            RevealLimit::All
         );
         assert_eq!(tree.control_semantics(row), Some(&feedback));
         assert_eq!(tree.semantic_node(row).unwrap().controls, [help]);

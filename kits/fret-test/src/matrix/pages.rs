@@ -6,7 +6,7 @@ use fret_core::{
     ChangeSource, InputEvent, KeyCode, KeyStroke, Modifiers, NavDirection, NodeId, PointerButton,
     PointerId, UiTree, Utf16Range,
     input::{PointerPhase, RoutingEvent, ScrollDecision, ScrollPhase},
-    layout::{Display, Overflow, ViewportMetrics},
+    layout::{Overflow, ViewportMetrics},
     semantics::{HasPopup, SemanticsActions, SemanticsFlags},
     text::TextDirection,
 };
@@ -611,10 +611,7 @@ fn modal_and_hover(ui: &mut FretTester) -> Result<usize, StepError> {
         .find(|&(id, point)| id != ui.root() && ui.tree.hit_test(ui.root(), point) == Some(id))
     {
         ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, point));
-        ui.tree
-            .node_mut(id)
-            .and_then(|mut node| node.edit_style(|style| style.display = Display::None))
-            .map_err(|error| StepError::contract(error.to_string()))?;
+        ui.tree.set_control_hidden(id, true);
         ui.pump(Duration::ZERO)?;
         let hit = ui.tree.hit_test(ui.root(), point);
         require(

@@ -73,14 +73,14 @@ export component Main() {
     let leaf = mount.named_node("leaf").unwrap();
     assert_eq!(
         tree.style(leaf).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(24.0)))
+        Some(AxisSizing::Length(Length::Px(24.0)))
     );
     assert!(!store.set(adjustment, Length::Px(16.0).into()));
     assert!(store.set(adjustment, Length::Px(28.0).into()));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         tree.style(leaf).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(36.0)))
+        Some(AxisSizing::Length(Length::Px(36.0)))
     );
 }
 

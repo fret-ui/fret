@@ -1238,7 +1238,10 @@ ConfirmDialog(open <=> confirm_open, title: "Archive project")
 
     let confirm_root = keyed(&ui, "confirm_dialog");
     let confirm_style = ui.tree.style(confirm_root).unwrap();
-    assert_eq!(confirm_style.w, Some(AxisSizing::Percent(100.0)));
+    assert_eq!(
+        confirm_style.w,
+        Some(AxisSizing::Length(Length::Percent(100.0)))
+    );
     assert_eq!(confirm_style.topology, Some(ContainerTopology::Col));
 
     // Closing `embedded_open` unmounts the inline panel (only ConfirmDialog's parked panel remains).

@@ -45,7 +45,7 @@ export component Main() {
     assert_eq!(tree.style(first).unwrap().opacity, 0.5);
     assert_eq!(
         tree.style(first).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(90.0)))
+        Some(AxisSizing::Length(Length::Px(90.0)))
     );
     assert_eq!(tree.key(host), Some("overlay"));
     assert_eq!(mounted.host_slot("overlay"), Some(host));
@@ -103,7 +103,7 @@ export component Main() {
     mounted.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
         tree.style(preview).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(80.0)))
+        Some(AxisSizing::Length(Length::Px(80.0)))
     );
     assert!(matches!(
         tree.kind(preview),

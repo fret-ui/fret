@@ -1,3 +1,4 @@
+use fret_core::text::RevealLimit;
 use fret_core::{
     NodeKind, UiTree,
     layout::{LayoutPass, ViewportMetrics},
@@ -163,7 +164,7 @@ export component Main() {
     let label = mounted.named_node("label").unwrap();
     let mut style = TextStyle::default();
     style.visible_chars_mode = VisibleCharsMode::BeforeShaping;
-    style.visible_chars = Some(4);
+    style.reveal = RevealLimit::Chars(4);
     style.text_effect = Some(TextEffect::Shake {
         amplitude: 2.0,
         frequency: 0.0,
@@ -181,7 +182,7 @@ export component Main() {
     mounted.flush(&mut tree, &mut store).unwrap();
     assert_eq!(tree.style(editor).unwrap().text_color, Color::WHITE);
     assert_eq!(tree.text_style(label), Some(&style));
-    style.visible_chars = Some(1);
+    style.reveal = RevealLimit::Chars(1);
     style.text_effect = None;
     tree.node_mut(label)
         .unwrap()
@@ -244,7 +245,7 @@ export component Main() {
     let dialogue = mounted.named_node("dialogue").unwrap();
     let ratio_copy = mounted.named_node("ratio_copy").unwrap();
     let style = tree.text_style(dialogue).unwrap();
-    assert_eq!(style.visible_chars, Some(4));
+    assert_eq!(style.reveal, RevealLimit::Chars(4));
     assert_eq!(style.visible_chars_mode, VisibleCharsMode::BeforeShaping);
     assert_eq!(
         style.text_effect,
@@ -255,22 +256,22 @@ export component Main() {
         })
     );
     assert_eq!(
-        tree.text_style(ratio_copy).unwrap().visible_ratio,
-        Some(0.25)
+        tree.text_style(ratio_copy).unwrap().reveal,
+        RevealLimit::Ratio(0.25)
     );
 
     assert!(store.set(progress, 0.75_f64.into()));
     mounted.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
-        tree.text_style(ratio_copy).unwrap().visible_ratio,
-        Some(0.75)
+        tree.text_style(ratio_copy).unwrap().reveal,
+        RevealLimit::Ratio(0.75)
     );
 
     mounted
         .reload(&after, "Main", &mut tree, &mut store, options)
         .unwrap();
     let updated = tree.text_style(dialogue).unwrap();
-    assert_eq!(updated.visible_chars, Some(6));
+    assert_eq!(updated.reveal, RevealLimit::Chars(6));
     assert_eq!(updated.visible_chars_mode, VisibleCharsMode::AfterShaping);
     assert_eq!(updated.text_effect, None);
 }

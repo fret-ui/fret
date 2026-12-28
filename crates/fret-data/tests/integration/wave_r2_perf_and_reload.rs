@@ -724,8 +724,8 @@ export component Main() {
     mount.flush(&mut tree, &mut store).unwrap();
     let style = tree.style(indicator).unwrap();
     assert_eq!(style.background, Color::WHITE);
-    assert_eq!(style.w, Some(AxisSizing::Fixed(Length::Px(900.0))));
-    assert_eq!(style.h, Some(AxisSizing::Fixed(Length::Px(8.0))));
+    assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(900.0))));
+    assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(8.0))));
     assert_eq!(style.padding, EdgeInsets::all(Length::Px(15.0)));
     assert_eq!(text(&tree, mount.named_node("direction").unwrap()), "rtl");
     assert!(store.set(level, 3_i64.into()));

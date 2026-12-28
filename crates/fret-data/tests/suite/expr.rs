@@ -105,7 +105,7 @@ fn token_reads_preserve_units_and_do_not_absorb_subtraction() {
         let style = tree.style(mount.named_node("probe").unwrap()).unwrap();
         assert_eq!(
             style.w,
-            Some(AxisSizing::Fixed(Length::Px(expected))),
+            Some(AxisSizing::Length(Length::Px(expected))),
             "{expression}"
         );
     }

@@ -714,7 +714,7 @@ impl Image {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn begin_layout<'a, 'u: 'a>(
         &mut self,
         i: &'a Inputs,
@@ -1011,7 +1011,7 @@ impl Image {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn prepare_call<'a>(
         &mut self,
         i: &Inputs,
@@ -1282,7 +1282,7 @@ impl Image {
         }))
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn finish_call(
         &mut self,
         origin: OwnerId,

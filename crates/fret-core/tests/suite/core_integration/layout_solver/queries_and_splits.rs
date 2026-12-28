@@ -6,7 +6,7 @@ fn split_prepass_updates_flex_and_grid_before_child_width_is_read() {
         let mut tree = UiTree::new();
         let root = tree.spawn(
             NodeKind::Box,
-            topology(kind, Fill, Fixed(Px(60.))).with(|style| {
+            topology(kind, Fr(1.0), AxisSizing::Length(Px(60.))).with(|style| {
                 style.padding = EdgeInsets::all(Px(10.));
                 style.gap = Px(5.);
                 if kind == Grid {
@@ -68,11 +68,18 @@ fn split_prepass_updates_flex_and_grid_before_child_width_is_read() {
 #[test]
 fn query_activates_a_hoisted_split_lead_in_the_current_probe() {
     let mut tree = UiTree::new();
-    let scope = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fixed(Px(60.))));
+    let scope = tree.spawn(
+        NodeKind::Box,
+        topology(Stack, Fr(1.0), AxisSizing::Length(Px(60.))),
+    );
     let host = child(
         &mut tree,
         scope,
-        topology(Stack, Percent(100.), Fixed(Px(40.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Length::Percent(100.)),
+            AxisSizing::Length(Px(40.)),
+        ),
     );
     let fragment = child(
         &mut tree,
@@ -120,12 +127,24 @@ fn query_activates_a_hoisted_split_lead_in_the_current_probe() {
 #[test]
 fn query_crosses_breakpoint_in_preorder_and_reveals_hidden_subscribers() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Col, Fill, Fixed(Px(80.))));
-    let host = child(&mut tree, root, topology(Row, Percent(75.), Fixed(Px(60.))));
+    let root = tree.spawn(
+        NodeKind::Box,
+        topology(Col, Fr(1.0), AxisSizing::Length(Px(80.))),
+    );
+    let host = child(
+        &mut tree,
+        root,
+        topology(
+            Row,
+            AxisSizing::Length(Length::Percent(75.)),
+            AxisSizing::Length(Px(60.)),
+        ),
+    );
     let group = child(
         &mut tree,
         host,
-        topology(Row, Fit, Fixed(Px(30.))).with(|s| s.display_mode = DisplayMode::None),
+        topology(Row, Fit, AxisSizing::Length(Px(30.)))
+            .with(|s| s.display_mode = DisplayMode::None),
     );
     let item = child(&mut tree, group, fixed(30., 20.));
     let tail = child(&mut tree, host, fixed(20., 20.));
@@ -151,7 +170,10 @@ fn query_crosses_breakpoint_in_preorder_and_reveals_hidden_subscribers() {
                 }),
             }],
             rules: vec![
-                rule(item, query_layout(|layout| layout.w = Some(Fixed(Px(45.))))),
+                rule(
+                    item,
+                    query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(45.)))),
+                ),
                 rule(
                     group,
                     query_layout(|layout| layout.display = Some(DisplayMode::Auto)),
@@ -184,11 +206,18 @@ fn query_crosses_breakpoint_in_preorder_and_reveals_hidden_subscribers() {
 #[test]
 fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Col, Fill, Fixed(Px(80.))));
+    let root = tree.spawn(
+        NodeKind::Box,
+        topology(Col, Fr(1.0), AxisSizing::Length(Px(80.))),
+    );
     let nested = child(
         &mut tree,
         root,
-        topology(Row, Fixed(Px(100.)), Fixed(Px(50.))),
+        topology(
+            Row,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(50.)),
+        ),
     );
     let item = child(&mut tree, nested, fixed(12., 10.));
     let scope = |threshold, rules| ContainerQueryScope {
@@ -213,7 +242,10 @@ fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
         Some(scope(
             140.,
             vec![
-                rule(item, query_layout(|layout| layout.w = Some(Fixed(Px(22.))))),
+                rule(
+                    item,
+                    query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(22.)))),
+                ),
                 rule(
                     nested,
                     query_layout(|layout| layout.padding = Some(EdgeInsets::all(Px(6.)))),
@@ -228,7 +260,7 @@ fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
             200.,
             vec![rule(
                 nested,
-                query_layout(|layout| layout.w = Some(Fixed(Px(160.)))),
+                query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(160.)))),
             )],
         )),
     )
@@ -265,11 +297,15 @@ fn outer_query_reprojects_a_nested_query_before_its_children_are_measured() {
 fn self_query_padding_does_not_oscillate_the_host_breakpoint() {
     for parent in [Row, Stack] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(parent, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(parent, Fr(1.0), Fr(1.0)));
         let host = child(
             &mut tree,
             surface,
-            topology(Row, Percent(50.), Fixed(Px(40.))),
+            topology(
+                Row,
+                AxisSizing::Length(Length::Percent(50.)),
+                AxisSizing::Length(Px(40.)),
+            ),
         );
         let item = child(&mut tree, host, fixed(10., 10.));
         tree.set_container_query_scope(
@@ -305,8 +341,15 @@ fn self_query_padding_does_not_oscillate_the_host_breakpoint() {
 #[test]
 fn cancelling_exit_restores_the_latest_query_layout_on_descendants() {
     let mut tree = UiTree::new();
-    let host = tree.spawn(NodeKind::Box, topology(Row, Fill, Fixed(Px(50.))));
-    let branch = child(&mut tree, host, topology(Row, Fit, Fixed(Px(20.))));
+    let host = tree.spawn(
+        NodeKind::Box,
+        topology(Row, Fr(1.0), AxisSizing::Length(Px(50.))),
+    );
+    let branch = child(
+        &mut tree,
+        host,
+        topology(Row, Fit, AxisSizing::Length(Px(20.))),
+    );
     let item = child(&mut tree, branch, fixed(15., 10.));
     tree.set_container_query_scope(
         host,
@@ -314,7 +357,7 @@ fn cancelling_exit_restores_the_latest_query_layout_on_descendants() {
             ContainerComparison::AtLeast,
             200.,
             item,
-            query_layout(|layout| layout.w = Some(Fixed(Px(45.)))),
+            query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(45.)))),
         )),
     )
     .unwrap();

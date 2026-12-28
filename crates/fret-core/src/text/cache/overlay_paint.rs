@@ -1416,7 +1416,7 @@ mod tests {
             .node_mut(n3)
             .unwrap()
             .set_text_style(Some(TextStyle::default().with(|ts| {
-                ts.visible_chars = Some(4);
+                ts.reveal = crate::text::RevealLimit::Chars(4);
                 ts.visible_chars_mode = VisibleCharsMode::AfterShaping;
             })))
             .unwrap();

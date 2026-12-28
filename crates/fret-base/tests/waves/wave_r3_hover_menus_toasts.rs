@@ -7,7 +7,7 @@ use fret_core::{
     PseudoState, SeatId, UiAction, UiTree, WakeDemand,
     behaviors::{FocusScope, Interaction, PlacementSide, PlacementTarget},
     input::{InputDeviceId, NavDirection, PointerCapture, PointerLockCursor, SafeCorridor},
-    layout::{Display, LayoutDirection, LayoutPass, ViewportMetrics},
+    layout::{LayoutDirection, LayoutPass, ViewportMetrics},
     semantics::SemanticsFlags,
 };
 use fret_data::{DataStore, UiValue, patch::MountedBlueprint};
@@ -1117,11 +1117,10 @@ fn hidden_or_disabled_ancestor_preserves_and_resumes_the_toast_deadline() {
         let toast = scene.push("Timed", Some(1000));
         let wrapper = scene.node("wrapper");
         scene.sample(1250);
-        let mut node = scene.tree.node_mut(wrapper).unwrap();
         if hidden {
-            node.edit_style(|style| style.display = Display::None)
-                .unwrap();
+            scene.tree.set_control_hidden(wrapper, true);
         } else {
+            let mut node = scene.tree.node_mut(wrapper).unwrap();
             assert!(node.apply_property("disabled", &UiValue::Bool(true)));
         }
         scene.layout();
@@ -1144,11 +1143,10 @@ fn hidden_or_disabled_ancestor_preserves_and_resumes_the_toast_deadline() {
         );
 
         scene.sample(4000);
-        let mut node = scene.tree.node_mut(wrapper).unwrap();
         if hidden {
-            node.edit_style(|style| style.display = Display::Flex)
-                .unwrap();
+            scene.tree.set_control_hidden(wrapper, false);
         } else {
+            let mut node = scene.tree.node_mut(wrapper).unwrap();
             assert!(node.apply_property("disabled", &UiValue::Bool(false)));
         }
         scene.layout();

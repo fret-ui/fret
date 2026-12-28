@@ -449,7 +449,7 @@ fn tab_close_lock_releases_when_the_mount_is_cancelled_or_reset() {
         scene.set("wider", true.into());
         assert_eq!(
             scene.tree.style(three).unwrap().w,
-            Some(AxisSizing::Fixed(Length::Px(width)))
+            Some(AxisSizing::Length(Length::Px(width)))
         );
 
         if hard_reset {

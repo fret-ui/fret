@@ -359,8 +359,8 @@ fn tree_adapter_distinguishes_disjoint_ancestor_clips_from_no_clip() {
             style.topology = Some(ContainerTopology::Stack);
             style.offset_x = Some(Length::Px(left));
             style.offset_y = Some(Length::Px(top));
-            style.w = Some(AxisSizing::Fixed(Length::Px(width)));
-            style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+            style.w = Some(AxisSizing::Length(Length::Px(width)));
+            style.h = Some(AxisSizing::Length(Length::Px(height)));
         })
     };
     let surface = tree.spawn(NodeKind::Box, box_style(0.0, 0.0, 100.0, 100.0));

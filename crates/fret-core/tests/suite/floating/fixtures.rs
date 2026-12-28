@@ -26,12 +26,11 @@ pub(super) fn full_pass() -> LayoutPass<'static> {
 }
 
 pub(super) fn fixed([x, y, width, height]: [f32; 4]) -> NodeStyle {
-    use AxisSizing::Fixed;
     use Length::Px;
     NodeStyle::default().with(|style| {
         style.topology = Some(ContainerTopology::Stack);
-        style.w = Some(Fixed(Px(width)));
-        style.h = Some(Fixed(Px(height)));
+        style.w = Some(AxisSizing::Length(Px(width)));
+        style.h = Some(AxisSizing::Length(Px(height)));
         style.offset_x = Some(Px(x));
         style.offset_y = Some(Px(y));
         style.focus_mode = FocusMode::All;

@@ -54,8 +54,8 @@ const POPUP_AREA: Rect = Rect::new(0.0, 0.0, 320.0, 240.0);
 fn popup_box([x, y, width, height]: [f32; 4]) -> NodeStyle {
     NodeStyle::default().with(|style| {
         style.topology = Some(ContainerTopology::Stack);
-        style.w = Some(AxisSizing::Fixed(Length::Px(width)));
-        style.h = Some(AxisSizing::Fixed(Length::Px(height)));
+        style.w = Some(AxisSizing::Length(Length::Px(width)));
+        style.h = Some(AxisSizing::Length(Length::Px(height)));
         style.offset_x = Some(Length::Px(x));
         style.offset_y = Some(Length::Px(y));
         style.focus_mode = FocusMode::All;
@@ -200,7 +200,7 @@ fn native_popup_remeasures_before_reposition_when_content_and_anchor_change() {
     ui.tree
         .node_mut(root)
         .unwrap()
-        .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(88.0))))
+        .edit_style(|style| style.w = Some(AxisSizing::Length(Length::Px(88.0))))
         .unwrap();
     assert!(!ui.tree.has_settled_surface_layout(root));
     let measure = |ui: &mut HostedSurface, target: Target| {
@@ -274,7 +274,7 @@ fn native_popup_geometry_survives_unrelated_before_frame_store_writes() {
         .node_mut(ui.root)
         .unwrap()
         .edit_style(|style| {
-            style.h = Some(AxisSizing::Fixed(Length::Px(160.0)));
+            style.h = Some(AxisSizing::Length(Length::Px(160.0)));
         })
         .unwrap();
     assert!(!geometry.matches_content(&ui));

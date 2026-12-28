@@ -222,7 +222,7 @@ export component Main() {
         ["#facade", "50%", "100vw", "safe-start", "180ms", "#1", "es"]
     );
     let style = tree.style(panel).unwrap();
-    assert_eq!(style.w, Some(AxisSizing::Percent(50.0)));
+    assert_eq!(style.w, Some(AxisSizing::Length(Length::Percent(50.0))));
     assert_eq!(style.padding.start, Length::Px(12.0));
     assert_eq!(style.margin.end, Length::Px(-2.0));
     assert_eq!(style.background, Color::from_srgb8(128, 64, 32, 128));

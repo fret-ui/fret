@@ -728,7 +728,7 @@ impl BaseRuntime {
                     tree,
                     target,
                     |style| &mut style.h,
-                    Some(AxisSizing::Fixed(Length::Px(height))),
+                    Some(AxisSizing::Length(Length::Px(height))),
                 );
             } else {
                 LayoutOverride::clear(&mut collection.applied_height, tree, |style| &mut style.h);

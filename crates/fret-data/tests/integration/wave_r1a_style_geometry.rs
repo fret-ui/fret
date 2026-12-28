@@ -413,7 +413,7 @@ export component App() {
             style.background,
             fret_render::Color::from_linear(1.0, 0.0, 0.0, 1.0)
         );
-        assert_eq!(style.w, Some(AxisSizing::Fixed(Length::Px(70.0))));
+        assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(70.0))));
         assert_eq!(style.opacity, opacity, "{handle}");
     }
     let call = tree

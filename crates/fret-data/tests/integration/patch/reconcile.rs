@@ -151,7 +151,7 @@ fn hot_reload_of_500_nodes_keeps_focus_and_state() {
         .unwrap();
         assert_eq!(
             tree.style(panel).unwrap().w,
-            Some(fret_core::layout::AxisSizing::Fixed(Length::Px(
+            Some(fret_core::layout::AxisSizing::Length(Length::Px(
                 width as f32
             )))
         );

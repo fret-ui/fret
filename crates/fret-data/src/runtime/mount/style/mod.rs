@@ -39,7 +39,101 @@ pub(super) use props::{
     property_matches, spacer_parent_horizontal, text_editor_config, validate_override, variant,
 };
 
+/// A recoverable failure while projecting an authored style binding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LowerFault {
+    node: NodeId,
+    property: smol_str::SmolStr,
+    kind: LowerFaultKind,
+}
+
+impl LowerFault {
+    /// Node targeted at publication time. It may since have been removed.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+    /// Authored property name. Values are never captured.
+    pub fn property(&self) -> &str {
+        &self.property
+    }
+    /// Reason the runtime used a fallback.
+    pub fn kind(&self) -> LowerFaultKind {
+        self.kind
+    }
+}
+
+/// Reason a style binding could not be lowered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LowerFaultKind {
+    /// The expression failed before producing a value.
+    Vm(crate::expr::EvalFault),
+    /// A non-null value could not be projected to an axis size.
+    InvalidSize,
+    /// A non-null length could not be represented by the node's style.
+    InvalidLength,
+}
+
+#[derive(Default)]
+pub(super) struct LowerFaults {
+    samples: Vec<LowerFault>,
+    count: u64,
+}
+
+impl LowerFaults {
+    const LIMIT: usize = 64;
+
+    #[cold]
+    fn record(&mut self, node: NodeId, property: &str, kind: LowerFaultKind) {
+        self.count = self.count.saturating_add(1);
+        if self.samples.len() < Self::LIMIT {
+            self.samples.push(LowerFault {
+                node,
+                property: property.into(),
+                kind,
+            });
+        }
+    }
+
+    fn vm<T>(&mut self, node: NodeId, name: &str, result: vm::VmResult<T>) -> Option<T> {
+        result
+            .inspect_err(|fault| self.record(node, name, LowerFaultKind::Vm((*fault).into())))
+            .ok()
+    }
+
+    // Only committed projections contribute diagnostics. Inspections and
+    // abandoned reload preparations leave the live mount untouched.
+    fn append(&mut self, pending: Self) {
+        if pending.count != 0 {
+            self.count = self.count.saturating_add(pending.count);
+            self.samples.extend(
+                pending
+                    .samples
+                    .into_iter()
+                    .take(Self::LIMIT - self.samples.len()),
+            );
+        }
+    }
+}
+
 impl MountedBundle {
+    /// The first 64 style lowering failures since the last clear.
+    pub fn lower_faults(&self) -> &[LowerFault] {
+        &self.lower_faults.samples
+    }
+
+    /// Total failures since the last clear, including those beyond the sample limit.
+    pub fn lower_fault_count(&self) -> u64 {
+        self.lower_faults.count
+    }
+
+    /// Discards all samples and resets the total failure count.
+    pub fn clear_lower_faults(&mut self) {
+        self.lower_faults.samples.clear();
+        self.lower_faults.count = 0;
+    }
+
     pub(super) fn nearest_theme_index(&self, start: Option<usize>) -> Option<usize> {
         std::iter::successors(start, |&index| self.nodes[index].theme_parent)
             .find(|&index| self.nodes[index].theme_scope.is_some())
@@ -1121,7 +1215,7 @@ pub(super) fn gates_pass_in(
     inputs: Inputs<'_>,
     tree: &mut vm::Scratch<'_>,
 ) -> bool {
-    query_gates_pass(gates, inputs, tree, None)
+    query_gates_pass(gates, inputs, tree, None).unwrap_or(false)
 }
 
 fn query_gates_pass(
@@ -1129,24 +1223,40 @@ fn query_gates_pass(
     inputs: Inputs<'_>,
     tree: &mut vm::Scratch<'_>,
     matched: Option<bool>,
-) -> bool {
-    gates.iter().all(|gate| {
+) -> vm::VmResult<bool> {
+    for gate in gates {
         let mut guard = inputs;
         if container_condition(inputs.image.bundle, gate.dag) {
             if let Some(matched) = matched {
-                return matched;
+                if !matched {
+                    return Ok(false);
+                }
+                continue;
             }
             guard = guard.with_default_root_font_size();
         }
         guard.instance = Some(gate.instance);
-        guard
-            .evaluate_style(inputs.image.bundle, gate.dag, tree, |value, _| {
-                value.as_bool()
-            })
-            .ok()
-            .flatten()
-            == Some(gate.sense)
-    })
+        let selected = guard.evaluate_style(inputs.image.bundle, gate.dag, tree, |value, _| {
+            value.as_bool()
+        });
+        // Before the first layout a container query can legitimately have no
+        // settled extent. Only defer missing inputs for the axes it reads.
+        if matches!(selected, Err(vm::VmFault::MissingInput)) {
+            let axes = super::queries::container_axes(inputs.image.bundle, gate.dag);
+            if guard
+                .container
+                .iter()
+                .enumerate()
+                .any(|(axis, extent)| axes & (1 << axis) != 0 && extent.is_none())
+            {
+                return Ok(false);
+            }
+        }
+        if selected? != Some(gate.sense) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn plain_gates_pass(
@@ -1190,6 +1300,7 @@ impl Default for StagedEditorText {
 }
 
 struct Projection<'a> {
+    faults: LowerFaults,
     style: NodeStyle,
     computed: ComputedLengths,
     key: Option<Option<smol_str::SmolStr>>,

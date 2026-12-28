@@ -435,7 +435,7 @@ fn the_first_pending_skin_row_and_its_recycled_slot_inherit_the_parent_theme() {
         .node_mut(scene.viewport)
         .unwrap()
         .edit_style(|style| {
-            style.h = Some(fret_core::layout::AxisSizing::Fixed(Length::Px(20.0)));
+            style.h = Some(fret_core::layout::AxisSizing::Length(Length::Px(20.0)));
         })
         .unwrap();
     scene.layout();

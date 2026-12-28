@@ -1972,7 +1972,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_ident(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2004,7 +2004,7 @@ impl<'a> Builder<'a> {
         self.eval_resolved_symbol(&resolved, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_match(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2050,7 +2050,7 @@ impl<'a> Builder<'a> {
         Some(result)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_block(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2098,7 +2098,7 @@ impl<'a> Builder<'a> {
         last
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_path(
         &mut self,
         owner: OwnerId,
@@ -2127,7 +2127,7 @@ impl<'a> Builder<'a> {
         self.eval_resolved_symbol(&resolved, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_member(
         &mut self,
         body: &BodyHir,
@@ -2176,7 +2176,7 @@ impl<'a> Builder<'a> {
         None
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_field(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2208,7 +2208,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_format(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2260,7 +2260,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_unary(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2288,7 +2288,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_binary(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2441,7 +2441,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_list(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2469,7 +2469,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_tuple(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2498,7 +2498,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_record(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2596,7 +2596,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_token(
         &mut self,
         owner: OwnerId,
@@ -2652,7 +2652,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_ternary(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2679,7 +2679,7 @@ impl<'a> Builder<'a> {
         })
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_call(
         &mut self,
         scope: &DefaultScope<'_>,
@@ -2869,7 +2869,7 @@ impl<'a> Builder<'a> {
         self.eval_default_constant(owner, body, expr_id, want)
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn eval_default_constant(
         &mut self,
         owner: OwnerId,

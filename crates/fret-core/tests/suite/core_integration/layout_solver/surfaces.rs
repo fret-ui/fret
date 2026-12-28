@@ -3,11 +3,15 @@ use super::*;
 #[test]
 fn a_scoped_pass_settles_a_layer_presented_on_an_ordinary_child_surface() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let root = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let surface = child(
         &mut tree,
         root,
-        topology(Stack, Fixed(Px(120.)), Fixed(Px(80.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(120.)),
+            AxisSizing::Length(Px(80.)),
+        ),
     );
     let popup = child(&mut tree, surface, fixed(30., 12.));
     let mut request = OpenPresentation::surface(surface, Layer::new(popup, LayerKind::Persistent));
@@ -27,7 +31,7 @@ fn a_scoped_pass_settles_a_layer_presented_on_an_ordinary_child_surface() {
 #[test]
 fn a_full_pass_uses_its_shorter_viewport_instead_of_the_previous_scoped_viewport() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let anchor = child(
         &mut tree,
         surface,
@@ -62,7 +66,7 @@ fn a_full_pass_uses_its_shorter_viewport_instead_of_the_previous_scoped_viewport
 fn full_layout_replaces_scoped_letterbox_geometry_even_when_the_viewport_is_unchanged() {
     for width in [100., 200.] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
         let anchor = child(
             &mut tree,
             surface,
@@ -129,7 +133,7 @@ fn full_layout_replaces_scoped_letterbox_geometry_even_when_the_viewport_is_unch
 #[test]
 fn clean_layout_oracle_uses_floating_specs_and_fresh_geometry_in_dependency_order() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let upstream = child(&mut tree, surface, fixed(17., 14.));
     let dependent = child(&mut tree, surface, fixed(19., 10.));
     let match_width = [PlacementStep::Size(PlacementSize::MATCH_ANCHOR_WIDTH)];
@@ -190,7 +194,7 @@ fn clean_layout_oracle_uses_floating_specs_and_fresh_geometry_in_dependency_orde
 #[test]
 fn clean_layout_skips_the_dependents_of_a_detached_retained_layer() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let anchor = child(&mut tree, surface, fixed(60., 10.));
     let upstream = child(&mut tree, surface, fixed(17., 14.));
     let dependent = child(&mut tree, surface, fixed(19., 10.));

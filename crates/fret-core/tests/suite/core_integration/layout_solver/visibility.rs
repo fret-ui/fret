@@ -5,11 +5,16 @@ const CORNER_CUT: &str = "polygon(100% 0%, 100% 100%, 0% 100%)";
 #[test]
 fn disjoint_ancestor_polygons_hide_the_reference_and_retire_the_detached_popup() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let outer = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             assert!(style.apply_property(
                 "clip-path",
                 &UiValue::Str("polygon(0% 0%, 80% 0%, 0% 80%)".into())
@@ -19,7 +24,11 @@ fn disjoint_ancestor_polygons_hide_the_reference_and_retire_the_detached_popup()
     let inner = child(
         &mut tree,
         outer,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        ),
     );
     let anchor = child(&mut tree, inner, fixed(100., 100.));
     let popup = child(&mut tree, surface, fixed(20., 12.));
@@ -77,16 +86,25 @@ fn disjoint_ancestor_polygons_hide_the_reference_and_retire_the_detached_popup()
 fn panel_local_hide_uses_rounded_and_polygonal_ancestor_contours() {
     for rounded in [true, false] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
         let panel = child(
             &mut tree,
             surface,
-            topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))),
+            topology(
+                Stack,
+                AxisSizing::Length(Px(100.)),
+                AxisSizing::Length(Px(100.)),
+            ),
         );
         let clipper = child(
             &mut tree,
             panel,
-            topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+            topology(
+                Stack,
+                AxisSizing::Length(Px(100.)),
+                AxisSizing::Length(Px(100.)),
+            )
+            .with(|style| {
                 if rounded {
                     style.clip_children = true;
                     style.corners = Corners::all(50.);
@@ -124,12 +142,16 @@ fn panel_local_hide_uses_rounded_and_polygonal_ancestor_contours() {
 fn editing_a_warm_clip_refreshes_visibility_and_detachment_during_hover() {
     for clip_path in [false, true] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
         let clipper = child(
             &mut tree,
             surface,
-            topology(Stack, Fixed(Px(100.)), Fixed(Px(100.)))
-                .with(|style| style.clip_children = true),
+            topology(
+                Stack,
+                AxisSizing::Length(Px(100.)),
+                AxisSizing::Length(Px(100.)),
+            )
+            .with(|style| style.clip_children = true),
         );
         let anchor = child(
             &mut tree,
@@ -188,11 +210,16 @@ fn editing_a_warm_clip_refreshes_visibility_and_detachment_during_hover() {
 #[test]
 fn a_deep_panel_with_identity_screen_projection_keeps_its_reference_visible() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let panel = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.clip_children = true;
             style.corners = Corners::all(10.);
         }),
@@ -246,16 +273,25 @@ fn a_deep_panel_with_identity_screen_projection_keeps_its_reference_visible() {
 #[test]
 fn a_panel_local_popup_accepts_a_sibling_anchor_at_a_different_projective_depth() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let mount = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        ),
     );
     let panel = child(
         &mut tree,
         mount,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.clip_children = true;
             style.corners = Corners::all(10.);
         }),
@@ -328,7 +364,7 @@ fn a_panel_local_popup_accepts_a_sibling_anchor_at_a_different_projective_depth(
 #[test]
 fn hide_when_detached_keeps_a_zero_width_caret_inside_the_viewport_and_on_its_edge() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let caret = child(
         &mut tree,
         surface,
@@ -376,11 +412,16 @@ fn hide_when_detached_keeps_a_zero_width_caret_inside_the_viewport_and_on_its_ed
 #[test]
 fn mixed_polygon_and_rounded_ancestor_clips_hide_and_retire_disjoint_anchor() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let circle = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.clip_children = true;
             style.corners = fret_render::Corners::all(50.0);
         }),
@@ -388,7 +429,12 @@ fn mixed_polygon_and_rounded_ancestor_clips_hide_and_retire_disjoint_anchor() {
     let triangle = child(
         &mut tree,
         circle,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             assert!(style.apply_property(
                 "clip-path",
                 &UiValue::Str("polygon(0% 0%, 24% 0%, 0% 24%)".into())
@@ -425,11 +471,16 @@ fn mixed_polygon_and_rounded_ancestor_clips_hide_and_retire_disjoint_anchor() {
 #[test]
 fn disjoint_nested_rounded_circles_with_polygon_clip_hide_and_retire_anchor() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let circle_a = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.clip_children = true;
             style.corners = fret_render::Corners::all(50.0);
         }),
@@ -437,7 +488,12 @@ fn disjoint_nested_rounded_circles_with_polygon_clip_hide_and_retire_anchor() {
     let circle_b = child(
         &mut tree,
         circle_a,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.offset_x = Some(Px(80.));
             style.offset_y = Some(Px(80.));
             style.clip_children = true;
@@ -447,7 +503,12 @@ fn disjoint_nested_rounded_circles_with_polygon_clip_hide_and_retire_anchor() {
     let poly = child(
         &mut tree,
         circle_b,
-        topology(Stack, Fixed(Px(20.)), Fixed(Px(20.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(20.)),
+            AxisSizing::Length(Px(20.)),
+        )
+        .with(|style| {
             assert!(style.apply_property(
                 "clip-path",
                 &UiValue::Str("polygon(0% 0%, 100% 0%, 100% 100%, 0% 100%)".into())
@@ -485,7 +546,7 @@ fn disjoint_nested_rounded_circles_with_polygon_clip_hide_and_retire_anchor() {
 fn polygonal_visibility_uses_smoothed_corner_boundaries() {
     for (smoothing, offset, visible) in [(0.0, 16.0, false), (0.6, 16.0, true), (0.6, 4.0, false)] {
         let mut tree = UiTree::new();
-        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+        let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
         let polygon = child(
             &mut tree,
             surface,
@@ -501,7 +562,12 @@ fn polygonal_visibility_uses_smoothed_corner_boundaries() {
             parent = child(
                 &mut tree,
                 parent,
-                topology(Stack, Fixed(Px(320.)), Fixed(Px(240.))).with(|style| {
+                topology(
+                    Stack,
+                    AxisSizing::Length(Px(320.)),
+                    AxisSizing::Length(Px(240.)),
+                )
+                .with(|style| {
                     style.clip_children = true;
                     style.corners = fret_render::Corners::all(80.0);
                     style.corner_smoothing = smoothing;

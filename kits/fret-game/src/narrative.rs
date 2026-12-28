@@ -133,7 +133,7 @@ pub enum DialogAdvance {
 ///
 /// Use [`Self::apply_to_tree`] (or [`Self::full_text`] + [`Self::visible_chars_for_motion`]) so
 /// `fret-core` shapes the complete wrapped paragraph once and reveals glyphs post-shaping via
-/// `TextStyle::visible_chars`.
+/// `TextStyle::reveal`.
 #[derive(Debug)]
 pub struct DialogBox {
     line: Arc<str>,
@@ -189,7 +189,7 @@ impl DialogBox {
         self.total_chars
     }
 
-    /// Number of extended Unicode grapheme clusters currently revealed (for `TextStyle::visible_chars`).
+    /// Number of extended Unicode grapheme clusters currently revealed (for `TextStyle::reveal`).
     pub fn visible_chars(&self) -> usize {
         if self.is_complete() {
             self.total_chars
@@ -222,7 +222,7 @@ impl DialogBox {
     /// Synchronizes a `UiTree` text node using post-shaping `visible_chars` reveal.
     ///
     /// Sets the complete line only when the underlying string changes, then updates
-    /// `TextStyle::visible_chars` so wrapped lines never reflow or jump words mid-reveal.
+    /// `TextStyle::reveal` so wrapped lines never reflow or jump words mid-reveal.
     pub fn apply_to_tree(
         &self,
         tree: &mut fret_core::UiTree,
@@ -241,22 +241,13 @@ impl DialogBox {
             return false;
         }
         let visible = self.visible_chars_for_motion(reduced_motion);
-        let target_visible = if visible == self.total_chars {
-            None
+        use fret_core::text::RevealLimit;
+        let limit = if visible == self.total_chars {
+            RevealLimit::All
         } else {
-            Some(u32::try_from(visible).unwrap_or(u32::MAX))
+            RevealLimit::Chars(u32::try_from(visible).unwrap_or(u32::MAX))
         };
-        if tree.text_style(text_node).and_then(|s| s.visible_chars) != target_visible
-            && let Ok(mut node) = tree.node_mut(text_node)
-        {
-            let value = match target_visible {
-                Some(count) => fret_core::UiValue::I64(i64::from(count)),
-                None => fret_core::UiValue::Null,
-            };
-            let _ = node.apply_property("visible-chars", &value);
-            return true;
-        }
-        !already_same
+        tree.set_reveal_limit(text_node, limit).unwrap_or(false) || !already_same
     }
 
     /// Reveals any extended grapheme clusters due this frame, carrying fractional time between ticks.

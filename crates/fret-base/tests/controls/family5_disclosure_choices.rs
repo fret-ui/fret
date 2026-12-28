@@ -461,16 +461,16 @@ export component Main() {
         let header = ui.tree.bounds(selected).unwrap();
         let strip = ui.tree.bounds(ui.tree.parent(marker).unwrap()).unwrap();
         if axis == "horizontal" {
-            assert_eq!(style.w, Some(AxisSizing::Fixed(Length::Px(0.0))));
-            assert_eq!(style.h, Some(AxisSizing::Fixed(Length::Px(2.0))));
+            assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(0.0))));
+            assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(2.0))));
             assert_eq!(style.offset_y, Some(Length::Px(4.0)));
             assert_eq!(bounds.x, header.x);
             assert!(bounds.x > strip.x);
             assert_eq!(bounds.y, strip.y + 5.0 + 4.0);
             assert_eq!([bounds.width, bounds.height], [52.0, 2.0]);
         } else {
-            assert_eq!(style.w, Some(AxisSizing::Fixed(Length::Px(2.0))));
-            assert_eq!(style.h, Some(AxisSizing::Fixed(Length::Px(0.0))));
+            assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(2.0))));
+            assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(0.0))));
             assert_eq!(style.offset_x, Some(Length::Px(3.0)));
             assert_eq!(bounds.x, strip.x + 5.0 + 3.0);
             assert_eq!(bounds.y, header.y);

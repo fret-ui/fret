@@ -531,27 +531,20 @@ impl<'a> ControllerCandidate<'a> {
             use fret_core::layout::{AxisSizing, Length};
             let style = tree.style(viewport)?;
             let raw = style.h.or_else(|| {
-                (style.height != Length::Auto).then_some(AxisSizing::Fixed(style.height))
+                (style.height != Length::Auto).then_some(AxisSizing::Length(style.height))
             });
             let percent_of = |sizing: Option<AxisSizing>| match sizing {
-                Some(AxisSizing::Percent(p) | AxisSizing::Fixed(Length::Percent(p)))
-                    if p.is_finite() && p > 0.0 =>
-                {
-                    Some(p)
-                }
+                Some(AxisSizing::Length(Length::Percent(p))) if p.is_finite() && p > 0.0 => Some(p),
                 _ => None,
             };
-            let definite_px =
-                |s: &NodeStyle| match s.h {
-                    Some(
-                        AxisSizing::Fixed(Length::Px(px)) | AxisSizing::Length(Length::Px(px)),
-                    ) if px.is_finite() && px > 0.0 => Some(px),
-                    None => match s.height {
-                        Length::Px(px) if px.is_finite() && px > 0.0 => Some(px),
-                        _ => None,
-                    },
+            let definite_px = |s: &NodeStyle| match s.h {
+                Some(AxisSizing::Length(Length::Px(px))) if px.is_finite() && px > 0.0 => Some(px),
+                None => match s.height {
+                    Length::Px(px) if px.is_finite() && px > 0.0 => Some(px),
                     _ => None,
-                };
+                },
+                _ => None,
+            };
             let Some(mut child_percent) = percent_of(raw) else {
                 return raw;
             };
@@ -575,7 +568,7 @@ impl<'a> ControllerCandidate<'a> {
                 }
                 let parent_raw = parent_style.h.or_else(|| {
                     (parent_style.height != Length::Auto)
-                        .then_some(AxisSizing::Fixed(parent_style.height))
+                        .then_some(AxisSizing::Length(parent_style.height))
                 });
                 let Some(next_percent) = percent_of(parent_raw) else {
                     return raw;
@@ -597,7 +590,7 @@ impl<'a> ControllerCandidate<'a> {
                 let inner = (resolved - border - padding).max(0.0);
                 resolved = inner * (percent / 100.0);
             }
-            Some(AxisSizing::Fixed(Length::Px(resolved)))
+            Some(AxisSizing::Length(Length::Px(resolved)))
         };
         let bundle = self.bundle;
         let root = self.id;

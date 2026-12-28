@@ -1101,7 +1101,7 @@ export component Main() {
     let width = |tree: &UiTree| tree.style(form).unwrap().w;
     assert_eq!(
         width(&tree),
-        Some(fret_core::layout::AxisSizing::Fixed(Length::Px(120.0)))
+        Some(fret_core::layout::AxisSizing::Length(Length::Px(120.0)))
     );
     tree.set_pseudo_state(form, PseudoState::DISABLED, true);
     mounted.flush(&mut tree, &mut store).unwrap();

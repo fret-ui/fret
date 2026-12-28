@@ -113,11 +113,15 @@ fn unprojectable_anchor_hides_a_portal_until_the_anchor_returns() {
 #[test]
 fn projective_portal_clamp_contains_the_reprojected_overlay() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let panel = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(105.)), Fixed(Px(100.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(105.)),
+            AxisSizing::Length(Px(100.)),
+        ),
     );
     let angle = std::f32::consts::FRAC_PI_3;
     tree.node_mut(panel)
@@ -185,11 +189,15 @@ fn projective_portal_clamp_contains_the_reprojected_overlay() {
 #[test]
 fn rotated_perspective_portal_clamps_to_a_feasible_origin_and_keeps_its_local_pivot() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let panel = child(
         &mut tree,
         surface,
-        topology(Stack, Fixed(Px(125.)), Fixed(Px(100.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(125.)),
+            AxisSizing::Length(Px(100.)),
+        ),
     );
     let angle = std::f32::consts::FRAC_PI_3;
     tree.node_mut(panel)

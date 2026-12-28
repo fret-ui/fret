@@ -418,10 +418,7 @@ impl MountedTable {
             }
             if let Some((clip, divider)) = header_geometry_nodes(tree, header, column) {
                 if let Some(style) = tree.style(clip)
-                    && let Some(
-                        AxisSizing::Fixed(Length::Px(height))
-                        | AxisSizing::Length(Length::Px(height)),
-                    ) = style.h
+                    && let Some(AxisSizing::Length(Length::Px(height))) = style.h
                 {
                     clip_height = clip_height.max(height);
                 }
@@ -826,9 +823,7 @@ pub(super) fn resize_from_left(pin: ColumnPin, direction: Direction) -> bool {
 
 fn authored_divider_width(tree: &UiTree, divider: NodeId, previous: Option<(f64, f32)>) -> f64 {
     let raw_length = tree.style(divider).and_then(|s| match s.w {
-        Some(
-            AxisSizing::Fixed(len) | AxisSizing::Length(len) | AxisSizing::Clamp { value: len, .. },
-        ) => Some(len),
+        Some(AxisSizing::Length(len) | AxisSizing::Clamp { value: len, .. }) => Some(len),
         _ => (s.width != Length::Auto).then_some(s.width),
     });
     let resolved = raw_length.and_then(|len| match len {
@@ -961,7 +956,7 @@ fn position_inline(
             value: Length::Px(px),
             max: width,
         }),
-        _ => style.w.map(|_| AxisSizing::Fixed(width)),
+        _ => style.w.map(|_| AxisSizing::Length(width)),
     };
     if (style.position, style.width, style.w, style.inset) != (Position::Absolute, width, w, inset)
     {

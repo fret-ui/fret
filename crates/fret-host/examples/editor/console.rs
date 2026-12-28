@@ -305,9 +305,7 @@ impl ConsoleRows {
         let root = *tree.children(self.canvas?).first()?;
         let time = tree.find_by_key(root, "time-cell")?;
         let height = match tree.style(time)?.h {
-            Some(
-                AxisSizing::Fixed(Length::Px(height)) | AxisSizing::Length(Length::Px(height)),
-            ) => height,
+            Some(AxisSizing::Length(Length::Px(height))) => height,
             _ => tree.bounds(time)?.height,
         };
         (height.is_finite() && height > 0.0).then_some(f64::from(height))

@@ -1234,7 +1234,7 @@ fn surface_advances_toast_deadlines_before_the_authored_cascade() {
     let card = scene.node("card");
     assert_eq!(
         scene.tree.style(card).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(150.0)))
+        Some(AxisSizing::Length(Length::Px(150.0)))
     );
     assert_eq!(
         scene
@@ -1249,7 +1249,7 @@ fn surface_advances_toast_deadlines_before_the_authored_cascade() {
     assert_eq!(scene.base.toast_presentations(deck).count(), 0);
     assert_eq!(
         scene.tree.style(card).unwrap().w,
-        Some(AxisSizing::Fixed(Length::Px(140.0)))
+        Some(AxisSizing::Length(Length::Px(140.0)))
     );
 }
 

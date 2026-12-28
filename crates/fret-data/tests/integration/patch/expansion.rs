@@ -145,7 +145,7 @@ export component Main() {
     let label = tree.children(mount.root())[0];
     assert_eq!(
         tree.style(label).unwrap().w,
-        Some(fret_core::layout::AxisSizing::Percent(50.0))
+        Some(fret_core::layout::AxisSizing::Length(Length::Percent(50.0)))
     );
     assert_eq!(tree.text_content(label).unwrap().as_str(), "50%");
     let _ = store.set_typed(show, false);
@@ -156,7 +156,7 @@ export component Main() {
     let label = narrow;
     assert_eq!(
         tree.style(label).unwrap().w,
-        Some(fret_core::layout::AxisSizing::Percent(25.0))
+        Some(fret_core::layout::AxisSizing::Length(Length::Percent(25.0)))
     );
     assert_eq!(tree.text_content(label).unwrap().as_str(), "25%");
 }
@@ -311,8 +311,8 @@ export component Main() { frame(w: first, h: computed_width + 10px) }
     assert_eq!(
         (style.w, style.h),
         (
-            Some(fret_core::layout::AxisSizing::Fixed(Length::Px(45.0))),
-            Some(fret_core::layout::AxisSizing::Fixed(Length::Px(55.0)))
+            Some(fret_core::layout::AxisSizing::Length(Length::Px(45.0))),
+            Some(fret_core::layout::AxisSizing::Length(Length::Px(55.0)))
         )
     );
 }

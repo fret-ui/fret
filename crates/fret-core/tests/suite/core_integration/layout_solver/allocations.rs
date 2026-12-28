@@ -37,9 +37,14 @@ fn stable_layout_reuses_warmed_storage_without_allocating() {
 #[test]
 fn a_twenty_level_transformed_clip_chain_projects_exactly_without_allocating() {
     let mut tree = UiTree::new();
-    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fill, Fill));
+    let surface = tree.spawn(NodeKind::Box, topology(Stack, Fr(1.0), Fr(1.0)));
     let clip_style = || {
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(100.))).with(|style| {
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(100.)),
+        )
+        .with(|style| {
             style.overflow_x = Overflow::Clip;
             style.overflow_y = Overflow::Clip;
         })

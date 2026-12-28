@@ -229,7 +229,7 @@ impl LockedTabWidth {
         };
         let current = TabWidth::read(&style, orientation);
         let written = match current {
-            TabWidth::Slot(_) => TabWidth::Slot(AxisSizing::Fixed(self.size)),
+            TabWidth::Slot(_) => TabWidth::Slot(AxisSizing::Length(self.size)),
             TabWidth::Limits(_) => TabWidth::Limits([self.size; 2]),
         };
         self.authored = match (current, self.authored) {

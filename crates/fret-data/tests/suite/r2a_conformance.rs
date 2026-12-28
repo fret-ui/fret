@@ -117,7 +117,7 @@ export component Main() {
     );
     assert_eq!(
         tree.style(mounted.named_node("space").unwrap()).unwrap().h,
-        Some(AxisSizing::Fixed(Length::Px(0.0)))
+        Some(AxisSizing::Length(Length::Px(0.0)))
     );
     assert_eq!(
         tree.style(mounted.named_node("vertical").unwrap())

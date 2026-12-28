@@ -64,7 +64,7 @@ impl Collection {
             && !self.external
             && let Some(&marker) = tree.children(control.root).first()
             && tree.key(marker) == Some("indent-step")
-            && let Some(fret_core::layout::AxisSizing::Fixed(fret_core::layout::Length::Px(step))) =
+            && let Some(fret_core::layout::AxisSizing::Length(fret_core::layout::Length::Px(step))) =
                 tree.style(marker).and_then(|s| s.w)
             && step > 0.0
         {
@@ -432,7 +432,7 @@ impl Collection {
             let Some(indent) = tree.find_by_key(row.node, "indent-guides") else {
                 continue;
             };
-            let Some(AxisSizing::Fixed(Length::Px(width))) = tree.style(indent).and_then(|s| s.w)
+            let Some(AxisSizing::Length(Length::Px(width))) = tree.style(indent).and_then(|s| s.w)
             else {
                 continue;
             };

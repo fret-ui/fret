@@ -24,7 +24,7 @@ use super::super::{
 };
 use super::{
     Inputs, Projection,
-    computed::{computed_length, grid_tracks, simple_sizing},
+    computed::{PropertyFaults, SimpleSizing, grid_tracks, simple_sizing},
     text_reveal::TextReveal,
 };
 
@@ -389,6 +389,11 @@ impl Projection<'_> {
         let defaults = &node.defaults.style;
         let density = self.units.density;
         let null = value.is_null() == Ok(true);
+        let mut faults = PropertyFaults {
+            faults: &mut self.faults,
+            node: node.node,
+            prop,
+        };
         match prop {
             Key => {
                 if node.parent.is_none() {
@@ -443,6 +448,7 @@ impl Projection<'_> {
                     [horizontal, !horizontal],
                     value,
                     density,
+                    &mut faults,
                 );
             }
             SplitScope => self.split = self.split_config(value),
@@ -820,15 +826,19 @@ impl Projection<'_> {
                     }
                 }
             }
-            W | H | Size => {
-                self.computed
-                    .project_axes(&mut self.style, [prop != H, prop != W], value, density)
-            }
+            W | H | Size => self.computed.project_axes(
+                &mut self.style,
+                [prop != H, prop != W],
+                value,
+                density,
+                &mut faults,
+            ),
             OffsetX | OffsetY => self.computed.project_offset(
                 &mut self.style,
                 usize::from(prop == OffsetY),
                 value,
                 density,
+                &mut faults,
             ),
             Display => self.style.display_mode = display_mode(value),
             Visible => {
@@ -849,18 +859,18 @@ impl Projection<'_> {
             Gap => {
                 self.style.gap = value
                     .as_length()
-                    .and_then(|length| computed_length(&mut self.style, length, density))
+                    .and_then(|length| faults.length(&mut self.style, length, density))
                     .unwrap_or(defaults.gap)
             }
             GapX | ColumnGap => {
                 self.style.column_gap = value
                     .as_length()
-                    .and_then(|length| computed_length(&mut self.style, length, density))
+                    .and_then(|length| faults.length(&mut self.style, length, density))
             }
             GapY | RowGap => {
                 self.style.row_gap = value
                     .as_length()
-                    .and_then(|length| computed_length(&mut self.style, length, density))
+                    .and_then(|length| faults.length(&mut self.style, length, density))
             }
             Pad | Padding | Margin | Inset | HitSlop => {
                 let default = if matches!(prop, Pad | Padding) {
@@ -876,7 +886,7 @@ impl Projection<'_> {
                     default
                 } else {
                     inset_record(value, default, |value| {
-                        computed_length(&mut self.style, value.as_length()?, density)
+                        faults.length(&mut self.style, value.as_length()?, density)
                     })
                 };
                 if matches!(prop, Pad | Padding) {
@@ -894,7 +904,7 @@ impl Projection<'_> {
             | InsetTop | InsetBottom => {
                 let length = value
                     .as_length()
-                    .and_then(|length| computed_length(&mut self.style, length, density));
+                    .and_then(|length| faults.length(&mut self.style, length, density));
                 if length.is_none() && !null {
                     return Ok(());
                 }
@@ -941,7 +951,7 @@ impl Projection<'_> {
                 } else {
                     value
                         .as_length()
-                        .and_then(|v| computed_length(&mut self.style, v, density))
+                        .and_then(|v| faults.length(&mut self.style, v, density))
                         .map(fret_core::layout::FitTolerance::Length)
                         .unwrap_or_default()
                 };
@@ -1007,7 +1017,7 @@ impl Projection<'_> {
                 }
             }
             Cols | Rows => {
-                if let Some(tracks) = grid_tracks(&mut self.style, value, density) {
+                if let Some(tracks) = grid_tracks(&mut self.style, value, density, &mut faults) {
                     if prop == Cols {
                         self.style.grid_template_columns = tracks;
                     } else {
@@ -1771,7 +1781,10 @@ pub(in crate::runtime::mount) fn container_layout(
     let length = |value: vm::ValueRef<'_>| value.as_length()?.to_core(density);
     match prop {
         W | H | Size => {
-            let axis = simple_sizing(value, density);
+            let SimpleSizing::Ready(axis) = simple_sizing(value, density) else {
+                // Defer both mixed units and diagnostics to the active binding.
+                return layout;
+            };
             if prop != H {
                 layout.w = axis;
             }

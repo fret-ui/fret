@@ -11,7 +11,12 @@ fn row_col_and_both_flow_axes_place_children_with_logical_gaps() {
         let mut tree = UiTree::new();
         let container = tree.spawn(
             NodeKind::Box,
-            topology(kind, Fixed(Px(65.)), Fixed(Px(65.))).with(|style| {
+            topology(
+                kind,
+                AxisSizing::Length(Px(65.)),
+                AxisSizing::Length(Px(65.)),
+            )
+            .with(|style| {
                 style.flow_axis = axis;
                 style.gap = Px(5.);
                 style.align_content = Some(fret_core::layout::AlignContent::START);
@@ -34,7 +39,12 @@ fn grid_places_explicit_tracks_and_hoists_contents() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
-        topology(Grid, Fixed(Px(140.)), Fixed(Px(60.))).with(|style| {
+        topology(
+            Grid,
+            AxisSizing::Length(Px(140.)),
+            AxisSizing::Length(Px(60.)),
+        )
+        .with(|style| {
             style.grid_template_columns = vec![GridTrack::length(Px(40.)), GridTrack::fr(1.)];
             style.grid_template_rows = vec![GridTrack::length(Px(60.))];
             style.column_gap = Some(Px(5.));
@@ -51,7 +61,7 @@ fn grid_places_explicit_tracks_and_hoists_contents() {
         fragment,
         NodeStyle::default().with(|style| {
             style.w = Some(Fr(1.));
-            style.h = Some(Fill);
+            style.h = Some(Fr(1.0));
             assert!(style.apply_property("grid-column", &UiValue::I64(2)));
             assert!(style.apply_property("grid-row", &UiValue::I64(1)));
         }),
@@ -67,7 +77,12 @@ fn fractional_grid_tracks_keep_zero_minima_and_supply_automatic_slots() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
-        topology(Grid, Fixed(Px(120.)), Fixed(Px(40.))).with(|style| {
+        topology(
+            Grid,
+            AxisSizing::Length(Px(120.)),
+            AxisSizing::Length(Px(40.)),
+        )
+        .with(|style| {
             style.grid_template_columns = vec![GridTrack::fr(1.); 2];
             style.grid_template_rows = vec![GridTrack::length(Px(40.))];
         }),
@@ -76,7 +91,11 @@ fn fractional_grid_tracks_keep_zero_minima_and_supply_automatic_slots() {
     let slot = child(
         &mut tree,
         root,
-        topology(Row, Percent(100.), Fixed(Px(20.))),
+        topology(
+            Row,
+            AxisSizing::Length(Length::Percent(100.)),
+            AxisSizing::Length(Px(20.)),
+        ),
     );
     let item = child(&mut tree, slot, fixed(5., 10.));
     tree.set_container_query_scope(
@@ -94,7 +113,7 @@ fn fractional_grid_tracks_keep_zero_minima_and_supply_automatic_slots() {
                 breakpoint: 0,
                 priority: 0,
                 target: item,
-                layout: query_layout(|layout| layout.w = Some(Fixed(Px(18.)))),
+                layout: query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(18.)))),
             }],
         }),
     )
@@ -112,7 +131,12 @@ fn hidden_and_exiting_grid_items_do_not_consume_definite_slots() {
         let mut tree = UiTree::new();
         let grid = tree.spawn(
             NodeKind::Box,
-            topology(Grid, Fixed(Px(100.)), Fixed(Px(40.))).with(|style| {
+            topology(
+                Grid,
+                AxisSizing::Length(Px(100.)),
+                AxisSizing::Length(Px(40.)),
+            )
+            .with(|style| {
                 style.grid_template_columns = vec![GridTrack::length(Px(100.))];
                 style.grid_template_rows = vec![GridTrack::length(Px(40.))];
             }),
@@ -125,7 +149,11 @@ fn hidden_and_exiting_grid_items_do_not_consume_definite_slots() {
         let host = child(
             &mut tree,
             fragment,
-            topology(Row, Percent(100.), Fixed(Px(20.))),
+            topology(
+                Row,
+                AxisSizing::Length(Length::Percent(100.)),
+                AxisSizing::Length(Px(20.)),
+            ),
         );
         let item = child(&mut tree, host, fixed(10., 10.));
         let other = child(
@@ -150,7 +178,7 @@ fn hidden_and_exiting_grid_items_do_not_consume_definite_slots() {
                 ContainerComparison::AtLeast,
                 100.,
                 item,
-                query_layout(|layout| layout.w = Some(Fixed(Px(25.)))),
+                query_layout(|layout| layout.w = Some(AxisSizing::Length(Px(25.)))),
             )),
         )
         .unwrap();
@@ -178,17 +206,24 @@ fn stack_and_frame_use_the_four_single_cell_tracks() {
                 CLAMPED_FIT_TRACK_SLICE,
                 28.,
             ),
-            (Fixed(Px(55.)), MINMAX_ZERO_FR1_TRACK_SLICE, 55.),
-            (Fill, MINMAX_ZERO_FR1_TRACK_SLICE, 140.),
+            (
+                AxisSizing::Length(Px(55.)),
+                MINMAX_ZERO_FR1_TRACK_SLICE,
+                55.,
+            ),
+            (Fr(1.0), MINMAX_ZERO_FR1_TRACK_SLICE, 140.),
         ] {
             let mut tree = UiTree::new();
-            let root = tree.spawn(NodeKind::Box, topology(kind, w, Fixed(Px(30.))));
+            let root = tree.spawn(
+                NodeKind::Box,
+                topology(kind, w, AxisSizing::Length(Px(30.))),
+            );
             let item = child(
                 &mut tree,
                 root,
                 NodeStyle::default().with(|style| {
-                    style.w = Some(Fill);
-                    style.h = Some(Fixed(Px(12.)));
+                    style.w = Some(Fr(1.0));
+                    style.h = Some(AxisSizing::Length(Px(12.)));
                 }),
             );
             let mut measure =
@@ -208,7 +243,11 @@ fn stack_and_frame_use_the_four_single_cell_tracks() {
     let mut tree = UiTree::new();
     let root = tree.spawn(
         NodeKind::Box,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(80.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(80.)),
+        ),
     );
     let bottom = child(&mut tree, root, fixed(30., 25.));
     let top = child(
@@ -230,7 +269,11 @@ fn fixed_stack_track_aligns_to_the_box_when_another_child_overflows() {
     let mut tree = UiTree::new();
     let stack = tree.spawn(
         NodeKind::Box,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(40.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(40.)),
+        ),
     );
     let overflowing = child(&mut tree, stack, fixed(200., 20.));
     let aligned = child(
@@ -249,7 +292,7 @@ fn fixed_stack_track_aligns_to_the_box_when_another_child_overflows() {
 #[test]
 fn display_contents_uses_one_layout_paint_hit_and_semantics_geometry() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Row, Fill, Fill));
+    let root = tree.spawn(NodeKind::Box, topology(Row, Fr(1.0), Fr(1.0)));
     let make = |style: &mut NodeStyle| style.background = Color::WHITE;
     let first = child(&mut tree, root, fixed(20., 20.).with(make));
     let fragment = child(
@@ -300,16 +343,24 @@ fn display_contents_uses_one_layout_paint_hit_and_semantics_geometry() {
 #[test]
 fn reparenting_reprojects_boxes_hoisted_through_nested_contents() {
     let mut tree = UiTree::new();
-    let root = tree.spawn(NodeKind::Box, topology(Col, Fill, Fill));
+    let root = tree.spawn(NodeKind::Box, topology(Col, Fr(1.0), Fr(1.0)));
     let row = child(
         &mut tree,
         root,
-        topology(Row, Fixed(Px(100.)), Fixed(Px(40.))),
+        topology(
+            Row,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(40.)),
+        ),
     );
     let stack = child(
         &mut tree,
         root,
-        topology(Stack, Fixed(Px(100.)), Fixed(Px(40.))),
+        topology(
+            Stack,
+            AxisSizing::Length(Px(100.)),
+            AxisSizing::Length(Px(40.)),
+        ),
     );
     child(&mut tree, row, fixed(10., 10.));
     child(&mut tree, stack, fixed(10., 10.));
@@ -365,9 +416,9 @@ fn absolute_calc_cells_under_intrinsic_parents_align_against_the_definite_axis()
     for kind in [Frame, Stack] {
         let mut tree = UiTree::new();
         let parent = tree.spawn(NodeKind::Box, topology(Col, Fit, Fit));
-        let mut cell = topology(kind, Auto, Fixed(Px(40.)));
+        let mut cell = topology(kind, Auto, AxisSizing::Length(Px(40.)));
         let width = cell.linear_length([Length::Vh(100.), Px(-24.)]).unwrap();
-        cell.w = Some(AxisSizing::Calc(width));
+        cell.w = Some(AxisSizing::Length(width));
         let cell = child(&mut tree, parent, cell);
         let item = child(
             &mut tree,

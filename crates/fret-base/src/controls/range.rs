@@ -2065,8 +2065,7 @@ fn authored_axis_length(style: &fret_core::NodeStyle, axis: Orientation) -> Leng
         Orientation::Vertical => (style.h, style.height),
     };
     match slot {
-        Some(AxisSizing::Fixed(length) | AxisSizing::Length(length)) => length,
-        Some(AxisSizing::Percent(percent)) => Length::Percent(percent),
+        Some(AxisSizing::Length(length)) => length,
         Some(_) => Length::Auto,
         None => length,
     }

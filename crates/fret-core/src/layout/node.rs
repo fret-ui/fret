@@ -41,8 +41,6 @@ impl AxisSlot {
         }
     }
 }
-const FILL: u8 = 11;
-const FIXED_PX: u8 = 12;
 
 impl SizingSlots {
     pub(crate) fn get(&self, id: NodeId) -> [Option<AxisSizing>; 2] {
@@ -66,12 +64,10 @@ impl SizingSlots {
                 Tag::TAG_FIT => AxisSizing::Fit,
                 Tag::TAG_SPLIT_LEAD => AxisSizing::SplitLead,
                 Tag::TAG_PX => AxisSizing::Length(Length::Px(value)),
-                Tag::TAG_PERCENT => AxisSizing::Percent(value),
+                Tag::TAG_PERCENT => AxisSizing::Length(Length::Percent(value)),
                 Tag::TAG_FR => AxisSizing::Fr(value),
                 Tag::TAG_FLEX_FIT => AxisSizing::FlexFit(value),
                 Tag::TAG_POOL => return self.compound.get(payload).copied().unwrap_or_default(),
-                FILL => AxisSizing::Fill,
-                FIXED_PX => AxisSizing::Fixed(Length::Px(value)),
                 RUST_PX => return AxisSlot::preferred(Length::Px(value)),
                 RUST_PERCENT => return AxisSlot::preferred(Length::Percent(value)),
                 _ => return AxisSlot::default(),
@@ -111,7 +107,6 @@ impl SizingSlots {
                 (Some(AxisSizing::Fit), [Length::Auto, Length::Auto, Length::Auto]) => {
                     (Tag::TAG_FIT, 0.0)
                 }
-                (Some(AxisSizing::Fill), [Length::Auto, Length::Auto, Length::Auto]) => (FILL, 0.0),
                 (Some(AxisSizing::SplitLead), [Length::Auto, Length::Auto, Length::Auto]) => {
                     (Tag::TAG_SPLIT_LEAD, 0.0)
                 }
@@ -120,12 +115,9 @@ impl SizingSlots {
                     [Length::Auto, Length::Auto, Length::Auto],
                 ) => (Tag::TAG_PX, px),
                 (
-                    Some(AxisSizing::Fixed(Length::Px(px))),
+                    Some(AxisSizing::Length(Length::Percent(value))),
                     [Length::Auto, Length::Auto, Length::Auto],
-                ) => (FIXED_PX, px),
-                (Some(AxisSizing::Percent(value)), [Length::Auto, Length::Auto, Length::Auto]) => {
-                    (Tag::TAG_PERCENT, value)
-                }
+                ) => (Tag::TAG_PERCENT, value),
                 (Some(AxisSizing::Fr(value)), [Length::Auto, Length::Auto, Length::Auto]) => {
                     (Tag::TAG_FR, value)
                 }
@@ -173,10 +165,8 @@ pub(super) fn sanitize(sizing: AxisSizing) -> AxisSizing {
         }
     };
     match sizing {
-        Fixed(value) => Fixed(length(value)),
+        Length(super::Length::Percent(p)) => Length(super::Length::Percent(finite_non_negative(p))),
         Length(value) => Length(length(value)),
-        Calc(value) => Calc(length(value)),
-        Percent(value) => Percent(finite_non_negative(value)),
         Fr(weight) => Fr(finite_non_negative(weight)),
         FlexFit(weight) => FlexFit(finite_non_negative(weight)),
         Clamp { min, value, max } => Clamp {
@@ -194,7 +184,7 @@ pub(super) fn sanitize(sizing: AxisSizing) -> AxisSizing {
             max: max.map(length),
         },
         ShrinkableFit { min } => ShrinkableFit { min: length(min) },
-        Auto | Fit | Fill | SplitLead => sizing,
+        Auto | Fit | SplitLead => sizing,
     }
 }
 

@@ -522,7 +522,7 @@ export component DescendantQuery() {
             for (width, color, mask) in [(120.0, Color::WHITE, 1), (80.0, Color::BLACK, 0)] {
                 tree.node_mut(host)
                     .unwrap()
-                    .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(width))))
+                    .edit_style(|style| style.w = Some(AxisSizing::Length(Length::Px(width))))
                     .unwrap();
                 if leaf.is_some() {
                     tree.layout(LayoutPass::new(viewport));

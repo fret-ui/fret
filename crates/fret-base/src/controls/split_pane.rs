@@ -966,7 +966,7 @@ pub(crate) fn project_cursor(
 }
 
 fn fixed(size: f64) -> AxisSizing {
-    AxisSizing::Fixed(Length::Px(size.min(MAX_SIZE) as f32))
+    AxisSizing::Length(Length::Px(size.min(MAX_SIZE) as f32))
 }
 
 fn fractional(limits: Limits, fraction: f64) -> AxisSizing {

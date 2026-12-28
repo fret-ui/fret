@@ -378,7 +378,7 @@ export component Main() {
     for height in [20.0, 25.0, 30.0] {
         tree.node_mut(child)
             .unwrap()
-            .edit_style(|style| style.h = Some(AxisSizing::Fixed(Length::Px(height))))
+            .edit_style(|style| style.h = Some(AxisSizing::Length(Length::Px(height))))
             .unwrap();
         let global = tree.settled_layout_revision();
         tree.layout(layout(animated_root));

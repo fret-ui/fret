@@ -16,8 +16,8 @@ use super::super::{
     material, motion, paint, rom, scroll_queries, tree_error, typography, vm,
 };
 use super::{
-    Cascade, Image, Inputs, PixelUnits, ProjectedBinding, Projection, PropKey, SkinCall,
-    StagedEditorText, collect_skins,
+    Cascade, Image, Inputs, LowerFaultKind, LowerFaults, PixelUnits, ProjectedBinding, Projection,
+    PropKey, SkinCall, StagedEditorText, collect_skins,
     computed::{ComputedLengths, ComputedStyles},
     gates_pass, layout_direction,
     media::MediaProjection,
@@ -86,7 +86,7 @@ fn contrast_guard(
     dag: u32,
     node: NodeId,
     tree: &mut vm::Scratch<'_>,
-) -> Option<bool> {
+) -> vm::VmResult<Option<bool>> {
     let inputs = ContrastInputs {
         inputs: input,
         contrast: tree.tree().theme_high_contrast(node),
@@ -94,8 +94,6 @@ fn contrast_guard(
     vm::evaluate_in_with(input.image().0, dag, &inputs, tree, |result, _| {
         result.value().as_bool()
     })
-    .ok()
-    .flatten()
 }
 
 fn style_gates_pass(
@@ -104,7 +102,7 @@ fn style_gates_pass(
     node: NodeId,
     tree: &mut vm::Scratch<'_>,
     matched: Option<bool>,
-) -> bool {
+) -> vm::VmResult<bool> {
     let guards = &prop.guards;
     if input
         .pseudo
@@ -112,7 +110,7 @@ fn style_gates_pass(
         .contains(fret_core::PseudoState::DISABLED)
         && guards.iter().any(|g| g.auto_disabled_gate)
     {
-        return false;
+        return Ok(false);
     }
     let contrast = &input.image.pools.contrast_guards;
     if guards.is_empty()
@@ -124,15 +122,19 @@ fn style_gates_pass(
     if let Some(tree) = tree.live() {
         tree.watch_theme_contrast(node, super::pools::Pools::theme_geometry(prop.binding.key));
     }
-    guards.iter().all(|guard| {
-        if contrast.contains(&guard.dag) {
+    for guard in guards {
+        let passed = if contrast.contains(&guard.dag) {
             let mut current = input;
             current.instance = Some(guard.instance);
-            contrast_guard(&current, guard.dag, node, tree) == Some(guard.sense)
+            contrast_guard(&current, guard.dag, node, tree)? == Some(guard.sense)
         } else {
-            query_gates_pass(std::slice::from_ref(guard), input, tree, matched)
+            query_gates_pass(std::slice::from_ref(guard), input, tree, matched)?
+        };
+        if !passed {
+            return Ok(false);
         }
-    })
+    }
+    Ok(true)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -299,6 +301,7 @@ impl MountedBundle {
         projection.complete_style();
         let gradient = projection.complete_motion(node)?;
         Ok(PreparedNode {
+            faults: projection.faults,
             index,
             style: projection.style,
             density: projection.units.density,
@@ -331,6 +334,7 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         self.last_flush_nodes = nodes.len();
         for PreparedNode {
+            faults,
             index,
             style,
             density,
@@ -354,6 +358,7 @@ impl MountedBundle {
         {
             let node = &mut self.nodes[index];
             let id = node.node;
+            self.lower_faults.append(faults);
             self.tables.publish_scroll_bounce(tree, id, scroll_bounce);
             let split_lead = style.w == Some(fret_core::layout::AxisSizing::SplitLead);
             let motion_active = motion.is_some() || node.motion.is_some();
@@ -376,7 +381,7 @@ impl MountedBundle {
             }
             let computed = computed.map(|boxed| *boxed).unwrap_or_default();
             if node.host_slot.is_some() {
-                let resolved = computed.resolve_style(style, density);
+                let resolved = computed.resolve_style(style, density, id, &mut self.lower_faults);
                 if node.host_slot_style.as_deref() != Some(&resolved) {
                     tree.node_mut(id)
                         .map_err(tree_error)?
@@ -387,14 +392,12 @@ impl MountedBundle {
                 self.tables.computed_styles.remove(&id);
             } else {
                 let authored_display = style.display_mode;
-                let current_display = tree.layout_display(id);
                 computed.publish(
                     style,
                     density,
-                    node.authored_display,
-                    current_display,
                     &mut tree.node_mut(id).map_err(tree_error)?,
                     &mut self.tables.computed_styles,
+                    &mut self.lower_faults,
                 )?;
                 // Plain layout ancestors can gate a controller's exported descendants.
                 if node
@@ -1067,6 +1070,7 @@ impl MountedBundle {
                 .ok_or(rom::INVALID)? = properties;
         }
         let Published {
+            faults,
             visible,
             ensure_visible,
             cursor_asset,
@@ -1087,6 +1091,7 @@ impl MountedBundle {
             host_slot_style,
             scroll_bounce,
         } = result?;
+        self.lower_faults.append(faults);
         self.tables.publish_scroll_bounce(tree, node, scroll_bounce);
         self.publish_mod_node_usage(node, usage);
         self.publish_icon_sample(index, tree, icon);
@@ -1245,7 +1250,7 @@ impl MountedBundle {
                 node.theme_parent,
                 Some(tree),
             );
-            if let Ok(result) =
+            let result =
                 vm::evaluate_with(&self.bundle, prop.binding.dag, &input, tree, |result, _| {
                     let value = result.value();
                     let mut next = smallvec::SmallVec::<[u64; 4]>::new();
@@ -1259,8 +1264,8 @@ impl MountedBundle {
                         next.extend((0..n).filter_map(|i| value.field(i)?.as_u64()));
                     }
                     Ok::<_, BundleError>(next)
-                })
-            {
+                });
+            if let Some(result) = self.lower_faults.vm(node.node, "theme", result) {
                 themes = result?;
             }
         }
@@ -1541,17 +1546,25 @@ impl MountedBundle {
                 let (_, matched) = self.queries.projection(index, property, tree.tree());
                 let mut input = projection.projected_inputs(scope, node, tree.tree());
                 input.inherited_tier = layer;
-                if !style_gates_pass(prop, input, node.node, tree, matched) {
+                if !projection
+                    .faults
+                    .vm(
+                        node.node,
+                        "when",
+                        style_gates_pass(prop, input, node.node, tree, matched),
+                    )
+                    .unwrap_or(false)
+                {
                     continue;
                 }
                 input.instance = Some(prop.instance);
-                if let Ok(collected) =
+                let collected =
                     input.evaluate_style(bundle, prop.binding.dag, tree, |value, tree| {
                         let mut skins = smallvec::SmallVec::<[SkinCall; 4]>::new();
                         collect_skins(value, &input, tree, &mut skins)?;
                         Ok::<_, BundleError>(skins)
-                    })
-                {
+                    });
+                if let Some(collected) = projection.faults.vm(node.node, "skin", collected) {
                     projection.capture_guards(&node.gates, &prop.guards);
                     if projection.captures_values() {
                         projection
@@ -1572,7 +1585,14 @@ impl MountedBundle {
                 || !scope.cascade.includes(phase(prop))
                 || (node.features.has(Features::SKIN)
                     && prop.binding.key == PropKey::Builtin(BuiltinProp::Skin))
-                || !style_gates_pass(prop, input, node.node, tree, matched)
+                || !projection
+                    .faults
+                    .vm(
+                        node.node,
+                        "when",
+                        style_gates_pass(prop, input, node.node, tree, matched),
+                    )
+                    .unwrap_or(false)
             {
                 continue;
             }
@@ -1859,6 +1879,7 @@ struct ProjectionOutput<'a> {
 }
 
 pub(in crate::runtime::mount) struct PreparedNode {
+    faults: LowerFaults,
     pub(in crate::runtime::mount) index: usize,
     style: NodeStyle,
     density: f32,
@@ -1881,6 +1902,7 @@ pub(in crate::runtime::mount) struct PreparedNode {
 }
 
 struct Published {
+    faults: LowerFaults,
     visible: bool,
     ensure_visible: Option<smol_str::SmolStr>,
     cursor_asset: Option<[u8; 16]>,
@@ -1962,7 +1984,7 @@ impl<'a> Projection<'a> {
         let mut style = node.defaults.style.clone();
         if node.tag == "spacer" {
             let horizontal = spacer_horizontal(node.node, tree);
-            let zero = Some(fret_core::layout::AxisSizing::Fixed(Length::Px(0.0)));
+            let zero = Some(fret_core::layout::AxisSizing::Length(Length::Px(0.0)));
             let fill = Some(fret_core::layout::AxisSizing::Fr(1.0));
             (style.w, style.h) = if horizontal {
                 (fill, zero)
@@ -1972,6 +1994,7 @@ impl<'a> Projection<'a> {
         }
         Self {
             style,
+            faults: LowerFaults::default(),
             computed: ComputedLengths::default(),
             key: None,
             typography: Default::default(),
@@ -2069,7 +2092,11 @@ impl<'a> Projection<'a> {
                             }
                             Ok::<(), BundleError>(())
                         })
-                        .unwrap_or(Ok(()))?;
+                        .unwrap_or_else(|fault| {
+                            self.faults
+                                .record(node.node, name, LowerFaultKind::Vm(fault.into()));
+                            Ok(())
+                        })?;
                     } else {
                         let mut next_hash = self.projected_text_hash;
                         vm::evaluate_in_with(bundle, binding.dag, input, tree, |result, tree| {
@@ -2100,7 +2127,11 @@ impl<'a> Projection<'a> {
                             }
                             Ok::<(), BundleError>(())
                         })
-                        .unwrap_or(Ok(()))?;
+                        .unwrap_or_else(|fault| {
+                            self.faults
+                                .record(node.node, name, LowerFaultKind::Vm(fault.into()));
+                            Ok(())
+                        })?;
                         self.projected_text_hash = next_hash;
                     }
                 }
@@ -2145,8 +2176,12 @@ impl<'a> Projection<'a> {
         });
         match evaluated {
             Ok(outcome) => outcome,
-            Err(vm::VmFault::Budget) => Ok(()),
-            Err(_) => {
+            Err(fault) => {
+                self.faults
+                    .record(node.node, name, LowerFaultKind::Vm(fault.into()));
+                if fault == vm::VmFault::Budget {
+                    return Ok(());
+                }
                 self.sample_property(name, binding, input, node, None);
                 if text_binding && let Some(staged) = &mut self.staged_text {
                     *staged = Some(StagedEditorText::default());
@@ -2444,11 +2479,12 @@ impl<'a> Projection<'a> {
             {
                 let mut defaults = *input;
                 defaults.skin_params = Some(&params);
-                vm::evaluate_in_with(bundle, default.dag, &defaults, tree, |v, tree| {
-                    v.value().to_owned_value(tree, false).ok()
-                })
-                .ok()
-                .flatten()
+                let result =
+                    vm::evaluate_in_with(bundle, default.dag, &defaults, tree, |v, tree| {
+                        v.value().to_owned_value(tree, false)
+                    })
+                    .and_then(|value| value);
+                self.faults.vm(node.node, "skin", result)
             } else {
                 None
             };
@@ -2575,20 +2611,12 @@ impl<'a> Projection<'a> {
                             .and_then(|row| row.get(&dag).copied())
                     });
                     let selected = match skin_guard {
-                        Some(None) => false,
-                        Some(Some(false)) => true,
-                        _ if contrast => {
-                            contrast_guard(&current, dag, node.node, tree) == Some(true)
-                        }
-                        _ => {
-                            current
-                                .evaluate_style(bundle, dag, tree, |value, _| value.as_bool())
-                                .ok()
-                                .flatten()
-                                == Some(true)
-                        }
+                        Some(None) => Ok(Some(false)),
+                        Some(Some(false)) => Ok(Some(true)),
+                        _ if contrast => contrast_guard(&current, dag, node.node, tree),
+                        _ => current.evaluate_style(bundle, dag, tree, |value, _| value.as_bool()),
                     };
-                    if selected {
+                    if self.faults.vm(node.node, "when", selected).flatten() == Some(true) {
                         let records_reads =
                             self.captures_values() && self.property_origin == StyleOrigin::Caller;
                         if records_reads {
@@ -2748,10 +2776,11 @@ impl<'a> Projection<'a> {
         }
         let split_lead = self.style.w == Some(fret_core::layout::AxisSizing::SplitLead);
         let authored_display = self.style.display_mode;
-        let current_display = tree.layout_display(node);
         let mut target = tree.node_mut(node).map_err(tree_error)?;
         let host_slot_style = if retained.host_slot.is_some() {
-            let resolved = self.computed.resolve_style(self.style, self.units.density);
+            let resolved =
+                self.computed
+                    .resolve_style(self.style, self.units.density, node, &mut self.faults);
             computed.remove(&node);
             if retained.host_slot_style.as_deref() == Some(&resolved) {
                 None
@@ -2763,10 +2792,9 @@ impl<'a> Projection<'a> {
             self.computed.publish(
                 self.style,
                 self.units.density,
-                retained.authored_display,
-                current_display,
                 &mut target,
                 computed,
+                &mut self.faults,
             )?;
             None
         };
@@ -2841,6 +2869,7 @@ impl<'a> Projection<'a> {
             }
         }
         Ok(Published {
+            faults: self.faults,
             visible,
             ensure_visible: self.ensure_visible,
             cursor_asset: self.cursor_asset,

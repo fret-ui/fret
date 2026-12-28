@@ -826,8 +826,8 @@ export component Main() {
             content,
             NodeKind::Box,
             NodeStyle::default().with(|style| {
-                style.w = Some(AxisSizing::Percent(100.0));
-                style.h = Some(AxisSizing::Percent(100.0));
+                style.w = Some(AxisSizing::Length(Length::Percent(100.0)));
+                style.h = Some(AxisSizing::Length(Length::Percent(100.0)));
             }),
         )
         .unwrap();

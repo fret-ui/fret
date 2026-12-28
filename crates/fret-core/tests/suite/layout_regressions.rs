@@ -190,7 +190,7 @@ fn explicit_grid_auto_repeats_expand_and_only_auto_fit_collapses_empty_tracks() 
 
         tree.node_mut(grid)
             .unwrap()
-            .edit_style(|style| style.w = Some(AxisSizing::Fixed(Length::Px(70.))))
+            .edit_style(|style| style.w = Some(AxisSizing::Length(Length::Px(70.))))
             .unwrap();
         tree.layout(pass());
         assert_eq!(

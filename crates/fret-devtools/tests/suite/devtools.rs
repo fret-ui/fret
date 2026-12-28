@@ -1006,7 +1006,7 @@ fn style_reports_provenance_and_temporary_pseudo_preview() {
     assert!(scene.close());
     let style = scene.tree.style(scene.leaf).unwrap();
     assert_eq!(style.opacity, 1.0);
-    assert_eq!(style.h, Some(AxisSizing::Fixed(Length::Px(20.0))));
+    assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(20.0))));
     assert_eq!(style.background, original_background);
     assert!(scene.tree.observer().is_none());
 }

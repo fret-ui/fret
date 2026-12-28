@@ -155,12 +155,8 @@ pub enum AxisSizing {
     /// Omitted size. A stretching parent may supply the size.
     #[default]
     Auto,
-    /// Fills the available axis with a unit fractional share.
-    Fill,
-    /// A fixed resolved length.
-    Fixed(Length),
-    /// A percentage of the containing axis.
-    Percent(f32),
+    /// A definite, percentage, or calculated length.
+    Length(Length),
     /// A CSS-ordered single-slot clamp.
     Clamp {
         /// Lower bound.
@@ -170,10 +166,6 @@ pub enum AxisSizing {
         /// Upper bound.
         max: Length,
     },
-    /// A calculated length expression.
-    Calc(Length),
-    /// A definite length or a percentage of the containing size.
-    Length(Length),
     /// Hugs the intrinsic content size.
     Fit,
     /// Takes a weighted fraction of the available size.
@@ -301,28 +293,26 @@ impl AxisSizing {
     pub(crate) fn lengths(self) -> impl Iterator<Item = Length> {
         use AxisSizing::*;
         match self {
-            Fixed(length) | Length(length) | Calc(length) => [Some(length), None, None],
+            Length(length) => [Some(length), None, None],
             Clamp { min, value, max } => [Some(min), Some(value), Some(max)],
             BoundedFit { min, max } | ClampFr { min, max, .. } => [Some(min), max, None],
             ShrinkableFit { min } => [Some(min), None, None],
-            Auto | Fill | Fit | Fr(_) | Percent(_) | SplitLead | FlexFit(_) => [None; 3],
+            Auto | Fit | Fr(_) | SplitLead | FlexFit(_) => [None; 3],
         }
         .into_iter()
         .flatten()
     }
 
     pub(crate) fn is_fractional(self) -> bool {
-        matches!(self, Self::Fill | Self::Fr(_) | Self::ClampFr { .. })
+        matches!(self, Self::Fr(_) | Self::ClampFr { .. })
     }
 
     pub(crate) fn is_extrinsic(self, parent: bool, has_percent: impl Fn(Length) -> bool) -> bool {
         use AxisSizing::*;
         match self {
             SplitLead => true,
-            Fixed(_) | Length(_) | Calc(_) | Clamp { .. } => {
-                parent || !self.lengths().any(has_percent)
-            }
-            Percent(_) | Fill | Fr(_) | ClampFr { .. } => parent,
+            Length(_) | Clamp { .. } => parent || !self.lengths().any(has_percent),
+            Fr(_) | ClampFr { .. } => parent,
             Auto | Fit | FlexFit(_) | BoundedFit { .. } | ShrinkableFit { .. } => false,
         }
     }
@@ -342,12 +332,7 @@ pub(crate) fn project_axis_to_taffy(
     let auto = LengthPercentageAuto::auto();
     let zero = LengthPercentageAuto::length(0.0);
     let (min, preferred, max) = match sizing {
-        Fixed(length) | Length(length) | Calc(length) => (auto, resolve_len(length), auto),
-        Percent(percent) => (
-            auto,
-            resolve_len(crate::layout::Length::Percent(percent)),
-            auto,
-        ),
+        Length(length) => (auto, resolve_len(length), auto),
         Clamp { min, value, max } => (resolve_len(min), resolve_len(value), resolve_len(max)),
         BoundedFit { min, max } | ClampFr { min, max, .. } => (
             resolve_len(min),
@@ -363,7 +348,7 @@ pub(crate) fn project_axis_to_taffy(
                 LengthPercentageAuto::percent(1.0)
             },
         ),
-        Fill | Fr(_) => (zero, auto, auto),
+        Fr(_) => (zero, auto, auto),
         Auto | Fit | SplitLead | FlexFit(_) => (auto, auto, auto),
     };
     let (min_size, size, max_size) = match axis {
@@ -381,7 +366,6 @@ pub(crate) fn project_axis_to_taffy(
     (*min_size, *size, *max_size) = (min, Dimension::from(preferred), max);
     if main {
         (out.flex_grow, out.flex_shrink, out.flex_basis) = match sizing {
-            Fill => (1.0, 1.0, Dimension::length(0.0)),
             Fr(weight) | ClampFr { fr: weight, .. } => {
                 (finite_non_negative(weight), 1.0, Dimension::length(0.0))
             }

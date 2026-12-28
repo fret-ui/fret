@@ -752,17 +752,20 @@ fn clamp_length_with_unbounded_max_preserves_min_height_in_scroll_view_and_lengt
     let source = parse_blueprint(
         r#"@fret(1)
 extern readonly tint: Color = "tint"
+extern readonly gutter: Length = "gutter"
 export component Main() {
     scroll_view(w: 100vw, h: 100vh, axis: .y) {
         col &story(w: 100%, h: clamp(820dp, 100vh, .unbounded), pad: clamp(8dp, 2vw, 24dp), gap: clamp(4dp, 1vw, 12dp)) {
             frame &workspace(w: 100%, h: 1fr, bg: tint)
-            frame &mixed_hidden(w: 100% - 12px, h: 20px, bg: tint)
+            frame &mixed_hidden(w: 100% - gutter, h: 20px, bg: tint)
         }
     }
 }"#,
     )
     .unwrap();
     let mut store = DataStore::new();
+    let gutter = store.path("gutter");
+    assert!(store.set(gutter, fret_data::UiValue::Length(Length::Px(12.0))));
     let tint = store.path("tint");
     assert!(store.set(
         tint,
@@ -809,20 +812,30 @@ export component Main() {
     assert_eq!(tree.bounds(workspace).unwrap().height, 920.0);
 
     // Controller-owned Display::None must survive re-publish on a node with mixed-unit calc(...).
-    let mut hidden_style = tree.style(mixed_hidden).unwrap();
-    hidden_style.display = Display::None;
-    tree.node_mut(mixed_hidden)
-        .unwrap()
-        .set_style(hidden_style)
-        .unwrap();
+    let raw = tree.layout_display(mixed_hidden);
+    let authored = tree.effective_layout_display(mixed_hidden);
+    assert_ne!(authored, Some(Display::None));
+    let width = tree.bounds(mixed_hidden).unwrap().width;
+    tree.set_control_hidden(mixed_hidden, true);
+    assert!(store.set(gutter, fret_data::UiValue::Length(Length::Px(20.0))));
     assert!(store.set(
         tint,
         fret_render::Color::from_linear(0.4, 0.5, 0.6, 1.0).into()
     ));
     mount.flush(&mut tree, &mut store).unwrap();
     assert_eq!(
-        tree.style(mixed_hidden).unwrap().display,
-        Display::None,
+        tree.effective_layout_display(mixed_hidden),
+        Some(Display::None),
         "mixed-unit calc style publish must preserve controller Display::None"
     );
+    tree.layout(LayoutPass::new(ViewportMetrics::new([1400.0, 1000.0])));
+    assert_eq!(tree.layout_display(mixed_hidden), raw);
+    let hidden = tree.bounds(mixed_hidden).unwrap();
+    assert_eq!([hidden.width, hidden.height], [0.0, 0.0]);
+    tree.set_control_hidden(mixed_hidden, false);
+    assert_eq!(tree.effective_layout_display(mixed_hidden), authored);
+    tree.layout(LayoutPass::new(ViewportMetrics::new([1400.0, 1000.0])));
+    assert_eq!(tree.bounds(mixed_hidden).unwrap().height, 20.0);
+    assert_eq!(tree.bounds(mixed_hidden).unwrap().width, width - 8.0);
+    assert_eq!(tree.bounds(workspace).unwrap().height, 920.0);
 }

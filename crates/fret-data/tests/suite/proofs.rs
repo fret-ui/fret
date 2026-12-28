@@ -283,11 +283,11 @@ export component Proof() {
     assert_eq!(scene.text(scene.part(short, "caption")), "Save");
     assert_eq!(
         scene.style(short).h,
-        Some(AxisSizing::Fixed(Length::Px(20.0)))
+        Some(AxisSizing::Length(Length::Px(20.0)))
     );
     assert_eq!(
         scene.style(icon).w,
-        Some(AxisSizing::Fixed(Length::Px(32.0)))
+        Some(AxisSizing::Length(Length::Px(32.0)))
     );
     assert_eq!(scene.text(scene.node("plus")), "+");
     assert!(
@@ -339,7 +339,7 @@ export component Proof() {
     let scene = Scene::mount(&bundle, "Proof", &[], &[]);
     assert_eq!(
         scene.style(scene.node("custom_width")).w,
-        Some(AxisSizing::Fixed(Length::Px(91.0)))
+        Some(AxisSizing::Length(Length::Px(91.0)))
     );
 }
 
@@ -1027,7 +1027,7 @@ fn phantom_hud_projects_host_branches_meters_skill_wheel_and_render_slot() {
     assert!(scene.tree.kind(wheel).is_none());
     assert_eq!(
         scene.style(scene.node("health_meter")).w,
-        Some(AxisSizing::Percent(50.0))
+        Some(AxisSizing::Length(Length::Percent(50.0)))
     );
     assert_eq!(scene.text(scene.node("health_label")), "050");
     assert_eq!(

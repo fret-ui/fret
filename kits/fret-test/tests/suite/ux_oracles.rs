@@ -1386,7 +1386,7 @@ fn allocation_gate_measures_warmed_pump_and_catches_intentional_allocation() {
     const STATIC_SCENE: &str = r##"@fret(1)
 export component Scene() {
     col(w: 100%, h: 100%, pad: 12dp, bg: #141416) {
-        text("Steady frame", color: #FAFAFA)
+        text("Steady frame", w: 100% - 12px, visible_chars: null, color: #FAFAFA)
     }
 }
 "##;
@@ -1404,6 +1404,12 @@ export component Scene() {
 
     let pump_allocs = measure_warmed_pump_allocations(&mut ui, 3, 6).unwrap();
     assert_eq!(pump_allocs, 0, "warmed steady pump should allocate 0 times");
+    let mount = ui.mounted().unwrap().mounted_bundle().unwrap();
+    assert!(
+        mount.lower_faults().is_empty(),
+        "{:?}",
+        mount.lower_faults()
+    );
 
     // Sensitivity negative test: intentional allocation inside a measured step MUST be caught.
     let leaked = measure_warmed_interaction_allocations(

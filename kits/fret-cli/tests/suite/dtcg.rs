@@ -739,8 +739,8 @@ export component Main() {{
     }
     let sample = mount.named_node("sample").unwrap();
     let style = tree.style(sample).unwrap();
-    assert_eq!(style.w, Some(AxisSizing::Fixed(Length::Px(34.0))));
-    assert_eq!(style.h, Some(AxisSizing::Fixed(Length::Px(46.0))));
+    assert_eq!(style.w, Some(AxisSizing::Length(Length::Px(34.0))));
+    assert_eq!(style.h, Some(AxisSizing::Length(Length::Px(46.0))));
 }
 
 #[test]
