@@ -85,6 +85,30 @@ fn completes_the_header_and_typed_layout_values() {
 }
 
 #[test]
+fn scroll_query_completions_follow_intrinsic_capabilities() {
+    use fret_compiler::contract::AuthoringSchema;
+    let catalog = standard_descriptor_catalog();
+    let scope = TagScope::default();
+    for prop in AuthoringSchema::INTRINSICS.iter().filter(|p| p.is_common()) {
+        let source = format!(
+            "@fret(1)\nexport component Main() {{ frame({}: scroll.) }}",
+            prop.as_str()
+        );
+        let index = DocumentIndex::new("feedback.fret", &source);
+        let cursor = index
+            .position(source.find("scroll.").unwrap() + "scroll.".len())
+            .unwrap();
+        let items = complete(&index, &catalog, &scope, cursor);
+        assert_eq!(
+            items.iter().any(|item| item.label == "scroll.progress_y"),
+            prop.allows_scroll_progress(),
+            "{}",
+            prop.as_str()
+        );
+    }
+}
+
+#[test]
 fn scroll_feedback_and_flip_reuse_the_authoring_contract() {
     assert!(
         fret_syntax::parse(

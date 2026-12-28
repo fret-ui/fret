@@ -1139,7 +1139,7 @@ impl Owner<'_, '_> {
             && fret_loader::schema::BuiltinProp::from_name(label)
                 .is_some_and(|p| p.domain() == fret_loader::schema::PropertyDomain::Insets)
         {
-            expr = self.normalize_insets(label, expr)?;
+            expr = self.normalize_insets(label, e, expr)?;
         }
         if !is_param
             && expr.ty & !NULLABLE_TYPE_BIT == TY_LENGTH_ID

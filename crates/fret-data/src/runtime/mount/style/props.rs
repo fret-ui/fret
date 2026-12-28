@@ -1518,7 +1518,7 @@ impl Projection<'_> {
     ) -> Option<fret_core::behaviors::ScrollBounceConfig> {
         use scroll_bounce_record::*;
         let [damping, enabled, max_overscroll, resistance, response] =
-            std::array::from_fn::<_, 5, _>(|index| {
+            std::array::from_fn::<_, { FIELDS.len() }, _>(|index| {
                 let (_, ty) = FIELDS[index];
                 let field = value.field(index)?;
                 (field.ty() == ty).then_some(field)

@@ -1067,7 +1067,7 @@ impl Assist<'_> {
                 for (tag, root) in self.forwarded_roots(&declaration) {
                     for property in descriptor_properties(tag) {
                         let key = source_property_key(&property.key);
-                        if !matches!(host_property(tag, &key), HostProperty::Inapplicable)
+                        if !inapplicable(tag, &key)
                             && forwarded_property(tag, &key, &root)
                             && names.insert(key.clone())
                         {
@@ -1084,9 +1084,7 @@ impl Assist<'_> {
                 descriptor_properties(tag)
                     .filter_map(|property| {
                         let key = source_property_key(&property.key);
-                        if matches!(host_property(tag, &key), HostProperty::Inapplicable)
-                            || !names.insert(key.clone())
-                        {
+                        if inapplicable(tag, &key) || !names.insert(key.clone()) {
                             return None;
                         }
                         let mut choice = intrinsic_candidate(&tag.key, &key, &property.kind);
@@ -1772,7 +1770,7 @@ impl Assist<'_> {
                     continue;
                 }
                 if let Some(tag) = self.tag(&owner)
-                    && !matches!(host_property(tag, key.text()), HostProperty::Inapplicable)
+                    && !inapplicable(tag, key.text())
                     && let Some(property) = canonical_descriptor_property(tag, key.text())
                 {
                     let candidate = intrinsic_candidate(&tag.key, key.text(), &property.kind);
@@ -2143,6 +2141,10 @@ pub(crate) enum HostProperty {
     Inapplicable,
     Unknown,
 }
+fn inapplicable(tag: &TagDescriptor, key: &str) -> bool {
+    AuthoringSchema::intrinsic(key).is_some_and(|prop| !prop.accepts_host(&tag.key))
+}
+
 fn host_property(tag: &TagDescriptor, key: &str) -> HostProperty {
     let Some(prop) = AuthoringSchema::intrinsic(key) else {
         return HostProperty::Unknown;

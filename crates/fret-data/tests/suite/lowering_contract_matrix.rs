@@ -1287,6 +1287,8 @@ fn zero_coercions_and_size_atoms_reach_layout_without_faults() {
                 frame &bounded(w:clamp(1dp,widen(5dp),10dp),h:1px)
                 frame &fit(w:clamp(10px,.fit,1fr),h:1px)
                 frame &flex(w:clamp(10px,1fr,60px),h:1px)
+                frame &called_fit(w:clamp(10px,.fit,fr(1)),h:1px)
+                frame &called_flex(w:clamp(10px,fr(1),60px),h:1px)
             }
         }"#,
     );
@@ -1300,6 +1302,8 @@ fn zero_coercions_and_size_atoms_reach_layout_without_faults() {
         ("bounded", 5.),
         ("fit", 10.),
         ("flex", 60.),
+        ("called_fit", 10.),
+        ("called_flex", 60.),
     ] {
         assert_eq!(
             tree.local_bounds(mount.named_node(name).unwrap())
@@ -1483,6 +1487,32 @@ fn inset_literals_spreads_and_aliases_share_ordinals() {
             .local_bounds(mount.named_node("leaf").unwrap())
             .unwrap();
         assert_eq!([rect.x, rect.y], [0., 8.], "{value}");
+    }
+}
+
+#[test]
+fn inset_spread_segments_override_canonical_edges_in_order() {
+    for (value, start, end) in [
+        ("{ ...base, start: 8dp }", 8., 0.),
+        ("derived", 3., 3.),
+        ("{ ...derived, right: 7dp }", 3., 7.),
+        ("{ ...aliased }", 6., 0.),
+        ("{ ...axis, left: 7dp }", 7., 3.),
+        ("{ ...base, x: 2dp }", 2., 2.),
+        ("{ ...base, left: 9dp, right: 5dp }", 9., 5.),
+        ("{ start: 2dp, ...axis, ...base, right: 6dp }", 4., 6.),
+        ("{ ...base, ...axis, end: 8dp, x: 7dp }", 7., 8.),
+        ("{ start: 1dp, ...axis, start: 9dp }", 9., 3.),
+    ] {
+        let (mut tree, _, mount) = mount(&format!(
+            "export component Main() {{ let base = {{ start: 4dp }}; let axis = {{ x: 3dp }}; let derived = {{ ...base, ...axis }}; let aliased = {{ ...base, left: 6dp }}; row(pad: {value}, size: 80dp) {{ frame &leaf(w: .fill, h: 1dp) }} }}"
+        ));
+        layout(&mut tree);
+        assert_clean(&mount);
+        let rect = tree
+            .local_bounds(mount.named_node("leaf").unwrap())
+            .unwrap();
+        assert_eq!([rect.x, rect.width], [start, 80. - start - end], "{value}");
     }
 }
 

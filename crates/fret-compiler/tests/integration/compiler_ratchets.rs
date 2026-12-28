@@ -1301,18 +1301,99 @@ fn library_size_clamps_reject_nested_size_operands_early() {
 }
 
 #[test]
-fn size_clamp_accepts_a_coalesced_optional_size() {
+fn size_clamp_accepts_a_coalesced_optional_length() {
     let source = r#"
-export component App(val: Size?, flag: Bool) {
+export component App(val: Length?, policy: Size?, flag: Bool) {
     col {
         row(w: clamp(0dp, val ?? 24dp, 96dp))
-        row(w: val ?? clamp(0dp, .fit, 96dp))
+        row(w: policy ?? clamp(0dp, .fit, 96dp))
         row(w: clamp(0dp, flag ? (val ?? 24dp) : 32dp, 96dp))
     }
 }
 "#;
     for role in ["app", "library"] {
         clean(&package(role, source));
+    }
+}
+
+#[test]
+fn size_clamp_proves_atoms_across_constructors_and_component_ports() {
+    for atom in ["fr(1)", "1fr"] {
+        let valid = format!(
+            "export component App(flag: Bool) {{ let item: Size = {atom}; row(w: clamp(0dp, flag ? item : .fit, 80dp), h: clamp(2dp, .fit, {atom})) }}"
+        );
+        clean(&package("app", &valid));
+        for expr in [
+            format!("clamp(1dp, {atom}, 48dp)"),
+            format!("[clamp(1dp, {atom}, 48dp)][0]"),
+        ] {
+            let source = format!("export component App() {{ row(w: clamp(0dp, {expr}, 80dp)) }}");
+            if expr.starts_with('[') {
+                // An uncontextualized list already rejects the inner clamp as scalar.
+                rejects(&package("app", &source), "E205", "clamp operand");
+            } else {
+                rejects(&package("app", &source), "E611", "nested");
+            }
+        }
+    }
+    for (ty, expr) in [
+        ("Size", "input"),
+        ("Size?", "input ?? 24dp"),
+        ("Size", "[input][0]"),
+        ("Size", "{ width: input }.width"),
+    ] {
+        let source = format!(
+            "component Child(input: {ty}) {{ let alias = {expr}; row(w: clamp(0dp, alias, 80dp)) }} export component App() {{ Child(input: clamp(1dp, fr(1), 48dp)) }}"
+        );
+        for role in ["app", "library"] {
+            let output = package(role, &source);
+            rejects(&output, "E611", "nested");
+            assert!(output.fretb.is_none());
+        }
+    }
+}
+
+#[test]
+fn length_comparisons_and_quotients_require_representable_operands() {
+    let source = |expr: &str| {
+        format!(
+            "fn identity(x: Length) -> Length = x\nfn percent() -> Length = pct(15)\nexport component App(flag: Bool) {{ let portion = pct(10); let width = 8dp; let result = {expr}; row }}"
+        )
+    };
+    for expr in [
+        "1rem > 20dp",
+        "lerp(1rem, 20dp, 0.5) < 2px",
+        "1px == 1dp",
+        "(1dp + 1rem) >= 20px",
+        "identity(1dp) / width",
+        "(width + 1dp) / 4dp",
+        "min(1px, 2px) / 1px",
+        "(flag ? 2rem : 4dp) != width",
+        "width * 2 / 1dp",
+    ] {
+        clean(&package("app", &source(expr)));
+    }
+    for expr in [
+        "10% < 1dp",
+        "pct(10) <= width",
+        "width == portion",
+        "width != percent()",
+        "identity(20%) >= width",
+        "width > (flag ? portion : width)",
+        "(width + 10%) < 2dp",
+        "1dp / 1px",
+        "width / portion",
+        "[width, portion][1] < width",
+        "20% / 10%",
+        "pct(10) / width",
+        "(1dp + 1px) / width",
+        "min(10dp, 20px) < 15dp",
+        "clamp(1dp, 2rem, 5dp) / width",
+        "(flag ? 1dp : 1px) / width",
+    ] {
+        let output = package("app", &source(expr));
+        rejects(&output, "E205", "Length");
+        assert!(output.fretb.is_none(), "{expr}");
     }
 }
 

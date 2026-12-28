@@ -172,6 +172,45 @@ fn scroll_bounce_records_are_typed_and_bounded() {
 }
 
 #[test]
+fn scroll_bounce_bounds_follow_constants_aliases_and_spreads() {
+    let source = |fields: &str| {
+        format!(
+            "export component Main() {{ let zero = 1.0 - 1.0; let small = 0.00001; let base = {{ enabled: true, resistance: ratio(0.4), max_overscroll: 48px, response: 0.0001, damping: 0.0001 }}; scroll_view(scroll_bounce: {{ ...base, {fields} }}) }}"
+        )
+    };
+    for fields in [
+        "damping: 0.0",
+        "damping: zero",
+        "response: 0.00001",
+        "response: small",
+        "response: 0.0001 / 10.0",
+        "...{ damping: zero }",
+    ] {
+        reject(&source(fields), "E205", "scroll_bounce");
+    }
+    for fields in [
+        "damping: 0.0001",
+        "response: 0.0001",
+        "damping: 16.0, response: 1000.0",
+    ] {
+        app(&source(fields));
+    }
+}
+
+#[test]
+fn token_length_quotients_check_declared_units() {
+    for other in ["1dp", "10%"] {
+        reject(
+            &format!(
+                "tokens Scale as scale {{ width: Length = 4px; other: Length = {other} }}\nexport component App() {{ let result = $scale.width / $scale.other; row }}"
+            ),
+            "E205",
+            "commensurable",
+        );
+    }
+}
+
+#[test]
 fn bounce_context_and_large_record_fit_the_dag_budget() {
     let sum = ["n"; 27].join(" + ");
     let record = format!(
@@ -478,6 +517,28 @@ fn compiler_keywords_and_capabilities_follow_loader_schema() {
         };
         app(&source(capability));
         reject(&source("Typography"), "E412", "capabilit");
+    }
+}
+
+#[test]
+fn inset_aliases_conflict_only_within_direct_segments() {
+    for value in [
+        "{ left: 2dp, start: 3dp }",
+        "{ ...base, right: 1dp, end: 2dp }",
+    ] {
+        reject(
+            &format!("export component Main() {{ let base = {{ x: 2dp }}; row(pad: {value}) }}"),
+            "E205",
+            "ambiguous",
+        );
+    }
+    for value in [
+        "{ start: 1dp, ...base, left: 2dp }",
+        "{ x: 1dp, ...base, x: 2dp }",
+    ] {
+        app(&format!(
+            "export component Main() {{ let base = {{ start: 2dp }}; row(pad: {value}) }}"
+        ));
     }
 }
 

@@ -33,7 +33,7 @@ async fn actual_property_completion_uses_canonical_authoring_properties() {
             assert!(!labels.contains(&illegal), "{prefix}: {labels:?}");
         }
         if let Some(expected) = expected {
-            assert!(labels.contains(&expected), "{prefix}: {labels:?}");
+            assert_eq!(labels.iter().filter(|&&label| label == expected).count(), 1, "{prefix}: {labels:?}");
         }
     }
 }

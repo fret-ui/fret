@@ -927,6 +927,7 @@ impl BuiltinProp {
                 ("ratio", R),
             ],
             Self::TextShadow | Self::DropShadow => &[("blur", L), ("color", C), ("x", L), ("y", L)],
+            Self::ScrollBounce => &scroll_bounce_record::FIELDS,
             Self::BoxShadow => &[
                 ("blur", L),
                 ("color", C),

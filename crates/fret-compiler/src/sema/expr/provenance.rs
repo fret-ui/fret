@@ -149,38 +149,6 @@ impl ExprChecker<'_> {
                 .is_some_and(|s| !matches!(s, "auto" | "none" | "contents"))
         })
     }
-    pub(super) fn nested_size(&self, e: ExprId, env: &LocalEnv) -> bool {
-        let b = self.body;
-        any(b, e, env, |_, x| {
-            if let HirExpr::Call { callee, args } = x {
-                let name = body_path_string(b, callee).unwrap_or_default();
-                if name == "clamp" {
-                    return matches!(args.get(b.args()).and_then(|a|a.get(1)),Some(HirArg::Value(v)) if matches!(number(b,*v),Some((_,"fr"))) || dot_member_name(b,*v).is_some());
-                }
-                let Some((_, _, function)) = self
-                    .universe
-                    .resolve(self.owner.file, &name)
-                    .filter(|s| s.kind == ItemKind::Fn)
-                    .and_then(|s| self.universe.body(s.owner))
-                else {
-                    return false;
-                };
-                let fields = function.block(function.root().fields).unwrap_or_default();
-                let returns_size = fields.iter().any(|stmt| {
-                    let HirStmt::Type(ty) = *stmt else { return false; };
-                    matches!(function.types().get(ty),Some(HirType::Named{path,..}) if nominal_name(function,*path).as_deref()==Some("Size"))
-                });
-                returns_size && fields.iter().any(|stmt| {
-                    let HirStmt::Expr(value) = *stmt else { return false; };
-                    any(function,value,&LocalEnv::default(),|_,expr| {
-                        matches!(expr,HirExpr::Call{callee,..} if body_path_string(function,callee).as_deref()==Some("clamp"))
-                    })
-                })
-            } else {
-                false
-            }
-        })
-    }
     pub(super) fn host_size(&mut self, e: ExprId, env: &LocalEnv) {
         let b = self.body;
         let mut pending = vec![e];

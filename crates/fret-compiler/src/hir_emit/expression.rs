@@ -1439,6 +1439,7 @@ impl Owner<'_, '_> {
                 let source = self.expr(e, None)?;
                 let fields = &self.image.types.get(source.ty).ok_or(INVALID)?.members;
                 for (index, (name, ty)) in fields.iter().enumerate() {
+                    evaluated.retain(|(k, _)| k != name);
                     evaluated.push((
                         name.clone(),
                         Expr {
@@ -1491,15 +1492,7 @@ impl Owner<'_, '_> {
         })
     }
 
-    fn pack_insets(ty: u16, mut values: Vec<(String, Expr)>) -> Result<Expr> {
-        let mut slots: [Option<Expr>; 4] = Default::default();
-        // Axis defaults precede individual overrides, independent of source order.
-        values.sort_by_key(|(key, _)| !matches!(key.as_str(), "x" | "y"));
-        for (name, value) in values {
-            for &index in fret_loader::schema::BuiltinProp::inset_slots(&name).ok_or(INVALID)? {
-                *slots.get_mut(index).ok_or(INVALID)? = Some(value.clone());
-            }
-        }
+    fn pack_insets(ty: u16, slots: [Option<Expr>; 4]) -> Result<Expr> {
         let slots = slots
             .into_iter()
             .enumerate()
@@ -1515,7 +1508,12 @@ impl Owner<'_, '_> {
             kind: E::Composite { slots },
         })
     }
-    pub(super) fn normalize_insets(&mut self, key: &str, value: Expr) -> Result<Expr> {
+    pub(super) fn normalize_insets(
+        &mut self,
+        key: &str,
+        site: Option<ExprId>,
+        value: Expr,
+    ) -> Result<Expr> {
         if matches!(value.ty, TY_LENGTH_ID | TY_NULL_LITERAL) {
             return Ok(value);
         }
@@ -1526,32 +1524,88 @@ impl Owner<'_, '_> {
         if let E::Branch { condition, yes, no } = value.kind {
             return Ok(branch(
                 *condition,
-                self.normalize_insets(key, *yes)?,
-                self.normalize_insets(key, *no)?,
+                self.normalize_insets(key, None, *yes)?,
+                self.normalize_insets(key, None, *no)?,
             ));
         }
-        let shape = self.image.types.get(value.ty).ok_or(INVALID)?;
-        let fields = shape
-            .members
-            .iter()
-            .enumerate()
-            .map(|(i, (name, t))| {
-                Ok((
-                    name.clone(),
-                    Expr {
-                        ty: *t,
-                        kind: E::Field {
-                            receiver: Box::new(value.clone()),
-                            index: short(i)?,
-                            optional: false,
-                        },
-                    },
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Self::pack_insets(ty, fields)
+        let mut slots = Default::default();
+        self.spread_insets(site, value, &mut slots)?;
+        Self::pack_insets(ty, slots)
     }
+
+    fn spread_insets(
+        &self,
+        site: Option<ExprId>,
+        value: Expr,
+        slots: &mut [Option<Expr>; 4],
+    ) -> Result<()> {
+        let shape = self.image.types.get(value.ty).ok_or(INVALID)?;
+        let selected =
+            site.and_then(|id| self.image.typed.get(&self.origin)?.inset_fields.get(&id));
+        let mut segment = sema::InsetSegment::default();
+        for (i, (name, t)) in shape.members.iter().enumerate() {
+            let index = short(i)?;
+            let project = || Expr {
+                ty: *t,
+                kind: E::Field {
+                    receiver: Box::new(value.clone()),
+                    index,
+                    optional: false,
+                },
+            };
+            if let Some(fields) = selected {
+                for (slot, &key) in slots.iter_mut().zip(fields) {
+                    if key.and_then(|k| self.body.text(k)) == Some(name.as_str()) {
+                        *slot = Some(project());
+                    }
+                }
+            } else {
+                segment
+                    .write(name, |slot| {
+                        *slots.get_mut(slot)? = Some(project());
+                        Some(())
+                    })
+                    .ok_or(INVALID)?;
+            }
+        }
+        Ok(())
+    }
+
     fn record(&mut self, args: &[HirArg], ty: u16) -> Result<Expr> {
+        if !self.image.origins.contains_key(&ty)
+            && self
+                .image
+                .types
+                .get(ty)
+                .ok_or(INVALID)?
+                .members
+                .iter()
+                .map(|m| m.0.as_str())
+                .eq(["bottom", "end", "start", "top"])
+        {
+            let mut slots: [Option<Expr>; 4] = Default::default();
+            let mut segment = sema::InsetSegment::default();
+            for &arg in args {
+                match arg {
+                    HirArg::Named(k, e) => {
+                        let value = self.expr(e, Some(TY_LENGTH_ID))?;
+                        segment
+                            .write(self.body.text(k).ok_or(INVALID)?, |slot| {
+                                *slots.get_mut(slot)? = Some(value.clone());
+                                Some(())
+                            })
+                            .ok_or(INVALID)?;
+                    }
+                    HirArg::Spread(e) => {
+                        let value = self.expr(e, None)?;
+                        self.spread_insets(Some(e), value, &mut slots)?;
+                        segment = Default::default();
+                    }
+                    _ => return Err(INVALID),
+                }
+            }
+            return Self::pack_insets(ty, slots);
+        }
         let mut fields = BTreeMap::new();
         let mut spread = BTreeMap::new();
         for &arg in args {
@@ -1592,21 +1646,7 @@ impl Owner<'_, '_> {
         let text_style = self.image.types.text_style().map_err(|_| CAP)? == ty;
         let nominal = self.image.types.get(ty).ok_or(INVALID)?;
         let anonymous = !self.image.origins.contains_key(&ty);
-        let insets = anonymous
-            && nominal
-                .members
-                .iter()
-                .map(|m| m.0.as_str())
-                .eq(["bottom", "end", "start", "top"]);
         let split = anonymous && nominal.members.iter().any(|m| m.0 == "max_split");
-        if insets {
-            let mut values = Vec::new();
-            for (name, expr) in fields {
-                values.push((name.to_owned(), self.expr(expr, Some(TY_LENGTH_ID))?));
-            }
-            values.extend(spread);
-            return Self::pack_insets(ty, values);
-        }
         let shadow = nominal.members.iter().any(|(name, _)| name == "blur");
         let mut slots = Vec::new();
         for (idx, (name, t)) in nominal.members.clone().into_iter().enumerate() {

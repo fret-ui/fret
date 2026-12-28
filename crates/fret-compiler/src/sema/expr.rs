@@ -9,6 +9,7 @@ mod directives;
 pub(crate) use directives::hir_mod_track_peak;
 pub(super) mod domains;
 pub(crate) use domains::branches;
+mod dimensions;
 mod provenance;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -69,6 +70,7 @@ pub struct TypedBody {
     pub binding_targets: BTreeMap<usize, BindingTarget>,
     // Retain the first hard diagnostic only on failed bodies for the ROM gate.
     pub(crate) emission_error: Option<Box<CompilerDiagnostic>>,
+    pub(crate) inset_fields: BTreeMap<ExprId, [Option<crate::hir::Symbol>; 4]>,
     pub(crate) message_fields: BTreeMap<usize, Vec<String>>,
     /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
     pub secret_layout_requirements: (bool, bool),
@@ -306,6 +308,7 @@ struct LocalEnv {
     attached_axes: BTreeMap<String, Axes>,
     component_events: BTreeMap<String, Vec<(Option<String>, TypeId)>>,
     in_pseudo: bool,
+    container_query: bool,
     property_target: Option<PropertyTarget>,
     native_node: Option<NodeId>,
     wrapped: Option<(NodeId, String)>,
@@ -354,6 +357,8 @@ struct ExprChecker<'a> {
     resolver: HirResolver<'a>,
     expr_types: Vec<Option<TypeId>>,
     operand_types: Vec<Option<PrimitiveType>>,
+    inset_fields: BTreeMap<ExprId, [Option<crate::hir::Symbol>; 4]>,
+    token_units: BTreeMap<ExprId, &'a str>,
     message_fields: BTreeMap<usize, Vec<String>>,
     binding_targets: BTreeMap<usize, BindingTarget>,
     secret_hosts: Vec<crate::hir::OwnerQualified<HirNode>>,
@@ -383,6 +388,8 @@ impl<'a> ExprChecker<'a> {
             resolver: HirResolver::new(universe),
             expr_types: vec![None; len],
             operand_types: vec![None; len],
+            inset_fields: BTreeMap::new(),
+            token_units: BTreeMap::new(),
             message_fields: BTreeMap::new(),
             binding_targets: BTreeMap::new(),
             secret_hosts: Vec::new(),
@@ -463,6 +470,7 @@ impl<'a> ExprChecker<'a> {
                 expr_type_labels,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
+                inset_fields: self.inset_fields,
                 message_fields: self.message_fields,
                 secret_layout_requirements: self.layout_requirements,
             },
@@ -953,7 +961,12 @@ impl<'a> ExprChecker<'a> {
         } else {
             expected.unwrap_or_else(|| self.resolver.types.unknown())
         };
-        env.bind(name, ty, kind == Declaration::State, false, false);
+        env.bind(name.clone(), ty, kind == Declaration::State, false, false);
+        if kind == Declaration::Computed
+            && let Some(init) = init
+        {
+            env.immutable.insert(name, init);
+        }
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
@@ -965,6 +978,12 @@ impl<'a> ExprChecker<'a> {
                 if let Some(e) = condition {
                     let mut guard = branch_env.clone();
                     guard.in_pseudo = true;
+                    guard.container_query = provenance::any(
+                        self.body,
+                        e,
+                        &guard,
+                        |_, x| matches!(x, HirExpr::Field { base, .. } if body_path_string(self.body, base).as_deref() == Some("container")),
+                    );
                     let boolean = self.prim(PrimitiveType::Bool);
                     let ty = self.check_expr(e, &guard, Some(boolean));
                     TaintFirewall::check_sink(
@@ -3846,7 +3865,10 @@ impl<'a> ExprChecker<'a> {
             "",
             &mut fields,
         );
-        if let Some(&(th, _)) = fields.get(&key) {
+        if let Some(&(th, value)) = fields.get(&key) {
+            if let Some((_, unit)) = domains::number(schema_body, value) {
+                self.token_units.insert(expr_id, unit);
+            }
             self.resolver
                 .resolve_hir_type(sym.owner, schema_body, th, &TypeSubst::new())
                 .unwrap_or_else(|_| self.resolver.types.unknown())
@@ -4178,10 +4200,32 @@ impl<'a> ExprChecker<'a> {
                 .unwrap_or(right_ty),
         );
 
-        let out = if matches!(
+        let comparison = matches!(
             op,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
-        ) {
+        );
+        let lengths = [left_inner, right_inner].iter().all(|&ty| {
+            matches!(
+                self.resolver.types.as_primitive(ty),
+                Some(PrimitiveType::Length | PrimitiveType::NonPercentLength)
+            )
+        });
+        if lengths
+            && (comparison || op == Op::Divide)
+            && !self.valid_length_pair(lhs, rhs, env, op == Op::Divide)
+        {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E205",
+                if comparison {
+                    "Length comparison requires linear non-percent operands"
+                } else {
+                    "Length division requires commensurable non-percent units"
+                },
+            );
+            return TypeId::ERROR;
+        }
+        let out = if comparison {
             use PrimitiveType as P;
             let t = &self.resolver.types;
             if let (Some(a), Some(b)) = (t.as_primitive(left_inner), t.as_primitive(right_inner)) {
@@ -4255,7 +4299,7 @@ impl<'a> ExprChecker<'a> {
                 {
                     self.prim(b)
                 }
-                (Some(a), Some(b), Op::Divide) if a == b && a.is_dimensional() => {
+                (Some(a), Some(b), Op::Divide) if lengths || a == b && a.is_dimensional() => {
                     self.prim(PrimitiveType::Number)
                 }
                 (
@@ -4730,6 +4774,7 @@ impl<'a> ExprChecker<'a> {
                     fields.insert(fname, fty);
                 }
                 HirArg::Spread(e) => {
+                    explicit.clear();
                     let st = self.check_expr(e, env, None);
                     TaintFirewall::check_sink(
                         &self.resolver.types,
@@ -4904,16 +4949,6 @@ impl<'a> ExprChecker<'a> {
         let name = body_path_string(self.body, callee).unwrap_or_default();
         let arg_slice: Vec<HirArg> = args.get(self.body.args()).unwrap_or_default().to_vec();
 
-        if name == "clamp"
-            && let Some(HirArg::Value(mid)) = arg_slice.get(1)
-            && self.nested_size(*mid, env)
-        {
-            self.push_error(
-                self.expr_span(expr_id),
-                "E611",
-                "nested Size clamp operands cannot be represented",
-            );
-        }
         // Special built-in calls.
         match name.as_str() {
             "is_provided" => {
@@ -5483,7 +5518,7 @@ impl<'a> ExprChecker<'a> {
                                 }
                                 _ => false,
                             }),
-                            2 => fit && matches!(domains::number(self.body, e), Some((1.0, "fr"))),
+                            2 => fit && self.one_fr(e, env),
                             _ => false,
                         },
                         _ => false,
@@ -5524,6 +5559,16 @@ impl<'a> ExprChecker<'a> {
             if name == "clamp"
                 && let [HirArg::Value(lo), HirArg::Value(mid), HirArg::Value(hi)] = args
             {
+                if size
+                    && self.resolver.types.as_primitive(val_tys[1]) == Some(P::Size)
+                    && !self.simple_size(*mid, env)
+                {
+                    self.push_error(
+                        self.expr_span(*mid),
+                        "E611",
+                        "nested Size clamp requires a provably simple operand",
+                    );
+                }
                 let lower = self.clamp_constant(*lo, env);
                 let preferred = self.clamp_constant(*mid, env);
                 let upper = self.clamp_constant(*hi, env);
@@ -6113,17 +6158,12 @@ impl TypeArena {
             return Some(self.list(track));
         }
         if domain == Some(PropertyDomain::Shadows) {
-            let length = self.primitive(PrimitiveType::Length);
-            let color = self.primitive(PrimitiveType::Color);
-            let inset = self.primitive(PrimitiveType::Bool);
-            let shadow = self.record(vec![
-                ("blur".into(), length),
-                ("color".into(), color),
-                ("inset".into(), inset),
-                ("offset_x".into(), length),
-                ("offset_y".into(), length),
-                ("spread".into(), length),
-            ]);
+            let fields = BuiltinProp::BoxShadow
+                .record_fields()?
+                .iter()
+                .map(|&(name, abi)| (name.to_owned(), self.type_from_abi_id(abi)))
+                .collect();
+            let shadow = self.record(fields);
             return Some(self.list(shadow));
         }
         let prim = match domain {
@@ -6315,7 +6355,16 @@ fn sema_hints_cover_every_intrinsic_wire_domain() {
     for &prop in BuiltinProp::ALL {
         let hint = types.property_hint(prop.as_str());
         match prop.domain() {
-            D::Tracks | D::Shadows => assert!(hint.and_then(|t| types.list_elem(t)).is_some()),
+            D::Tracks => assert!(hint.and_then(|t| types.list_elem(t)).is_some()),
+            D::Shadows => {
+                let layer = types.list_elem(hint.unwrap()).unwrap();
+                for &(name, abi) in prop.record_fields().unwrap() {
+                    assert_eq!(
+                        types.field(layer, name).map(|(_, ty)| ty),
+                        Some(types.type_from_abi_id(abi))
+                    );
+                }
+            }
             D::NonPercentLength => {
                 assert_eq!(hint, Some(types.primitive(PrimitiveType::NonPercentLength)))
             }

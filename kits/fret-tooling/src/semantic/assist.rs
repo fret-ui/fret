@@ -432,69 +432,10 @@ fn dot_keyword(value: ast::Expr) -> Option<fret_syntax::SyntaxToken> {
         .flatten()
 }
 
-// Mirror BuiltinProp::allows_scroll_progress. Mixed layout/paint properties
-// (e.g. border) and visibility may change geometry and are deliberately absent.
 fn scroll_property(node: &SyntaxNode) -> bool {
-    key(node).is_some_and(|key| {
-        matches!(
-            trimmed(&key).0,
-            "color"
-                | "bg"
-                | "bg_clip"
-                | "bg_image"
-                | "outline"
-                | "opacity"
-                | "pixel_snap"
-                | "tint"
-                | "border_color"
-                | "border_gradient"
-                | "corner_smoothing"
-                | "border_start_color"
-                | "border_end_color"
-                | "border_left_color"
-                | "border_right_color"
-                | "border_top_color"
-                | "border_bottom_color"
-                | "border_style"
-                | "radius"
-                | "radius_top_start"
-                | "radius_top_end"
-                | "radius_bottom_start"
-                | "radius_bottom_end"
-                | "cursor"
-                | "fill"
-                | "fit"
-                | "sampling"
-                | "stroke_width"
-                | "fill_rule"
-                | "stroke_linecap"
-                | "stroke_linejoin"
-                | "backdrop_blur"
-                | "filter_blur"
-                | "drop_shadow"
-                | "mask"
-                | "backdrop_saturation"
-                | "box_shadow"
-                | "clip_path"
-                | "blend_mode"
-                | "isolation"
-                | "color_matrix"
-                | "filter"
-                | "transform"
-                | "x"
-                | "y"
-                | "translate_x"
-                | "translate_y"
-                | "rotate"
-                | "scale"
-                | "scale_x"
-                | "scale_y"
-                | "pivot"
-                | "origin_x"
-                | "origin_y"
-                | "mirror_rtl"
-        )
-    })
+    key(node)
+        .and_then(|key| AuthoringSchema::intrinsic(trimmed(&key).0))
+        .is_some_and(|prop| prop.allows_scroll_progress())
 }
 
 fn scroll_context(field: &SyntaxNode) -> bool {

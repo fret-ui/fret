@@ -117,7 +117,7 @@ pub(crate) fn branches(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
 }
 // Only follow result-producing edges. Conditions and unrelated record fields
 // do not contribute to the set of possible keywords or record shapes.
-fn leaves(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Vec<ExprId> {
+pub(super) fn leaves(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Vec<ExprId> {
     let mut pending = vec![e];
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -201,33 +201,59 @@ impl ExprChecker<'_> {
 
     fn record_sources(&mut self, prop: BuiltinProp, e: ExprId, env: &LocalEnv) {
         let b = self.body;
-        for leaf in leaves(b, e, env) {
-            let mut slots = [0u8; 4];
-            let mut pending = vec![leaf];
-            let mut seen = BTreeSet::new();
-            while let Some(record) = pending.pop() {
-                if !seen.insert(record) {
+        let mut pending = vec![(e, false)];
+        let mut seen = BTreeSet::new();
+        while let Some((site, expanded)) = pending.pop() {
+            let sources = leaves(b, site, env);
+            if !expanded {
+                if !seen.insert(site) {
                     continue;
                 }
+                pending.push((site, true));
+                for &record in &sources {
+                    if let Some(HirExpr::Record(args)) = b.exprs().get(record) {
+                        pending.extend(args.get(b.args()).unwrap_or_default().iter().filter_map(
+                            |arg| match *arg {
+                                HirArg::Spread(value) => Some((value, false)),
+                                _ => None,
+                            },
+                        ));
+                    }
+                }
+                continue;
+            }
+            for &record in &sources {
                 let Some(HirExpr::Record(args)) = b.exprs().get(record) else {
                     continue;
                 };
+                // Anonymous records are sorted by field name for storage. Keep the
+                // winning spelling for each edge across that loss of source order.
+                let mut known = prop.domain() == D::Insets && sources.len() == 1;
+                let mut fields = [None; 4];
+                let mut segment = crate::sema::InsetSegment::default();
                 for arg in args.get(b.args()).unwrap_or_default() {
                     if let HirArg::Spread(x) = *arg {
-                        pending.extend(leaves(b, x, env));
+                        segment = Default::default();
+                        if let Some(spread) = self.inset_fields.get(&x) {
+                            for (slot, &name) in fields.iter_mut().zip(spread) {
+                                if name.is_some() {
+                                    *slot = name;
+                                }
+                            }
+                        } else {
+                            known = false;
+                        }
                         continue;
                     }
                     let HirArg::Named(k, x) = *arg else { continue };
                     let Some(name) = b.text(k) else { continue };
                     let valid = if prop.domain() == D::Insets {
-                        BuiltinProp::inset_slots(name).is_some_and(|targets| {
-                            targets.iter().all(|&i| {
-                                let flag = if targets.len() == 1 { 1 } else { 2 };
-                                let fresh = slots[i] & flag == 0;
-                                slots[i] |= flag;
-                                fresh
+                        segment
+                            .write(name, |slot| {
+                                fields[slot] = Some(k);
+                                Some(())
                             })
-                        })
+                            .is_some()
                     } else if prop.tuple_field(name).is_some() {
                         true
                     } else {
@@ -241,11 +267,15 @@ impl ExprChecker<'_> {
                             self.expr_span(x),
                             "E205",
                             format!(
-                                "unknown record field `{name}` or ambiguous {} field",
+                                "unknown record field `{}` or ambiguous {} field",
+                                name,
                                 prop.as_str()
                             ),
                         );
                     }
+                }
+                if known {
+                    self.inset_fields.insert(site, fields);
                 }
             }
         }
@@ -425,14 +455,13 @@ impl ExprChecker<'_> {
             }
             self.resolver.diagnostics.push(diagnostic);
         }
-        if !matches!(
-            key,
-            "bg" | "color" | "opacity" | "transform" | "x" | "y" | "rotate" | "scale" | "material"
-        ) && (key == "visible"
-            || key == "text"
-            || crate::sema::property_caps_hir(b, key, Some(e))
-                & (fret_loader::schema::CAP_LAYOUT | fret_loader::schema::CAP_TYPOGRAPHY)
-                != 0)
+        if key != "material"
+            && !BuiltinProp::from_name(key).is_some_and(BuiltinProp::allows_scroll_progress)
+            && (key == "visible"
+                || key == "text"
+                || crate::sema::property_caps_hir(b, key, Some(e))
+                    & (fret_loader::schema::CAP_LAYOUT | fret_loader::schema::CAP_TYPOGRAPHY)
+                    != 0)
         {
             self.reject_scroll(e, env);
         }
@@ -536,9 +565,6 @@ impl ExprChecker<'_> {
         {
             self.record_sources(prop, e, env);
         }
-        if key == "box_shadow" {
-            return self.check_shadows(e, env);
-        }
         if matches!(key, "cols" | "rows" | "columns")
             && (tag.is_none() || matches!(tag, Some("grid" | "grid_lanes")))
         {
@@ -548,9 +574,6 @@ impl ExprChecker<'_> {
             && integer(b, e, env).is_some_and(|n| !(1..=64).contains(&n))
         {
             self.push_error(span, "E309", format!("{key} must be in 1..=64"));
-        }
-        if key == "scroll_bounce" {
-            self.bounce(e);
         }
         if key == "corner_smoothing" {
             if let Some((v, "%")) = number(b, e)
@@ -622,6 +645,8 @@ impl ExprChecker<'_> {
             return ty;
         } else if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
             self.check_expr(e, env, None)
+        } else if property == Some(BuiltinProp::BoxShadow) {
+            self.check_shadows(e, env)
         } else if property == Some(BuiltinProp::TextStyle) {
             let hint = self.resolver.types.text_style();
             self.check_expr(e, env, Some(hint))
@@ -630,6 +655,9 @@ impl ExprChecker<'_> {
         } else {
             self.check_property(property.map(BuiltinProp::as_str).unwrap_or(key), e, env)
         };
+        if property == Some(BuiltinProp::ScrollBounce) {
+            self.bounce(e, env);
+        }
         let t = &self.resolver.types;
         let base = t.strip_option(ty);
         let prim = t.as_primitive(base);
@@ -709,7 +737,10 @@ impl ExprChecker<'_> {
                             if property.and_then(BuiltinProp::source_fields).is_some() =>
                         {
                             let prop = property.unwrap();
-                            (domain == Some(D::Insets) && length)
+                            (prop == BuiltinProp::ScrollBounce
+                                && matches!(t.get(base), TypeKind::Nominal(def) if def.kind == NominalKind::Struct && def.members.len() == fret_loader::schema::scroll_bounce_record::FIELDS.len()
+                                && def.members.iter().all(|(name, ty)| ty.is_some_and(|ty| self.record_field_valid(prop, name, ty)))))
+                                || (domain == Some(D::Insets) && length)
                                 || matches!(t.get(base), TypeKind::Record(fields) if fields.iter().all(
                                     |(key, ty)| self.record_field_valid(prop, key, *ty)
                                 ))
@@ -747,11 +778,14 @@ impl ExprChecker<'_> {
                                     matches!(t.as_primitive(el), Some(P::U64 | P::String))
                                 })
                         }
-                        Some(D::Tracks) => {
+                        Some(D::Shadows | D::Tracks) => {
                             t.list_elem(base).is_some()
-                                || matches!(prim, Some(P::TrackSize | P::Int | P::Length | P::Size))
+                                || domain == Some(D::Tracks)
+                                    && matches!(
+                                        prim,
+                                        Some(P::TrackSize | P::Int | P::Length | P::Size)
+                                    )
                         }
-                        Some(D::Shadows) => self.shadow_record(base) || t.list_elem(base).is_some(),
                         Some(D::Record)
                             if property == Some(BuiltinProp::BgImage)
                                 && prim == Some(P::AssetImage) =>
@@ -811,43 +845,85 @@ impl ExprChecker<'_> {
         }
         ty
     }
-    fn bounce(&mut self, e: ExprId) {
+    fn bounce(&mut self, e: ExprId, env: &LocalEnv) {
+        use fret_loader::schema::scroll_bounce_record::*;
         let b = self.body;
-        let Some(HirExpr::Record(args)) = b.exprs().get(e) else {
-            return;
-        };
-        let mut seen = BTreeSet::new();
-        for a in args.get(b.args()).unwrap_or_default() {
-            if let HirArg::Named(k, v) = *a
-                && let Some(key) = b.text(k)
-            {
-                seen.insert(key);
-                let valid = match key {
-                    "enabled" => matches!(
-                        b.exprs().get(v),
-                        Some(HirExpr::Literal(Literal::Bool(_)) | HirExpr::Ident(_))
-                    ),
-                    "resistance" => {
-                        matches!(number(b,v),Some((x,"")) if (0.0..=1.0).contains(&x))
-                            || matches!(b.exprs().get(v),Some(HirExpr::Call{args,..}) if matches!(args.get(b.args()),Some([HirArg::Value(x)]) if number(b,*x).is_none_or(|(v,_)|(0.0..=1.0).contains(&v))))
+        for record in leaves(b, e, env) {
+            if matches!(b.exprs().get(record), Some(HirExpr::Literal(Literal::Null))) {
+                continue;
+            }
+            for (key, _) in FIELDS {
+                let mut pending = vec![record];
+                let mut seen = BTreeSet::new();
+                while let Some(id) = pending.pop() {
+                    if !seen.insert(id) {
+                        continue;
                     }
-                    "max_overscroll" => number(b, v)
-                        .is_none_or(|(v, u)| u != "%" && v >= 0.0 && (u != "px" || v <= 4096.0)),
-                    "response" => number(b, v).is_none_or(|(v, _)| v > 0.0 && v <= 1000.0),
-                    "damping" => number(b, v).is_none_or(|(v, _)| (0.0..=16.0).contains(&v)),
-                    _ => false,
-                };
-                if !valid {
-                    self.push_error(
-                        self.expr_span(v),
-                        "E205",
-                        format!("invalid scroll_bounce {key}"),
-                    );
+                    let Some(HirExpr::Record(args)) = b.exprs().get(id) else {
+                        if self.expr_types[id.index()].is_some_and(|ty| {
+                            self.resolver
+                                .types
+                                .field(self.resolver.types.strip_option(ty), key)
+                                .is_some()
+                        }) {
+                            continue;
+                        }
+                        self.push_error(
+                            self.expr_span(id),
+                            "E205",
+                            format!("missing field {key} in scroll_bounce"),
+                        );
+                        continue;
+                    };
+                    // Only the last writer of each field reaches the runtime.
+                    match args.get(b.args()).unwrap_or_default().iter().rev().find(
+                        |arg| match **arg {
+                            HirArg::Named(k, _) => b.text(k) == Some(key),
+                            HirArg::Spread(s) => self.expr_types[s.index()]
+                                .is_some_and(|ty| self.resolver.types.field(ty, key).is_some()),
+                            _ => false,
+                        },
+                    ) {
+                        Some(HirArg::Spread(s)) => pending.extend(leaves(b, *s, env)),
+                        Some(HirArg::Named(_, v)) => {
+                            for value in leaves(b, *v, env) {
+                                let valid = self.clamp_constant(value, env).is_none_or(
+                                    |(x, unit)| match key {
+                                        "resistance" => RESISTANCE.contains(&if unit
+                                            == Some(crate::sema::types::LENGTH_UNIT_PERCENT)
+                                        {
+                                            x / 100.0
+                                        } else {
+                                            x
+                                        }),
+                                        "response" => RESPONSE.contains(&x),
+                                        "damping" => DAMPING.contains(&x),
+                                        "max_overscroll" => {
+                                            unit != Some(crate::sema::types::LENGTH_UNIT_PERCENT)
+                                                && x >= *MAX_OVERSCROLL.start()
+                                                && (unit != Some(fret_loader::LEN_TAG_PX)
+                                                    || MAX_OVERSCROLL.contains(&x))
+                                        }
+                                        _ => true,
+                                    },
+                                );
+                                if !valid {
+                                    self.push_error(
+                                        self.expr_span(value),
+                                        "E205",
+                                        format!("invalid scroll_bounce {key}"),
+                                    );
+                                }
+                            }
+                        }
+                        _ => self.push_error(
+                            self.expr_span(id),
+                            "E205",
+                            format!("missing field {key} in scroll_bounce"),
+                        ),
+                    }
                 }
             }
-        }
-        if seen.len() != 5 {
-            self.push_error(self.expr_span(e), "E205", "missing field in scroll_bounce");
         }
     }
     fn gradient(&mut self, e: ExprId) {
@@ -965,7 +1041,7 @@ impl ExprChecker<'_> {
                         "box_shadow requires shadow records",
                     );
                 }
-                return ty;
+                return if ty == TypeId::ERROR { ty } else { list };
             }
         }
         if let Some(slot) = self.expr_types.get_mut(e.index()) {
@@ -1004,13 +1080,7 @@ impl ExprChecker<'_> {
         def.kind == NominalKind::Struct
             && def.members.iter().any(|(n, _)| n == "color")
             && def.members.iter().all(|(n, v)| {
-                let expected = match n.as_str() {
-                    "color" => PrimitiveType::Color,
-                    "inset" => PrimitiveType::Bool,
-                    "blur" | "offset_x" | "offset_y" | "spread" => PrimitiveType::Length,
-                    _ => return false,
-                };
-                v.is_some_and(|v| !t.is_option(v) && t.as_primitive(v) == Some(expected))
+                v.is_some_and(|ty| self.record_field_valid(BuiltinProp::BoxShadow, n, ty))
             })
     }
     fn grid(&mut self, e: ExprId, env: &LocalEnv, lanes: bool) {

@@ -35,6 +35,32 @@ use fret_loader::schema::{
     CAP_SURFACE, CAP_TRANSFORM, CAP_TYPOGRAPHY,
 };
 
+// Edges refine an axis in either order, but only within one direct segment.
+#[derive(Default)]
+pub(crate) struct InsetSegment([u8; 4]);
+
+impl InsetSegment {
+    pub(crate) fn write(
+        &mut self,
+        name: &str,
+        mut set: impl FnMut(usize) -> Option<()>,
+    ) -> Option<()> {
+        let slots = BuiltinProp::inset_slots(name)?;
+        let rank = if slots.len() == 1 { 2 } else { 1 };
+        for &slot in slots {
+            let seen = &mut self.0[slot];
+            if *seen & rank != 0 {
+                return None;
+            }
+            if rank > *seen {
+                set(slot)?;
+            }
+            *seen |= rank;
+        }
+        Some(())
+    }
+}
+
 /// Deterministically sorts and deduplicates compiler diagnostics by
 /// `(path, span, code, severity, message)`.
 pub fn sort_dedup_diagnostics(diagnostics: &mut Vec<crate::CompilerDiagnostic>) {
