@@ -27,11 +27,13 @@ const REGISTRIES: &[(&str, &[&str])] = &[
     (
         APP_PACKAGE,
         &[
+            "src/themes/accent.fret",
             "src/themes/comfortable.fret",
             "src/themes/dark.fret",
             "src/themes/high_contrast.fret",
             "src/themes/light.fret",
             "src/themes/pine_light.fret",
+            "src/themes/radius.fret",
         ],
     ),
     (
@@ -271,8 +273,8 @@ fn linked_registry_app_emits_resources_and_tokens() {
     assert_eq!(header.presentation_hash, snapshot.presentation_hash);
     assert_eq!(
         snapshot.exported_tokens.len(),
-        497,
-        "expected all 7 foundation token schemas in ABI snapshot"
+        516,
+        "expected all foundation token schemas in ABI snapshot"
     );
     for (token_path, expected_tag) in [
         ("GameTokens.hover_outline", 0),
@@ -446,8 +448,13 @@ fn verify_resources(
 
 fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids: &BTreeSet<u32>) {
     let schemas = raw.u32_le(0).expect("token schema count");
-    assert_eq!(schemas, 7);
+    assert_eq!(schemas, 9);
     let expected_themes = BTreeSet::from([
+        "accent_amber",
+        "accent_blue",
+        "accent_pine",
+        "accent_rose",
+        "accent_zinc",
         "app_compact",
         "app_regular",
         "compact",
@@ -459,6 +466,9 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
         "hud_high_contrast",
         "light",
         "pine_light",
+        "radius_default",
+        "radius_sharp",
+        "radius_soft",
         "slate_dark",
         "studio_app_dark",
         "studio_app_slate_dark",
@@ -545,7 +555,7 @@ fn verify_tokens(strings: &[&str], raw: SafeBytes<'_>, slot_count: u32, icon_ids
     assert_eq!(emitted_themes, expected_themes);
     assert_eq!(&icon_slots, icon_ids);
     assert_eq!((bound_text_styles, inherited_text_styles), (2, 3));
-    assert_eq!(base_slots, 512);
+    assert_eq!(base_slots, 531);
     assert_eq!(physical_slots, slot_count as usize);
     assert!(remaining.is_empty());
 }

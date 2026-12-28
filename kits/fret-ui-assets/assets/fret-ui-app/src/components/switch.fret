@@ -74,11 +74,7 @@ export component Switch(
             h: track_height,
             pad_x: inset,
             align_y: .center,
-            radius: resolved_track_radius(
-                radii::radius_md(),
-                radii::radius_pill(),
-                track_height,
-            ),
+            radius: resolved_track_radius(radii::radius_md(), radii::radius_pill(), track_height),
             bg: $AppTokens.surface.track,
             box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient },
             a11y: .decorative,

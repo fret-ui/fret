@@ -391,7 +391,11 @@ export component Gallery(
                             a11y_label: t("fret-ui-studio-viewport-tools"),
                         ) {
                             Breadcrumb(items: scene_path, pad_x: $StudioTokens.space.sm)
-                            DockTabBar(tabs: workspace_tabs, active <=> active_view, h: clamp(184dp, 1fr, .unbounded)) {
+                            DockTabBar(
+                                tabs: workspace_tabs,
+                                active <=> active_view,
+                                h: clamp(184dp, 1fr, .unbounded),
+                            ) {
                                 fill panels(active_key) {
                                     if active_key == 2u64 {
                                         NodeGraph(
@@ -462,8 +466,14 @@ export component Gallery(
                                 playhead: 2.0,
                                 rows: tracks,
                                 ruler: ticks,
-                                track_width: touch_tracks ? 156dp + 4.5rem : density == .Comfortable ? 72dp + 4.5rem : max(112dp, 32dp + 4.5rem),
-                                h: max(164dp, track_height * 2.0 + max(touch_tracks ? 144dp : 100dp, 4rem)),
+                                track_width: touch_tracks ? 156dp + 4.5rem : density == .Comfortable ? 72dp + 4.5rem : max(
+                                    112dp,
+                                    32dp + 4.5rem,
+                                ),
+                                h: max(
+                                    164dp,
+                                    track_height * 2.0 + max(touch_tracks ? 144dp : 100dp, 4rem),
+                                ),
                             )
                         }
                     }

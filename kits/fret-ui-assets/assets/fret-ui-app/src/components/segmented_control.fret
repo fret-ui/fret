@@ -125,9 +125,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
     ...FocusSkin(invalid: invalid)
     when .focus_visible && !.disabled { box_shadow: null }
     when .focus_visible && .checked && !.disabled && !.pressed {
-        when .high_contrast {
-            box_shadow: { color: brand::solid_ink(), spread: 2px, inset: true }
-        }
+        when .high_contrast { box_shadow: { color: brand::solid_ink(), spread: 2px, inset: true } }
     }
 }
 

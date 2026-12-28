@@ -246,7 +246,14 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                             playhead: 2.0,
                             h: max(64dp, track_height) + max(touch_tracks ? 144dp : 100dp, 4rem),
                             track_width: touch_tracks ? 156dp + 4.5rem : max(112dp, 32dp + 4.5rem),
-                            rows: [{ id: "exposure", label: "Exposure", top: 0dp, height: track_height }],
+                            rows: [
+                                {
+                                    id: "exposure",
+                                    label: "Exposure",
+                                    top: 0dp,
+                                    height: track_height,
+                                },
+                            ],
                         )
                     }
                     studio::InspectorSection &scene_details(

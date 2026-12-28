@@ -91,7 +91,9 @@ skin CommandSearchRowSkin(coarse: Bool) {
     align_y: .center
     radius: radii::radius_lg()
     bg: $AppTokens.surface.elevated
-    when .high_contrast { box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong } }
+    when .high_contrast {
+        box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong }
+    }
 }
 
 skin CommandSearchSkin(coarse: Bool) {
@@ -699,12 +701,8 @@ export component CommandOption(
             }
         }
         if let glyph = item.icon {
-            Icon(
-                glyph: glyph,
-                size: 16dp,
-                color: $AppTokens.text.muted,
-                a11y: .decorative,
-            ) @visual_from(&option, .active, .selected, .disabled) {
+            Icon(glyph: glyph, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+                @visual_from(&option, .active, .selected, .disabled) {
                 when .active || .selected { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
@@ -788,9 +786,12 @@ export component CommandOption(
 }
 
 export(package) component RegisteredCommandRow(modal: Bool) wraps headless::CommandPalette::Option {
-    row(w: 100%, skin: CommandOptionSkin(coarse: $env.pointer_coarse, modal: modal), align_y: .center, gap: $AppTokens.space.sm)
-        as export part option: Skin<Paint, Typography>
-        @container(axis: .inline) {
+    row(
+        w: 100%,
+        skin: CommandOptionSkin(coarse: $env.pointer_coarse, modal: modal),
+        align_y: .center,
+        gap: $AppTokens.space.sm,
+    ) as export part option: Skin<Paint, Typography> @container(axis: .inline) {
         text("", w: 1fr, truncate: true, selectable: false)
             @wire(headless::CommandPalette::OptionLabel)
             as export part option_label: Skin<Paint, Typography> {
@@ -925,10 +926,7 @@ export component CommandPalette(
         ) @wire(headless::CommandPalette::Content) as export part content: Skin<Paint, Typography> {
             when modal { anchor: .center }
             on dismiss => emit self::dismiss()
-            row(
-                w: .fill,
-                skin: CommandSearchRowSkin(coarse: $env.pointer_coarse),
-            ) {
+            row(w: .fill, skin: CommandSearchRowSkin(coarse: $env.pointer_coarse)) {
                 if len(pages) > 0 {
                     CommandBackButton(label: back_label) {
                         on activate => emit self::back()
@@ -1037,7 +1035,10 @@ export component CommandPalette(
                                 modal: modal,
                                 compact_secondary: !variable_height,
                                 h: variable_height ? clamp(
-                                    app_target($env.pointer_coarse, $AppDensityTokens.control.height),
+                                    app_target(
+                                        $env.pointer_coarse,
+                                        $AppDensityTokens.control.height,
+                                    ),
                                     .fit,
                                     .unbounded,
                                 ) : command_row_extent,

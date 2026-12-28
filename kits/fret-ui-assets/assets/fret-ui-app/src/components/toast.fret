@@ -24,10 +24,7 @@ skin ToastSurfaceSkin {
     font_size: $AppTokens.font.size_sm
 }
 
-keyframes toast_enter {
-    from { transform: { y: 8dp } }
-    to { transform: { y: 0dp } }
-}
+keyframes toast_enter { from { transform: { y: 8dp } } to { transform: { y: 0dp } } }
 
 keyframes toast_exit { from { opacity: 1.0 } to { opacity: 0.0 } }
 

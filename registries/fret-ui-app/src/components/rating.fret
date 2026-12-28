@@ -91,13 +91,8 @@ export component Rating(
                     a11y: .decorative,
                 ) @wire(headless::Rating::Item) as export part item: Skin<Paint, Typography> {
                     // Keep the two half-star glyphs on disjoint paint clips.
-                    stack(
-                        anchor: .end,
-                        w: 100%,
-                        h: extent,
-                        overflow: .clip,
-                        a11y: .decorative,
-                    ) @visual_from(&star, .checked, .indeterminate, .disabled) {
+                    stack(anchor: .end, w: 100%, h: extent, overflow: .clip, a11y: .decorative)
+                        @visual_from(&star, .checked, .indeterminate, .disabled) {
                         when .checked { visible: false }
                         when .disabled && .checked { visible: false }
                         when .indeterminate { w: 50% }

@@ -94,11 +94,13 @@ const MODULES: &[&str] = &[
     "gallery.fret",
     "index.fret",
     "themes.fret",
+    "themes/accent.fret",
     "themes/comfortable.fret",
     "themes/dark.fret",
     "themes/high_contrast.fret",
     "themes/light.fret",
     "themes/pine_light.fret",
+    "themes/radius.fret",
 ];
 
 const APP_MANIFEST: &str = r#"
@@ -711,7 +713,7 @@ fn app_modules() -> Vec<String> {
 #[test]
 fn app_inventory_exports_and_format_are_canonical() {
     let modules = app_modules();
-    assert_eq!(MODULES.len(), 74);
+    assert_eq!(MODULES.len(), 76);
     assert_eq!(
         modules,
         MODULES

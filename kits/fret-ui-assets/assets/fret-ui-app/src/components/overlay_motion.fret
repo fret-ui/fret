@@ -83,20 +83,14 @@ export skin OverlayDescriptionSkin {
     overflow_wrap: .anywhere
 }
 
-export(package) keyframes popup_enter {
-    from { scale: 0.98 }
-    to { scale: 1.0 }
-}
+export(package) keyframes popup_enter { from { scale: 0.98 } to { scale: 1.0 } }
 
 export(package) keyframes popup_exit {
     from { opacity: 1.0; scale: 1.0 }
     to { opacity: 0.0; scale: 0.96 }
 }
 
-export(package) keyframes modal_enter {
-    from { scale: 0.97 }
-    to { scale: 1.0 }
-}
+export(package) keyframes modal_enter { from { scale: 0.97 } to { scale: 1.0 } }
 
 export(package) keyframes modal_exit {
     from { opacity: 1.0; scale: 1.0 }
