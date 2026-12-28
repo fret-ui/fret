@@ -60,6 +60,80 @@ export component Main() {
 }
 
 #[test]
+fn background_image_clears_on_null_condition_skin_and_reload() {
+    const SOURCE: &str = r#"@fret(1)
+extern readonly clear: Bool = "clear"
+skin Artwork {
+    bg_image: { src: "assets/hero.png" }
+    when .hover { bg_image: null }
+}
+export component Main() {
+    col {
+        row &direct(size: 10px, bg_image: null)
+        row &conditional(size: 10px, bg_image: clear ? null : { src: "assets/next.png" })
+        row &styled(size: 10px, skin: Artwork)
+        row &retained(size: 10px, bg_image: { src: "assets/hero.png" })
+    }
+}
+"#;
+    let compile = |src| {
+        FretBundle::compile_package(&image_package(src), "", None, &CompileOptions::default())
+            .unwrap()
+    };
+    let prior = compile(SOURCE);
+    let next =
+        compile(&SOURCE.replace("bg_image: { src: \"assets/hero.png\" })", "bg_image: null)"));
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let clear = store.path("clear");
+    assert!(store.set(clear, false.into()));
+    let paths = [clear];
+    let textures = [
+        (blake3_128(HERO_IMAGE), TextureId(9)),
+        (blake3_128(NEXT_IMAGE), TextureId(14)),
+    ];
+    let options = BundleMountOptions::default()
+        .with_textures(&textures)
+        .with_extern_paths(&paths);
+    let mut mounted = prior.mount("Main", &mut tree, &mut store, options).unwrap();
+    let retained = mounted.named_node("retained").unwrap();
+    let styled = mounted.named_node("styled").unwrap();
+    let root = mounted.root();
+    let images = |tree: &mut UiTree| {
+        tree.layout(LayoutPass::new(ViewportMetrics::new([80., 80.])));
+        let mut list = DrawList::new();
+        extract_draw_list(
+            tree,
+            root,
+            &mut TextLayoutCache::new(),
+            &mut PaintCache::new(),
+            1.,
+            &mut list,
+        );
+        list.commands()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::Sprite { texture, .. } => Some(texture.0),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(images(&mut tree), [14, 9, 9]);
+    assert!(store.set(clear, true.into()));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(images(&mut tree), [9, 9]);
+    tree.set_pseudo_state(styled, fret_core::PseudoState::HOVERED, true);
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(images(&mut tree), [9]);
+    mounted
+        .reload(&next, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(mounted.named_node("retained"), Some(retained));
+    assert!(images(&mut tree).is_empty());
+    assert_eq!(mounted.lower_fault_count(), 0);
+}
+
+#[test]
 fn general_asset_properties_enter_the_bundle_resource_table() {
     let fs = image_package(
         r#"@fret(1)

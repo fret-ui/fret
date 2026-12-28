@@ -559,7 +559,7 @@ use PropType::*;
 const fn intrinsic_kind(prop: fret_loader::schema::BuiltinProp) -> PropType {
     use fret_loader::schema::PropertyDomain as D;
     match prop.domain() {
-        D::Length | D::Insets | D::Size => Length,
+        D::Length | D::NonPercentLength | D::Insets | D::Size => Length,
         D::Color | D::Paint => Color,
         D::Int | D::Number | D::Opacity => Scalar,
         D::String => Text,

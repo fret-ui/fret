@@ -119,6 +119,35 @@ fn paths<const N: usize>(paths: [&str; N]) -> BTreeSet<String> {
 }
 
 #[test]
+fn manifest_font_and_cursor_errors_precede_container_emission() {
+    let mut fs = app_files(
+        "export component App() { row }",
+        r#"
+[fonts.families]
+"Panel" = { files = ["regular.ttf", "missing.ttf", "broken.ttf"] }
+[assets.cursors.pointer]
+file = "missing.png"
+hotspot = [0, 0]
+"#,
+    );
+    fs.insert_bytes("app/regular.ttf", super::exemplars::metrics_font());
+    fs.insert_bytes("app/broken.ttf", vec![0; 16]);
+    let output = app(&fs);
+    for path in ["missing.ttf", "broken.ttf", "missing.png"] {
+        reject(&output, "E606", path);
+    }
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E606")
+            .count(),
+        3
+    );
+    assert!(output.diagnostics.iter().all(|d| d.code != "E608"));
+}
+
+#[test]
 fn compile_package_reports_asset_paths_for_app_and_library() {
     let mut fs = app_files(
         r#"

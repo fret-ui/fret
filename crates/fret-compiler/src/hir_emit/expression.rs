@@ -113,14 +113,17 @@ pub(super) fn constant(v: V, want: Option<u16>) -> Result<Expr> {
         V::Length {
             unit_tag,
             value_bits,
-        } => bits(
-            want.unwrap_or(if unit_tag == 2 {
+        } => {
+            let ty = want.unwrap_or(if unit_tag == 2 {
                 TY_SIZE_SPEC_ID
             } else {
                 TY_LENGTH_ID
-            }),
-            length_bits(unit_tag, f32::from_bits(value_bits)),
-        ),
+            });
+            if !matches!(ty, TY_LENGTH_ID | TY_SIZE_SPEC_ID | TY_TRACK_SIZE_ID) {
+                return Err(INVALID);
+            }
+            bits(ty, length_bits(unit_tag, f32::from_bits(value_bits)))
+        }
         V::String(s) => Expr {
             ty: TY_STRING_ID,
             kind: E::Constant(Constant::String(s)),
@@ -152,7 +155,12 @@ impl Owner<'_, '_> {
 
     #[cfg_attr(debug_assertions, inline(never))]
     fn coerce_expr(&self, value: Expr, want: Option<u16>) -> Result<Expr> {
-        if want == Some(TY_NUMBER_ID) && value.ty == TY_INT_ID {
+        if want.map(crate::model::types::base) == Some(TY_NUMBER_ID)
+            && matches!(value.ty, TY_INT_ID | TY_RATIO_ID)
+        {
+            if let Some(number) = crate::model::tokens::fold_unary(dag::ARITH_NUMBER, &value) {
+                return Ok(bits(TY_NUMBER_ID, number));
+            }
             return Ok(Expr {
                 ty: TY_NUMBER_ID,
                 kind: E::Unary {
@@ -193,6 +201,11 @@ impl Owner<'_, '_> {
             .copied()
             .flatten();
         let want = match (b.exprs().get(id), operand) {
+            // Parse a percentage in its source domain before widening to the ABI slot.
+            (
+                Some(HirExpr::Literal(Literal::Length(_))),
+                Some(sema::types::PrimitiveType::Ratio),
+            ) => Some(TY_RATIO_ID),
             (
                 Some(HirExpr::Literal(Literal::Int(n))),
                 Some(
@@ -245,11 +258,6 @@ impl Owner<'_, '_> {
                 args,
                 has_argument_list: true,
             } if want.is_some() => self.expr_variant(id, name, args, want),
-            HirExpr::Literal(Literal::Length(k))
-                if want == Some(TY_RATIO_ID) && b.text(k).is_some_and(|s| s.ends_with('%')) =>
-            {
-                self.expr_ratio(k)
-            }
             HirExpr::Literal(Literal::Null) => Ok(bits(TY_NULL_LITERAL, 0)),
             HirExpr::Call { callee, args }
                 if sema::body_path_string(b, callee).as_deref() == Some("t") =>
@@ -700,19 +708,6 @@ impl Owner<'_, '_> {
     }
 
     #[cfg_attr(debug_assertions, inline(never))]
-    fn expr_ratio(&mut self, k: Symbol) -> Result<Expr> {
-        let b = self.body;
-        let value = b
-            .text(k)
-            .and_then(|s| s.strip_suffix('%'))
-            .ok_or(INVALID)?
-            .replace('_', "")
-            .parse::<f64>()
-            .map_err(|_| INVALID)?;
-        Ok(bits(TY_RATIO_ID, (value / 100.).to_bits()))
-    }
-
-    #[cfg_attr(debug_assertions, inline(never))]
     fn expr_translation(&mut self, args: Slice<HirArg>) -> Result<Expr> {
         let b = self.body;
         let [HirArg::Value(e), rest @ ..] = args.get(b.args()).ok_or(INVALID)? else {
@@ -1053,9 +1048,14 @@ impl Owner<'_, '_> {
             "x" => Some(TY_RATIO_SCALE_ID),
             _ => want,
         };
+        let source = (want == Some(TY_RATIO_ID)).then(|| {
+            self.resolver
+                .types
+                .primitive(sema::types::PrimitiveType::Ratio)
+        });
         let v = self
             .resolver
-            .eval_const_expr(self.origin, b, id, &BTreeMap::new(), None)
+            .eval_const_expr(self.origin, b, id, &BTreeMap::new(), source)
             .ok_or(INVALID)?;
         constant(v, want)
     }

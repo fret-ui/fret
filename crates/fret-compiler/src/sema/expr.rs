@@ -8,6 +8,7 @@ pub(crate) fn visit_expr(b: &BodyHir, e: ExprId, visit: impl FnMut(ExprId, HirEx
 mod directives;
 pub(crate) use directives::hir_mod_track_peak;
 pub(super) mod domains;
+pub(crate) use domains::branches;
 mod provenance;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -4706,6 +4707,22 @@ impl<'a> ExprChecker<'a> {
                         .as_ref()
                         .and_then(|wf| wf.iter().find(|(n, _)| n == &fname).map(|(_, t)| *t));
                     let fty = match hint {
+                        // Bracketed transform pivots have the same fixed arity as tuples.
+                        Some(h)
+                            if fname == "pivot"
+                                && want.is_some_and(|t| {
+                                    matches!(self.resolver.types.get(t), TypeKind::Record(_))
+                                })
+                                && matches!(self.resolver.types.get(h), TypeKind::Tuple(_))
+                                && let Some(&HirExpr::List(items)) =
+                                    self.body.exprs().get(unwrap_group(self.body, e))
+                                && items.get(self.body.args()).is_some_and(|args| {
+                                    args.iter().all(|a| matches!(a, HirArg::Value(_)))
+                                }) =>
+                        {
+                            let ty = self.check_tuple(items, env, Some(h));
+                            self.assign_value(e, ty, h)
+                        }
                         Some(h) => self.check_expr_assigned(e, env, h),
                         None => self.check_expr(e, env, None),
                     };
@@ -5058,8 +5075,7 @@ impl<'a> ExprChecker<'a> {
                 }
                 text_ty = Some(ty);
             } else {
-                let hint = self.property_hint(key);
-                let ty = self.check_expr(eid, env, hint);
+                let ty = self.check_property(key, eid, env);
                 TaintFirewall::check_sink(
                     &self.resolver.types,
                     ty,
@@ -6112,6 +6128,7 @@ impl TypeArena {
         }
         let prim = match domain {
             Some(PropertyDomain::Opacity) => PrimitiveType::Ratio,
+            Some(PropertyDomain::NonPercentLength) => PrimitiveType::NonPercentLength,
             Some(PropertyDomain::Paint) => PrimitiveType::Color,
             Some(PropertyDomain::UpperBound) => PrimitiveType::UpperBound,
             Some(PropertyDomain::Toggle) => PrimitiveType::Bool,
@@ -6299,6 +6316,9 @@ fn sema_hints_cover_every_intrinsic_wire_domain() {
         let hint = types.property_hint(prop.as_str());
         match prop.domain() {
             D::Tracks | D::Shadows => assert!(hint.and_then(|t| types.list_elem(t)).is_some()),
+            D::NonPercentLength => {
+                assert_eq!(hint, Some(types.primitive(PrimitiveType::NonPercentLength)))
+            }
             D::Opacity => assert_eq!(hint, Some(types.primitive(PrimitiveType::Ratio))),
             D::Paint => assert_eq!(hint, Some(types.primitive(PrimitiveType::Color))),
             D::Toggle => assert_eq!(hint, Some(types.primitive(PrimitiveType::Bool))),

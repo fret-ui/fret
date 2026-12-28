@@ -74,6 +74,8 @@ pub enum PropertyDomain {
     Gradient,
     /// Length.
     Length,
+    /// Length excluding percentages, with the same wire representation as Length.
+    NonPercentLength,
     /// String.
     String,
     /// Angle.
@@ -108,9 +110,12 @@ impl PropertyDomain {
     pub const fn abi_type(self) -> Option<u16> {
         match self {
             Self::Size => Some(crate::TY_SIZE_SPEC_ID),
-            Self::UpperBound | Self::Radius | Self::Tolerance | Self::Insets | Self::Length => {
-                Some(crate::TY_LENGTH_ID)
-            }
+            Self::UpperBound
+            | Self::Radius
+            | Self::Tolerance
+            | Self::Insets
+            | Self::Length
+            | Self::NonPercentLength => Some(crate::TY_LENGTH_ID),
             Self::Keyword | Self::U64 => Some(crate::TY_U64_ID),
             Self::Opacity | Self::Number => Some(crate::TY_NUMBER_ID),
             Self::RatioScale => Some(crate::TY_RATIO_SCALE_ID),
@@ -432,7 +437,7 @@ impl_builtin_props! {
         (Skin, "skin", Skin, false, 0, false, "Static skin attachment (`skin`)."),
         (Bg, "bg", Paint, false, CAP_PAINT, true, "Background color or gradient (`bg`)."),
         (BgClip, "bg_clip", Keyword, false, CAP_PAINT, true, "Background clip box (`bg_clip`).", BgClipKeyword::NAMES),
-        (BgImage, "bg_image", Record, false, CAP_PAINT, true, "Background image (`bg_image`)."),
+        (BgImage, "bg_image", Record, true, CAP_PAINT, true, "Background image (`bg_image`)."),
         (Outline, "outline", Record, false, CAP_PAINT, true, "Focus/selection outer ring (`outline`)."),
         (Opacity, "opacity", Opacity, false, CAP_PAINT, true, "Node opacity (`opacity`)."),
         (PixelSnap, "pixel_snap", Keyword, false, CAP_PAINT, true, "Per-node pixel snapping toggle (`pixel_snap`).", PixelSnapKeyword::NAMES),
@@ -497,7 +502,7 @@ impl_builtin_props! {
         (TextAlign, "text_align", Keyword, false, CAP_TYPOGRAPHY, true, "Text horizontal alignment (`text_align`).", TextAlignKeyword::NAMES),
         (FontStyle, "font_style", Keyword, false, CAP_TYPOGRAPHY, true, "Font slant style (`font_style`).", FontStyleKeyword::NAMES),
         (FontNumeric, "font_numeric", Keyword, false, CAP_TYPOGRAPHY, true, "Numeric glyph figures (`font_numeric`).", FontNumericKeyword::NAMES),
-        (LetterSpacing, "letter_spacing", Length, false, CAP_TYPOGRAPHY, true, "Letter tracking (`letter_spacing`)."),
+        (LetterSpacing, "letter_spacing", NonPercentLength, false, CAP_TYPOGRAPHY, true, "Letter tracking (`letter_spacing`)."),
         (Lang, "lang", String, true, CAP_TYPOGRAPHY, true, "BCP-47 language tag (`lang`)."),
         (OverflowWrap, "overflow_wrap", Keyword, false, CAP_TYPOGRAPHY, true, "Overflow word wrapping (`overflow_wrap`).", OverflowWrapKeyword::NAMES),
         (TextStyle, "text_style", TextStyle, false, CAP_TYPOGRAPHY, true, "Named text style composite (`text_style`)."),
@@ -684,11 +689,11 @@ impl BuiltinProp {
         use crate::*;
         use PropertyDomain as D;
         let prop = self.for_host(host);
-        if !prop.accepts_host(host) {
+        if !prop.accepts_host(host) || (ty & NULLABLE_TYPE_BIT != 0 && !prop.source_nullable()) {
             return false;
         }
         if ty == TY_NULL_LITERAL {
-            return prop.source_nullable();
+            return true;
         }
         let base = ty & !NULLABLE_TYPE_BIT;
         let nominal = base >= FIRST_NOMINAL_TYPE_ID;
@@ -740,6 +745,28 @@ impl BuiltinProp {
         }
     }
 
+    /// Optional controller inputs that share names with required node flags.
+    pub fn accepts_optional_bool_port(self, port: &str) -> bool {
+        let port = port.strip_prefix("headless::").unwrap_or(port);
+        matches!(
+            (self, port),
+            (
+                Self::Open,
+                "Select"
+                    | "select"
+                    | "Combobox"
+                    | "combobox"
+                    | "Autocomplete"
+                    | "autocomplete"
+                    | "Menu"
+                    | "menu"
+            ) | (
+                Self::SafeCorridor,
+                "Menu" | "menu" | "ContextMenu" | "context_menu"
+            )
+        )
+    }
+
     /// A scalar style handle is legal only when every result arm is a token
     /// address. Parameters use the nominal layout, never an untyped u64.
     pub fn accepts_binding(
@@ -751,6 +778,9 @@ impl BuiltinProp {
     ) -> bool {
         use crate::*;
         let port = controller.unwrap_or(host);
+        if ty == (TY_BOOL_ID | NULLABLE_TYPE_BIT) && self.accepts_optional_bool_port(port) {
+            return true;
+        }
         let port = port.strip_prefix("headless::").unwrap_or(port);
         match (self, port) {
             (Self::Min | Self::Max, _) => {
@@ -801,6 +831,7 @@ impl BuiltinProp {
             || matches!(
                 self,
                 Self::Color
+                    | Self::Skin
                     | Self::Bg
                     | Self::Fill
                     | Self::Tint
@@ -3263,6 +3294,31 @@ mod tests {
     }
 
     #[test]
+    fn optional_bool_ports_are_limited_to_their_controllers() {
+        use crate::*;
+        for (prop, controller) in [
+            (BuiltinProp::Open, "Select"),
+            (BuiltinProp::Open, "Combobox"),
+            (BuiltinProp::Open, "Autocomplete"),
+            (BuiltinProp::Open, "Menu"),
+            (BuiltinProp::SafeCorridor, "Menu"),
+            (BuiltinProp::SafeCorridor, "ContextMenu"),
+        ] {
+            let optional = TY_BOOL_ID | NULLABLE_TYPE_BIT;
+            assert!(!prop.accepts_abi("col", optional));
+            assert!(!prop.accepts_binding("col", None, optional, &[]));
+            assert!(!prop.accepts_binding("col", Some("Button"), optional, &[]));
+            assert!(prop.accepts_binding("col", Some(controller), optional, &[]));
+            assert!(!prop.accepts_binding(
+                "col",
+                Some(controller),
+                TY_INT_ID | NULLABLE_TYPE_BIT,
+                &[]
+            ));
+        }
+    }
+
+    #[test]
     fn every_property_domain_checks_its_wire_type() {
         use crate::*;
         use PropertyDomain as D;
@@ -3282,7 +3338,12 @@ mod tests {
                 D::Int => TY_INT_ID,
                 D::U64 | D::Keyword => TY_U64_ID,
                 D::Number | D::Opacity => TY_NUMBER_ID,
-                D::Length | D::UpperBound | D::Radius | D::Insets | D::Tolerance => TY_LENGTH_ID,
+                D::Length
+                | D::NonPercentLength
+                | D::UpperBound
+                | D::Radius
+                | D::Insets
+                | D::Tolerance => TY_LENGTH_ID,
                 D::Size => TY_SIZE_SPEC_ID,
                 D::Angle => TY_ANGLE_ID,
                 D::Duration => TY_DURATION_ID,
@@ -3307,6 +3368,17 @@ mod tests {
             };
             assert!(prop.accepts_abi(host, valid), "{prop:?}");
             assert!(!prop.accepts_abi(host, invalid), "{prop:?}");
+            assert!(
+                !prop.accepts_abi(host, invalid | NULLABLE_TYPE_BIT),
+                "{prop:?}"
+            );
+            for ty in [valid | NULLABLE_TYPE_BIT, TY_NULL_LITERAL] {
+                assert_eq!(
+                    prop.accepts_abi(host, ty),
+                    prop.source_nullable(),
+                    "{prop:?} {ty}"
+                );
+            }
         }
         assert!(!BuiltinProp::Mask.accepts_binding("col", None, TY_BOOL_ID, &[]));
         assert!(BuiltinProp::Mask.accepts_binding("col", Some("PinInput"), TY_BOOL_ID, &[]));

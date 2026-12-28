@@ -566,6 +566,69 @@ fn flow_spacers_follow_the_effective_axis_through_nested_contents() {
 }
 
 #[test]
+fn ratio_percentages_reach_numeric_paint_and_transform_slots() {
+    let (tree, _, mount) = mount(
+        r#"export component Main() {
+        row &panel(opacity: 50%, corner_smoothing: 25%, transform: { pivot: [50%, 25%] }) {
+            text &caption("abcd", visible_ratio: 50%)
+            sprite &meter(radial_fill: 50%)
+        }
+    }"#,
+    );
+    let node = |name| mount.named_node(name).unwrap();
+    assert_eq!(tree.style(node("panel")).unwrap().opacity, 0.5);
+    assert_eq!(tree.style(node("panel")).unwrap().corner_smoothing, 0.25);
+    assert_eq!(tree.transform(node("panel")).unwrap().origin, [0.5, 0.25]);
+    assert_eq!(
+        tree.text_style(node("caption")).unwrap().reveal,
+        fret_core::text::RevealLimit::Ratio(0.5)
+    );
+    assert_eq!(tree.sprite_radial_fill(node("meter")).unwrap().amount, 0.5);
+}
+
+#[test]
+fn runtime_binding_matrix_respects_source_nullability() {
+    use fret_core::text::RevealLimit;
+    use fret_loader::{
+        NULLABLE_TYPE_BIT, TY_BOOL_ID, TY_NULL_LITERAL, TY_NUMBER_ID, schema::BuiltinProp,
+    };
+    for (prop, nullable) in [
+        (BuiltinProp::Opacity, false),
+        (BuiltinProp::VisibleRatio, true),
+    ] {
+        for (ty, valid) in [
+            (TY_NUMBER_ID, true),
+            (TY_NUMBER_ID | NULLABLE_TYPE_BIT, nullable),
+            (TY_NULL_LITERAL, nullable),
+            (TY_BOOL_ID, false),
+            (TY_BOOL_ID | NULLABLE_TYPE_BIT, false),
+        ] {
+            assert_eq!(
+                prop.accepts_binding("text", None, ty, &[]),
+                valid,
+                "{prop:?} {ty}"
+            );
+        }
+    }
+    let (tree, _, mounted) = mount(
+        r#"export component Main() {
+        text &base("abc", opacity: 0.5, visible_ratio: 0.5)
+        text &optional("abc", visible_ratio: changed ? null : 0.25)
+        text &empty("abc", visible_ratio: null)
+    }"#,
+    );
+    let node = |name| mounted.named_node(name).unwrap();
+    let reveal = |name| {
+        tree.text_style(node(name))
+            .map_or(RevealLimit::All, |style| style.reveal)
+    };
+    assert_eq!(tree.style(node("base")).unwrap().opacity, 0.5);
+    assert_eq!(reveal("base"), RevealLimit::Ratio(0.5));
+    assert_eq!(reveal("optional"), RevealLimit::Ratio(0.25));
+    assert_eq!(reveal("empty"), RevealLimit::All);
+}
+
+#[test]
 fn nullable_bindings_and_reveal_cascade_are_fault_free() {
     use fret_core::text::RevealLimit;
     let (mut tree, mut store, mut mount) = mount(
@@ -1002,7 +1065,7 @@ fn scalar_clamp_and_border_box_percentages_follow_resize() {
                     frame &second(size: 5px)
                 }
                 frame &helper(w: spacing(24.0), h: spacing(1.0))
-                text("abc", font_size: 125%, letter_spacing: 5%)
+                text("abc", font_size: 125%, letter_spacing: 1px)
             }
         }"#,
     );
@@ -1066,7 +1129,7 @@ fn percent_stroke_and_optional_clamp_use_live_values() {
 #[test]
 fn typography_percent_programs_resolve_against_root_font_size() {
     typography(
-        r#"export component Main(){ text &leaf("leaf", font_size:changed ? 150% : 75%, font_weight:changed ? 700 : 400, letter_spacing:changed ? min(2px, 6.25%) : 0px, font_numeric:changed ? .tabular : .proportional) }"#,
+        r#"export component Main(){ text &leaf("leaf", font_size:changed ? 150% : 75%, font_weight:changed ? 700 : 400, letter_spacing:changed ? min(2px, 1px) : 0px, font_numeric:changed ? .tabular : .proportional) }"#,
     );
 }
 
@@ -1170,7 +1233,7 @@ fn percent_blur_respects_accessibility_and_later_paint() {
 #[test]
 fn rich_spans_resolve_composite_font_percentages() {
     let (tree, _, mount) = mount(
-        r#"export component Main(){ rich_text &caption(rich([span("Hello",font_size:min(20px,50%),letter_spacing:min(2px,5%))])) }"#,
+        r#"export component Main(){ rich_text &caption(rich([span("Hello",font_size:min(20px,50%),letter_spacing:min(2px,0.8px))])) }"#,
     );
     let Some(NodeKind::RichText(text)) = tree.kind(mount.named_node("caption").unwrap()) else {
         panic!("expected rich text")

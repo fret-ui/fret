@@ -2189,6 +2189,7 @@ fn property_domain_matrix_rejects_incompatible_sources() {
         (D::Int, "row", "z_index", "true"),
         (D::Bool, "row", "visible", "2dp"),
         (D::Length, "row", "gap", "true"),
+        (D::NonPercentLength, "text", "letter_spacing", "20%"),
         (D::Insets, "row", "pad", "true"),
         (D::Skin, "row", "skin", "true"),
         (D::Paint, "row", "bg", "true"),

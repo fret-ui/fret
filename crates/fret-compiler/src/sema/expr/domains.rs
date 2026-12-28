@@ -90,7 +90,7 @@ pub(super) fn integer(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<i64> {
     }
 }
 
-pub(super) fn branches(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
+pub(crate) fn branches(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
     let mut out = Vec::new();
     let mut stack = vec![e];
     while let Some(id) = stack.pop() {
@@ -640,12 +640,11 @@ impl ExprChecker<'_> {
         // The taint sink below the property check owns secret diagnostics.
         let valid = if ty == TypeId::ERROR || t.is_unknown(ty) || t.taint(ty) != Taint::Public {
             true
-        } else if t.is_null(ty)
-            || t.is_option(ty) && native.is_none() && property.is_some_and(|p| !p.source_nullable())
-        {
-            native.is_some()
-                || property
-                    .is_none_or(|p| p.source_nullable() && p.accepts_host(tag.unwrap_or_default()))
+        } else if t.is_null(ty) {
+            property.is_none_or(|p| p.source_nullable() && p.accepts_host(tag.unwrap_or_default()))
+        } else if t.is_option(ty) && property.is_some_and(|p| !p.source_nullable()) {
+            prim == Some(PrimitiveType::Bool)
+                && property.is_some_and(|p| p.accepts_optional_bool_port(tag.unwrap_or_default()))
         } else {
             match native {
                 Some(Native::Exact(id)) => {
@@ -716,6 +715,7 @@ impl ExprChecker<'_> {
                                 ))
                         }
                         Some(D::Tolerance) => length || dot == Some("infinite"),
+                        Some(D::NonPercentLength) => prim == Some(P::NonPercentLength),
                         Some(D::Length) => {
                             length || (key.starts_with("margin_") && dot == Some("auto"))
                         }

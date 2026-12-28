@@ -270,6 +270,32 @@ pub(crate) fn source_assets(
         let mut references = Vec::new();
         let mut seen = BTreeSet::new();
         let mut catalogs = BTreeMap::new();
+        let fonts: BTreeSet<_> = m.font_families.values().flat_map(|f| &f.files).collect();
+        for &path in &fonts {
+            if spec
+                .resources
+                .get(path)
+                .and_then(|bytes| font_metrics(bytes))
+                .is_none()
+            {
+                diagnostics.push(CompilerDiagnostic::error(
+                    "E606",
+                    join_path(&spec.root, path),
+                    None,
+                    format!("missing or invalid font file `{path}`"),
+                ));
+            }
+        }
+        for cursor in m.cursors.values() {
+            if !spec.resources.contains_key(&cursor.file) {
+                diagnostics.push(CompilerDiagnostic::error(
+                    "E606",
+                    join_path(&spec.root, &cursor.file),
+                    None,
+                    format!("missing cursor file `{}`", cursor.file),
+                ));
+            }
+        }
         if let Some(c) = &m.i18n {
             let dir = c.canonical.rsplit_once('/').map_or("", |(dir, _)| dir);
             for path in std::iter::once(c.canonical.clone()).chain(
@@ -312,7 +338,8 @@ pub(crate) fn source_assets(
             }
         }
         for (path, bytes) in &spec.resources {
-            if let Some(kind) = asset_kind(path)
+            if !fonts.contains(path)
+                && let Some(kind) = asset_kind(path)
                 && asset_size(
                     path,
                     kind,
@@ -405,11 +432,16 @@ pub(crate) fn source_assets(
                     }
                 }
                 for &attr in body.attrs().values() {
-                    if let HirAttr::Property(Some(k), expr) = attr
-                        && body.text(k) == Some("bg_image")
-                        && let Some(HirExpr::Record(args)) =
-                            body.exprs().get(sema::unwrap_group(body, expr))
-                    {
+                    let HirAttr::Property(Some(k), expr) = attr else {
+                        continue;
+                    };
+                    if body.text(k) != Some("bg_image") {
+                        continue;
+                    }
+                    for branch in sema::expr::branches(body, expr) {
+                        let Some(HirExpr::Record(args)) = body.exprs().get(branch) else {
+                            continue;
+                        };
                         for &arg in args.get(body.args()).unwrap_or_default() {
                             if let HirArg::Named(k, e) = arg
                                 && body.text(k) == Some("src")

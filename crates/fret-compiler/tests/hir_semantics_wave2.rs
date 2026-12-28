@@ -2148,12 +2148,34 @@ export fn a(x: Int) -> Int = call(x)"#
 }
 
 #[test]
+fn property_nullability_checks_base_optional_null_and_incompatible_sources() {
+    for (key, nullable) in [("opacity", false), ("visible_ratio", true)] {
+        for (value, valid) in [
+            ("0.5", true),
+            ("amount", nullable),
+            ("null", nullable),
+            ("true", false),
+        ] {
+            let source = format!(
+                "export component App(amount: Number?) {{ text(\"abc\", {key}: {value}) }}"
+            );
+            if valid {
+                accepts(&source);
+            } else {
+                rejects(&source, "E205");
+            }
+        }
+    }
+}
+
+#[test]
 fn non_percent_length_survives_aliases_and_field_context() {
     for src in [
         "export component App() { let x: NonPercentLength = 20%; row }",
         "type Id<T> = T\nexport component App(x: Id<NonPercentLength> = 20%) { row }",
         "struct Measure { len: NonPercentLength }\nexport component App() { let m: Measure = { len: 20% }; row }",
         "struct Measure { len: NonPercentLength = 20% }",
+        "export component App() { text(\"abc\", letter_spacing: 20%) }",
     ] {
         rejects(src, "E205");
     }
