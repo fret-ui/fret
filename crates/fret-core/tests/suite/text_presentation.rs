@@ -728,3 +728,38 @@ fn decorative_fixed_text_accepts_v1_axis_sizing_and_overflow_clip() {
     assert_eq!(observer.0.lock().unwrap().last().copied(), Some(0));
     assert_eq!(tree.bounds(slot), bounds);
 }
+
+#[test]
+fn exclusive_reveal_replaces_the_other_limit_without_changing_shaping_mode() {
+    use fret_core::text::RevealLimit;
+    let mut tree = UiTree::new();
+    let id = tree.spawn(NodeKind::Text("ABCD".into()), NodeStyle::default());
+    let mut cache = cache(AHEM);
+    let mut initial = TextStyle::default();
+    assert!(initial.set_reveal_limit(RevealLimit::Ratio(0.25)));
+    assert!(!initial.set_reveal_limit(RevealLimit::Ratio(f32::NAN)));
+    initial.visible_chars = Some(3);
+    style(&mut tree, id, initial);
+    solve(&mut tree, &mut cache);
+    assert_eq!(draw(&tree, id, &mut cache).glyphs().len(), 1);
+    tree.clear_dirty();
+    assert!(
+        tree.node_mut(id)
+            .unwrap()
+            .set_reveal_limit(RevealLimit::Chars(3))
+    );
+    assert_eq!(tree.dirty_flags(id), DirtyFlags::PAINT);
+    assert_eq!(draw(&tree, id, &mut cache).glyphs().len(), 3);
+    assert!(tree.set_reveal_limit(id, RevealLimit::Ratio(1.)).unwrap());
+    assert_eq!(tree.text_style(id).unwrap().visible_chars, None);
+    assert_eq!(draw(&tree, id, &mut cache).glyphs().len(), 4);
+    property(&mut tree, id, "visible-chars-mode", "before-shaping".into());
+    tree.clear_dirty();
+    assert!(tree.set_reveal_limit(id, RevealLimit::All).unwrap());
+    assert!(tree.dirty_flags(id).contains(DirtyFlags::LAYOUT));
+    assert_eq!(
+        tree.text_style(id).unwrap().visible_chars_mode,
+        VisibleCharsMode::BeforeShaping
+    );
+    assert!(!tree.set_reveal_limit(id, RevealLimit::All).unwrap());
+}

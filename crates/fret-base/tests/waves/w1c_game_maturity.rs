@@ -871,6 +871,14 @@ export component Main() {
         Some(0)
     );
 
+    let stale_ratio = |tree: &mut UiTree| {
+        assert!(
+            tree.node_mut(tw_text)
+                .unwrap()
+                .apply_property("visible-ratio", &UiValue::F64(0.1))
+        );
+    };
+    stale_ratio(&mut tree);
     runtime.advance(&mut tree, &mut store, 1, Duration::from_millis(120));
     let revealed = runtime.typewriter_visible_chars(tw_id).unwrap();
     assert!(
@@ -881,6 +889,11 @@ export component Main() {
         tree.text_content(tw_text).map(|text| text.as_str()),
         Some("Hi, hero!")
     );
+
+    let style = tree.text_style(tw_text).unwrap();
+    assert_eq!(style.visible_chars, Some(revealed as u32));
+    assert_eq!(style.visible_ratio, None);
+    stale_ratio(&mut tree);
 
     // Confirm once skips to complete; confirm again emits advance.
     let tw_btn = tree.find_by_key(root, "tw_btn").unwrap();
@@ -896,6 +909,7 @@ export component Main() {
         },
     );
     assert_eq!(tree.text_style(tw_text).and_then(|s| s.visible_chars), None);
+    assert_eq!(tree.text_style(tw_text).and_then(|s| s.visible_ratio), None);
     let actions = store
         .publish_frame(&mut tree, [&mut mounted])
         .unwrap()

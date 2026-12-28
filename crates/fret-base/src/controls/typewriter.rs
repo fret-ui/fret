@@ -11,7 +11,7 @@ use fret_core::{
     behaviors::Interaction,
     input::{ControlKeys, KeyCode, PointerButton},
     semantics::{LiveRegion, SemanticsRole as R},
-    text::TextContent,
+    text::{RevealLimit, TextContent},
 };
 use fret_data::{
     UiValue,
@@ -202,20 +202,12 @@ impl Typewriter {
                 let _ = tree.set_text_authoritative(text_node, self.text.clone());
             }
         }
-        let target_visible = if self.effective_reduced_motion(tree) || self.is_complete() {
-            None
+        let limit = if self.effective_reduced_motion(tree) || self.is_complete() {
+            RevealLimit::All
         } else {
-            Some(u32::try_from(self.visible_chars).unwrap_or(u32::MAX))
+            RevealLimit::Chars(u32::try_from(self.visible_chars).unwrap_or(u32::MAX))
         };
-        if tree.text_style(text_node).and_then(|s| s.visible_chars) != target_visible
-            && let Ok(mut node) = tree.node_mut(text_node)
-        {
-            let value = match target_visible {
-                Some(count) => UiValue::I64(i64::from(count)),
-                None => UiValue::Null,
-            };
-            let _ = node.apply_property("visible-chars", &value);
-        }
+        let _ = tree.set_reveal_limit(text_node, limit);
     }
 
     pub(crate) fn project(

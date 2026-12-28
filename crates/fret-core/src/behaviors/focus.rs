@@ -175,7 +175,7 @@ struct LogicalFocusOrigin {
     surface_scope: ScopeId,
     seat_generation: u64,
     focus_revision: u64,
-    focus: OccupantId,
+    focus: Option<OccupantId>,
     owner: OccupantId,
     focus_opening: Option<ScopeId>,
     owner_opening: Option<ScopeId>,
@@ -261,7 +261,9 @@ impl FocusState {
         self.logical_targets.remove(&node);
         self.logical_requests.retain(|_, request| {
             let origin = &request.origin;
-            origin.owner.node != node && origin.surface.node != node && origin.focus.node != node
+            origin.owner.node != node
+                && origin.surface.node != node
+                && origin.focus.is_none_or(|focus| focus.node != node)
         });
         self.restores
             .retain(|request| request.owner != node && request.surface != node);
@@ -587,8 +589,9 @@ impl UiTree {
         }
     }
 
-    /// Requests a logical row without moving focus. Keep the initiating focus live while
-    /// revealing the row, then pass the bound occupant to [`Self::complete_logical_focus`].
+    /// Requests a logical row without moving focus. Keep the initiating focus live or
+    /// recycle its slot through [`Self::reset_virtual_subtrees`]. Complete the request
+    /// with the newly bound occupant via [`Self::complete_logical_focus`].
     /// A new request supersedes the previous request for this seat.
     pub fn request_logical_focus(
         &mut self,
@@ -598,6 +601,7 @@ impl UiTree {
         key: SmolStr,
     ) -> Option<u64> {
         let origin = self.logical_focus_origin(surface, seat, owner)?;
+        origin.focus?;
         let id = crate::tree::next_identity();
         self.cancel_nav_continuation(surface, seat);
         self.focus
@@ -683,10 +687,10 @@ impl UiTree {
         seat: SeatId,
         owner: NodeId,
     ) -> Option<LogicalFocusOrigin> {
-        let focus = self.focused_for_seat(seat)?;
+        let focus = self.focused_for_seat(seat);
         if self.focus_surface(seat) != Some(surface)
             || !self.window_has_focus(surface)
-            || !self.can_navigate_input_to(surface, seat, focus)
+            || focus.is_some_and(|node| !self.can_navigate_input_to(surface, seat, node))
             || !self.can_navigate_input_to(surface, seat, owner)
         {
             return None;
@@ -697,9 +701,9 @@ impl UiTree {
             surface_scope: self.live_scope_at(surface, ScopeKind::Surface)?.id,
             seat_generation: self.input_seat_generation(seat),
             focus_revision: self.focus_revision_for_seat(seat),
-            focus: self.occupant_id(focus)?,
+            focus: focus.and_then(|node| self.occupant_id(node)),
             owner: self.occupant_id(owner)?,
-            focus_opening: opening(focus),
+            focus_opening: focus.and_then(opening),
             owner_opening: opening(owner),
             trap: self.focus_trap(surface, seat).map(|node| {
                 let scope = self
@@ -709,6 +713,56 @@ impl UiTree {
                 (node, scope)
             }),
         })
+    }
+
+    /// Resets pooled rows like [`Self::reset_interactive_subtrees`] while preserving a
+    /// pending jump from a retiring descendant to another row of the same collection.
+    /// Focus waits on the owner, or remains empty if the owner cannot take focus.
+    /// Any subsequent focus change still cancels the request.
+    pub fn reset_virtual_subtrees(
+        &mut self,
+        roots: impl IntoIterator<Item = NodeId, IntoIter: Clone>,
+    ) {
+        let roots = roots.into_iter();
+        if !self.focus.logical_requests.is_empty() {
+            let mut after = None;
+            while let Some((seat, focus)) = self.next_focused_seat(after) {
+                after = Some(seat);
+                let Some(request) = self.focus.logical_requests.get(&seat) else {
+                    continue;
+                };
+                let origin = &request.origin;
+                let surface = origin.surface.node;
+                let owner = origin.owner.node;
+                if focus == owner
+                    || origin.focus_opening != origin.owner_opening
+                    || !self.is_within(focus, owner)
+                    || !roots.clone().any(|root| self.is_within(focus, root))
+                    || roots.clone().any(|root| self.is_within(owner, root))
+                    || self.logical_focus_origin(surface, seat, owner).as_ref() != Some(origin)
+                {
+                    continue;
+                }
+                // Isolate exactly one controlled transition. Normal reset and all later
+                // focus operations must see the request and can invalidate it as usual.
+                let Some(mut request) = self.focus.logical_requests.remove(&seat) else {
+                    continue;
+                };
+                let origin = &mut request.origin;
+                origin.focus = if self.restore_focus_directly(surface, seat, owner) {
+                    Some(origin.owner)
+                } else {
+                    self.focus_in(surface, seat, None, FocusCause::Restored);
+                    None
+                };
+                origin.focus_opening = origin.focus.and(origin.owner_opening);
+                origin.focus_revision = origin.focus_revision.wrapping_add(1);
+                if self.logical_focus_origin(surface, seat, owner).as_ref() == Some(origin) {
+                    self.focus.logical_requests.insert(seat, request);
+                }
+            }
+        }
+        self.reset_interactive_subtrees(roots);
     }
 
     fn request_linked_logical_focus(

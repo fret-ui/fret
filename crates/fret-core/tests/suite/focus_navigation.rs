@@ -307,3 +307,45 @@ fn closing_a_modal_restores_each_seat_without_using_a_recycled_return_address() 
     assert_eq!(tree.focused(), Some(stable));
     assert_eq!(tree.focused_for_seat(second), Some(stable));
 }
+
+#[test]
+fn recycled_focus_cannot_cross_owners_reselections_or_modal_openings() {
+    use fret_core::behaviors::OpenPresentation;
+    let mut tree = UiTree::new();
+    let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let modal = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let owner = focusable(&mut tree, modal);
+    let row = focusable(&mut tree, owner);
+    let other = focusable(&mut tree, modal);
+    let open = OpenPresentation::surface(surface, Layer::new(modal, LayerKind::Modal));
+    tree.open_presentation(open.clone()).unwrap();
+    let seat = SeatId::PRIMARY;
+    let request = |tree: &mut UiTree, from| {
+        assert!(tree.set_focus_in(surface, from));
+        let request = tree
+            .request_logical_focus(surface, seat, owner, "far".into())
+            .unwrap();
+        tree.reset_virtual_subtrees([from]);
+        tree.retire_occupant(from).unwrap();
+        request
+    };
+    request(&mut tree, other);
+    assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
+    let first = request(&mut tree, row);
+    assert_eq!(
+        tree.pending_logical_focus(surface, seat, owner),
+        Some((first, "far"))
+    );
+    assert!(tree.set_focus_in(surface, owner));
+    assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
+    let second = request(&mut tree, row);
+    assert!(tree.close_layer(modal));
+    tree.open_presentation(open).unwrap();
+    tree.set_logical_focus_item(row, owner, "far".into(), 7420);
+    layout_focus_surface(&mut tree, surface);
+    let current = tree.occupant_id(row).unwrap();
+    assert!(!tree.complete_logical_focus(surface, seat, second, current));
+    request(&mut tree, row);
+    tree.retire_occupant(owner).unwrap();
+    assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
+}

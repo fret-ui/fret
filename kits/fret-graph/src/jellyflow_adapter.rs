@@ -110,7 +110,58 @@ pub type EdgeStyleFn<N, E, P> =
 /// Optional per-node accent color resolver for cards, containers, and minimap thumbnails.
 pub type NodeAccentFn<N> = fn(&Node<N>, bool, &GraphPaint) -> Option<Color>;
 
-/// A Fret pane with one authoritative Jellyflow document and its canvas engine.
+/// A document operation requested by the canvas in host-controlled mode.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum GraphIntent<'a> {
+    /// A version-stamped, atomic edit to validate against the host document.
+    Edit(&'a ChangeBatch),
+    /// Undo the last host transaction.
+    Undo,
+    /// Replay the next host transaction.
+    Redo,
+}
+
+type IntentSink = dyn FnMut(GraphIntent<'_>);
+
+// Only the host can write the projected store. Jellyflow still reads the same
+// indexed graph and validates gestures against the current document stamp.
+struct Projected<'a, N, E, P> {
+    store: &'a GraphStore<N, E, P>,
+    emit: &'a mut IntentSink,
+}
+
+jellyflow::delegate_graph_source!(impl<N, E, P> for Projected<'_, N, E, P> => |this| this.store;);
+
+impl<N: Clone, E: Clone + Default, P: Clone> jellyflow::GraphCommandTarget
+    for Projected<'_, N, E, P>
+{
+    fn validate_custom_connection(
+        &self,
+        source: jellyflow::ConnectionEndpoint,
+        target: jellyflow::ConnectionEndpoint,
+        kind: jellyflow::EdgeKind,
+    ) -> Result<(), String> {
+        self.store.validate_custom_connection(source, target, kind)
+    }
+
+    fn apply_change_batch(&mut self, batch: &ChangeBatch) -> ApplyOutcome {
+        (self.emit)(GraphIntent::Edit(batch));
+        ApplyOutcome::Noop
+    }
+
+    fn undo(&mut self) -> bool {
+        (self.emit)(GraphIntent::Undo);
+        false
+    }
+
+    fn redo(&mut self) -> bool {
+        (self.emit)(GraphIntent::Redo);
+        false
+    }
+}
+
+/// A Fret pane with a Jellyflow document and its canvas engine.
 ///
 /// Forward Base/Core input responses to [`Self::handle_input`], service [`Self::wake_demand`]
 /// via [`Self::advance`], and call [`Self::update_frame`] after Fret resolves pane bounds.
@@ -125,6 +176,7 @@ pub struct JellyflowFretBridge<N = (), E = (), P = ()> {
     retired: bool,
     engine: CanvasEngine,
     store: GraphStore<N, E, P>,
+    host_intents: Option<Box<IntentSink>>,
     formatter: Rc<dyn CanvasA11yFormatter>,
     pinch: Option<(InputDeviceId, PointerId)>,
     node_title: Option<fn(&N) -> &str>,
@@ -188,6 +240,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             retired: false,
             engine,
             store,
+            host_intents: None,
             formatter: Rc::new(semantics::English),
             pinch: None,
             node_title: None,
@@ -213,6 +266,40 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
             paint: GraphPaint::default(),
             painter: paint::FramePainter::default(),
         })
+    }
+
+    /// Gives the host exclusive ownership of edits and undo/redo. Discards local
+    /// history and sends borrowed requests during input dispatch. The canvas reports
+    /// no local commit. Publish accepted batches with [`Self::apply_remote`] or restore
+    /// a complete document with [`Self::replace_graph`].
+    #[must_use]
+    pub fn with_host_intents(mut self, emit: impl FnMut(GraphIntent<'_>) + 'static) -> Self {
+        self.store = self.store.with_max_history(0);
+        self.host_intents = Some(Box::new(emit));
+        self
+    }
+
+    /// Replaces the projection with a validated host snapshot, discarding document-bound
+    /// gestures, hit data and history. A rejected snapshot leaves the projection intact.
+    /// Returns false if the pane has retired.
+    pub fn replace_graph(
+        &mut self,
+        tree: &mut UiTree,
+        graph: Graph<N, E, P>,
+    ) -> Result<bool, jellyflow::StoreError> {
+        if !self.is_live(tree) {
+            return Ok(false);
+        }
+        self.store.replace_graph(graph)?;
+        self.engine.sync(&self.store);
+        self.release_capture(tree);
+        self.hover = None;
+        self.pinch = None;
+        self.pending = false;
+        self.debug_scene = None;
+        self.request_frame();
+        self.update_wakes();
+        Ok(true)
     }
 
     /// Derives accessible titles from the document's node payload.
@@ -327,7 +414,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         &self.engine
     }
 
-    /// Reads the authoritative document and its local history.
+    /// Reads the current document. In host-controlled mode both history stacks stay empty.
     pub fn store(&self) -> &GraphStore<N, E, P> {
         &self.store
     }
@@ -690,11 +777,7 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         self.pinch = None;
         self.focus = None;
         let mut effects = self.engine.cancel_active_gesture();
-        effects.merge(self.engine.dispatch(
-            &mut self.store,
-            CanvasInput::WindowBlur,
-            InputContext::default(),
-        ));
+        effects.merge(self.dispatch_canvas(CanvasInput::WindowBlur, InputContext::default()));
         effects.merge(self.engine.settle_animations());
         self.accept_effects(tree, &effects);
         self.release_capture(tree);
@@ -707,13 +790,25 @@ impl<N: Clone, E: Clone + Default, P: Clone> JellyflowFretBridge<N, E, P> {
         }
     }
 
+    fn dispatch_canvas(&mut self, input: CanvasInput, context: InputContext) -> CanvasEffects {
+        if let Some(emit) = &mut self.host_intents {
+            let mut target = Projected {
+                store: &self.store,
+                emit: emit.as_mut(),
+            };
+            self.engine.dispatch(&mut target, input, context)
+        } else {
+            self.engine.dispatch(&mut self.store, input, context)
+        }
+    }
+
     fn dispatch(
         &mut self,
         tree: &mut UiTree,
         input: CanvasInput,
         context: InputContext,
     ) -> CanvasEffects {
-        let effects = self.engine.dispatch(&mut self.store, input, context);
+        let effects = self.dispatch_canvas(input, context);
         self.accept_effects(tree, &effects);
         effects
     }

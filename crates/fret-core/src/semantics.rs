@@ -298,7 +298,8 @@ records! {
     pub struct SemanticsNode {
         /// Role describing the node's purpose to assistive technology.
         pub role: SemanticsRole,
-        /// Accessible name supplied directly on the node.
+        /// Accessible name supplied directly on the node. For non-editable rich text,
+        /// any explicit name (even empty) masks the derived inline alternative until cleared.
         pub label: Option<SmolStr>,
         /// Textual value exposed by the semantic projection, subject to privacy.
         pub value: Option<SmolStr>,
@@ -569,6 +570,10 @@ bitflags! {
         const SHOW_TOOLTIP = 1 << 16;
         /// Dismiss contextual help for the target.
         const HIDE_TOOLTIP = 1 << 17;
+        /// Ask the host to materialize a logical item by its virtual address. Native
+        /// adapters route focus and scroll-into-view on virtual targets separately
+        /// from actions on the retained container.
+        const REVEAL_VIRTUAL = 1 << 18;
     }
 }
 
@@ -1729,6 +1734,7 @@ impl UiTree {
             node.actions.remove(A::EDIT_TEXT | NUMERIC_ACTIONS);
         }
         if node.flags.contains(F::SECRET) {
+            node.actions.remove(A::REVEAL_VIRTUAL);
             let public_target = |target| {
                 if target == id || self.kind(target).is_none() {
                     return false;

@@ -157,7 +157,9 @@ impl RichToken {
     pub const PLACEHOLDER: char = '\u{fffc}';
     /// Word joiner placed on both sides of the replacement character.
     pub const JOINER: char = '\u{2060}';
-    const JOINED_SLOT: &str = "\u{2060}\u{fffc}\u{2060}";
+    /// Source sequence for a non-breaking inline slot. The box index points to
+    /// [`Self::PLACEHOLDER`], immediately after the leading [`Self::JOINER`].
+    pub const JOINED_SLOT: &str = "\u{2060}\u{fffc}\u{2060}";
 
     /// Creates a slot with positive finite dimensions in logical pixels and a nonblank
     /// accessible label. Labels cannot contain the reserved placeholder or joiner.
@@ -378,6 +380,58 @@ pub enum RichInlinePart<'a> {
     Inline(&'a str),
 }
 
+/// Accessible text assembled in reading order, including exact byte ranges for
+/// adjacent and repeated slots. Pass it intact to [`UiTree::set_rich_inline_text`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RichInlineAlt {
+    text: SmolStr,
+    slots: Vec<Range<usize>>,
+}
+
+impl RichInlineAlt {
+    /// Borrows the full accessible text without any layout markers.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    fn replace_slot(&mut self, index: usize, alt: &str) {
+        let range = &mut self.slots[index];
+        let old_end = range.end;
+        self.text = smol_str::format_smolstr!(
+            "{}{alt}{}",
+            &self.text[..range.start],
+            &self.text[old_end..]
+        );
+        let end = range.start + alt.len();
+        range.end = end;
+        for later in &mut self.slots[index + 1..] {
+            *later = (later.start - old_end + end)..(later.end - old_end + end);
+        }
+    }
+}
+
+impl<T: Into<SmolStr>> From<T> for RichInlineAlt {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            slots: Vec::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for RichInlineAlt {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<&str> for RichInlineAlt {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// Host-provided catalog of reusable inline bindings.
 #[derive(Debug, Clone, Default)]
 pub struct RichInlineCatalog {
@@ -419,9 +473,10 @@ impl RichInlineCatalog {
     pub fn assemble<'a>(
         &self,
         parts: impl IntoIterator<Item = RichInlinePart<'a>>,
-    ) -> Option<(RichText, String, Vec<RichTokenPaint>)> {
+    ) -> Option<(RichText, RichInlineAlt, Vec<RichTokenPaint>)> {
         let mut text = String::new();
         let mut semantic = String::new();
+        let mut slots = Vec::new();
         let mut inline_boxes = Vec::new();
         let mut paints = Vec::new();
         for part in parts {
@@ -440,7 +495,9 @@ impl RichInlineCatalog {
                     let token = binding.token(inline_boxes.len() as u64);
                     inline_boxes.push(token.inline_box(text.len() + RichToken::JOINER.len_utf8()));
                     text.push_str(RichToken::JOINED_SLOT);
+                    let start = semantic.len();
                     semantic.push_str(token.alt());
+                    slots.push(start..semantic.len());
                     paints.push(RichTokenPaint {
                         slot: token.id(),
                         visual: binding.visual().clone(),
@@ -454,7 +511,10 @@ impl RichInlineCatalog {
                 spans: Vec::new(),
                 inline_boxes,
             },
-            semantic,
+            RichInlineAlt {
+                text: semantic.into(),
+                slots,
+            },
             paints,
         ))
     }
@@ -498,7 +558,7 @@ impl UiTree {
         &mut self,
         id: NodeId,
         rich: RichText,
-        semantic: impl Into<SmolStr>,
+        semantic: impl Into<RichInlineAlt>,
         paints: Vec<RichTokenPaint>,
     ) -> Result<(), TreeError> {
         if !matches!(self.kind(id), Some(NodeKind::RichText(current)) if **current == rich) {
@@ -507,10 +567,19 @@ impl UiTree {
         let mut semantic = semantic.into();
         if semantic.contains([RichToken::PLACEHOLDER, RichToken::JOINER]) {
             semantic = semantic
+                .as_str()
                 .replace([RichToken::PLACEHOLDER, RichToken::JOINER], "")
                 .into();
         }
-        self.node_mut(id)?.set_inline_text_alt(Some(semantic))?;
+        self.node_mut(id)?
+            .set_inline_text_alt(Some(semantic.text.clone()))?;
+        if semantic.slots.is_empty() {
+            if let Some(style) = self.text_styles.get_mut(id) {
+                style.inline_alt = None;
+            }
+        } else if let Some(entry) = self.text_styles.entry(id) {
+            entry.or_default().inline_alt = Some(Arc::new(semantic));
+        }
         let current = self
             .text_styles
             .get(id)
@@ -525,9 +594,10 @@ impl UiTree {
         Ok(())
     }
 
-    /// Applies a catalog binding's geometry and paint to an existing inline slot. The slot
-    /// keeps the accessible text supplied when the rich text was assembled or localized.
-    /// Returns whether the slot changed.
+    /// Rebinds geometry, paint and the accessible segment from [`RichInlineCatalog::assemble`].
+    /// Plain, independently localized alternatives have no slot boundaries and are preserved.
+    /// An explicit semantic label masks the derived alternative until cleared.
+    /// Returns whether any slot property changed.
     ///
     /// # Errors
     ///
@@ -557,7 +627,32 @@ impl UiTree {
             self.set_kind(id, NodeKind::RichText(Arc::new(updated)))?;
         }
         let paint_changed = self.set_rich_token_visual(id, slot, binding.visual().clone());
-        Ok(geometry_changed || paint_changed)
+        let alt_changed = usize::try_from(slot)
+            .is_ok_and(|slot| self.rebind_inline_alt(id, slot, binding.token.alt()));
+        Ok(geometry_changed || paint_changed || alt_changed)
+    }
+
+    fn rebind_inline_alt(&mut self, id: NodeId, index: usize, alt: &str) -> bool {
+        let Some(template) = self
+            .text_styles
+            .get_mut(id)
+            .and_then(|style| style.inline_alt.as_mut())
+        else {
+            return false;
+        };
+        // A later whole-string override no longer has the catalog's slot boundaries.
+        if template
+            .slots
+            .get(index)
+            .is_none_or(|range| &template.text[range.clone()] == alt)
+            || self.inline_text_alt.get(id) != Some(&template.text)
+        {
+            return false;
+        }
+        Arc::make_mut(template).replace_slot(index, alt);
+        self.inline_text_alt.insert(id, template.text.clone());
+        self.mark_semantics(id);
+        true
     }
 
     /// Replaces paint for one slot while preserving its measured geometry.
@@ -591,5 +686,34 @@ impl UiTree {
         }
         self.mark_dirty(id, DirtyFlags::PAINT);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_repeated_alternatives_keep_distinct_byte_ranges() {
+        let mut catalog = RichInlineCatalog::default();
+        let visual = RichTokenVisual::Keycap {
+            caption: "A".into(),
+            fill: Color::BLACK,
+            ink: Color::WHITE,
+        };
+        catalog.register(
+            "a",
+            RichInlineBinding::new([20., 12.], "A", visual).unwrap(),
+        );
+        use RichInlinePart::{Inline, Text};
+        let (_, mut alt, _) = catalog
+            .assemble([Text("A"), Inline("a"), Inline("a"), Text("A")])
+            .unwrap();
+        alt.replace_slot(0, "确认");
+        alt.replace_slot(1, "Space");
+        assert_eq!(alt.as_str(), "A确认SpaceA");
+        alt.replace_slot(0, "A");
+        alt.replace_slot(1, "○");
+        assert_eq!(alt.as_str(), "AA○A");
     }
 }

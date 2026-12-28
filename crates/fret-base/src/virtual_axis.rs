@@ -1632,7 +1632,7 @@ impl<K: Eq + Hash> NodePool<K> {
             }
             false
         });
-        tree.reset_interactive_subtrees(self.spare.iter().map(|(_, slot)| slot.node));
+        tree.reset_virtual_subtrees(self.spare.iter().map(|(_, slot)| slot.node));
         for (key, index) in self.incoming.drain() {
             self.ordered[index] = Some(key);
         }

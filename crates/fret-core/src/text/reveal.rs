@@ -1,6 +1,66 @@
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::UiValue;
+use super::TextStyle;
+use crate::{NodeId, NodeMut, TreeError, UiTree, UiValue};
+
+/// One exclusive limit on the visible prefix. The shaping mode stays unchanged.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum RevealLimit {
+    /// Clear both limits and show the complete text.
+    #[default]
+    All,
+    /// Show at most this many extended grapheme clusters.
+    Chars(u32),
+    /// Show this fraction of grapheme clusters, rounded to the nearest cluster.
+    /// Values outside `0..=1` and non-finite values are ignored.
+    Ratio(f32),
+}
+
+impl RevealLimit {
+    fn limits(self) -> Option<(Option<u32>, Option<f32>)> {
+        match self {
+            Self::All => Some((None, None)),
+            Self::Chars(count) => Some((Some(count), None)),
+            Self::Ratio(ratio) if (0.0..=1.0).contains(&ratio) => Some((None, Some(ratio))),
+            Self::Ratio(_) => None,
+        }
+    }
+}
+
+impl TextStyle {
+    /// Replaces both reveal properties. Returns whether the style changed.
+    pub fn set_reveal_limit(&mut self, limit: RevealLimit) -> bool {
+        let Some(limits) = limit.limits() else {
+            return false;
+        };
+        let changed = (self.visible_chars, self.visible_ratio) != limits;
+        (self.visible_chars, self.visible_ratio) = limits;
+        changed
+    }
+}
+
+impl NodeMut<'_> {
+    /// Replaces both reveal properties with the normal shaping and paint invalidation.
+    pub fn set_reveal_limit(&mut self, limit: RevealLimit) -> bool {
+        let Some((chars, ratio)) = limit.limits() else {
+            return false;
+        };
+        let count = chars.map_or(UiValue::Null, |n| UiValue::U64(n.into()));
+        let fraction = ratio.map_or(UiValue::Null, |r| UiValue::F64(r.into()));
+        let changed = self.apply_property("visible-chars", &count);
+        self.apply_property("visible-ratio", &fraction) || changed
+    }
+}
+
+impl UiTree {
+    /// Takes exclusive control of a live node's reveal limit. Returns whether it changed.
+    ///
+    /// # Errors
+    /// Returns [`TreeError::MissingNode`] for a stale node ID.
+    pub fn set_reveal_limit(&mut self, id: NodeId, limit: RevealLimit) -> Result<bool, TreeError> {
+        Ok(self.node_mut(id)?.set_reveal_limit(limit))
+    }
+}
 
 /// Determines whether a reveal changes the input to shaping.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

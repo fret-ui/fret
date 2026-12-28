@@ -328,3 +328,94 @@ fn rtl_reorders_inline_slots_and_mirrors_the_directional_visuals() {
     }
     assert_ne!(icon_ids[0], icon_ids[1]);
 }
+
+#[test]
+fn swapping_input_devices_refreshes_the_slot_and_derived_label_in_place() {
+    use fret_core::semantics::{A11yChange, SemanticsNode};
+    let mut catalog = catalog();
+    let xbox = RichInlineBinding::new([16., 12.], "A", sprite(1, 0.)).unwrap();
+    let ps = RichInlineBinding::new([16., 12.], "Cross", icon()).unwrap();
+    let keyboard = RichInlineBinding::new(
+        [48., 12.],
+        "Space",
+        RichTokenVisual::Keycap {
+            caption: "Space".into(),
+            fill: Color::BLACK,
+            ink: Color::WHITE,
+        },
+    )
+    .unwrap();
+    catalog.register("accept", xbox);
+    let (rich, alt, paints) = catalog
+        .assemble([
+            Text("Press "),
+            Inline("accept"),
+            Text(" for "),
+            Inline("map"),
+        ])
+        .unwrap();
+    assert_eq!(rich.text.matches(RichToken::JOINED_SLOT).count(), 2);
+    let (mut tree, id, mut cache) = label(TextDirection::Ltr);
+    tree.set_rich_inline_text(id, rich, alt, paints).unwrap();
+    layout(&mut tree, &mut cache);
+    let name = |tree: &UiTree| tree.semantic_node(id).unwrap().label.unwrap();
+    assert_eq!(name(&tree), "Press A for Map");
+    for (binding, expected, resized) in [
+        (&ps, "Press Cross for Map", false),
+        (&keyboard, "Press Space for Map", true),
+    ] {
+        tree.clear_dirty();
+        let mut changes = tree.subscribe_a11y();
+        assert!(tree.bind_rich_inline_slot(id, 0, binding).unwrap());
+        assert_eq!(name(&tree), expected);
+        assert!(
+            changes
+                .changes(&tree)
+                .unwrap()
+                .any(|change| change == (id, A11yChange::Full))
+        );
+        assert_eq!(tree.dirty_flags(id).contains(DirtyFlags::LAYOUT), resized);
+        assert!(tree.dirty_flags(id).contains(DirtyFlags::PAINT));
+        let paints = tree
+            .text_style(id)
+            .unwrap()
+            .inline_token_paints
+            .as_deref()
+            .unwrap();
+        assert_eq!(&paints[0].visual, binding.visual());
+        layout(&mut tree, &mut cache);
+        let rect = cache
+            .inline_boxes(&tree, id)
+            .find(|(slot, _)| *slot == 0)
+            .unwrap()
+            .1;
+        assert_eq!([rect.width, rect.height], binding.token(0).size());
+        tree.clear_dirty();
+        let changes = tree.subscribe_a11y();
+        let allocations = allocation_counter::measure(|| {
+            assert!(!tree.bind_rich_inline_slot(id, 0, binding).unwrap());
+        });
+        assert_eq!(allocations.count_total, 0);
+        assert!(!changes.has_pending(&tree));
+        assert!(tree.dirty_flags(id).is_empty());
+    }
+    let mut custom = SemanticsNode::default();
+    custom.label = Some("Continue".into());
+    tree.node_mut(id)
+        .unwrap()
+        .set_semantics(Some(custom))
+        .unwrap();
+    let localized = RichInlineBinding::new([48., 12.], "空格", keyboard.visual().clone()).unwrap();
+    tree.clear_dirty();
+    let changes = tree.subscribe_a11y();
+    assert!(tree.bind_rich_inline_slot(id, 0, &localized).unwrap());
+    assert!(changes.has_pending(&tree));
+    assert!(
+        !tree
+            .dirty_flags(id)
+            .intersects(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+    );
+    assert_eq!(name(&tree), "Continue");
+    tree.node_mut(id).unwrap().set_semantics(None).unwrap();
+    assert_eq!(name(&tree), "Press 空格 for Map");
+}

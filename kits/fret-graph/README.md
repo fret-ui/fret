@@ -5,6 +5,17 @@ live Fret pane. Import engine types from `fret_graph::jellyflow`. The store owns
 document, validation and undo history. The engine owns camera, selection, gestures,
 routing and hit testing. The host owns the clock, card components and their mount lifetime.
 
+## Host-owned editing and history
+
+Call `with_host_intents` at mount when the application owns the graph. It clears
+local history and forwards gesture edits as borrowed `GraphIntent::Edit` batches.
+Validate each batch and its document stamp in the host transaction. A rejected
+intent needs no rollback. The bridge has not committed it. Publish accepted edits
+with `apply_remote`, or use `replace_graph` for a complete validated snapshot.
+`GraphIntent::Undo` and `GraphIntent::Redo` go to the same host transaction log.
+Snapshot replacement cancels document-bound gestures and requires a new frame.
+The default mount uses Jellyflow's local history for standalone canvases.
+
 ## Mount a retained canvas
 
 1. Register `GRAPH_CANVAS_TAG` alongside `fret_base::CONTROL_TAGS` before compiling a

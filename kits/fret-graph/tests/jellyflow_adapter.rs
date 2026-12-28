@@ -1431,3 +1431,78 @@ fn pinch_magnification_is_exponential_symmetric_and_spike_safe() {
         "{after_spike}"
     );
 }
+
+#[test]
+fn host_history_round_trips_a_graph_without_speculative_edits() {
+    use fret_graph::{GraphIntent, GraphProjection};
+    use std::{cell::RefCell, rc::Rc};
+
+    let mut f = Fixture::new(instant());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = requests.clone();
+    f.bridge = f.bridge.with_host_intents(move |intent| {
+        sink.borrow_mut().push(match intent {
+            GraphIntent::Edit(batch) => Ok(batch.clone()),
+            GraphIntent::Undo => Err("undo"),
+            GraphIntent::Redo => Err("redo"),
+            _ => panic!("unexpected graph intent"),
+        });
+    });
+    let original = f.bridge.store().graph().clone();
+    let initial_view = GraphProjection::read(&f.bridge).unwrap().to_value();
+    let point = f.node_center();
+    f.send(mouse(PointerPhase::Down(PRIMARY), point));
+    f.send(mouse(PointerPhase::Up(PRIMARY), point));
+    f.frame();
+    assert_eq!(
+        GraphProjection::read(&f.bridge).unwrap().selection_count(),
+        1
+    );
+    f.send(key(KeyCode::Delete, Modifiers::default()));
+    let batch = requests.borrow_mut().pop().unwrap().unwrap();
+    assert!(
+        matches!(batch.changes.as_slice(), [GraphChange::Delete { nodes, .. }] if nodes == &[f.node])
+    );
+    assert!(f.bridge.store().graph().nodes.contains_key(&f.node));
+    assert_eq!(f.bridge.store().graph().edges.len(), 2);
+    let effects = f.bridge.apply_remote(&mut f.ui.tree, f.now, &batch);
+    assert!(matches!(
+        effects.apply_outcomes.last(),
+        Some(ApplyOutcome::Applied(_))
+    ));
+    f.frame();
+    let deleted = f.bridge.store().graph().clone();
+    assert!(!deleted.nodes.contains_key(&f.node));
+    assert_eq!(deleted.edges.len(), 1);
+    let deleted_view = GraphProjection::read(&f.bridge).unwrap().to_value();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    for (key_name, intent, snapshot, view) in [
+        ("z", "undo", &original, &initial_view),
+        ("y", "redo", &deleted, &deleted_view),
+        ("z", "undo", &original, &initial_view),
+    ] {
+        let before = f.bridge.store().graph().edges.len();
+        f.send(key(KeyCode::Character(key_name.into()), ctrl));
+        assert_eq!(requests.borrow_mut().pop(), Some(Err(intent)));
+        assert_eq!(f.bridge.store().graph().edges.len(), before);
+        assert!(
+            f.bridge
+                .replace_graph(&mut f.ui.tree, snapshot.clone())
+                .unwrap()
+        );
+        assert!(f.bridge.frame().is_none());
+        f.frame();
+        assert_eq!(f.bridge.store().graph().edges.len(), snapshot.edges.len());
+        assert_eq!(
+            f.bridge.store().graph().nodes.contains_key(&f.node),
+            snapshot.nodes.contains_key(&f.node)
+        );
+        assert_eq!(&GraphProjection::read(&f.bridge).unwrap().to_value(), view);
+        assert_eq!(f.bridge.store().undo_len(), 0);
+        assert_eq!(f.bridge.store().redo_len(), 0);
+        assert!(requests.borrow().is_empty());
+    }
+}

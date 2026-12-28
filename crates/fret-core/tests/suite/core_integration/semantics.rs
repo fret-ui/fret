@@ -814,3 +814,28 @@ fn display_contents_click_keeps_button_semantics_unless_controller_suppresses_de
     assert_eq!(restored.role, R::Box);
     assert!(restored.actions.contains(A::ACTIVATE));
 }
+
+#[test]
+fn virtual_reveal_requires_an_explicit_public_owner() {
+    let mut tree = UiTree::new();
+    let root = tree.spawn(NodeKind::Box, sized(120., 60.));
+    let owner = tree
+        .spawn_child(root, NodeKind::Box, sized(100., 40.))
+        .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([120., 60.])));
+    assert!(!tree.semantic_action_allowed(root, owner, A::REVEAL_VIRTUAL));
+    for flags in [F::empty(), F::DISABLED, F::SECRET, F::HIDDEN] {
+        let mut semantics = SemanticsNode::new(R::ListBox);
+        semantics.actions = A::REVEAL_VIRTUAL;
+        semantics.flags = flags;
+        tree.node_mut(owner)
+            .unwrap()
+            .set_semantics(Some(semantics))
+            .unwrap();
+        assert_eq!(
+            tree.semantic_action_allowed(root, owner, A::REVEAL_VIRTUAL),
+            flags.is_empty()
+        );
+        assert!(!tree.semantic_action_allowed(root, owner, A::SCROLL_INTO_VIEW));
+    }
+}

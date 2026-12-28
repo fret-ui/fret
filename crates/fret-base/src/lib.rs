@@ -44,6 +44,12 @@ pub use fret_core::{
     WakeReason, WakeRegistry,
 };
 pub use fret_data::WriterAuthority;
+pub use fret_data::patch::{
+    KeyedVecAdapter, VirtualAdapterError, VirtualAdapterSnapshot, VirtualAdapters,
+    VirtualAxis as VirtualWindowAxis, VirtualAxisSize, VirtualAxisWindow, VirtualCell,
+    VirtualItemKey, VirtualKeyLease, VirtualKeyOracle, VirtualReadingAnchor, VirtualRegion,
+    VirtualRevision, VirtualRowLease, VirtualRowSize, VirtualWindowItem, VirtualWindowSnapshot,
+};
 pub use fret_data::schema::{ControlAttachError, ControlAttachErrorKind};
 pub use fuzzy::{CommandMatcher, DefaultCommandMatcher, FuzzyMatch, fuzzy_match};
 pub use label::split_label_suffix;

@@ -38,11 +38,11 @@ pub use filter::{
 pub use geometry::Caret;
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
 pub use reveal::{
-    VisibleCharsMode, next_reveal_grapheme, reveal_grapheme_at, reveal_grapheme_count,
+    RevealLimit, VisibleCharsMode, next_reveal_grapheme, reveal_grapheme_at, reveal_grapheme_count,
 };
 pub use rich::{
-    HoldAction, MirrorPolicy, RichInlineBinding, RichInlineCatalog, RichInlinePart, RichSpan,
-    RichSpanHit, RichToken, RichTokenPaint, RichTokenVisual,
+    HoldAction, MirrorPolicy, RichInlineAlt, RichInlineBinding, RichInlineCatalog, RichInlinePart,
+    RichSpan, RichSpanHit, RichToken, RichTokenPaint, RichTokenVisual,
 };
 pub use semantics::SemanticTextRun;
 pub use style::{
@@ -208,7 +208,11 @@ macro_rules! text_styles {
         /// Shaping, line layout, and paint properties stored sparsely on the tree.
         #[derive(Debug, Clone, PartialEq)]
         #[non_exhaustive]
-        pub struct TextStyle { $($(#[$doc])* pub $field: $ty,)+ }
+        pub struct TextStyle {
+            $($(#[$doc])* pub $field: $ty,)+
+            // Slot boundaries belong to the mounted inline content, never to shaping keys.
+            inline_alt: Option<Arc<RichInlineAlt>>,
+        }
         /// Shaping inputs with borrowed strings, resolved direction, and logical pixel size.
         #[derive(Debug, Clone, Copy, PartialEq)]
         pub struct ResolvedTextStyle<$borrow> {
@@ -217,7 +221,7 @@ macro_rules! text_styles {
 
         static DEFAULT_TEXT_STYLE: LazyLock<TextStyle> = LazyLock::new(TextStyle::default);
         impl Default for TextStyle {
-            fn default() -> Self { Self { $($field: $default,)+ } }
+            fn default() -> Self { Self { $($field: $default,)+ inline_alt: None } }
         }
 
         impl TextStyle {
@@ -243,7 +247,7 @@ macro_rules! text_styles {
         impl ResolvedTextStyle<'_> {
             fn to_cached(self) -> TextStyle {
                 let $style = self;
-                TextStyle { $($field: text_styles!(@value $style.$field $(=> $owned)?),)+ }
+                TextStyle { $($field: text_styles!(@value $style.$field $(=> $owned)?),)+ inline_alt: None }
             }
         }
     };
@@ -326,6 +330,8 @@ text_styles! {
     /// Optional placeholder ink override for an empty editor.
     placeholder_color: Option<Color> = None; "placeholder-color" => Some(value.as_color()?),
     /// Optional maximum count of visible grapheme clusters in the logical prefix.
+    /// When both raw limits are present the shorter prefix wins. Use
+    /// [`TextStyle::set_reveal_limit`] for exclusive control.
     visible_chars: Option<u32> = None; "visible-chars" => reveal::visible_chars(value)?,
     /// Optional visible fraction of the text's grapheme clusters in `0..=1`.
     visible_ratio: Option<f32> = None; "visible-ratio" =>
