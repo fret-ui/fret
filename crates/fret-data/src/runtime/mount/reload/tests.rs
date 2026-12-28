@@ -49,7 +49,7 @@ fn split_let_chain_reuses_scratch_across_changing_inputs() {
 #[test]
 fn supplied_inout_seeds_only_cold_mount_and_reset() {
     use crate::HostBindableMount;
-    for parameter in ["inout checked: Bool = state(false)", "inout! checked: Bool"] {
+    for parameter in ["inout checked: Bool = state(false)", "inout checked: Bool"] {
         let source = format!(
             r#"@fret(1)
 export component Main({parameter}) {{

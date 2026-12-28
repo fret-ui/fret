@@ -15,7 +15,7 @@ export component Wrapped(...root: Props<Layout>) wraps headless::TextInput {
     row &host(...root, w: 100dp)
 }
 
-export component Hud(inout! selection: Int, label: String, factor: Number = 2.0) {
+export component Hud(inout selection: Int, label: String, factor: Number = 2.0) {
     event confirmed()
     event changed(value: Int)
     out total: Number = energy * gain * factor

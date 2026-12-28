@@ -41,11 +41,11 @@ skin SettingsField {
     color: $app.ink
 }
 
-component ProjectNameField(inout! value: String) wraps headless::TextInput {
+component ProjectNameField(inout value: String) wraps headless::TextInput {
     text &name_input(value <=> value using .change, skin: SettingsField, a11y_label: "Project name") as part input
 }
 
-component SamplesField(inout! value: Number) wraps headless::NumberField {
+component SamplesField(inout value: Number) wraps headless::NumberField {
     out minimum: Number = 1.0
     out maximum: Number = 64.0
 

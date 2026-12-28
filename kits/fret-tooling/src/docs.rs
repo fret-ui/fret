@@ -386,7 +386,7 @@ pub fn minimal_skin(tag: &TagDescriptor) -> Result<String, SkinError> {
         let (mode, operator) = if property.modes.contains(&BindingMode::Read) || fixed {
             ("", ": ")
         } else if property.modes.contains(&BindingMode::Write) {
-            ("inout! ", " <=> ")
+            ("inout ", " <=> ")
         } else {
             return Err(SkinError::InvalidSource(format!(
                 "no binding mode for `{key}`"

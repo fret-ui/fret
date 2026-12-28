@@ -1104,7 +1104,7 @@ fn compound_wave_e1_interactive_filtering_subpages_table_sort_and_zero_alloc() {
 #[test]
 fn compound_wave_e1_rtl_scaled_trigger_and_live_chord_pixels() {
     let source = r#"@fret(1)
-import { AppTokens, Button, CommandDialog, CommandInput, CommandList, CommandTrigger, CommandShortcut, active_chord_prefix, high_contrast } from "@fret_ui/app"
+import { AppTokens, Button, CommandDialog, CommandInput, CommandItem, CommandList, CommandRoot, CommandTrigger, CommandShortcut, active_chord_prefix, high_contrast } from "@fret_ui/app"
 export component Main() {
     state pending: Bool = false
     col(w: 100%, h: 100%, gap: 24dp, pad: 24dp, bg: $AppTokens.surface.base) @theme(apply: high_contrast) {
@@ -1121,7 +1121,14 @@ export component Main() {
                 CommandList() {}
             }
         }
-        CommandShortcut(key: "shortcut", strokes: ["Primary+K", "Primary+O"])
+        CommandRoot(w: 320dp, h: .fit) {
+            CommandInput(placeholder: "Chord probe")
+            CommandList(max_height: 80dp) {
+                CommandItem(value: "open", label: "Open file") {
+                    CommandShortcut(key: "shortcut", strokes: ["Primary+K", "Primary+O"])
+                }
+            }
+        }
         Button(key: "toggle", label: "Toggle prefix") { on activate => set pending = !pending }
     }
 }"#;

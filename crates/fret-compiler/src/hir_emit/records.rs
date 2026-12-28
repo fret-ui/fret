@@ -1360,8 +1360,11 @@ impl Owner<'_, '_> {
                 (self.pattern(p, &input)?, parent)
             } else {
                 let value = self.expr(e, Some(TY_BOOL_ID))?;
-                let cascade =
-                    parent.child(guards::axes(&value), sema::lut::enabled_only(self.body, e));
+                let cascade = parent.child(
+                    guards::axes(&value),
+                    sema::lut::enabled_only(self.body, e),
+                    sema::lut::preference_override(self.body, e),
+                );
                 (value, cascade)
             }
         } else {

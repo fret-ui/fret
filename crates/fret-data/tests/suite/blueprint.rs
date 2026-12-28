@@ -397,8 +397,8 @@ export component Main() {
 fn required_inout_parameters_route_edits_to_the_calling_path() {
     let source = r#"@fret(1)
 extern name: String = "player.name"
-component Field(inout! target: String) { text_input(value <=> target) }
-component Form(inout! field: String) { Field(target <=> field) }
+component Field(inout target: String) { text_input(value <=> target) }
+component Form(inout field: String) { Field(target <=> field) }
 export component Main() { Form &form(field <=> name) }
 "#;
     let blueprint = parse_blueprint(source).unwrap();
@@ -462,10 +462,10 @@ extern name: String = "editor.name"
 extern alias: String = "editor.alias"
 extern readonly hint: String = "editor.hint"
 extern inactive: String = "inactive.value"
-component Field(inout! target: String, hint: String) {
+component Field(inout target: String, hint: String) {
     col { text_input(value <=> target); text(hint) }
 }
-component Wrapper(inout! value: String, label: String) { Field(target <=> value, hint: label) }
+component Wrapper(inout value: String, label: String) { Field(target <=> value, hint: label) }
 export component Inactive() {
     out selected: String = inactive
     Wrapper &field(value <=> inactive, label: "Inactive")

@@ -326,7 +326,7 @@ export component FieldError(
     message: String = "",
     errors: List<String> = [],
     ...root: Props<Layout, Paint, Typography, A11y>,
-) wraps headless::Field::Error {
+) {
     let has_custom = message != "" || len(errors) > 0
     col(
         key: "field_error",
@@ -358,7 +358,9 @@ export component FieldError(
                     }
                 }
             } else {
-                col(w: 100%, role: .alert) as export part error: Skin<Paint, Typography> {
+                col(w: 100%, role: .alert)
+                    @wire(headless::Field::Error)
+                    as export part error: Skin<Paint, Typography> {
                     text(
                         "",
                         key: "field_error_text",

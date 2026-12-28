@@ -813,7 +813,7 @@ fn flat_mixed_row_scrub_preserves_target_offsets_and_undo() {
     let skin = format!(
         "{skin}{}",
         r#"
-component FlatNumber(inout! value: Number?, row_id: String) wraps headless::DragNumber {
+component FlatNumber(inout value: Number?, row_id: String) wraps headless::DragNumber {
     drag_number(value <=> value using .change, allow_empty: true, drag_speed: 1.0, inspector_row: row_id) {
         row {
             frame(w: 120dp, h: 24dp, hit: .opaque) @wire(headless::DragNumber::Handle) as part handle

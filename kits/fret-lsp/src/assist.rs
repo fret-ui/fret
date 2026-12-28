@@ -1388,7 +1388,7 @@ impl Assist<'_> {
             let writable = match site.symbol().kind {
                 SymbolKind::State => true,
                 SymbolKind::Param => ast::Param::cast(decl).is_some_and(|param| {
-                    matches!(param.mode(), ParamMode::Inout | ParamMode::RequiredInout)
+                    param.mode() == ParamMode::Inout
                         && param.inout_kind() != Some(ast::InoutKind::Relay)
                 }),
                 SymbolKind::Extern => {
@@ -2291,7 +2291,9 @@ fn component_members(node: SyntaxNode, kind: K) -> Vec<Candidate> {
             let mut choice = Candidate::new(label, kind, signature(node)).with_metadata(node);
             if let Some(param) = ast::Param::cast(node.clone()) {
                 choice.suffix = match param.mode() {
-                    ParamMode::RequiredInout => " <=> ",
+                    ParamMode::Inout if param.inout_kind() == Some(ast::InoutKind::Controlled) => {
+                        " <=> "
+                    }
                     ParamMode::Inout => " <=>? ",
                     ParamMode::Input => ": ",
                     ParamMode::RootProps => return None,

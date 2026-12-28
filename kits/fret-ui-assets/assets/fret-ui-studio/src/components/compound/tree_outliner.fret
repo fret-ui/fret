@@ -63,7 +63,7 @@ export component TreeOutlinerRoot(
             OutlinerTree(
                 label: label,
                 view_height: view_height,
-                selection <=> selection,
+                selection <=>? selection,
                 row_template: row_template,
                 row_capacity: row_capacity,
                 variable_row_height: variable_row_height,

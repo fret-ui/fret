@@ -10,6 +10,6 @@ struct Telemetry {
 
 extern readonly telemetry: Telemetry
 
-export component Dashboard(inout! zoom: Number) {
+export component Dashboard(inout zoom: Number) {
     row
 }

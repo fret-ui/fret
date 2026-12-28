@@ -365,7 +365,7 @@ fn forwarded_arguments_check_the_final_receivers_parameter_type() {
             r#"@fret(1)
 extern name: String = "document.name"
 component Inner(value: Number) {{ text(f"{{value}}") }}
-component Wrapper(inout! value: {kind}) {{ Inner(value: value) }}
+component Wrapper(inout value: {kind}) {{ Inner(value: value) }}
 export component Main() {{ Wrapper({argument}) }}
 "#
         )
@@ -416,8 +416,8 @@ export component Main() {{ Wrapper({argument}) }}
             "value <=> number",
         ),
         ("value: Int", "value", "value: 2"),
-        ("inout! value: String", "1.0", "value <=> name"),
-        ("inout! value: String", "number", "value <=> name"),
+        ("inout value: String", "1.0", "value <=> name"),
+        ("inout value: String", "number", "value <=> name"),
     ] {
         bundle(&source(parameter, inner, argument));
     }

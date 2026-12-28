@@ -290,7 +290,7 @@ component Relay(inout draft: String, inout selected: RowKey?) {
         SegmentedControl(selected <=>? selected, items: choices)
     }
 }
-component Required(inout! draft: String, inout! selected: RowKey?) {
+component Required(inout draft: String, inout selected: RowKey?) {
     Relay(draft <=> draft, selected <=> selected)
 }
 export component Scene() {

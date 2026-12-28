@@ -211,13 +211,13 @@ fn forwarding_keeps_the_callers_and_components_writable_externs_distinct() {
         r#"@fret(1)
 extern caller: String = "model.caller"
 extern nested: String = "model.nested"
-component Field(inout! value: String) {
+component Field(inout value: String) {
     col {
         text_input(value <=> value)
         col { text_input(value <=> nested) }
     }
 }
-component Wrapper(inout! value: String) { Field(value <=> value) }
+component Wrapper(inout value: String) { Field(value <=> value) }
 export component Main() { Wrapper &fields(value <=> caller) }
 "#,
     );
@@ -267,7 +267,7 @@ component Wrapper(inout? value: String) {
     state original: String = "Wrapper default"
     Field(value <=>? value ?? original)
 }
-component Passthrough(inout! value: String) { Field(value <=> value) }
+component Passthrough(inout value: String) { Field(value <=> value) }
 component Override(value: String) { Field(value: fixed) }
 export component Main() {
     Wrapper &defaulted()
@@ -349,7 +349,7 @@ component Leaf() {
     consume inout field as target
     text_input(value <=>? target)
 }
-component Shell(inout! target: String) {
+component Shell(inout target: String) {
     provide field <=> target
     col { slot editor }
 }
@@ -397,7 +397,7 @@ component Leaf() {
     consume inout field as target
     text_input(value <=>? target)
 }
-component Shell(inout! target: String) {
+component Shell(inout target: String) {
     provide field <=> target
     col { slot editor }
 }
@@ -452,7 +452,7 @@ fn distinct_field_writes_keep_the_callers_canonical_base_path() {
 struct Position { x: Number; y: Number; z: Number }
 extern position: Position = "model.position"
 extern scalar_x: Number = "model.position.x"
-component Field(inout! target: Position) {
+component Field(inout target: Position) {
     col {
         slider(value <=> target.x) { row @wire(headless::Slider::Track)
         row @wire(headless::Slider::Thumb) }

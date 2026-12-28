@@ -63,7 +63,7 @@ fn exported_and_reachable_rust_keywords_are_flagged() {
 struct Private { type: String }
 struct Payload { async: Bool }
 action save(Payload)
-export component Self(inout! dyn: Int) {
+export component Self(inout dyn: Int) {
     event next(await: Int)
     out gen: Int = dyn
     row

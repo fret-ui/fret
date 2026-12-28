@@ -896,3 +896,62 @@ fn theme_apply_patch_and_ink_domains() {
         );
     }
 }
+
+#[test]
+fn negated_preference_guards_stay_out_of_tier_three() {
+    let src = r#"
+skin RaisedGuardMatrix {
+    when !.disabled && !.focus_visible && !.high_contrast && !.pressed {
+        bg: #111111
+    }
+    when !.reduced_motion && !.high_contrast {
+        opacity: 0.9
+    }
+    when !(.high_contrast || .reduced_motion) {
+        opacity: 0.95
+    }
+    when .high_contrast == false {
+        opacity: 0.98
+    }
+    when .selected && !.disabled {
+        bg: #222222
+    }
+    when .disabled && !.high_contrast {
+        bg: #333333
+    }
+    when .high_contrast {
+        bg: #444444
+    }
+    when .high_contrast && !.reduced_motion {
+        bg: #555555
+    }
+    when .reduced_motion {
+        opacity: 1.0
+    }
+    when $env.prefers_high_contrast {
+        bg: #666666
+    }
+    when !$env.prefers_high_contrast {
+        bg: #777777
+    }
+}
+export component App() {
+    row(skin: RaisedGuardMatrix)
+}
+"#;
+    let (mut db, p, f) = project(src);
+    let sema = db.module_semantics(f).unwrap();
+    let errors: Vec<_> = sema
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let lut = db.theme_skin_lut(p).expect("skin lut");
+    let table = lut
+        .states
+        .values()
+        .next()
+        .expect("RaisedGuardMatrix state table");
+    assert_eq!(table.tiers, vec![1, 0, 0, 0, 1, 2, 3, 3, 3, 3, 0]);
+}

@@ -58,10 +58,8 @@ pub(super) fn proposals(analysis: &Analysis<'_>, root: &SyntaxNode, out: &mut Ve
                         .and_then(|component| component.parameters())
                         .and_then(|parameters| {
                             parameters.parameters().find(|param| {
-                                matches!(
-                                    param.mode(),
-                                    ast::ParamMode::Inout | ast::ParamMode::RequiredInout
-                                ) && name(param.syntax()).as_deref() == Some(&property)
+                                param.mode() == ast::ParamMode::Inout
+                                    && name(param.syntax()).as_deref() == Some(&property)
                             })
                         })
                     else {

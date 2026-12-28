@@ -1212,7 +1212,7 @@ pub(super) fn component_parameters(component: &ast::Component) -> Vec<String> {
     parameters
         .parameters()
         .filter(|param| {
-            param.mode() == ParamMode::RequiredInout
+            param.inout_kind() == Some(ast::InoutKind::Controlled)
                 || (param.mode() == ParamMode::Input && param.default_value().is_none())
         })
         .filter_map(|param| Some(param.name()?.segments().next()?.text().to_owned()))

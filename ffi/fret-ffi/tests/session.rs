@@ -34,7 +34,7 @@ export component Main() {
 const EDIT_SOURCE: &str = r#"@fret(1)
 extern amount: Number? = "host.amount"
 
-component Scrub(inout! value: Number?) wraps headless::DragNumber {
+component Scrub(inout value: Number?) wraps headless::DragNumber {
     row(
         value <=> value,
         allow_empty: true,

@@ -368,7 +368,8 @@ export component Main() {
 
 #[test]
 fn required_inout_repairs_a_missing_writer_before_compilation() {
-    for param in ["inout! active: Bool", "inout active: Bool"] {
+    let param = "inout active: Bool";
+    {
         let source = format!(
             "{}\nexport component Main() {{ state enabled: Bool = false; Widget(active:enabled) }}\n",
             COMPONENT

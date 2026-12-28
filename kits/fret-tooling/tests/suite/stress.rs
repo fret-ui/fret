@@ -331,7 +331,7 @@ fn reports_missing_host_capabilities_without_forging_handles_or_writers() {
     let blueprint = parse_blueprint(
         r#"@fret(1)
 extern readonly rows: VirtualAdapter<String>
-export component Main(inout! caption: String, heading: String = "Authored heading") {
+export component Main(inout caption: String, heading: String = "Authored heading") {
     col {
         text(caption)
         text(heading)
@@ -387,7 +387,7 @@ fn package_parameter_fixture_uses_the_reexported_components_private_types() {
     let entry = "@fret(1)\nexport { Pane as Main } from \"../pane.fret\"\n";
     let pane = r#"@fret(1)
 struct Row { id: String }
-export component Pane(rows: List<Row>, inout! caption: String) {
+export component Pane(rows: List<Row>, inout caption: String) {
     col {
         text(caption)
         for row in rows key row.id { text(row.id) }

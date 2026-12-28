@@ -753,7 +753,6 @@ fn component_entry(
             ast::ParamMode::Input => "input",
             ast::ParamMode::Inout if param.is_optional_inout() => "inout?",
             ast::ParamMode::Inout => "inout",
-            ast::ParamMode::RequiredInout => "inout!",
             ast::ParamMode::RootProps => {
                 root = param
                     .root_capabilities()

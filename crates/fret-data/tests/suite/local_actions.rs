@@ -179,7 +179,7 @@ fn blocks_stage_local_values_and_supply_one_undo_transaction_for_each_click() {
 action save(Int)
 extern host_left: Int = "host.left"
 extern host_right: Int = "host.right"
-component Form(inout! left: Int, inout! right: Int) {
+component Form(inout left: Int, inout right: Int) {
     state clicks: Int = 0
     button &save {
         on click => {

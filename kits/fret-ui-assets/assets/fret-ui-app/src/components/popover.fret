@@ -15,7 +15,7 @@ import {
 
 import { OverlayTitleSkin, OverlayDescriptionSkin } from "./overlay_motion.fret"
 
-import { PopupArrow, PopupPanelSkin } from "./popup_chrome.fret"
+import { PopupArrowGlyph, PopupPanelSkin } from "./popup_chrome.fret"
 
 export enum PopupSide { Top, Right, Bottom, Left }
 
@@ -149,13 +149,11 @@ export component PopoverContent(
             overscroll: .contain,
         ) {
             slot direct
-            col(w: 100%, h: .fit, gap: $AppTokens.space.md) {
-                slot
-            }
+            slot
         }
         slot arrow {
             if show_arrow {
-                PopupArrow() @wire(headless::Popover::Arrow) as export part arrow = arrow
+                PopoverArrow() as export part arrow = arrow
             }
         }
     }
@@ -248,8 +246,10 @@ export component PopoverClose(
     }
 }
 
-export component PopoverArrow() wraps headless::Popover::Arrow {
-    PopupArrow() as export part arrow = arrow
+export component PopoverArrow() {
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        PopupArrowGlyph() @wire(headless::Popover::Arrow) as export part arrow = arrow
+    }
 }
 
 export component Popover(

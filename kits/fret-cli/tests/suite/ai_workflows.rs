@@ -297,7 +297,7 @@ fn zero_config_stress_supplies_parameters_in_the_imported_template_scope() {
     let root = temp.path();
     let entry = r##"@fret(1)
 export struct Row { id: String; label: String }
-export component Panel(rows: List<Row>, inout! caption: String) {
+export component Panel(rows: List<Row>, inout caption: String) {
     col(bg: #fff) {
         text(caption, color: #aaa, selectable: false)
         for item in rows key item.id {

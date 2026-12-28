@@ -30,7 +30,7 @@ const SOURCE: &str = r#"@fret(1)
 extern value: Number = "editor.value"
 extern readonly caption: String = "editor.caption"
 
-component Scrubber(inout! amount: Number, title: String = "Level") wraps acme::Scrubber {
+component Scrubber(inout amount: Number, title: String = "Level") wraps acme::Scrubber {
     acme_scrubber(value <=> amount using .enter) {
         row as part track {
             slot label { text("Track") }
@@ -155,7 +155,7 @@ fn wrapper_protocol_tracks_port_types_and_modes_across_bundles() {
     let retyped = SOURCE.replace(": Number", ": Int");
     assert_ne!(protocol(&retyped).protocol_hash, original.protocol_hash);
     let read_only = SOURCE
-        .replace("inout! amount", "amount")
+        .replace("inout amount", "amount")
         .replace("value <=> amount using .enter", "value: amount")
         .replace("amount <=> value", "amount: value");
     assert_ne!(protocol(&read_only).protocol_hash, original.protocol_hash);

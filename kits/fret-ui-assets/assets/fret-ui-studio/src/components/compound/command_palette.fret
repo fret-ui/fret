@@ -151,7 +151,7 @@ export component CommandPaletteRoot(
                     on submit => emit self::submit()
                     on back => emit self::back()
                     fill editor {
-                        CommandSearchField(query <=> query, search_label: search_label)
+                        CommandSearchField(query <=>? query, search_label: search_label)
                             @wire(headless::CommandPalette::Input) {
                             on submit => emit self::submit()
                         }
@@ -509,7 +509,7 @@ export component CommandPaletteShortcut(
     }
 }
 
-component CommandSearchField(inout query: String, search_label: String) {
+component CommandSearchField(inout? query: String, search_label: String) {
     event submit()
     text_input(
         key: "studio_command_palette_search",

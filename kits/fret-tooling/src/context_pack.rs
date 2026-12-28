@@ -34,7 +34,7 @@ const CONTRACTS: &[&str] = &[
     "Use row, col, flow, grid, grid_lanes, stack or frame. Size with w/h, .fit, 1fr or clamp(min, val, max).",
     "Use skin and when .hover for paint. Expose as export part name: Skin<Paint> for override part.",
     "...root: Props<Layout> grants ...root. Supply slot content with fill.",
-    ": supplies a value, <=> binds a writer, <=>? forwards an optional writer. inout/inout! requires a writer; inout? relays optionally; inout = state(...) owns local state.",
+    ": supplies a value, <=> binds a writer, <=>? forwards an optional writer. inout requires a writer; inout? relays optionally; inout = state(...) owns local state.",
     "Use set for state and emit write_intent(place, value) for inout.",
 ];
 
@@ -424,7 +424,6 @@ fn component_target(id: &str, component: &ast::Component) -> Target {
             let mode = match param.mode() {
                 ast::ParamMode::Inout if param.is_optional_inout() => "inout? ",
                 ast::ParamMode::Inout => "inout ",
-                ast::ParamMode::RequiredInout => "inout! ",
                 _ => "",
             };
             let default = if param.default_value().is_some() {

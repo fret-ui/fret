@@ -245,7 +245,7 @@ fn parameter_caller(
         let key = param.name().map(name)?;
         let ty = param.type_expr()?;
         let ty = ty.syntax().text().trim();
-        let writable = param.mode() == ast::ParamMode::RequiredInout;
+        let writable = param.inout_kind() == Some(ast::InoutKind::Controlled);
         let direction = if writable { "" } else { "readonly " };
         let inlet = format!("{prefix}_{key}");
         writeln!(
@@ -270,7 +270,7 @@ fn parameter_caller(
 }
 
 fn required_input(param: &ast::Param) -> bool {
-    param.mode() == ast::ParamMode::RequiredInout
+    param.inout_kind() == Some(ast::InoutKind::Controlled)
         || (param.mode() == ast::ParamMode::Input && param.default_value().is_none())
 }
 

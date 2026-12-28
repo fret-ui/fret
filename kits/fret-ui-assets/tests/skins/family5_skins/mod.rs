@@ -75,7 +75,7 @@ export component PaletteGalleryTest() {
     gallery::GalleryCommandPalette(show_trigger: true)
 }
 
-export component WritablePalette(inout! visible: Bool) {
+export component WritablePalette(inout visible: Bool) {
     CommandPalette(open <=> visible, show_close: true) {
         on dismiss => emit palette_dismiss()
     }

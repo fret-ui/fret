@@ -22,7 +22,7 @@ import {
     inverted_surface,
 } from "./overlay_motion.fret"
 
-import { PopupArrow, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrome.fret"
+import { PopupArrowGlyph, PopupPanelSkin, PopupSurfaceSkin } from "./popup_chrome.fret"
 
 import { PopupSide, PopupAlign, anchor_side, anchor_align } from "./popover.fret"
 
@@ -183,7 +183,7 @@ export(package) component TooltipMessageContent(message: String, show_arrow: Boo
             text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
         }
         if show_arrow {
-            PopupArrow(inverted: true) @wire(headless::Tooltip::Arrow) as export part arrow = arrow
+            TooltipArrow() as export part arrow = arrow
         }
     }
 }
@@ -244,16 +244,16 @@ export component TooltipContent(
         }
         slot arrow {
             if show_arrow {
-                PopupArrow(inverted: true)
-                    @wire(headless::Tooltip::Arrow)
-                    as export part arrow = arrow
+                TooltipArrow() as export part arrow = arrow
             }
         }
     }
 }
 
-export component TooltipArrow() wraps headless::Tooltip::Arrow {
-    PopupArrow(inverted: true) as export part arrow = arrow
+export component TooltipArrow() {
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        PopupArrowGlyph(inverted: true) @wire(headless::Tooltip::Arrow) as export part arrow = arrow
+    }
 }
 
 component TooltipCaption(label: String) {
@@ -415,7 +415,7 @@ export component HoverCardContent(
         }
         slot arrow {
             if show_arrow {
-                PopupArrow() @wire(headless::HoverCard::Arrow) as export part arrow = arrow
+                HoverCardArrow() as export part arrow = arrow
             }
         }
     }
@@ -455,8 +455,10 @@ export component HoverCardDescription(
     ) as export part overlay_description: Skin<Paint, Typography>
 }
 
-export component HoverCardArrow() wraps headless::HoverCard::Arrow {
-    PopupArrow() as export part arrow = arrow
+export component HoverCardArrow() {
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        PopupArrowGlyph() @wire(headless::HoverCard::Arrow) as export part arrow = arrow
+    }
 }
 
 export component HoverCard(

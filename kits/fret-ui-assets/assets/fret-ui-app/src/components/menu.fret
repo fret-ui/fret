@@ -23,7 +23,7 @@ import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { PopupAlign, PopupSide, anchor_align, anchor_side } from "./popover.fret"
 
-import { PopupArrow, PopupPanelSkin } from "./popup_chrome.fret"
+import { PopupArrowGlyph, PopupPanelSkin } from "./popup_chrome.fret"
 
 context menu_open_state: Bool = false
 
@@ -441,7 +441,7 @@ component MenuBranch(
                 }
             }
             if show_arrow {
-                PopupArrow() @wire(headless::Menu::Arrow) as export part arrow = arrow
+                DropdownMenuArrow() as export part arrow = arrow
             }
         }
     }
@@ -1184,7 +1184,7 @@ export component DropdownMenuContent(
         }
         slot arrow {
             if show_arrow ?? inherited_show_arrow {
-                PopupArrow() @wire(headless::Menu::Arrow) as export part arrow = arrow
+                DropdownMenuArrow() as export part arrow = arrow
             }
         }
     }
@@ -1400,8 +1400,10 @@ export component DropdownMenuSubContent(
     }
 }
 
-export component DropdownMenuArrow() wraps headless::Menu::Arrow {
-    PopupArrow() as export part arrow = arrow
+export component DropdownMenuArrow() {
+    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+        PopupArrowGlyph() @wire(headless::Menu::Arrow) as export part arrow = arrow
+    }
 }
 
 export component ContextMenuRoot(
@@ -1480,7 +1482,11 @@ export component ContextMenuContent(
         }
         slot arrow {
             if show_arrow ?? inherited_show_arrow {
-                PopupArrow() @wire(headless::ContextMenu::Arrow) as export part arrow = arrow
+                frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
+                    PopupArrowGlyph()
+                        @wire(headless::ContextMenu::Arrow)
+                        as export part arrow = arrow
+                }
             }
         }
     }

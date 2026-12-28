@@ -245,7 +245,7 @@ skin NumberHandle(axis: ScrubAxis, coarse: Bool) {
 }
 
 component InspectorNumber<T>(
-    inout! target: T,
+    inout target: T,
     row_id: String,
     title: String,
     axis: ScrubAxis = .None,
@@ -304,7 +304,7 @@ component InspectorNumber<T>(
 }
 
 component ToggleField(
-    inout! value: Bool?,
+    inout value: Bool?,
     row_id: String,
     label: String,
     read_only: Bool,

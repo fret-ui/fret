@@ -78,13 +78,13 @@ fn beginner_fixes_replace_only_the_authored_site() {
         ),
         (
             "authoring.missing-inout-forwarding",
-            "component Inner(inout active: Bool = state(false)) { text(f\"{active}\") }\nexport component Main(inout! enabled: Bool) { Inner(active: /* keep */ enabled) }",
+            "component Inner(inout active: Bool = state(false)) { text(f\"{active}\") }\nexport component Main(inout enabled: Bool) { Inner(active: /* keep */ enabled) }",
             "active: /* keep */ enabled",
             "active <=>? /* keep */ enabled",
         ),
         (
             "authoring.missing-inout-forwarding",
-            "component Inner(inout! active: Bool) { text(f\"{active}\") }\nexport component Main() { state enabled: Bool = false; Inner(active:enabled) }",
+            "component Inner(inout active: Bool) { text(f\"{active}\") }\nexport component Main() { state enabled: Bool = false; Inner(active:enabled) }",
             "active:enabled",
             "active <=> enabled",
         ),

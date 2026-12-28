@@ -323,6 +323,85 @@ pub(crate) fn enabled_only(b: &BodyHir, e: ExprId) -> bool {
         _ => false,
     }
 }
+pub(crate) fn is_env_preference_token(b: &BodyHir, s: Slice<Symbol>) -> bool {
+    let Some(segs) = s.get(b.names()) else {
+        return false;
+    };
+    segs.len() == 2
+        && b.text(segs[0]) == Some("env")
+        && matches!(
+            b.text(segs[1]),
+            Some("prefers_high_contrast" | "prefers_reduced_motion")
+        )
+}
+
+fn is_preference_leaf(b: &BodyHir, id: ExprId) -> bool {
+    match b.exprs().get(id) {
+        Some(HirExpr::DotMember {
+            name,
+            has_argument_list: false,
+            ..
+        }) => matches!(b.text(*name), Some("high_contrast" | "reduced_motion")),
+        Some(HirExpr::Field { field, .. })
+            if b.state_receiver(id).is_some()
+                || super::component::state_receiver(b, id).is_some() =>
+        {
+            matches!(b.text(*field), Some("high_contrast" | "reduced_motion"))
+        }
+        Some(HirExpr::TokenRef(s, _)) => is_env_preference_token(b, *s),
+        _ => false,
+    }
+}
+
+// Only positive preference overrides (`.high_contrast`, `.reduced_motion`,
+// `$env.prefers_*`) enter Tier 3. Negated opt-outs such as `!.high_contrast`
+// keep their normal semantic tier so they cannot override later Tier 1/2 rules.
+pub(crate) fn preference_override(b: &BodyHir, e: ExprId) -> bool {
+    fn walk(b: &BodyHir, e: ExprId, negated: bool) -> bool {
+        let id = super::unwrap_group(b, e);
+        if is_preference_leaf(b, id) {
+            return !negated;
+        }
+        match b.exprs().get(id) {
+            Some(&HirExpr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            }) => walk(b, expr, !negated),
+            Some(&HirExpr::Binary {
+                op: BinaryOp::And | BinaryOp::Or,
+                lhs,
+                rhs,
+            }) => walk(b, lhs, negated) || walk(b, rhs, negated),
+            Some(&HirExpr::Binary {
+                op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                lhs,
+                rhs,
+            }) => {
+                let bool_lit = |x| match b.exprs().get(super::unwrap_group(b, x)) {
+                    Some(HirExpr::Literal(Literal::Bool(v))) => Some(*v),
+                    _ => None,
+                };
+                if let Some(v) = bool_lit(rhs) {
+                    walk(b, lhs, negated ^ (v == (op == BinaryOp::NotEqual)))
+                } else if let Some(v) = bool_lit(lhs) {
+                    walk(b, rhs, negated ^ (v == (op == BinaryOp::NotEqual)))
+                } else {
+                    walk(b, lhs, false) || walk(b, rhs, false)
+                }
+            }
+            Some(&HirExpr::Ternary {
+                cond,
+                then_expr,
+                else_expr,
+            }) => {
+                walk(b, cond, false) || walk(b, then_expr, negated) || walk(b, else_expr, negated)
+            }
+            _ => false,
+        }
+    }
+    walk(b, e, false)
+}
+
 const DISABLED: u32 = fret_loader::PseudoStateMask::DISABLED;
 // Compiler-only axes never enter PseudoStateMask.
 pub(crate) const RTL: u32 = 1 << 24;
@@ -336,11 +415,11 @@ pub(crate) struct Cascade {
     explicit_disabled: bool,
 }
 impl Cascade {
-    pub fn child(self, mask: u32, enabled_only: bool) -> Self {
+    pub fn child(self, mask: u32, enabled_only: bool, preference_override: bool) -> Self {
         use fret_loader::PseudoStateMask as P;
         let explicit_disabled = self.explicit_disabled || mask & DISABLED != 0;
         let interactive = mask & !(RTL | PREFERENCE | DISABLED | P::FIRST_ITEM | P::LAST_ITEM) != 0;
-        let tier = if mask & PREFERENCE != 0 {
+        let tier = if mask & PREFERENCE != 0 && preference_override {
             3
         } else if mask & DISABLED != 0 && !enabled_only {
             2
@@ -730,6 +809,14 @@ impl<'a, 'u> PredEval<'a, 'u> {
                         name: variant_name.to_owned(),
                         payload: None,
                     });
+                }
+                None
+            }
+            HirExpr::TokenRef(s, _) => {
+                if is_env_preference_token(b, s)
+                    && let Some(mask) = self.mask.as_deref_mut()
+                {
+                    *mask |= PREFERENCE;
                 }
                 None
             }
@@ -1135,7 +1222,7 @@ fn states(
         let cascade = if s.otherwise.contains(&idx) {
             inherited.otherwise(s.previous[idx].map_or(inherited, |p| cascades[p]))
         } else {
-            inherited.child(mask, enabled_only(b, e))
+            inherited.child(mask, enabled_only(b, e), preference_override(b, e))
         };
         cascades.push(cascade);
         s.tiers.push(cascade.tier);

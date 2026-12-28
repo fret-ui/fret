@@ -481,7 +481,7 @@ mod tests {
         let source = Source::new(
             "password.fret",
             r#"@fret(1)
-component PasswordBox(inout! value: String) wraps headless::TextInput {
+component PasswordBox(inout value: String) wraps headless::TextInput {
     text_input(value <=> value)
 }
 "#,

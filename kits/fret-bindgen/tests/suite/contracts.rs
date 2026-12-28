@@ -176,7 +176,7 @@ fn every_entry_port_kind_changes_the_host_fingerprint_and_its_signature() {
             .collect::<Vec<_>>()
     };
     for (old, new) in [
-        ("inout! selection: Int", "selection: Int"),
+        ("inout selection: Int", "selection: Int"),
         ("label: String", "label: String = \"Player\""),
         ("event confirmed()", "event confirmed(Bool)"),
         ("out total: Number", "out subtotal: Number"),

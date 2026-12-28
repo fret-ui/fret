@@ -35,7 +35,7 @@ async fn check_lints_supply_versioned_lsp_quick_fixes() {
     let directory = tempfile::tempdir().unwrap();
     let file = uri(&directory.path().join("fixes.fret"));
     let source = r#"@fret(1)
-component Edit(inout! title: String) { text(title) }
+component Edit(inout title: String) { text(title) }
 export component Main() {
     let unused = 2
     state label: String = "Hello"

@@ -371,6 +371,11 @@ impl<'a> Styles<'a> {
                                         {
                                             b.text(field)
                                         }
+                                        HirExpr::TokenRef(s, _)
+                                            if sema::lut::is_env_preference_token(b, s) =>
+                                        {
+                                            Some("high_contrast")
+                                        }
                                         _ => None,
                                     };
                                     axes |= match name {
@@ -382,7 +387,11 @@ impl<'a> Styles<'a> {
                                     };
                                     false
                                 });
-                                self.cascade = parent.child(axes, sema::lut::enabled_only(b, e));
+                                self.cascade = parent.child(
+                                    axes,
+                                    sema::lut::enabled_only(b, e),
+                                    sema::lut::preference_override(b, e),
+                                );
                                 // Inline model guards share the authored ordering of interactive
                                 // rules. Static skin parameters belong to the variant layer.
                                 if self.cascade.tier == 0

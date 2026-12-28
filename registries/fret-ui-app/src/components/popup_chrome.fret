@@ -29,19 +29,16 @@ export(package) skin PopupArrowSkin(inverted: Bool = false) {
     clip_path: [(0%, 50%), (50%, 0%), (100%, 50%)]
 }
 
-export(package) component PopupArrow(inverted: Bool = false) {
-    // Layer placement projects the arrow onto the panel edge. Reserve no flow space.
-    frame(w: 0dp, h: 0dp, hit: .none, a11y: .decorative) {
-        stack(key: "popup_arrow", size: popup_arrow_size, hit: .none)
-            as export part arrow: Skin<Paint> {
-            // Keep the fill outside the border triangle's clip so it covers the panel seam.
-            frame(skin: PopupArrowSkin(inverted: inverted))
-            frame(
-                w: 100%,
-                h: 100%,
-                bg: inverted ? $AppTokens.text.primary : $AppTokens.surface.overlay,
-                clip_path: [(14%, 50%), (50%, 14%), (86%, 50%), (86%, 68%), (14%, 68%)],
-            )
-        }
+export(package) component PopupArrowGlyph(inverted: Bool = false) {
+    stack(key: "popup_arrow", size: popup_arrow_size, hit: .none)
+        as export part arrow: Skin<Paint> {
+        // Keep the fill outside the border triangle's clip so it covers the panel seam.
+        frame(skin: PopupArrowSkin(inverted: inverted))
+        frame(
+            w: 100%,
+            h: 100%,
+            bg: inverted ? $AppTokens.text.primary : $AppTokens.surface.overlay,
+            clip_path: [(14%, 50%), (50%, 14%), (86%, 50%), (86%, 68%), (14%, 68%)],
+        )
     }
 }

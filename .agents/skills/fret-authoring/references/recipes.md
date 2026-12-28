@@ -58,7 +58,7 @@ skin ActionButtonSkin {
 }
 
 component HistoryToggle(inout checked: Bool = state(false)) wraps headless::Toggle {
-    row(skin: ActionButtonSkin, value <=> checked, a11y_label: "Toggle export history")
+    row(skin: ActionButtonSkin, value <=>? checked, a11y_label: "Toggle export history")
         @wire(headless::Toggle::Trigger) {
         text(checked ? "History included" : "History excluded", color: $st.text.primary)
     }

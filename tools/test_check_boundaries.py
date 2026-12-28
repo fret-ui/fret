@@ -272,7 +272,7 @@ class RegistrySSOTBoundaryTests(unittest.TestCase):
                     skin Palette(high_contrast /* spacing */ : Bool = false) { }
                     export component Wrapper<A>(
                         options: Preferences = { high_contrast: false },
-                        inout! high_contrast: Bool,
+                        inout high_contrast: Bool,
                     ) wraps headless::Button { button() }
                     component Optional(high_contrast: Bool? = null) { }
                     component Variant(high_contrast: ContrastChoice) { }

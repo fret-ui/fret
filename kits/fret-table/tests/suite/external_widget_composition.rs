@@ -82,7 +82,7 @@ fn drag_number_table_and_builtin_toggle_share_one_dispatch_and_focus_chain() {
         component TableViewport() wraps headless::DataTable {
             scroll_view(key: "table", row_height: 20px, w: 112px, h: 36px, axis: .y)
         }
-        component SnapToggle(inout! checked: Bool) wraps headless::Toggle {
+        component SnapToggle(inout checked: Bool) wraps headless::Toggle {
             frame(key: "snap", value <=> checked, w: 112px, h: 24px) {
                 frame &snap_trigger(key: "snap_trigger", w: 100px, h: 24px, a11y_label: "Snap")
                     @wire(headless::Toggle::Trigger) as part trigger

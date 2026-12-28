@@ -21,7 +21,7 @@ const SIZE: [u32; 2] = [840, 480];
 fn chord_specimen(app_theme: &str, studio_theme: &str, heading: &str) -> String {
     format!(
         r#"@fret(1)
-import {{ AppTokens, Kbd, KbdSequence, TooltipContent, active_chord_prefix, dark, high_contrast, light }} from "@fret_ui/app"
+import {{ AppTokens, Kbd, KbdSequence, TooltipContent, TooltipRoot, TooltipTrigger, active_chord_prefix, dark, high_contrast, light }} from "@fret_ui/app"
 import {{ StatusBar }} from "@fret_ui/studio"
 import {{ StudioTokens, studio_dark, studio_high_contrast, studio_light }} from "@fret_ui/studio/themes"
 
@@ -82,14 +82,18 @@ export component Scene() {{
                 Kbd(key: "kbd_active", chord: "Primary+K", active: true, platform: .Control)
             }}
             row(gap: 10dp, align_y: .center) {{
-                text("Inverted surface:", color: $AppTokens.text.secondary, selectable: false)
-                TooltipContent(key: "inv_tip", message: "Save chord", show_arrow: false) {{
-                    KbdSequence(
-                        key: "seq_inverted",
-                        strokes: ["Primary+K", "Primary+S"],
-                        active_prefix: "Primary+K",
-                        platform: .Control,
-                    )
+                TooltipRoot(open: true, side: .Right, align: .Center, placement_gap: 10) {{
+                    TooltipTrigger(attached: true) {{
+                        text("Inverted surface:", color: $AppTokens.text.secondary, selectable: false)
+                    }}
+                    TooltipContent(key: "inv_tip", message: "Save chord", show_arrow: false) {{
+                        KbdSequence(
+                            key: "seq_inverted",
+                            strokes: ["Primary+K", "Primary+S"],
+                            active_prefix: "Primary+K",
+                            platform: .Control,
+                        )
+                    }}
                 }}
             }}
         }}

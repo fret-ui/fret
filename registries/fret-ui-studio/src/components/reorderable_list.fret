@@ -115,7 +115,7 @@ export component ReorderableList(
         ReorderTree &items(
             label: label,
             view_height: view_height,
-            selection <=> selection,
+            selection <=>? selection,
             row_capacity: row_capacity,
             drag_kind: drag_kind,
         ) as export part viewport = viewport: Skin<Paint> {
@@ -129,7 +129,7 @@ export component ReorderableList(
 component ReorderTree(
     label: String,
     view_height: Size,
-    inout selection: List<RowKey>,
+    inout? selection: List<RowKey>,
     row_capacity: Int,
     drag_kind: Int,
 ) wraps headless::TreeView {

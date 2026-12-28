@@ -1118,7 +1118,7 @@ export component Main() {
     // collapsing channels onto a shared absolute target fails.
     let scrub_path = dir.path().join("scrub.fret");
     let relative_scrub = r#"@fret(1)
-component Scrub(inout! value: Number, label: String) wraps headless::DragNumber {
+component Scrub(inout value: Number, label: String) wraps headless::DragNumber {
     row(value <=> value, scrub_group: "pos") {
         frame(w: 96px, h: 28px, bg: #262626) @wire(headless::DragNumber::Handle) {}
         text_input(w: 48px, h: 28px, a11y_label: label) @wire(headless::DragNumber::Input)
@@ -1148,7 +1148,7 @@ export component Main() {
         "{scrub_pass}"
     );
     let collapsed_scrub = r#"@fret(1)
-component Scrub(value: Number, inout! x: Number, inout! y: Number, label: String) wraps headless::DragNumber {
+component Scrub(value: Number, inout x: Number, inout y: Number, label: String) wraps headless::DragNumber {
     row(value: value, scrub_group: "pos") {
         on change(next) => { set x = next; set y = next }
         frame(w: 96px, h: 28px, bg: #262626) @wire(headless::DragNumber::Handle) {}

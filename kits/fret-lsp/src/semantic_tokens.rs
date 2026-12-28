@@ -748,10 +748,7 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
         }
         K::Param => {
             if let Some(param) = ast::Param::cast(node.clone()) {
-                let is_inout = matches!(
-                    param.mode(),
-                    ast::ParamMode::Inout | ast::ParamMode::RequiredInout
-                );
+                let is_inout = param.mode() == ast::ParamMode::Inout;
                 let mut inout_span: Option<ByteSpan> = None;
                 for el in node.children_with_tokens() {
                     match el {
@@ -763,8 +760,7 @@ fn collect_node(node: &SyntaxNode, visible: ByteSpan, out: &mut Vec<RawToken>) {
                             }
                         }
                         SyntaxElement::Token(tok)
-                            if matches!(tok.kind(), K::Question | K::Bang)
-                                && inout_span.is_some() =>
+                            if tok.kind() == K::Question && inout_span.is_some() =>
                         {
                             let inout = inout_span.take().unwrap();
                             let op = bytes(tok.range());

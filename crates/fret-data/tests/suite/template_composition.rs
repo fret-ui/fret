@@ -60,9 +60,9 @@ fn numeric_edit_ports_validate_exact_and_forwarded_write_domains() {
         let source = format!(
             r#"@fret(1)
 extern amount: {ty}
-component Inner(inout! value: {ty}) {{ slider(value <=> value) {{ row @wire(headless::Slider::Track)
+component Inner(inout value: {ty}) {{ slider(value <=> value) {{ row @wire(headless::Slider::Track)
         row @wire(headless::Slider::Thumb) }} }}
-component Outer(inout! value: {ty}) {{ Inner(value <=> value) }}
+component Outer(inout value: {ty}) {{ Inner(value <=> value) }}
 export component Main() {{ Outer(value <=> amount) }}
 "#
         );
@@ -78,8 +78,8 @@ export component Main() {{ Outer(value <=> amount) }}
             assert_error(&invalid, "E407", "amount");
             let invalid = source
                 .replace(
-                    &format!("component Outer(inout! value: {ty})"),
-                    &format!("component Outer(inout! value: {other})"),
+                    &format!("component Outer(inout value: {ty})"),
+                    &format!("component Outer(inout value: {other})"),
                 )
                 .replace(
                     &format!("extern amount: {ty}"),
@@ -400,7 +400,7 @@ component Edit() {
         row @wire(headless::Slider::Thumb) }
 }
 component Wrapper() { Edit() }
-component Compound(inout! target: Number) {
+component Compound(inout target: Number) {
     provide shared <=> target
     col {
         col { provide shared <=> unrelated; row }

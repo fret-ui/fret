@@ -2172,8 +2172,8 @@ fn forwarding_edit<'a>(
     for param in inner_params.parameters() {
         let op = match param.mode() {
             ParamMode::Input => ": ",
+            ParamMode::Inout if param.inout_kind() == Some(ast::InoutKind::Controlled) => " <=> ",
             ParamMode::Inout => " <=>? ",
-            ParamMode::RequiredInout => " <=> ",
             ParamMode::RootProps => continue,
         };
         let key = param.name()?.syntax().text().trim().to_owned();
@@ -2266,7 +2266,6 @@ fn forwarding_edit<'a>(
             ParamMode::Input => "",
             ParamMode::Inout if param.is_optional_inout() => "inout? ",
             ParamMode::Inout => "inout ",
-            ParamMode::RequiredInout => "inout! ",
             ParamMode::RootProps => continue,
         };
         let decl = match rewritten_default {

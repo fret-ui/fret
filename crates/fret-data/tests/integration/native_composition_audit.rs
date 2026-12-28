@@ -792,9 +792,9 @@ fn inout_parameters_forward_the_lexical_write_route_and_commit_policy() {
     let bundle = bundle(
         r#"@fret(1)
 extern target: String
-component Leaf(inout! value: String) { text_input(value <=> value) }
-component Middle(inout! value: String) { Leaf(value <=> value) }
-component Wrapper(inout! value: String) {
+component Leaf(inout value: String) { text_input(value <=> value) }
+component Middle(inout value: String) { Leaf(value <=> value) }
+component Wrapper(inout value: String) {
     state target: String = "shadow"
     Middle(value <=> value)
 }
@@ -824,7 +824,7 @@ export component Main() { Wrapper &editor(value <=> target using .enter) }
 fn required_inout_needs_a_route_after_supply_resolution() {
     let prelude = r#"@fret(1)
 extern target: Number?
-component Receiver(inout! value: Number?) { slider(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
+component Receiver(inout value: Number?) { slider(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
 "#;
     for (invalid, code) in [
         (
