@@ -2704,6 +2704,19 @@ class BoundaryReportTests(unittest.TestCase):
                 root / "examples/plan91_demo.fret": (
                     '@fret(1)\nexport component Demo() { text("Wave D showcase") }\n'
                 ),
+                root / "registries/stories/src/app/s1.fret": dedent(
+                    '''\
+                    // fret-story {"schema": 1, "title": "S1 workbench", "symbols": [], "viewport": [960, 640]}
+                    @fret(1)
+                    @story("app.s1")
+                    export component S1Panel() {
+                        text("G2 HUD")
+                    }
+                    '''
+                ),
+                root / "crates/fret-host/examples/gallery/inspector.fret": (
+                    '@fret(1)\nexport component StoryInspector() { text("Plan 91") }\n'
+                ),
                 root / "site/demos/wave_e1.fret": (
                     '@fret(1)\nexport component Demo() { text("Plan 92 preview") }\n'
                 ),
@@ -2717,6 +2730,11 @@ class BoundaryReportTests(unittest.TestCase):
             "registries/stories/src/app/compound_wave_e2.fret:4: internal planning label 'WaveE2' in exported symbol 'WaveE2Panel'",
             "registries/stories/src/app/compound_wave_e2.fret:5: internal planning label 'Wave E2' in string literal",
             "registries/stories/src/app/compound_wave_e2.fret:6: internal planning label 'Plan 91' in string literal",
+            "registries/stories/src/app/s1.fret: internal planning label 's1' in filename",
+            "registries/stories/src/app/s1.fret:1: internal planning label 'S1' in // fret-story title",
+            "registries/stories/src/app/s1.fret:3: internal planning label 's1' in @story('app.s1')",
+            "registries/stories/src/app/s1.fret:4: internal planning label 'S1' in exported symbol 'S1Panel'",
+            "registries/stories/src/app/s1.fret:5: internal planning label 'G2' in string literal",
             "registries/stories/src/studio/compound_s1.fret: internal planning label 'compound_s1' in filename",
             "registries/stories/src/studio/compound_s1.fret:1: internal planning label 'Plan 85' in // fret-story title",
             "registries/stories/src/studio/compound_s1.fret:3: internal planning label 'compound-s1' in @story('studio.compound-s1')",
@@ -2726,6 +2744,7 @@ class BoundaryReportTests(unittest.TestCase):
             "registries/stories/src/index.fret:3: internal planning label 'CompoundS1' in exported symbol 'StudioCompoundS1'",
             "registries/stories/src/index.fret:4: internal planning label 'CompoundG2' in exported symbol 'GameCompoundG2'",
             "registries/stories/fret.toml: internal planning label 'compound_wave_e2' in [exports] entry",
+            "crates/fret-host/examples/gallery/inspector.fret:2: internal planning label 'Plan 91' in string literal",
             "examples/plan91_demo.fret: internal planning label 'plan91' in filename",
             "examples/plan91_demo.fret:2: internal planning label 'Wave D' in string literal",
             "site/demos/wave_e1.fret: internal planning label 'wave_e1' in filename",

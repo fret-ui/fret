@@ -13,7 +13,7 @@ import {
 
 export component Story() {
     state covered: Bool = true
-    stack(w: 100vw, h: 100vh, bg: $GameTokens.panel, skin: HudTypography) {
+    stack(w: 100vw, h: clamp(0dp, 100vh, 100%), bg: $GameTokens.panel, skin: HudTypography) {
         col(
             size: .fill,
             pad: $GameTokens.space_lg * $GameViewportTokens.scale,

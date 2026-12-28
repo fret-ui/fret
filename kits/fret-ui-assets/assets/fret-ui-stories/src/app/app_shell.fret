@@ -357,7 +357,7 @@ export component AppShellPreview(
         expanded_width <=>? expanded_width,
         reset_width: 204.0,
         w: 100vw,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         bg: inset ? $AppTokens.surface.base : $AppTokens.surface.raised,
         color: $AppTokens.text.primary,
         text_style: $AppTokens.font.body,

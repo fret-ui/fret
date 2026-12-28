@@ -53,12 +53,12 @@ export component Story() {
     scroll_view &story_viewport(
         key: "hud-kit-suite-scroll",
         w: 100%,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         axis: .y,
         bg: $GameTokens.curtain,
         color: $GameTokens.ink,
     ) {
-        col(w: 100%, h: clamp(100vh, .fit, .unbounded), pad: 20dp, gap: 14dp) {
+        col(w: 100%, h: clamp(100%, .fit, .unbounded), pad: 20dp, gap: 14dp) {
             HudLabel(label: "Relay outpost", heading: true, role: .heading)
             stack &field(
                 key: "hud-story-field",

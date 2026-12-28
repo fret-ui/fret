@@ -198,12 +198,12 @@ export component Story() {
     scroll_view &story_viewport(
         key: "combat-and-rpg-scroll",
         w: 100%,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         axis: .y,
         bg: $game::GameTokens.curtain,
         color: $game::GameTokens.ink,
     ) {
-        col(w: 100%, h: clamp(100vh, .fit, .unbounded), gap: 16dp, pad: 20dp) {
+        col(w: 100%, h: clamp(100%, .fit, .unbounded), gap: 16dp, pad: 20dp) {
             flow(wrap: true, w: 100%, align_x: .space_between, align_y: .center, gap: 12dp) {
                 game::HudLabel(label: "The relay encounter", heading: true, role: .heading)
                 game::PerfOverlay(fps: 120.0, frame_ms: 8.3, draw_calls: 28, memory_mib: 312.4)

@@ -103,7 +103,7 @@ export component RaidHud(active: List<game::AuraEffect> = effects) {
     state used: Bool = false
     state rejected: Bool = false
     state preview_cell: RowKey? = null
-    stack(w: 100vw, h: 100vh, skin: HudTypography) {
+    stack(w: 100vw, h: clamp(0dp, 100vh, 100%), skin: HudTypography) {
         PassAtDusk()
         stack(w: 90%, h: 90%, anchor: .center) {
             game::PartyFrameRoot(anchor: .top_start, members: party, key: "squad") {

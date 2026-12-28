@@ -1354,7 +1354,11 @@ USER_FACING_JARGON_TEXT = re.compile(
     r"|\b[Ww]ave\s+(?:[A-Z](?:\d+[A-Za-z0-9._-]*|[._-][A-Za-z0-9]+)?(?![a-z])|[a-z]\d+|\d+[A-Za-z0-9._-]*)\b"
     r"|(?<![A-Za-z0-9])compound[-_](?:wave[-_][A-Za-z0-9]+|[sgSG]\d+)(?![A-Za-z0-9])"
     r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-zA-Z]\d*|\d+)|plan[-_]?\d+)(?![A-Za-z0-9])"
+    r"|\b(?:S[12]|G[12])\b"
     r")"
+)
+USER_FACING_JARGON_TITLE = re.compile(
+    USER_FACING_JARGON_TEXT.pattern + r"|(?<![A-Za-z0-9])(?i:[sg][12])(?![A-Za-z0-9])"
 )
 USER_FACING_JARGON_STORY_ID = re.compile(
     r"(?:"
@@ -1370,11 +1374,18 @@ USER_FACING_JARGON_PATH = re.compile(
     r")",
     re.IGNORECASE,
 )
+USER_FACING_JARGON_STORY_PATH = re.compile(
+    r"(?:"
+    r"compound[-_](?:wave[-_][A-Za-z0-9]+|[sg]\d+)"
+    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-z]\d*|\d+)|plan[-_]?\d+|[sg][12])(?![A-Za-z0-9])"
+    r")",
+    re.IGNORECASE,
+)
 USER_FACING_JARGON_EXPORT = re.compile(
     r"(?:"
     r"Compound(?:Wave[A-Z0-9][A-Za-z0-9]*|[SG]\d+\b)"
-    r"|(?:^|(?<=[a-z_]))(?:Plan\d+|Wave(?:[A-Z]\d*|\d+))(?=$|[A-Z_])"
-    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-zA-Z]\d*|\d+)|plan[-_]?\d+)(?![A-Za-z0-9])"
+    r"|(?:^|(?<=[a-z_]))(?:Plan\d+|Wave(?:[A-Z]\d*|\d+)|[SG][12])(?=$|[A-Z_])"
+    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-zA-Z]\d*|\d+)|plan[-_]?\d+|[sgSG][12])(?![A-Za-z0-9])"
     r")"
 )
 FRET_EXPORT_DECL_KINDS = {"component", "skin", "tokens", "struct", "enum", "theme", "fn"}
@@ -1383,7 +1394,20 @@ FRET_EXPORT_DECL_KINDS = {"component", "skin", "tokens", "struct", "enum", "them
 def _is_user_facing_fret_path(rel: Path) -> bool:
     if rel.suffix != ".fret":
         return False
-    return rel.parts[:1] in {("registries",), ("examples",)} or rel.parts[:2] == ("site", "demos")
+    return (
+        rel.parts[:1] in {("registries",), ("examples",)}
+        or rel.parts[:2] == ("site", "demos")
+        or (len(rel.parts) >= 4 and rel.parts[0] == "crates" and rel.parts[2] == "examples")
+    )
+
+
+def _is_internal_registry_compound_barrel(rel: Path) -> bool:
+    return (
+        len(rel.parts) >= 6
+        and rel.parts[0] == "registries"
+        and rel.parts[1].startswith("fret-ui-")
+        and rel.parts[2:5] == ("src", "components", "compound")
+    )
 
 
 def _fret_string_content(token: str) -> str | None:
@@ -1447,9 +1471,14 @@ def check_user_facing_naming(sources: Mapping[Path, str], errors: list[str]) -> 
                 continue
             exports = manifest.get("exports")
             if isinstance(exports, dict):
+                export_pattern = (
+                    USER_FACING_JARGON_STORY_PATH
+                    if rel.parts[:2] == ("registries", "stories")
+                    else USER_FACING_JARGON_PATH
+                )
                 for subpath, target in sorted(exports.items()):
                     for candidate in (subpath, target if isinstance(target, str) else ""):
-                        if match := USER_FACING_JARGON_PATH.search(candidate):
+                        if match := export_pattern.search(candidate):
                             errors.append(
                                 f"{rel_posix}: internal planning label {match.group(0)!r} in [exports] entry "
                                 f"{subpath!r}; use a product-domain name"
@@ -1460,7 +1489,12 @@ def check_user_facing_naming(sources: Mapping[Path, str], errors: list[str]) -> 
         if not _is_user_facing_fret_path(rel):
             continue
 
-        if match := USER_FACING_JARGON_PATH.search(rel_posix):
+        path_pattern = (
+            USER_FACING_JARGON_PATH
+            if _is_internal_registry_compound_barrel(rel)
+            else USER_FACING_JARGON_STORY_PATH
+        )
+        if match := path_pattern.search(rel_posix):
             errors.append(
                 f"{rel_posix}: internal planning label {match.group(0)!r} in filename; "
                 "use a product-domain filename"
@@ -1477,7 +1511,7 @@ def check_user_facing_naming(sources: Mapping[Path, str], errors: list[str]) -> 
                 continue
             if isinstance(meta, dict):
                 title = meta.get("title")
-                if isinstance(title, str) and (match := USER_FACING_JARGON_TEXT.search(title)):
+                if isinstance(title, str) and (match := USER_FACING_JARGON_TITLE.search(title)):
                     errors.append(
                         f"{rel_posix}:{lineno}: internal planning label {match.group(0)!r} in "
                         f"// fret-story title {title!r}; use product-domain copy"

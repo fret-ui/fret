@@ -224,7 +224,7 @@ component LibraryWorkspace(hosted: Bool, inout selected: RowKey? = state(1u64)) 
     col(
         key: "library_workbench",
         w: 100vw,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         pad: $app::AppTokens.space.lg,
         gap: $app::AppTokens.space.md,
         bg: $app::AppTokens.surface.base,

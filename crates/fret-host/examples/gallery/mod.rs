@@ -4709,6 +4709,224 @@ mod tests {
         Ok(())
     }
 
+    fn rect_intersection(a: fret_render::Rect, b: fret_render::Rect) -> Option<fret_render::Rect> {
+        a.intersection(b)
+            .filter(|r| r.width > 0.0 && r.height > 0.0)
+    }
+
+    fn style_has_visible_border(style: &fret_core::tree::NodeStyle) -> bool {
+        let has_width = style.border_width > 0.0
+            || style
+                .border_width_overrides
+                .into_iter()
+                .flatten()
+                .any(|w| w > 0.0)
+            || style
+                .border_inline_widths
+                .into_iter()
+                .flatten()
+                .any(|w| w > 0.0)
+            || style
+                .paint_border
+                .is_some_and(|b| b.sanitized().0.into_iter().any(|w| w > 0.0));
+        if !has_width {
+            return false;
+        }
+        style.border_color.a > 0.0
+            || style
+                .border_color_overrides
+                .into_iter()
+                .flatten()
+                .any(|c| c.a > 0.0)
+            || style
+                .border_inline_colors
+                .into_iter()
+                .flatten()
+                .any(|c| c.a > 0.0)
+            || style.decoration.as_ref().is_some_and(|d| {
+                d.border_gradient.is_some()
+                    || d.border_colors.is_some_and(|bc| {
+                        [bc.left, bc.right, bc.top, bc.bottom]
+                            .into_iter()
+                            .any(|c| c.a > 0.0)
+                    })
+            })
+    }
+
+    fn node_emits_visual_paint(
+        tree: &UiTree,
+        node: NodeId,
+        style: &fret_core::tree::NodeStyle,
+    ) -> bool {
+        use fret_core::NodeKind;
+        let box_paint = style.background.a > 0.0
+            || style_has_visible_border(style)
+            || style.backdrop_blur > 0.0
+            || style.drop_shadow.is_some_and(|s| s.color.a > 0.0)
+            || style.decoration.as_ref().is_some_and(|d| {
+                d.gradient.is_some()
+                    || (d.ring_width > 0.0 && d.ring_color.a > 0.0)
+                    || d.shadows.iter().any(|s| s.color.a > 0.0)
+            });
+        if box_paint {
+            return true;
+        }
+        match tree.kind(node) {
+            Some(NodeKind::Box) | None => false,
+            Some(NodeKind::Text(_) | NodeKind::RichText(_)) => {
+                tree.text_content(node)
+                    .is_some_and(|content| !content.as_str().trim().is_empty())
+                    && tree.node_foreground(node).a > 0.0
+            }
+            Some(NodeKind::Icon(icon)) => {
+                !icon.paths().is_empty() && tree.node_foreground(node).a > 0.0
+            }
+            Some(NodeKind::Sprite { .. }) => style.tint.a > 0.0,
+            Some(NodeKind::Viewport { .. } | NodeKind::RenderSlot { .. }) => true,
+            Some(NodeKind::Custom { vertex_count, .. }) => *vertex_count > 0,
+        }
+    }
+
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    struct StoryControlIssue {
+        key: Option<String>,
+        semantics: Option<(SemanticsRole, Option<String>)>,
+        rect: Option<fret_render::Rect>,
+    }
+
+    struct StoryVisualAudit {
+        visual_nodes_in_host: usize,
+        interactive_nodes: usize,
+        interactive_visible_in_host: usize,
+        zero_rect_interactive: Vec<StoryControlIssue>,
+        clipped_viewport_controls: Vec<StoryControlIssue>,
+        bottommost_descendant_visual: Option<(Option<String>, fret_render::Rect)>,
+        bottommost_any_visual: Option<(Option<String>, fret_render::Rect)>,
+    }
+
+    fn audit_story_visual_subtree(
+        tree: &UiTree,
+        story_root: NodeId,
+        host_clip: fret_render::Rect,
+        check_viewport_bottom_controls: bool,
+    ) -> StoryVisualAudit {
+        const EMPTY_RECT: fret_render::Rect = fret_render::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        let host_bottom = host_clip.y + host_clip.height;
+        let mut audit = StoryVisualAudit {
+            visual_nodes_in_host: 0,
+            interactive_nodes: 0,
+            interactive_visible_in_host: 0,
+            zero_rect_interactive: Vec::new(),
+            clipped_viewport_controls: Vec::new(),
+            bottommost_descendant_visual: None,
+            bottommost_any_visual: None,
+        };
+        let mut stack: Vec<(NodeId, f32, Option<fret_render::Rect>, bool)> =
+            vec![(story_root, 1.0, None, false)];
+        while let Some((node, parent_opacity, parent_inner_clip, parent_in_vscroll)) = stack.pop() {
+            if !tree.eligibility(node).is_painted() {
+                continue;
+            }
+            let Some(style) = tree.style(node) else {
+                continue;
+            };
+            let opacity = parent_opacity * style.opacity;
+            if opacity <= 0.0 {
+                continue;
+            }
+            let is_layer = node != story_root && tree.layers().is_layer_root(node);
+            let inner_clip = if is_layer { None } else { parent_inner_clip };
+            let in_vscroll = if is_layer { false } else { parent_in_vscroll };
+
+            let vis = tree
+                .visual_bounds(node)
+                .filter(|r| r.width > 0.0 && r.height > 0.0);
+            let inner_vis =
+                vis.and_then(|r| inner_clip.map_or(Some(r), |clip| rect_intersection(r, clip)));
+            let host_vis = inner_vis.and_then(|r| rect_intersection(r, host_clip));
+
+            if node_emits_visual_paint(tree, node, &style) {
+                if host_vis.is_some() {
+                    audit.visual_nodes_in_host += 1;
+                }
+                if let Some(story_rect) = inner_vis {
+                    let bottom = story_rect.y + story_rect.height;
+                    let update_bottommost =
+                        |slot: &mut Option<(Option<String>, fret_render::Rect)>| {
+                            let current = slot
+                                .as_ref()
+                                .map_or(f32::NEG_INFINITY, |(_, r)| r.y + r.height);
+                            if bottom > current {
+                                *slot = Some((tree.key(node).map(str::to_owned), story_rect));
+                            }
+                        };
+                    update_bottommost(&mut audit.bottommost_any_visual);
+                    if node != story_root {
+                        update_bottommost(&mut audit.bottommost_descendant_visual);
+                    }
+                }
+            }
+
+            let is_interactive = is_interactive_story_node(tree, node);
+            let is_status = tree.semantic_node(node).is_some_and(|s| {
+                s.role == SemanticsRole::Status && !s.flags.contains(SemanticsFlags::HIDDEN)
+            });
+            if is_interactive {
+                audit.interactive_nodes += 1;
+                let bounds = tree.bounds(node);
+                let has_layout = bounds.is_some_and(|b| b.width > 0.0 && b.height > 0.0);
+                if !has_layout {
+                    audit.zero_rect_interactive.push(StoryControlIssue {
+                        key: tree.key(node).map(str::to_owned),
+                        semantics: tree
+                            .semantic_node(node)
+                            .map(|s| (s.role, s.label.map(|l| l.to_string()))),
+                        rect: bounds,
+                    });
+                }
+                if host_vis.is_some() {
+                    audit.interactive_visible_in_host += 1;
+                }
+            }
+
+            if check_viewport_bottom_controls
+                && !in_vscroll
+                && (is_interactive || is_status)
+                && let Some(story_rect) = inner_vis
+                && (host_vis.is_none() || story_rect.y + story_rect.height > host_bottom + 1.5)
+            {
+                audit.clipped_viewport_controls.push(StoryControlIssue {
+                    key: tree.key(node).map(str::to_owned),
+                    semantics: tree
+                        .semantic_node(node)
+                        .map(|s| (s.role, s.label.map(|l| l.to_string()))),
+                    rect: Some(story_rect),
+                });
+            }
+
+            let child_in_vscroll = in_vscroll || tree.scroll_limit(node)[1] > 1.0;
+            let child_inner_clip = if tree.node_clips_children(node) {
+                match (inner_clip, vis) {
+                    (Some(c), Some(b)) => Some(rect_intersection(c, b).unwrap_or(EMPTY_RECT)),
+                    (None, Some(b)) => Some(b),
+                    (_, None) => Some(EMPTY_RECT),
+                }
+            } else {
+                inner_clip
+            };
+            for &child in tree.children(node) {
+                stack.push((child, opacity, child_inner_clip, child_in_vscroll));
+            }
+        }
+        audit
+    }
+
     fn assert_story_host_invariants(
         story_id: &str,
         host: StoryHost,
@@ -4749,6 +4967,11 @@ mod tests {
             )
             .into());
         }
+        let host_clip = rect_intersection(host_bounds, stage_bounds).ok_or_else(|| {
+            format!(
+                "{story_id}: host container {host_key} ({host_bounds:?}) does not intersect stage ({stage_bounds:?})"
+            )
+        })?;
         if host == StoryHost::Viewport && ui.tree.scroll_limit(host_node)[1] > 0.5 {
             return Err(format!(
                 "{story_id}: Viewport host unexpectedly became scrollable (limit_y={})",
@@ -4779,58 +5002,55 @@ mod tests {
             .into());
         }
 
-        // (b) Visible painted content is non-empty and interactive targets have real non-zero rects.
+        // Viewport stories must fit within the host viewport without overflowing the clipped bottom edge.
+        if host == StoryHost::Viewport {
+            let story_bottom = story_bounds.y + story_bounds.height;
+            let host_bottom = host_bounds.y + host_bounds.height;
+            if story_bottom > host_bottom + 1.0 {
+                return Err(format!(
+                    "{story_id}: Viewport story overflows host bottom edge \
+                     (story_bottom={story_bottom:.1} > host_bottom={host_bottom:.1}; \
+                     story={story_bounds:?}, host={host_bounds:?})"
+                )
+                .into());
+            }
+        }
+
+        // (b) Story subtree emits real visual paint intersecting the host clip and interactive/status
+        // targets have real non-zero rects inside the host clip.
         if ui.draw_list().commands().is_empty() {
             return Err(format!("{story_id}: rendered empty draw list").into());
         }
-        let mut painted_nodes = 0usize;
-        let mut interactive_nodes = 0usize;
-        let mut interactive_with_visual_rect = 0usize;
-        let mut zero_rect_interactive = Vec::new();
-        let mut stack = vec![story_root];
-        while let Some(node) = stack.pop() {
-            if ui.tree.eligibility(node).is_painted() {
-                if ui
-                    .tree
-                    .visual_bounds(node)
-                    .is_some_and(|b| b.width > 0.0 && b.height > 0.0)
-                {
-                    painted_nodes += 1;
-                }
-                if is_interactive_story_node(&ui.tree, node) {
-                    interactive_nodes += 1;
-                    let bounds = ui.tree.bounds(node);
-                    let has_layout = bounds.is_some_and(|b| b.width > 0.0 && b.height > 0.0);
-                    if !has_layout {
-                        zero_rect_interactive.push((
-                            ui.tree.key(node).map(str::to_owned),
-                            ui.tree.semantic_node(node).map(|s| (s.role, s.label)),
-                            bounds,
-                        ));
-                    }
-                    if ui
-                        .tree
-                        .visual_bounds(node)
-                        .is_some_and(|b| b.width > 0.0 && b.height > 0.0)
-                    {
-                        interactive_with_visual_rect += 1;
-                    }
-                }
-            }
-            stack.extend(ui.tree.children(node).iter().copied());
-        }
-        if painted_nodes == 0 {
-            return Err(format!("{story_id}: Story subtree has zero visible painted nodes").into());
-        }
-        if !zero_rect_interactive.is_empty() {
+        let audit = audit_story_visual_subtree(
+            &ui.tree,
+            story_root,
+            host_clip,
+            host == StoryHost::Viewport,
+        );
+        if audit.visual_nodes_in_host == 0 {
             return Err(format!(
-                "{story_id}: painted interactive targets have collapsed zero layout rects: {zero_rect_interactive:?}"
+                "{story_id}: Story subtree has zero visually-emitting nodes intersecting host clip ({host_clip:?})"
             )
             .into());
         }
-        if interactive_nodes > 0 && interactive_with_visual_rect == 0 {
+        if !audit.zero_rect_interactive.is_empty() {
             return Err(format!(
-                "{story_id}: none of {interactive_nodes} painted interactive targets has a non-zero visible rect"
+                "{story_id}: painted interactive targets have collapsed zero layout rects: {:?}",
+                audit.zero_rect_interactive
+            )
+            .into());
+        }
+        if audit.interactive_nodes > 0 && audit.interactive_visible_in_host == 0 {
+            return Err(format!(
+                "{story_id}: none of {} painted interactive targets intersects host clip ({host_clip:?})",
+                audit.interactive_nodes
+            )
+            .into());
+        }
+        if !audit.clipped_viewport_controls.is_empty() {
+            return Err(format!(
+                "{story_id}: Viewport story has bottom/non-scrolled interactive or status nodes clipped outside host ({host_clip:?}): {:?}",
+                audit.clipped_viewport_controls
             )
             .into());
         }
@@ -4928,6 +5148,41 @@ mod tests {
             }
         }
 
+        // (d) Document stories: the bottommost visible painted content must be reachable inside
+        // `host_clip` — either already completely visible before scrolling (short stories whose
+        // root pads to `min-height: 100vh`), or intersecting `host_clip` after scrolling to bottom.
+        if host == StoryHost::Document {
+            let host_bottom = host_clip.y + host_clip.height;
+            let is_bottom_reachable = |rect: fret_render::Rect| {
+                rect_intersection(rect, host_clip).is_some()
+                    && rect.y + rect.height <= host_bottom + 2.0
+            };
+            let initial_bottom = audit
+                .bottommost_descendant_visual
+                .as_ref()
+                .or(audit.bottommost_any_visual.as_ref());
+            let initial_reachable = initial_bottom.is_some_and(|(_, r)| is_bottom_reachable(*r));
+            if !initial_reachable {
+                let post_scroll =
+                    audit_story_visual_subtree(&ui.tree, story_root, host_clip, false);
+                let (bottom_key, bottom_rect) = post_scroll
+                    .bottommost_descendant_visual
+                    .or(post_scroll.bottommost_any_visual)
+                    .ok_or_else(|| {
+                        format!(
+                            "{story_id}: Document story has no visible painted content after scroll"
+                        )
+                    })?;
+                if !is_bottom_reachable(bottom_rect) {
+                    return Err(format!(
+                        "{story_id}: Document story bottommost visible painted content ({bottom_key:?}, {bottom_rect:?}) \
+                         is not reachable inside host clip ({host_clip:?}) after scrolling to bottom"
+                    )
+                    .into());
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -5018,32 +5273,116 @@ export component Story() {
 }
 "#,
             ),
+            (
+                "synthetic.empty-unstyled",
+                StoryHost::Document,
+                "zero visually-emitting",
+                r#"@fret(1)
+export component Story() {
+    col(key: "empty_unstyled", w: 100%, h: 600dp) {}
+}
+"#,
+            ),
+            (
+                "synthetic.viewport-100vh-overflow",
+                StoryHost::Viewport,
+                "overflows host bottom",
+                r#"@fret(1)
+export component Story() {
+    col(key: "viewport_overflow", w: 100%, h: 100vh, bg: #20242c) {
+        col(w: 100%, h: 1fr) {
+            text("Main content", color: #ffffff)
+        }
+        row(key: "bottom_status", w: 100%, h: 26dp, bg: #141820) {
+            text("Ready", role: .status, color: #ffffff)
+        }
+    }
+}
+"#,
+            ),
+            (
+                "synthetic.viewport-clipped-status",
+                StoryHost::Viewport,
+                "clipped outside host",
+                r#"@fret(1)
+export component Story() {
+    col(key: "viewport_fit", w: 100%, h: 100%, bg: #20242c) {
+        col(w: 100%, h: 1200dp) {
+            text("Oversized body", color: #ffffff)
+        }
+        row(key: "clipped_status", w: 100%, h: 26dp, bg: #141820) {
+            text("Ready", role: .status, color: #ffffff)
+        }
+    }
+}
+"#,
+            ),
+            (
+                "synthetic.clipped-outside-host",
+                StoryHost::Viewport,
+                "zero visually-emitting",
+                r#"@fret(1)
+export component Story() {
+    stack(key: "clipped_root", w: 100%, h: 100%) {
+        frame(anchor: .top_start, offset_y: 2000dp, w: 160dp, h: 48dp, bg: #e05252) {
+            text("Offscreen content", color: #ffffff)
+        }
+    }
+}
+"#,
+            ),
         ];
 
-        for (idx, (story_id, host, expected_err, story_body)) in cases.into_iter().enumerate() {
-            let shell = story_shell_source(
-                host,
-                "Story",
-                "./synthetic_story.fret",
-                "Synthetic gallery oracle fixture",
-                story_id,
-                "synthetic/fixture.fret",
-                [960, 640],
-                "",
-            );
-            let blueprint = package::compile(
-                "story.fret",
-                &[
-                    ("story.fret", &shell),
-                    ("synthetic_story.fret", story_body),
-                    ("chrome.fret", GALLERY_CHROME),
-                    ("themes.fret", GALLERY_THEMES),
-                    ("inspector.fret", GALLERY_INSPECTOR),
-                    ("outliner_row.fret", OUTLINER_ROW),
-                ],
-                REGISTRIES,
-                &custom_tags(),
-            )?;
+        let compiled: Vec<_> = thread::scope(|scope| -> Result<Vec<UiBlueprint>> {
+            let mut handles = Vec::with_capacity(cases.len());
+            for &(story_id, host, _, story_body) in &cases {
+                handles.push(
+                    thread::Builder::new()
+                        .stack_size(STACK_BYTES)
+                        .spawn_scoped(
+                            scope,
+                            move || -> std::result::Result<UiBlueprint, String> {
+                                let shell = story_shell_source(
+                                    host,
+                                    "Story",
+                                    "./synthetic_story.fret",
+                                    "Synthetic gallery oracle fixture",
+                                    story_id,
+                                    "synthetic/fixture.fret",
+                                    [960, 640],
+                                    "",
+                                );
+                                package::compile(
+                                    "story.fret",
+                                    &[
+                                        ("story.fret", &shell),
+                                        ("synthetic_story.fret", story_body),
+                                        ("chrome.fret", GALLERY_CHROME),
+                                        ("themes.fret", GALLERY_THEMES),
+                                        ("inspector.fret", GALLERY_INSPECTOR),
+                                        ("outliner_row.fret", OUTLINER_ROW),
+                                    ],
+                                    REGISTRIES,
+                                    &custom_tags(),
+                                )
+                                .map_err(|err| format!("{story_id}: {err}"))
+                            },
+                        )?,
+                );
+            }
+            let mut blueprints = Vec::with_capacity(handles.len());
+            for handle in handles {
+                let blueprint = handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+                blueprints.push(blueprint);
+            }
+            Ok(blueprints)
+        })?;
+
+        for (idx, ((story_id, host, expected_err, _), blueprint)) in
+            cases.into_iter().zip(compiled).enumerate()
+        {
             let id = story_surface_id(100 + idx).ok_or("missing synthetic surface id")?;
             let mut store = DataStore::new();
             seed_showcase_chrome(&mut store);

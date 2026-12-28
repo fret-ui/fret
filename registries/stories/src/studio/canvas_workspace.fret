@@ -103,7 +103,7 @@ component StoryGrid() {
 }
 
 export component Story() {
-    scroll_view(w: 100vw, h: 100vh, axis: .y, a11y_label: "Canvas workspace") {
+    scroll_view(w: 100vw, h: clamp(0dp, 100vh, 100%), axis: .y, a11y_label: "Canvas workspace") {
         CanvasWorkspace()
     }
 }
@@ -115,7 +115,7 @@ component CanvasWorkspace() {
     state rotation: Vec4 = { x: 0.0, y: 0.38, z: 0.0, w: 0.92 }
     col(
         w: 100%,
-        h: clamp(100vh, .fit, .unbounded),
+        h: clamp(100%, .fit, .unbounded),
         pad: 12dp,
         gap: 8dp,
         bg: $StudioTokens.surface.frame,

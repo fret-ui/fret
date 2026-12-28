@@ -238,7 +238,7 @@ export component Story() {
     state notice: String = "Orbital rig"
     col(
         w: 100%,
-        h: 100vh,
+        h: clamp(0dp, 100vh, 100%),
         bg: $studio::StudioTokens.surface.frame,
         color: $studio::StudioTokens.text.primary,
         text_style: $studio::StudioTokens.font.body,
