@@ -196,7 +196,7 @@ skin ToggleGroupItemSkin(variant: ToggleVariant) {
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
         when .checked { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24) }
-        box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+        box_shadow: null
     }
     when .focus_visible && !.disabled {
         z_index: 10
@@ -247,7 +247,7 @@ skin ToggleGroupJoinedItemSkin {
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
         when .checked { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24) }
-        box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
+        box_shadow: null
     }
     when .focus_visible && !.disabled { z_index: 10 }
     when .high_contrast {

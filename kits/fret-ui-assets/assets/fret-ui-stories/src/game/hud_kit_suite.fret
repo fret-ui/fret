@@ -76,13 +76,25 @@ export component Story() {
                 )
                 hud::ThreatRing(show_guide: true, anchor: .top, offset_y: 102dp)
                 hud::NameplatePool(
+                    anchor: .top_start,
+                    margin_start: 16dp,
+                    w: 176dp,
+                    h: 100%,
                     plates: [
-                        { id: 3u64, name: "Iris", x: 168.0, y: 112.0, health: 0.76, shield: 0.24 },
+                        { id: 3u64, name: "Iris", x: 88.0, y: 76.0, health: 0.76, shield: 0.24 },
+                    ],
+                )
+                hud::NameplatePool(
+                    anchor: .top_end,
+                    margin_end: 16dp,
+                    w: 176dp,
+                    h: 100%,
+                    plates: [
                         {
                             id: 4u64,
                             name: "Gate Warden",
-                            x: 680.0,
-                            y: 112.0,
+                            x: 88.0,
+                            y: 76.0,
                             health: 0.52,
                             shield: 0.1,
                             hostile: true,
@@ -101,8 +113,9 @@ export component Story() {
                 hud::CombatFeed(anchor: .top_end, margin_end: 16dp, offset_y: 124dp)
             }
             flow(wrap: true, w: 100%, gap: 12dp, align_y: .start) {
-                col(w: clamp(244dp, 1fr, .unbounded), gap: 12dp) {
+                col(w: clamp(max(244dp, 14rem), 1fr, .unbounded), gap: 12dp) {
                     hud::MinimapFrame(
+                        w: .fill,
                         coordinates: f"E 128 · N 064 · {zoom}×",
                         can_zoom_out: zoom > 1,
                         can_zoom_in: zoom < 3,

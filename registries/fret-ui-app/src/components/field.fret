@@ -45,9 +45,9 @@ export(package) skin SingleLineEditorInk(coarse: Bool = false) {
 export skin FieldSkin(invalid: Bool = false) {
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
-    pad_x: $AppTokens.space.md
+    pad_x: $AppDensityTokens.control.pad_x + 4dp
     pad_y: $AppTokens.space.xs
-    radius: $AppTokens.radius.md
+    radius: $AppTokens.radius.lg
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }

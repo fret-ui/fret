@@ -90,6 +90,6 @@ export theme dark for AppTokens {
         rim_solid = #FFFFFF38
     }
     scrim {
-        modal = #00000080
+        modal = #0000001A
     }
 }

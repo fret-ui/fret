@@ -92,7 +92,7 @@ component TooltipTriggerFace(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
+    let icon_side = button_extent(.Lg, coarse)
     row(
         key: "tooltip_trigger",
         skin: [
@@ -368,7 +368,7 @@ export component HoverCardTrigger(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::HoverCard::Trigger {
     let coarse = $env.pointer_coarse
-    let icon_side = button_extent(.Md, coarse)
+    let icon_side = button_extent(.Lg, coarse)
     row(
         key: "hover_card_trigger",
         skin: [

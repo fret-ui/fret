@@ -150,23 +150,24 @@ export component Main() {
     ui.pump(Duration::ZERO).unwrap();
     let panel = only(&ui, Finder::Role(SemanticsRole::Dialog));
     let opacity = |ui: &FretTester| ui.tree.style(panel).unwrap().opacity;
-    let mut samples = vec![opacity(&ui)];
+    let width = |ui: &FretTester| ui.tree.visual_bounds(panel).unwrap().width;
+    assert_eq!(opacity(&ui), 1.0);
+    let mut samples = vec![width(&ui)];
     for (before, after) in [(0, 16), (16, 75), (75, 150), (150, 200)] {
         ui.pump(Duration::from_millis(after - before)).unwrap();
-        samples.push(opacity(&ui));
+        assert_eq!(opacity(&ui), 1.0);
+        samples.push(width(&ui));
     }
-    assert_eq!(samples[0], 0.0);
-    assert_eq!(samples[4], 1.0);
     assert!(
-        samples.windows(2).all(|pair| pair[0] <= pair[1]),
+        (samples[0] / samples[4] - 0.97).abs() < 0.001,
         "{samples:?}"
     );
     assert!(
-        0.0 < samples[1] && samples[1] < samples[2] && samples[2] < 1.0,
+        samples.windows(2).all(|pair| pair[0] < pair[1]),
         "{samples:?}"
     );
     assert!(
-        !ui.draw_list()
+        ui.draw_list()
             .commands()
             .iter()
             .any(|command| matches!(command, DrawCmd::BackdropBlur { .. }))
@@ -184,6 +185,7 @@ export component Main() {
     assert_eq!(ui.tree.visual_bounds(panel), geometry);
     ui.pump(Duration::from_millis(16)).unwrap();
     assert!(opacity(&ui) > midflight);
+    assert!(width(&ui) > geometry.unwrap().width);
 
     let root = ui.root();
     let mut environment = surface_environment([720.0, 640.0]);

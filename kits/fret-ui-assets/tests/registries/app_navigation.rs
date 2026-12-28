@@ -911,6 +911,250 @@ export component Fixture() {{
 }
 
 #[test]
+fn app_theme_keeps_one_pin_halo_and_legible_stars() {
+    use crate::craft_harness::{capture_fixture, color_contrast};
+    for (theme, minimum) in [("light", 4.5), ("dark", 4.5), ("high_contrast", 7.)] {
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, PinInput, Rating, {theme}, nova }} from "@fret_ui/app"
+export component Fixture() {{
+    col(key: "card", size: .fill, gap: 16dp, pad: 16dp, bg: $AppTokens.surface.raised,
+        text_style: $AppTokens.font.body, color: $AppTokens.text.primary) @theme(apply: [{theme}, nova]) {{
+        PinInput(label: "Verification code", value: "28", separator_at: 3)
+        PinInput(label: "New code", value: "123")
+        Rating(value: 4.0)
+    }}
+}}
+"#
+        );
+        let mut ui =
+            mount_registry_fixture("app", "Fixture", source, (320., 244.), DataStore::new());
+        ui.pump(Duration::ZERO).unwrap();
+        let card = ui.tree.style(keyed(&ui, "card")).unwrap().background;
+        let mut stars = 0;
+        for id in ui.mounted().unwrap().live_nodes() {
+            if ui.tree.is_painted(id) && ui.tree.text_content(id).is_some_and(|t| t.as_str() == "★")
+            {
+                let ink = ui.tree.style(id).unwrap().text_color;
+                assert!(
+                    color_contrast(ink, card) >= minimum,
+                    "{theme} {ink:?} on {card:?}"
+                );
+                stars += 1;
+            }
+        }
+        assert_eq!(stars, 4);
+        let mut previous = None;
+        for step in 1..=2 {
+            key(&mut ui, KeyCode::Tab);
+            ui.pump(Duration::ZERO).unwrap();
+            capture_fixture(&mut ui, &format!("app-pin-{theme}-{step}.png"));
+            let rings: Vec<_> = ui
+                .mounted()
+                .unwrap()
+                .live_nodes()
+                .filter(|&id| {
+                    ui.tree.is_painted(id)
+                        && ui
+                            .tree
+                            .style(id)
+                            .unwrap()
+                            .decoration
+                            .is_some_and(|d| d.ring_width >= 2.)
+                })
+                .collect();
+            assert_eq!(rings.len(), 1, "{theme} focus step {step}: {rings:?}");
+            assert_ne!(previous, Some(rings[0]));
+            previous = Some(rings[0]);
+        }
+    }
+}
+
+#[test]
+fn game_theme_text_scale_keeps_inventory_in_the_action_area() {
+    use crate::craft_harness::{APP_FONTS, capture_fixture, pin_fonts, surface_environment};
+    use fret_data::patch::{EnvironmentScope, MountOptions};
+    let module = package_fixtures::compile_entry(
+        "@fret_ui/stories/src/game/tactical_hud.fret",
+        package_fixtures::standard_tags(),
+    );
+    for scale in [1., 2.] {
+        let size = [960., 680.];
+        let env = surface_environment(size).with_font_scale(scale);
+        let mut ui = FretTester::mount_compiled(
+            module.clone(),
+            "Story",
+            size.into(),
+            DataStore::new(),
+            MountOptions {
+                environment: EnvironmentScope::Initial(env),
+                ..MountOptions::default()
+            },
+        )
+        .unwrap();
+        pin_fonts(&mut ui, APP_FONTS);
+        ui.pump(Duration::ZERO).unwrap();
+        ui.pump(Duration::from_millis(300)).unwrap();
+        capture_fixture(&mut ui, &format!("game-tactical-hud-{scale}x.png"));
+        let buttons = Finder::Role(SemanticsRole::Button).find(&ui.snapshot());
+        assert_eq!(buttons.len(), 3);
+        for button in buttons {
+            let b = ui.tree.visual_bounds(button).unwrap();
+            assert!(
+                b.width >= 44.
+                    && b.height >= 44.
+                    && b.x >= 0.
+                    && b.y >= 0.
+                    && b.x + b.width <= size[0]
+                    && b.y + b.height <= size[1],
+                "{scale}x {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn game_theme_text_scale_separates_minimap_and_hotbar() {
+    use crate::craft_harness::{APP_FONTS, capture_fixture, pin_fonts, surface_environment};
+    use fret_data::patch::{EnvironmentScope, MountOptions};
+    let module = package_fixtures::compile_entry(
+        "@fret_ui/stories/src/game/hud_kit_suite.fret",
+        package_fixtures::standard_tags(),
+    );
+    let size = [1024., 816.];
+    let mut ui = FretTester::mount_compiled(
+        module,
+        "Story",
+        size.into(),
+        DataStore::new(),
+        MountOptions {
+            input_roles: vec![("player_two".into(), fret_core::SeatId(1))],
+            environment: EnvironmentScope::Initial(surface_environment(size).with_font_scale(2.)),
+            ..MountOptions::default()
+        },
+    )
+    .unwrap();
+    pin_fonts(&mut ui, APP_FONTS);
+    ui.pump(Duration::ZERO).unwrap();
+    ui.pump(Duration::from_millis(300)).unwrap();
+    capture_fixture(&mut ui, "game-hud-kit-suite-2x.png");
+    let bounds = |label| {
+        let buttons = Finder::Label(label)
+            .and(Finder::Role(SemanticsRole::Button))
+            .find(&ui.snapshot());
+        let [id] = buttons.as_slice() else {
+            panic!("{label}: {buttons:?}")
+        };
+        let b = ui.tree.visual_bounds(*id).unwrap();
+        assert!(
+            b.width >= 44.
+                && b.height >= 44.
+                && b.x >= 0.
+                && b.y >= 0.
+                && b.x + b.width <= size[0]
+                && b.y + b.height <= size[1],
+            "{label}: {b:?}"
+        );
+        b
+    };
+    let zoom = bounds("Zoom in");
+    let heal = bounds("Y, LT, Heal");
+    assert!(zoom.x + zoom.width <= heal.x, "{zoom:?} {heal:?}");
+}
+
+#[test]
+fn app_theme_axes_preserve_scheme_contrast_and_independent_metrics() {
+    use crate::craft_harness::{capture_fixture, color_contrast};
+    use fret_render::Color;
+    use std::fmt::Write;
+
+    let mut source = String::from(
+        r#"@fret(1)
+import "@fret_ui/app"
+export component Fixture() {
+    row(w: 100vw, h: 100vh) {
+"#,
+    );
+    let schemes = [
+        ("light", 255, 4.5),
+        ("dark", 10, 4.5),
+        ("high_contrast", 0, 7.0),
+    ];
+    let brands = ["zinc", "blue", "rose", "amber", "pine"];
+    let metrics = [
+        ("compact", 30., "sharp", 0.),
+        ("nova", 32., "default", 10.),
+        ("comfortable", 36., "soft", 16.),
+    ];
+    for (scheme, _, _) in schemes {
+        writeln!(source, "col(w: 1fr, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: {scheme}) {{").unwrap();
+        for brand in brands {
+            for (density, _, radius, _) in metrics {
+                let palette = if scheme == "high_contrast" {
+                    format!("accent_{brand}, high_contrast")
+                } else {
+                    format!("{scheme}, accent_{brand}")
+                };
+                writeln!(source, r#"
+                row(key: "{scheme}-{brand}-{density}", w: 100%, align_y: .center, gap: 8dp, bg: $AppTokens.surface.base)
+                    @theme(apply: [{palette}, radius_{radius}, {density}]) {{
+                    Button(label: "{brand} / {density}", w: 1fr, block: true)
+                    frame(w: $AppTokens.radius.lg, h: 8dp, bg: $AppTokens.accent.hover)
+                    frame(w: 8dp, h: 8dp, bg: $AppTokens.accent.active)
+                }}"#).unwrap();
+            }
+        }
+        source.push_str("}\n");
+    }
+    source.push_str("}}\n");
+    let mut ui = mount_registry_fixture("app", "Fixture", source, (768., 648.), DataStore::new());
+    ui.pump(Duration::ZERO).unwrap();
+    let bundle = ui.mounted().unwrap().mounted_bundle().unwrap();
+    assert_eq!(bundle.lower_fault_count(), 0, "{:?}", bundle.lower_faults());
+    capture_fixture(&mut ui, "app-theme-axes.png");
+    for (scheme, base, minimum) in schemes {
+        let mut colors = Vec::new();
+        for brand in brands {
+            let mut primary = None;
+            for (density, height, _, radius) in metrics {
+                let key = format!("{scheme}-{brand}-{density}");
+                let row = keyed(&ui, &key);
+                let surface = ui.tree.style(row).unwrap().background;
+                assert_eq!(surface, Color::from_srgb8(base, base, base, 255), "{key}");
+                let [surface_node, hover, active] = ui.tree.children(row) else {
+                    panic!("{key}")
+                };
+                let button = &ui.tree.find_by_key(*surface_node, "button").unwrap();
+                assert_eq!(ui.tree.bounds(*button).unwrap().height, height, "{key}");
+                assert_eq!(ui.tree.bounds(*hover).unwrap().width, radius, "{key}");
+                let fill = ui.tree.style(*button).unwrap().background;
+                assert_eq!(*primary.get_or_insert(fill), fill, "{key}");
+                let ink = ui
+                    .tree
+                    .style(ui.tree.children(*button)[0])
+                    .unwrap()
+                    .text_color;
+                for id in [button, hover, active] {
+                    let tone = ui.tree.style(*id).unwrap().background;
+                    assert!(
+                        color_contrast(ink, tone) >= minimum,
+                        "{key} {ink:?} on {tone:?}"
+                    );
+                    assert!(color_contrast(tone, surface) >= 3., "{key}");
+                }
+            }
+            if scheme != "high_contrast" {
+                assert!(
+                    !colors.contains(&primary),
+                    "{scheme}/{brand} lost its accent"
+                );
+                colors.push(primary);
+            }
+        }
+    }
+}
+
+#[test]
 fn app_density_tiers_scale_heights_monotonically_with_identical_tree_and_focus_order() {
     let mut store = DataStore::new();
     let tier = store.path("density_tier");
@@ -1013,13 +1257,13 @@ export component Fixture() {
         expected_menu,
     ) in [
         (
-            0i64, 30.0_f32, 28.0_f32, 34.0_f32, 26.0_f32, 26.0_f32, 28.0_f32,
+            0i64, 30.0_f32, 26.0_f32, 34.0_f32, 24.0_f32, 24.0_f32, 26.0_f32,
         ),
         (
-            1i64, 36.0_f32, 32.0_f32, 40.0_f32, 30.0_f32, 30.0_f32, 32.0_f32,
+            1i64, 32.0_f32, 28.0_f32, 36.0_f32, 26.0_f32, 26.0_f32, 28.0_f32,
         ),
         (
-            2i64, 40.0_f32, 36.0_f32, 44.0_f32, 34.0_f32, 34.0_f32, 40.0_f32,
+            2i64, 36.0_f32, 32.0_f32, 40.0_f32, 30.0_f32, 30.0_f32, 32.0_f32,
         ),
     ] {
         let _ = ui.store.set(tier, tier_val.into());
@@ -1073,7 +1317,7 @@ export component Fixture() {
             "tier {tier_val} local root h override must be honored"
         );
         assert_eq!(
-            local_comfy_h, 34.0,
+            local_comfy_h, 30.0,
             "tier {tier_val} nested @theme(apply: comfortable) override must be honored"
         );
         assert_eq!(tab_h, expected_tab, "tier {tier_val} tab");
@@ -1087,7 +1331,7 @@ export component Fixture() {
     ui.pump(Duration::ZERO).unwrap();
     assert_eq!(capture_ids(&ui), baseline_ids);
     assert_eq!(ui.tree.bounds(baseline_ids.0).unwrap().height, 30.0);
-    assert_eq!(ui.tree.bounds(baseline_ids.7).unwrap().height, 28.0);
+    assert_eq!(ui.tree.bounds(baseline_ids.7).unwrap().height, 26.0);
 
     // Strict monotonicity across compact < regular < comfortable for every metric.
     for pair in tier_heights.windows(2) {

@@ -62,10 +62,10 @@ export(package) fn choice_results_limit(height: Length, grouped: Bool = false) -
 export skin SelectTriggerSkin(invalid: Bool = false) {
     ...EditorInk
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
-    pad_x: $AppTokens.space.md
+    pad_x: $AppDensityTokens.control.pad_x + 4dp
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.md
+    radius: $AppTokens.radius.lg
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
@@ -87,9 +87,7 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
         bg: $AppTokens.surface.pressed
         when !invalid && !.invalid { border_color: $AppTokens.border.strong }
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
-        when !.high_contrast {
-            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
-        }
+        box_shadow: null
     }
     when .focus_visible && !.disabled {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
@@ -126,7 +124,7 @@ export(package) skin OptionSkin {
         border_start_width: 2px
     }
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
-    pad_x: $AppTokens.space.sm
+    pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
     radius: $AppTokens.radius.sm
@@ -494,7 +492,7 @@ export component Select<K>(
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
     event dismiss()
-    let option_pad_x = $AppTokens.space.sm
+    let option_pad_x = $AppDensityTokens.control.pad_x
     let grouped = (len(groups) > 0 && !virtualized) || (virtualized && rich_adapter != null)
     Field(
         label: show_label ? label : "",

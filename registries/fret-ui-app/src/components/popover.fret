@@ -138,6 +138,7 @@ export component PopoverContent(
         h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
         skin: PopupPanelSkin,
         pad: 16dp,
+        radius: $AppTokens.radius.lg,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()

@@ -1,18 +1,18 @@
 @fret(1)
 export tokens AppDensityTokens as app_density {
     control {
-        height: Length = 36dp
+        height: Length = 32dp
         height_xs: Length = 24dp
-        height_sm: Length = 30dp
-        height_md: Length = 36dp
-        height_lg: Length = 40dp
-        height_xl: Length = 44dp
-        row_height: Length = 32dp
-        menu_row_height: Length = $app_density.control.row_height
-        segment_height: Length = $app_density.control.height_sm
-        tab_height: Length = $app_density.control.height_sm
-        pad_x: Length = 8dp
-        pad_y: Length = 4dp
+        height_sm: Length = 28dp
+        height_md: Length = 32dp
+        height_lg: Length = 36dp
+        height_xl: Length = 40dp
+        row_height: Length = 28dp
+        menu_row_height: Length = 28dp
+        segment_height: Length = 26dp
+        tab_height: Length = 26dp
+        pad_x: Length = 6dp
+        pad_y: Length = 2dp
         tray_pad: Length = 3dp
         tray_gap: Length = 0dp
     }
@@ -34,26 +34,32 @@ export theme app_compact for AppDensityTokens {
         height_md = 30dp
         height_lg = 34dp
         height_xl = 38dp
-        row_height = 28dp
-        pad_x = 6dp
-        pad_y = 2dp
+        row_height = 26dp
+        menu_row_height = 26dp
+        segment_height = 24dp
+        tab_height = 24dp
+        pad_x = 5dp
+        pad_y = 1dp
         tray_pad = 3dp
-        tray_gap = 2dp
+        tray_gap = 0dp
     }
 }
 
 // Explicit regular also restores these defaults inside a different density scope.
 export theme app_regular for AppDensityTokens {
     control {
-        height = 36dp
+        height = 32dp
         height_xs = 24dp
-        height_sm = 30dp
-        height_md = 36dp
-        height_lg = 40dp
-        height_xl = 44dp
-        row_height = 32dp
-        pad_x = 8dp
-        pad_y = 4dp
+        height_sm = 28dp
+        height_md = 32dp
+        height_lg = 36dp
+        height_xl = 40dp
+        row_height = 28dp
+        menu_row_height = 28dp
+        segment_height = 26dp
+        tab_height = 26dp
+        pad_x = 6dp
+        pad_y = 2dp
         tray_pad = 3dp
         tray_gap = 0dp
     }
@@ -61,16 +67,19 @@ export theme app_regular for AppDensityTokens {
 
 export theme comfortable for AppDensityTokens {
     control {
-        height = 40dp
-        height_xs = 28dp
-        height_sm = 34dp
-        height_md = 40dp
-        height_lg = 44dp
-        height_xl = 48dp
-        row_height = 40dp
-        pad_x = 12dp
-        pad_y = 6dp
-        tray_pad = 4dp
-        tray_gap = 6dp
+        height = 36dp
+        height_xs = 26dp
+        height_sm = 32dp
+        height_md = 36dp
+        height_lg = 40dp
+        height_xl = 44dp
+        row_height = 32dp
+        menu_row_height = 32dp
+        segment_height = 30dp
+        tab_height = 30dp
+        pad_x = 8dp
+        pad_y = 4dp
+        tray_pad = 3dp
+        tray_gap = 2dp
     }
 }

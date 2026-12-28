@@ -737,7 +737,7 @@ cpu_only! {
             settle(&mut ui);
             assert!(ui.tree.pseudo_state(item).contains(PseudoState::CHECKED | PseudoState::SELECTED));
             let star = crate::craft_harness::required_text(&ui, "★");
-            assert_eq!(ui.tree.node_foreground(star), palette("$accent.selection_mark"), "{theme}");
+            assert_eq!(ui.tree.node_foreground(star), palette("$text.primary"), "{theme}");
             let image = cpu.capture(&ui).unwrap().image;
             let bounds = visual(&ui, item);
             let ratio = mark_contrast(&image, bounds, palette("$surface.base"), theme);
@@ -745,7 +745,8 @@ cpu_only! {
                 eprintln!("{theme}/Rating/selected: {ratio:.3}:1");
                 image.save_png(&std::path::Path::new(&dir).join(format!("{theme}-rating.png"))).unwrap();
             }
-            assert!(ratio >= 3.0, "{theme}/Rating: {ratio:.3}:1");
+            let minimum = if theme == "high-contrast" { 7.0 } else { 4.5 };
+            assert!(ratio >= minimum, "{theme}/Rating: {ratio:.3}:1");
         }
     }
 }

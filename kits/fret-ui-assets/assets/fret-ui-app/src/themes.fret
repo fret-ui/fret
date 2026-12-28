@@ -7,11 +7,16 @@ export import "./themes/high_contrast.fret"
 
 export import "./themes/pine_light.fret"
 
+export import "./themes/radius.fret"
+
+export import "./themes/accent.fret"
+
 export {
     AppDensityTokens,
     app_density,
     app_compact as compact,
     app_regular as regular,
+    app_regular as nova,
     app_regular,
     comfortable,
 } from "./themes/comfortable.fret"

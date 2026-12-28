@@ -74,12 +74,6 @@ export(package) component PauseMenuShellHost(
             )
                 @portal(to: &pause_host)
                 @animation(
-                    frames: hud_fade_in,
-                    track: "arrival",
-                    duration: $GameTokens.motion.modal_enter,
-                    phase: .enter,
-                )
-                @animation(
                     frames: hud_fade_out,
                     track: "departure",
                     duration: $GameTokens.motion.modal_exit,
@@ -133,6 +127,12 @@ export(package) component PauseMenuSurface(...root: Props<Layout, Paint, Typogra
         h: clamp(0dp, .fit, 100%),
         ...root,
     )
+        @animation(
+            frames: hud_fade_in,
+            track: "arrival",
+            duration: $GameTokens.motion.modal_enter,
+            phase: .enter,
+        )
         @focus(remember: true)
         as export part game_pause_menu_shell_panel: Skin<Paint, Typography, Motion> {
         col(w: .fill, h: .fit, gap: $GameTokens.space_xs * $GameViewportTokens.scale) {

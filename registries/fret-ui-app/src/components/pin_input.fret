@@ -1,8 +1,6 @@
 @fret(1)
 import { AppTokens } from "../themes/light.fret"
 
-import { FocusOutlineSkin } from "./button.fret"
-
 import { Field } from "./field.fret"
 
 export enum PinPattern { Numeric, Alphanumeric, Text }
@@ -83,21 +81,6 @@ skin PinSlotSkin(invalid: Bool) {
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.input }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
-    when .active && !.disabled {
-        border_color: $AppTokens.border.focus
-        z_index: 10
-        outline: {
-            width: $AppTokens.focus.halo_width,
-            color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
-        }
-        when invalid || .invalid {
-            border_color: $AppTokens.status.danger
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
-            }
-        }
-    }
     when .selected && !.disabled { bg: $AppTokens.accent.selection_subtle }
     when .disabled {
         opacity: 0.55
@@ -148,12 +131,27 @@ export(package) component PinSlot(
             border_start_color: #00000000
         }
         when !last { radius_top_end: 0dp; radius_bottom_end: 0dp }
+        when .active && scope::pin_group.focus_within && !.disabled {
+            border_color: $AppTokens.border.focus
+            z_index: 10
+            outline: {
+                width: $AppTokens.focus.halo_width,
+                color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
+            }
+            when invalid || .invalid {
+                border_color: $AppTokens.status.danger
+                outline: {
+                    width: $AppTokens.focus.halo_width,
+                    color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
+                }
+            }
+        }
         text(private ? "•" : "", w: 100%, text_align: .center, selectable: false, a11y: .decorative)
         if !private {
             frame(w: 1px, h: 1rem, bg: $AppTokens.text.caret, visible: false, a11y: .decorative)
                 @wire(headless::PinInput::Caret)
                 as export part caret: Skin<Paint> {
-                when .active && !.disabled { visible: true }
+                when .active && scope::pin_group.focus_within && !.disabled { visible: true }
             }
         }
     }
@@ -202,8 +200,7 @@ component PinInputControl(
             h: .fit,
             direction: .ltr,
             radius: $AppTokens.radius.md,
-            skin: FocusOutlineSkin,
-        ) @visual_from(&pin_editor, .focus_visible, .invalid) {
+        ) state_scope pin_group {
             row(wrap: true, w: 100%, gap: 0dp, align_y: .center, a11y: .decorative, hit: .none) {
                 for index in pin_indices key index {
                     if index < slot_count {
@@ -380,8 +377,7 @@ export component SecretPinInput(
                     h: .fit,
                     direction: .ltr,
                     radius: $AppTokens.radius.md,
-                    skin: FocusOutlineSkin,
-                ) @visual_from(&pin_editor, .focus_visible, .invalid) {
+                ) state_scope pin_group {
                     row(
                         wrap: true,
                         w: 100%,

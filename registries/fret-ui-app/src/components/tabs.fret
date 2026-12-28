@@ -44,21 +44,14 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     text_style: $AppTokens.font.body
     font_size: $AppTokens.font.size_md
     font_weight: 500
-    color: $AppTokens.text.secondary
+    color: mix_color($AppTokens.text.secondary, $AppTokens.text.primary, 0.25)
     cursor: .default
     when .high_contrast { color: $AppTokens.text.primary }
     when (.hover || .active || .pressed || .selected) && !.disabled {
         color: $AppTokens.text.primary
     }
     when variant == .Segmented {
-        when .hover && !.disabled && !.selected && !.pressed {
-            bg: mix_color($AppTokens.surface.tab_tray, $AppTokens.surface.pressed, 0.45)
-            when .high_contrast { bg: $AppTokens.surface.hover }
-        }
-        when .active && !.disabled && !.selected && !.pressed {
-            border_color: $AppTokens.accent.selection_mark
-        }
-        when .selected && !.pressed {
+        when .selected {
             when .disabled {
                 bg: $AppTokens.surface.raised
                 border_color: $AppTokens.border.default
@@ -86,14 +79,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                 }
             }
         }
-        when .pressed && !.disabled {
-            bg: $AppTokens.surface.pressed
-            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
-            when .high_contrast {
-                border_color: $AppTokens.border.strong
-                box_shadow: null
-            }
-        }
+        when .pressed && !.disabled && !.selected { transform: { y: 1px } }
     }
     when .disabled {
         color: $AppTokens.text.disabled
@@ -106,7 +92,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     ...FocusSkin
     when .focus_visible && !.disabled {
         box_shadow: null
-        outline: { width: 2px, color: $AppTokens.border.focus }
+        outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
     }
 }
 
@@ -121,7 +107,7 @@ skin TabSelectionSkin {
     border: { width: 1px, color: #00000000 }
     when .selected && !.disabled {
         display: .auto
-        when !.pressed && !.reduced_motion && !.high_contrast {
+        when !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
             border_color: $AppTokens.border.tab_active
             box_shadow: [

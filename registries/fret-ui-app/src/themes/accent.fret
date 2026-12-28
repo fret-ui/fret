@@ -1,0 +1,51 @@
+@fret(1)
+import { AppTokens } from "./light.fret"
+
+// Pair solid fills with their ink. Apply after light or dark, e.g.
+// [dark, accent_blue, radius_sharp, compact]. Put high_contrast last to
+// give the accessibility palette precedence over brand colors.
+
+export theme accent_zinc for AppTokens {
+    text { on_accent = #FFFFFF }
+    accent {
+        primary = #6B6B75
+        hover = #71717A
+        active = #65656F
+    }
+}
+
+export theme accent_blue for AppTokens {
+    text { on_accent = #FFFFFF }
+    accent {
+        primary = #2563EB
+        hover = #2868F2
+        active = #245CDA
+    }
+}
+
+export theme accent_rose for AppTokens {
+    text { on_accent = #FFFFFF }
+    accent {
+        primary = #D61B45
+        hover = #E11D48
+        active = #C91741
+    }
+}
+
+export theme accent_amber for AppTokens {
+    text { on_accent = #FFFFFF }
+    accent {
+        primary = #AF5008
+        hover = #B95309
+        active = #A54C08
+    }
+}
+
+export theme accent_pine for AppTokens {
+    text { on_accent = #FFFFFF }
+    accent {
+        primary = #117964
+        hover = #12816A
+        active = #10725E
+    }
+}

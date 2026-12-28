@@ -43,11 +43,8 @@ skin RatingSkin(invalid: Bool = false) {
 }
 
 skin RatingItemSkin {
-    color: $AppTokens.status.warning_ink
-    @transition(prop: .color, duration: $AppTokens.motion.fast, curve: .ease_out)
-    when .selected { @transition(prop: .color, duration: 0ms, curve: .linear) }
-    when .selected { color: $AppTokens.accent.selection_mark }
-    when .readonly { color: $AppTokens.text.primary }
+    // Brand fills are paired with on_accent. Stars sit directly on the card.
+    color: $AppTokens.text.primary
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -91,15 +88,27 @@ export component Rating(
                     hit: .none,
                     a11y: .decorative,
                 ) @wire(headless::Rating::Item) as export part item: Skin<Paint, Typography> {
-                    text(
-                        "☆",
-                        anchor: .center,
-                        color: $AppTokens.text.muted,
-                        selectable: false,
+                    // Keep the two half-star glyphs on disjoint paint clips.
+                    stack(
+                        anchor: .end,
+                        w: 100%,
+                        h: extent,
+                        overflow: .clip,
                         a11y: .decorative,
-                    ) @visual_from(&star, .checked, .disabled) {
-                        when .disabled { color: $AppTokens.text.disabled }
+                    ) @visual_from(&star, .checked, .indeterminate) {
                         when .checked { visible: false }
+                        when .indeterminate { w: 50% }
+                        text(
+                            "☆",
+                            w: extent,
+                            anchor: .end,
+                            text_align: .center,
+                            color: $AppTokens.text.muted,
+                            selectable: false,
+                            a11y: .decorative,
+                        ) @visual_from(&star, .disabled) {
+                            when .disabled { color: $AppTokens.text.disabled }
+                        }
                     }
                     frame(
                         anchor: .start,
@@ -119,7 +128,7 @@ export component Rating(
                             text_align: .center,
                             selectable: false,
                             a11y: .decorative,
-                        ) @visual_from(&star, .selected, .readonly, .disabled)
+                        ) @visual_from(&star, .disabled)
                     }
                 }
             }

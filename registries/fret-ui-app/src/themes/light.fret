@@ -157,10 +157,10 @@ export tokens AppTokens as app {
         rim_solid: Color = #FFFFFF2E
     }
     scrim {
-        modal: Color = #00000080
+        modal: Color = #0000001A
     }
     overlay {
-        blur: Length = 0dp
+        blur: Length = 4dp
     }
     control {
         disabled_fill_mix: Ratio = 0.22

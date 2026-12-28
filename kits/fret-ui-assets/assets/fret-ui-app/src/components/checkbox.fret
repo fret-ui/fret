@@ -51,7 +51,7 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
     }
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
-        border_color: $AppTokens.accent.selection_mark
+        border_color: $AppTokens.border.focus
     }
     when .checked || .indeterminate {
         bg: $AppTokens.accent.selection

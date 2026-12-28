@@ -211,12 +211,7 @@ struct ZeroCoverageTicket {
     reason: &'static str,
 }
 
-const KNOWN_ZERO_COVERAGE_DEFECTS: &[ZeroCoverageTicket] = &[ZeroCoverageTicket {
-    story_id: "game.tactical-hud",
-    mode: SweepMode::TextScale2x,
-    owner: "Plan 92",
-    reason: "2x text scale expands upper HUD blocks past the 680px story viewport, pushing all 3 interactive inventory controls off-screen (discovered=3, unreachable=3)",
-}];
+const KNOWN_ZERO_COVERAGE_DEFECTS: &[ZeroCoverageTicket] = &[];
 
 /// Representative stories with a known legacy steady-state `pump(16ms)` allocation leak.
 /// Ratcheted on BOTH sides: fails if allocations regress above `max_expected_allocs` AND fails
@@ -435,362 +430,6 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
         expected_count: None,
         owner: "Plan 94-Part-2",
         reason: "Dragging inspector label splitter at 2x text scale collides Texture pack offline button with Tint ColorField (241.6x26.6px)",
-    },
-    // =========================================================================
-    // App Nova (Plan 92)
-    // =========================================================================
-    LegacyDefectTicket {
-        story_id: "app.app-shell",
-        modes: NON_HC_MODES,
-        kind: TicketKind::DualFocus,
-        triggers: &[
-            "Splitter(\"Resize Files\")",
-            "keyboard-tab-2",
-            "keyboard-tab-3",
-        ],
-        target: "Box + Splitter:\"Resize Files\"",
-        expected_count: Some(2),
-        owner: "Plan 92",
-        reason: "ResizableHandle paints focus outline on BOTH ResizableDividerSkin and mirrored child ResizableGripSkin simultaneously",
-    },
-    LegacyDefectTicket {
-        story_id: "app.app-shell",
-        modes: NON_HC_MODES,
-        kind: TicketKind::DualFocus,
-        triggers: &["Splitter(\"Resize Preview\")", "keyboard-tab-3"],
-        target: "Box + Splitter:\"Resize Preview\"",
-        expected_count: Some(2),
-        owner: "Plan 92",
-        reason: "ResizableHandle paints focus outline on BOTH ResizableDividerSkin and mirrored child ResizableGripSkin simultaneously",
-    },
-    LegacyDefectTicket {
-        story_id: "app.app-shell",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Release reviewer\")"],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Combobox popup_enter animates opacity 0.0 -> 1.0 causing background ghost-bleed",
-    },
-    LegacyDefectTicket {
-        story_id: "app.app-shell",
-        modes: &[SweepMode::TextScale2x],
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Save changes\")"],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Toast toast_enter animates opacity 0.0 -> 1.0 on Save changes feedback toast",
-    },
-    LegacyDefectTicket {
-        story_id: "app.app-shell",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Go to\")"],
-        target: "command_palette_panel",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App CommandPalette modal_enter animates opacity 0.0 -> 1.0 causing background ghost-bleed",
-    },
-    LegacyDefectTicket {
-        story_id: "app.app-shell",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Review progress\")"],
-        target: "popover_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Popover popup_enter animates opacity 0.0 -> 1.0 causing background ghost-bleed",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-choices",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &[
-            "Button(\"Options\")",
-            "ComboBox(\"Export preset\")",
-            "ComboBox(\"Runtime stack\")",
-        ],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Combobox popup_enter animates opacity 0.0 -> 1.0 causing background ghost-bleed",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-choices",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Framework\")"],
-        target: "select_options",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Select popup_enter animates opacity 0.0 -> 1.0 causing background ghost-bleed",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-menus",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Open menu\")"],
-        target: "menu_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App DropdownMenu popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-overlays",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &[
-            "Button(\"Archive workspace\")",
-            "Button(\"Edit workspace\")",
-        ],
-        target: "dialog_panel",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Dialog / AlertDialog modal_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-popovers",
-        modes: &[SweepMode::Light, SweepMode::Dark, SweepMode::Rtl],
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Inspect status\") -> Tab", "keyboard-tab-1"],
-        target: "hover_card_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App HoverCard popup_enter animates opacity 0.0 -> 1.0 when opened via keyboard Tab focus",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-popovers",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Inspect status\")", "Button(\"Open popover\")"],
-        target: "popover_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Popover popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.compound-command-and-table",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Command Palette\")"],
-        target: "command_dialog_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App CommandDialog modal_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.controls",
-        modes: &[
-            SweepMode::Light,
-            SweepMode::Dark,
-            SweepMode::HighContrast,
-            SweepMode::TextScale2x,
-        ],
-        kind: TicketKind::LowTextContrast,
-        triggers: &["initial-mount"],
-        target: "\"★\"",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "RatingItemSkin sets selected star glyph color to $AppTokens.accent.selection_mark (white on light/HC card: 1.17:1-1.55:1 contrast)",
-    },
-    LegacyDefectTicket {
-        story_id: "app.controls",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Workspace\")"],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Combobox popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.craft",
-        modes: &[SweepMode::Light],
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Actions\") -> MenuItem(\"Export\")"],
-        target: "Export",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Toast triggered by Actions -> Export animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.craft",
-        modes: &[SweepMode::TextScale2x],
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Drawer\") -> Tab"],
-        target: "hover_card_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App HoverCard opened via Drawer -> Tab animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.craft",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Actions\")"],
-        target: "menu_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Menu popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.craft",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Draft details\")"],
-        target: "popover_content",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Popover popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.overlays",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Open confirmation\")"],
-        target: "dialog_panel",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App ConfirmDialog modal_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.pin-input",
-        modes: NON_HC_MODES,
-        kind: TicketKind::DualFocus,
-        triggers: &[
-            "TextInput(\"New code\")",
-            "TextInput(\"Verification code\")",
-            "keyboard-tab-1",
-        ],
-        target: "Box + Box",
-        expected_count: Some(2),
-        owner: "Plan 92",
-        reason: "PinSlotSkin paints 3dp gray focus halo on `when .active` without gating on focus_within, leaving two PinInputs with simultaneous focus halos across all 4 non-HC modes",
-    },
-    LegacyDefectTicket {
-        story_id: "app.tag-input",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Project tags\")"],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App TagInput Combobox popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.virtual_collections",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Find a project\")", "ComboBox(\"Project\")"],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Virtual Combobox popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.virtual_collections",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Open project commands\")"],
-        target: "command_palette_panel",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App CommandPalette modal_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.virtual_collections",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Workspace\")"],
-        target: "select_options",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Select popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.workspace",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Preview quality\")"],
-        target: "<unnamed-overlay>",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Combobox popup_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.workspace",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Clear notes\")", "Button(\"Export project…\")"],
-        target: "dialog_panel",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App ConfirmDialog / Export Dialog modal_enter animates opacity 0.0 -> 1.0",
-    },
-    LegacyDefectTicket {
-        story_id: "app.workspace",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["ComboBox(\"Quality\")"],
-        target: "select_options",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "App Select popup_enter animates opacity 0.0 -> 1.0",
-    },
-    // =========================================================================
-    // Game HUD Overlay Motion & 2x Scale Reflow (Plan 92 / Game HUD follow-up)
-    // =========================================================================
-    LegacyDefectTicket {
-        story_id: "game.compound-tactical-overlays",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Pause mission\")"],
-        target: "pause-panel",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "Game PauseMenuShell animates panel opacity 0.0 -> 1.0 during modal enter",
-    },
-    LegacyDefectTicket {
-        story_id: "game.hud-kit-suite",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Pause pane\")"],
-        target: "Player 2 paused",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "Game PauseMenuShell animates panel opacity 0.0 -> 1.0 during modal enter",
-    },
-    LegacyDefectTicket {
-        story_id: "game.hud-kit-suite",
-        modes: &[SweepMode::TextScale2x],
-        kind: TicketKind::SiblingOverlap,
-        triggers: &["initial-mount"],
-        target: "Button:\"Y, LT, Heal\" <-> Button:\"Zoom in\"",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "At 2x text scale, gamepad action button 'Y, LT, Heal' collides directly with minimap 'Zoom in' button (44.0x42.3px)",
-    },
-    LegacyDefectTicket {
-        story_id: "game.pause-menu",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Pause\")"],
-        target: "game-pause",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "Game PauseMenuShell animates panel opacity 0.0 -> 1.0 during modal enter",
-    },
-    LegacyDefectTicket {
-        story_id: "game.transition-curtain",
-        modes: NON_HC_MODES,
-        kind: TicketKind::TranslucentOverlayEnter,
-        triggers: &["Button(\"Load next scene\")"],
-        target: "game-curtain",
-        expected_count: None,
-        owner: "Plan 92",
-        reason: "Game TransitionCurtain intentionally fades fullscreen curtain opacity 0.0 -> 1.0",
     },
 ];
 
@@ -1358,7 +997,30 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
                 }
             }
 
+            // A scene curtain must fade over the whole scene. Require the exact trigger,
+            // key and fade trajectory in every animated mode. All panels still go through
+            // the normal opacity check, including any other overlay in this story.
+            let curtain =
+                story.header.id == "game.transition-curtain" && NON_HC_MODES.contains(&mode);
+            let mut saw_curtain_fade = false;
             for defect in report.defects() {
+                if curtain
+                    && defect.trigger_identity() == "Button(\"Load next scene\")"
+                    && let SweepDefectKind::TranslucentOverlayEnter { key, samples, .. } =
+                        defect.kind()
+                    && key.as_deref() == Some("game-curtain")
+                {
+                    assert!(
+                        samples
+                            .iter()
+                            .any(|s| !s.is_settled() && s.effective_opacity() < 0.99)
+                    );
+                    assert!(samples.iter().any(|s| s.is_settled()
+                        && s.is_painted()
+                        && s.effective_opacity() >= 0.99));
+                    saw_curtain_fade = true;
+                    continue;
+                }
                 match classify_defect(&story.header.id, mode, defect) {
                     Ok(obs) => {
                         let key = ObservedDefectKey {
@@ -1373,6 +1035,10 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
                     }
                     Err(fatal) => unwaivable_failures.push(fatal),
                 }
+            }
+            assert_eq!(saw_curtain_fade, curtain, "missing scene fade in {mode:?}");
+            if story.header.id == "game.tactical-hud" && mode == SweepMode::TextScale2x {
+                assert_eq!(report.inventory().succeeded_count(), 3);
             }
         }
     }

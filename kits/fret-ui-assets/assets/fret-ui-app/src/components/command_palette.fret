@@ -65,11 +65,11 @@ const command_row_extent: Length = 4.25rem
 skin CommandOptionSkin(modal: Bool = false) {
     ...InstantPressMotionSkin
     ...FocusSkin
-    h: clamp(modal ? 44dp : $AppDensityTokens.control.row_height, .fit, .unbounded)
+    h: clamp($AppDensityTokens.control.height, .fit, .unbounded)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.sm
+    radius: modal ? $AppTokens.radius.lg : $AppTokens.radius.sm
     color: $AppTokens.text.primary
     when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
     when .high_contrast {
@@ -78,6 +78,18 @@ skin CommandOptionSkin(modal: Bool = false) {
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
+}
+
+skin CommandSearchRowSkin {
+    h: clamp($AppDensityTokens.control.height, .fit, .unbounded)
+    margin: $AppTokens.space.xs
+    margin_bottom: 0dp
+    pad_x: $AppDensityTokens.control.pad_x + 4dp
+    gap: $AppTokens.space.sm
+    align_y: .center
+    radius: $AppTokens.radius.lg
+    bg: $AppTokens.surface.elevated
+    when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
 }
 
 skin CommandSearchSkin {
@@ -190,7 +202,7 @@ export component CommandDialog(
     pages: List<String> = [],
     title: String = t("fret-ui-app-command-palette"),
     description: String = "",
-    show_close_button: Bool = true,
+    show_close_button: Bool = false,
     placement_inset: Length = 56dp,
     local_filter: Bool = true,
     wrap_navigation: Bool = true,
@@ -321,13 +333,8 @@ export component CommandInput(
     let show_close_btn = show_close ?? ctx.show_close_button
     row(
         key: "command_input_wrapper",
-        w: 100%,
-        h: clamp(modal ? 48dp : 40dp, .fit, .unbounded),
-        pad_x: $AppTokens.space.md,
-        pad_y: $AppTokens.space.xs,
-        gap: $AppTokens.space.sm,
-        align_y: .center,
-        border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+        w: .fill,
+        skin: CommandSearchRowSkin,
         ...root,
     ) as export part command_input_wrapper: Skin<Paint> {
         if len(pages) > 0 {
@@ -353,7 +360,7 @@ export component CommandInput(
         } else {
             Icon(
                 glyph: $Icons.search,
-                size: modal ? 18dp : 16dp,
+                size: 16dp,
                 color: $AppTokens.text.muted,
                 a11y: .decorative,
                 hit: .none,
@@ -382,7 +389,7 @@ export component CommandInput(
 }
 
 export component CommandList(
-    max_height: Length = 300dp,
+    max_height: Length = 288dp,
     virtualized: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::CommandPalette::Results {
@@ -468,7 +475,7 @@ export component CommandItem<K>(
         if let glyph = icon {
             Icon(
                 glyph: glyph,
-                size: modal ? 18dp : 16dp,
+                size: 16dp,
                 color: $AppTokens.text.muted,
                 a11y: .decorative,
                 hit: .none,
@@ -692,7 +699,7 @@ export component CommandOption(
         if let glyph = item.icon {
             Icon(
                 glyph: glyph,
-                size: modal ? 20dp : 16dp,
+                size: 16dp,
                 color: $AppTokens.text.muted,
                 a11y: .decorative,
             ) @visual_from(&option, .active, .selected, .disabled) {
@@ -748,9 +755,6 @@ export component CommandOption(
                     hint,
                     pad_x: $AppTokens.space.xs,
                     pad_y: 2dp,
-                    border: { width: 1px, color: $AppTokens.border.subtle },
-                    bg: $AppTokens.surface.elevated,
-                    radius: $AppTokens.radius.xs,
                     text_style: $AppTokens.font.code,
                     color: $AppTokens.text.muted,
                     direction: .ltr,
@@ -809,7 +813,7 @@ skin CommandPalettePanelSkin {
     ...ElevatedSurfaceSkin(elevation: .Modal)
     pad: 0dp
     gap: 0dp
-    radius: $AppTokens.radius.lg
+    radius: $AppTokens.radius.xl
     border: { width: 1px, color: $AppTokens.border.default }
     overflow: .clip
 }
@@ -843,9 +847,9 @@ export component CommandPalette(
     error: String = "",
     results_revision: Int? = null,
     placement_inset: Length = 56dp,
-    results_height: Int = 300,
+    results_height: Int = 288,
     show_close: Bool = false,
-    show_footer_hints: Bool = true,
+    show_footer_hints: Bool = false,
     footer_hint: String = t("fret-ui-app-command-hint"),
     wrap_navigation: Bool = true,
     local_filter: Bool? = null,
@@ -920,13 +924,8 @@ export component CommandPalette(
             when modal { anchor: .center }
             on dismiss => emit self::dismiss()
             row(
-                w: 100%,
-                h: clamp(modal ? 48dp : 36dp, .fit, .unbounded),
-                pad_x: $AppTokens.space.md,
-                pad_y: $AppTokens.space.xs,
-                gap: $AppTokens.space.sm,
-                align_y: .center,
-                border_bottom: { width: 1px, color: $AppTokens.border.subtle },
+                w: .fill,
+                skin: CommandSearchRowSkin,
             ) {
                 if len(pages) > 0 {
                     CommandBackButton(label: back_label) {
@@ -951,7 +950,7 @@ export component CommandPalette(
                 } else {
                     Icon(
                         glyph: $Icons.search,
-                        size: modal ? 20dp : 16dp,
+                        size: 16dp,
                         color: $AppTokens.text.muted,
                         a11y: .decorative,
                     )
@@ -1036,7 +1035,7 @@ export component CommandPalette(
                                 modal: modal,
                                 compact_secondary: !variable_height,
                                 h: variable_height ? clamp(
-                                    modal ? 44dp : $AppDensityTokens.control.row_height,
+                                    $AppDensityTokens.control.height,
                                     .fit,
                                     .unbounded,
                                 ) : command_row_extent,

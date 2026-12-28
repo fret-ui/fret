@@ -74,10 +74,10 @@ fn modal_scrim_tracks_surface_preferences_for_all_app_overlays() {
             DataStore::new(),
         );
         for (high, reduced, blur) in [
-            (false, false, 0.0),
+            (false, false, 4.0),
             (true, false, 0.0),
             (false, true, 0.0),
-            (false, false, 0.0),
+            (false, false, 4.0),
         ] {
             let mut environment = crate::craft_harness::surface_environment([360.0, 420.0]);
             environment.high_contrast = high;
@@ -89,7 +89,14 @@ fn modal_scrim_tracks_surface_preferences_for_all_app_overlays() {
             assert_eq!(layer.kind, LayerKind::Modal, "{name}");
             assert_eq!(
                 layer.scrim_color,
-                registry_palette("app", "light")("$scrim.modal"),
+                registry_palette(
+                    "app",
+                    if high || reduced {
+                        "high-contrast"
+                    } else {
+                        "light"
+                    }
+                )("$scrim.modal"),
                 "{name}"
             );
             assert_eq!(
@@ -559,7 +566,6 @@ PasswordInput(value <=> password, show_submit: true, submit_label: "Submit passw
     as part submit = submit {
     on submit => emit test_submit()
 }
-frame(key: "hover_color", w: 0dp, h: 0dp, bg: $AppTokens.surface.hover, hit: .none, a11y: .decorative)
 frame(key: "press_color", w: 0dp, h: 0dp, bg: $AppTokens.surface.pressed, hit: .none, a11y: .decorative)
 frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .none, a11y: .decorative)
 "#,
@@ -567,8 +573,7 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
         );
         tester.pump(Duration::ZERO).unwrap();
         let swatch = |key| tester.tree.style(keyed(&tester, key)).unwrap().background;
-        let [hover_color, press_color, primary_ink] =
-            ["hover_color", "press_color", "primary_ink"].map(swatch);
+        let [press_color, primary_ink] = ["press_color", "primary_ink"].map(swatch);
         let segment = |ui: &FretTester, label| {
             only(
                 ui,
@@ -587,22 +592,44 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
             tester.hover(&Finder::Id(control), true).unwrap();
             tester.pump(Duration::ZERO).unwrap();
             let hovered_frame = tester.pump(Duration::from_millis(120)).unwrap();
-            let hovered = quad(&tester, bounds).0;
-            assert_ne!(hovered, resting, "{theme}/{target}");
-            if target == "item" || (target == "tab" && theme == "high-contrast") {
-                assert_eq!(hovered, hover_color, "{theme}/{target}");
+            let hovered = tester.tree.style(control).unwrap();
+            let hover_fill = hovered.background;
+            assert_eq!(hovered.text_color, primary_ink, "{theme}/{target}");
+            if target == "submit" {
+                assert_ne!(quad(&tester, bounds).0, resting, "{theme}/{target}");
+                assert_ne!(hover_fill, press_color);
             }
-
             let point = center(&tester, control);
             let button = PointerButton::Primary;
             tester.dispatch(PointerPhase::Down(button).at(PointerId::Mouse, point));
             let pressed_frame = tester.pump(Duration::ZERO).unwrap();
-            let pressed = quad(&tester, tester.tree.visual_bounds(control).unwrap()).0;
+            let pressed_bounds = tester.tree.visual_bounds(control).unwrap();
             assert_eq!(pressed_frame.elapsed, hovered_frame.elapsed);
-            assert_ne!(pressed, hovered, "{theme}/{target}: delayed press");
-            assert_eq!(pressed, press_color, "{theme}/{target}");
-            if target == "tab" && theme == "high-contrast" {
-                assert!(contrast_over(primary_ink, pressed) >= 7.0);
+            if target == "submit" {
+                let pressed = quad(&tester, pressed_bounds).0;
+                assert_ne!(pressed, hover_fill, "{theme}/{target}: delayed press");
+                assert_eq!(pressed, press_color, "{theme}/{target}");
+            } else {
+                let pressed = tester.tree.style(control).unwrap();
+                assert_eq!(pressed.background, resting);
+                assert_eq!(pressed.background.a, 0.0);
+                assert!(
+                    (pressed_bounds.y - bounds.y - 1.).abs() < 0.01,
+                    "{theme}/{target}: delayed press"
+                );
+                assert!(
+                    !pressed
+                        .decoration
+                        .is_some_and(|d| d.shadows.iter().any(|s| s.inset))
+                );
+                if theme == "high-contrast" {
+                    assert!(
+                        contrast_over(
+                            primary_ink,
+                            registry_palette("app", theme)("$surface.tab-tray")
+                        ) >= 7.0
+                    );
+                }
             }
             assert_eq!(ring_width(&tester, control), 0.0);
             tester.dispatch(PointerPhase::Up(button).at(PointerId::Mouse, [-1.0, -1.0]));
@@ -1073,7 +1100,7 @@ import "@fret_ui/app/core"
             &tester,
             Finder::Label("Ghost").and(Finder::Role(SemanticsRole::Button)),
         );
-        assert_eq!(tester.tree.bounds(ghost).unwrap().height, 40.0);
+        assert_eq!(tester.tree.bounds(ghost).unwrap().height, 36.0);
         let outline = only(
             &tester,
             Finder::Label("Outline").and(Finder::Role(SemanticsRole::Button)),

@@ -53,7 +53,6 @@ skin ResizableGripSkin {
     when .focus_visible {
         box_shadow: null
         border_color: $AppTokens.border.focus
-        outline: { width: 1px, offset: 1px, color: $AppTokens.border.focus }
     }
 }
 

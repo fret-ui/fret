@@ -67,25 +67,22 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
     text_style: $AppTokens.font.body
     font_size: $AppTokens.font.size_md
     font_weight: 500
-    color: $AppTokens.text.primary
+    color: $env.prefers_high_contrast ? $AppTokens.text.primary : mix_color(
+        $AppTokens.text.secondary,
+        $AppTokens.text.primary,
+        0.35,
+    )
     border: { width: 1px, color: #00000000 }
     cursor: .default
-    when .hover && !.checked && !.disabled && !.pressed {
-        bg: $AppTokens.surface.hover
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.border.default
-        when .high_contrast && !.focus_visible && !invalid && !.invalid {
-            border_color: $AppTokens.border.strong
-        }
-    }
-    when .checked && !.pressed && !.disabled {
+    when .hover && !.checked && !.disabled { color: $AppTokens.text.primary }
+    when .checked && !.disabled {
         bg: $AppTokens.surface.tab_tray
         color: $AppTokens.text.primary
         when !.reduced_motion && !.high_contrast { z_index: -1 }
         when .reduced_motion {
             bg: $AppTokens.surface.tab_active
             when !.focus_visible && !invalid && !.invalid {
-                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.accent.selection_mark
+                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.border.input
             }
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -103,20 +100,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
             when .hover { bg: $AppTokens.accent.hover }
         }
     }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        when .checked {
-            bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.tab_active, 0.35)
-            when .high_contrast {
-                bg: mix_color($AppTokens.surface.pressed, $AppTokens.surface.hover, 0.5)
-            }
-        }
-        color: $AppTokens.text.primary
-        border_color: $AppTokens.border.strong
-        when !.high_contrast {
-            box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
-        }
-    }
+    when .pressed && !.disabled && !.checked { transform: { y: 1px } }
     when .disabled {
         color: $AppTokens.text.disabled
         cursor: .auto
@@ -152,10 +136,10 @@ skin SegmentItemIndicatorSkin(invalid: Bool, calm: Bool = false) {
     border: { width: 1px, color: #00000000 }
     when .checked && !.disabled {
         display: .auto
-        when !.pressed && !.reduced_motion && !.high_contrast {
+        when !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
             when !.focus_visible && !invalid && !.invalid {
-                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.accent.selection_mark
+                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.border.input
             }
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -277,7 +261,7 @@ export component SegmentedControlItem<K>(
                 color: $AppTokens.text.primary,
                 hit: .none,
             ) @visual_from(&seg, .checked, .pressed, .disabled) {
-                when .checked && .high_contrast && !.pressed && !.disabled {
+                when .checked && .high_contrast && !.disabled {
                     color: $AppTokens.text.on_accent
                 }
                 when .disabled { color: $AppTokens.text.disabled }

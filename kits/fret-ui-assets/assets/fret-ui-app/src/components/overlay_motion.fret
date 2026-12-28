@@ -14,7 +14,7 @@ export(package) struct ModalScrim {
 }
 
 export(package) fn modal_scrim(high: Bool, reduced: Bool) -> ModalScrim = {
-    color: $AppTokens.scrim.modal,
+    color: high || reduced || $AppTokens.contrast.high ? #000000B3 : $AppTokens.scrim.modal,
     blur: high || reduced || $AppTokens.contrast.high ? 0px : $AppTokens.overlay.blur,
 }
 
@@ -38,7 +38,7 @@ export(package) skin OverlaySurfaceSkin {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: $AppTokens.radius.md
+    radius: $AppTokens.radius.lg
     corner_smoothing: $AppTokens.radius.smoothing
     pad: $AppTokens.space.md
 }
@@ -53,10 +53,8 @@ export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popu
         ]
     }
     when elevation == .Modal {
-        box_shadow: [
-            { offset_y: 10dp, blur: 15dp, spread: -3dp, color: $AppTokens.shadow.modal_key },
-            { offset_y: 4dp, blur: 6dp, spread: -4dp, color: $AppTokens.shadow.modal_ambient },
-        ]
+        radius: $AppTokens.radius.xl
+        box_shadow: { offset_y: 2dp, blur: 6dp, spread: -2dp, color: $AppTokens.shadow.modal_key }
     }
     when .high_contrast { box_shadow: null }
 }
@@ -84,8 +82,8 @@ export skin OverlayDescriptionSkin {
 }
 
 export(package) keyframes popup_enter {
-    from { opacity: 0.0; scale: 0.96 }
-    to { opacity: 1.0; scale: 1.0 }
+    from { scale: 0.98 }
+    to { scale: 1.0 }
 }
 
 export(package) keyframes popup_exit {
@@ -94,8 +92,8 @@ export(package) keyframes popup_exit {
 }
 
 export(package) keyframes modal_enter {
-    from { opacity: 0.0; scale: 0.95 }
-    to { opacity: 1.0; scale: 1.0 }
+    from { scale: 0.97 }
+    to { scale: 1.0 }
 }
 
 export(package) keyframes modal_exit {

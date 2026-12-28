@@ -51,7 +51,7 @@ export component Scene() {
         ui.tree.style(accepted).unwrap().background,
         selected_background
     );
-    let idle = ui.tree.style(next).unwrap().border_color;
+    let idle = ui.tree.style(next).unwrap().text_color;
     let root = ui.root();
     assert!(
         ui.base
@@ -72,7 +72,12 @@ export component Scene() {
     assert_eq!(ui.tree.state_attr(accepted, "data-state"), Some("selected"));
     assert_eq!(ui.tree.state_attr(next, "data-state"), Some("pending"));
     let pending = ui.tree.style(next).unwrap();
-    assert_ne!(pending.border_color, idle);
+    assert_ne!(pending.text_color, idle);
+    assert_eq!(pending.border_color.a, 0.0);
+    assert_eq!(
+        pending.text_color,
+        ui.tree.style(accepted).unwrap().text_color
+    );
     assert_eq!(
         pending
             .decoration

@@ -112,7 +112,9 @@ export component HudButton(
     }
 }
 
-export keyframes hud_fade_in { from { opacity: 0.0 } to { opacity: 1.0 } }
+// HUD recipes import this entrance for seat-local modals and dialogs. Keep
+// the panel opaque throughout. Only scene transitions fade through black.
+export keyframes hud_fade_in { from { scale: 0.98 } to { scale: 1.0 } }
 
 export keyframes hud_fade_out { from { opacity: 1.0 } to { opacity: 0.0 } }
 
