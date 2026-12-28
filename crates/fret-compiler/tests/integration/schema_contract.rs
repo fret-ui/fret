@@ -198,6 +198,53 @@ fn scroll_bounce_bounds_follow_constants_aliases_and_spreads() {
 }
 
 #[test]
+fn scroll_bounce_rejects_dynamic_percent_aliases_and_spreads() {
+    let source = |fields: &str| {
+        format!(
+            r#"
+        extern readonly amount: Number = "amount"
+        export component Main() {{
+            let fraction = pct(amount); let alias = fraction; let patch = {{ max_overscroll: alias }};
+            scroll_view(scroll_bounce: {{ enabled: true, resistance: ratio(0.4), response: 10.0, damping: 1.0, {fields} }})
+        }}"#
+        )
+    };
+    for fields in [
+        "max_overscroll: pct(amount)",
+        "max_overscroll: alias",
+        "...patch",
+    ] {
+        reject(&source(fields), "E205", "scroll_bounce");
+    }
+    app(&source("...patch, max_overscroll: 5dp"));
+}
+
+#[test]
+fn nested_length_projections_preserve_units() {
+    for (bindings, expr) in [
+        (
+            "let m = { inner: { width: pct(10) } }",
+            "m.inner.width < 1dp",
+        ),
+        ("let m = { inner: { width: 1px } }", "m.inner.width / 1dp"),
+        ("let items = [{ width: 1px }]", "items[0].width / 1dp"),
+        (
+            "let a = { width: pct(10) }; let b = { inner: { ...a } }; let c = b; let d = c.inner",
+            "d.width < 1dp",
+        ),
+    ] {
+        reject(
+            &format!("export component Main() {{ {bindings}; let value = {expr}; row }}"),
+            "E205",
+            "Length",
+        );
+    }
+    app(
+        "export component Main() { let a = { width: 1px }; let m = { inner: { ...a, width: 2dp } }; let value = m.inner.width / 1dp; row }",
+    );
+}
+
+#[test]
 fn token_length_quotients_check_declared_units() {
     for other in ["1dp", "10%"] {
         reject(

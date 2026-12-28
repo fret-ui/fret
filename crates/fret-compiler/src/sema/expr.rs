@@ -70,6 +70,7 @@ pub struct TypedBody {
     pub binding_targets: BTreeMap<usize, BindingTarget>,
     // Retain the first hard diagnostic only on failed bodies for the ROM gate.
     pub(crate) emission_error: Option<Box<CompilerDiagnostic>>,
+    pub(crate) inset_sources: BTreeMap<ExprId, ExprId>,
     pub(crate) inset_fields: BTreeMap<ExprId, [Option<crate::hir::Symbol>; 4]>,
     pub(crate) message_fields: BTreeMap<usize, Vec<String>>,
     /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
@@ -357,6 +358,7 @@ struct ExprChecker<'a> {
     resolver: HirResolver<'a>,
     expr_types: Vec<Option<TypeId>>,
     operand_types: Vec<Option<PrimitiveType>>,
+    inset_sources: BTreeMap<ExprId, ExprId>,
     inset_fields: BTreeMap<ExprId, [Option<crate::hir::Symbol>; 4]>,
     token_units: BTreeMap<ExprId, &'a str>,
     message_fields: BTreeMap<usize, Vec<String>>,
@@ -388,6 +390,7 @@ impl<'a> ExprChecker<'a> {
             resolver: HirResolver::new(universe),
             expr_types: vec![None; len],
             operand_types: vec![None; len],
+            inset_sources: BTreeMap::new(),
             inset_fields: BTreeMap::new(),
             token_units: BTreeMap::new(),
             message_fields: BTreeMap::new(),
@@ -470,6 +473,7 @@ impl<'a> ExprChecker<'a> {
                 expr_type_labels,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
+                inset_sources: self.inset_sources,
                 inset_fields: self.inset_fields,
                 message_fields: self.message_fields,
                 secret_layout_requirements: self.layout_requirements,

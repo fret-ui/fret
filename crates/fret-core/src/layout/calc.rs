@@ -301,6 +301,50 @@ impl CalcLengths {
         start..self.ops.len()
     }
 
+    // Only successful authored writes retire programs. Solver feedback writes
+    // resolved pixels to presentation without replacing the authored value.
+    pub(crate) fn clear_overridden(&mut self, name: &str) -> bool {
+        use PaintLength::*;
+        let mut changed = false;
+        for i in 0..self.slots.len() {
+            let Some(target) = self.slots[i].as_ref().and_then(Entry::target) else {
+                continue;
+            };
+            let replaced = match name {
+                "radius" => matches!(target, Radius | LogicalCorner(_)),
+                "radius-start" | "radius_start" => matches!(target, LogicalCorner(0 | 3)),
+                "radius-end" | "radius_end" => matches!(target, LogicalCorner(1 | 2)),
+                "radius-top" | "radius_top" => matches!(target, LogicalCorner(0 | 1)),
+                "radius-bottom" | "radius_bottom" => matches!(target, LogicalCorner(2 | 3)),
+                "radius-top-start" => target == LogicalCorner(0),
+                "radius-top-end" => target == LogicalCorner(1),
+                "radius-bottom-end" => target == LogicalCorner(2),
+                "radius-bottom-start" => target == LogicalCorner(3),
+                "translate-x" => target == Translate(0),
+                "translate-y" => target == Translate(1),
+                "filter-blur" => target == FilterBlur,
+                "backdrop-blur" => target == BackdropBlur,
+                "stroke-width" => target == StrokeWidth,
+                "border-width" => target == Border(0),
+                "border-left-width" => target == Border(1),
+                "border-right-width" => target == Border(2),
+                "border-top-width" => target == Border(3),
+                "border-bottom-width" => target == Border(4),
+                "border-start-width" => target == Border(5),
+                "border-end-width" => target == Border(6),
+                "ring-width" => target == RingWidth,
+                "ring-offset" => target == RingOffset,
+                "box-shadow" => matches!(target, BoxShadow(..)),
+                _ => false,
+            };
+            if replaced {
+                self.clear_slot(i);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn clear_slot(&mut self, i: usize) {
         let Some(Entry::Program(old)) = self.slots[i].take() else {
             return;
@@ -480,6 +524,22 @@ impl crate::NodeStyle {
     /// local slots when resolving additional computed sizes.
     pub fn has_calc_lengths(&self) -> bool {
         !self.calcs.is_empty()
+    }
+
+    /// Authored translation for an implicit keyframe, before the border box
+    /// is known. Preserve the same encoding as an explicit keyframe stop.
+    pub fn relative_translation(&self, axis: usize) -> Option<UiValue> {
+        let target = PaintLength::Translate(u8::try_from(axis).ok()?);
+        let entry = self
+            .calcs
+            .slots
+            .iter()
+            .flatten()
+            .find(|e| e.target() == Some(target))?;
+        match entry {
+            Entry::Percent(_, part) => Some(UiValue::Length(Length::Percent(*part))),
+            Entry::Program(p) => CalcLengths::encode_program(&self.calcs.ops[p.ops.clone()]),
+        }
     }
 
     /// Retain a checked paint program until the border box is definite. An empty
@@ -708,8 +768,18 @@ impl crate::UiTree {
             }
             if translate.iter().any(Option::is_some) {
                 let mut transform = self.transform(id).unwrap_or_default();
-                for (dst, src) in transform.translate.iter_mut().zip(translate) {
-                    if let Some(value) = src {
+                use crate::behaviors::MotionProperty::{TranslateX, TranslateY};
+                for ((dst, src), lane) in transform
+                    .translate
+                    .iter_mut()
+                    .zip(translate)
+                    .zip([TranslateX, TranslateY])
+                {
+                    // A running track owns presentation. Its underlying value
+                    // must still follow layout for the eventual restore.
+                    if let Some(value) = src
+                        && !self.update_animation_base(id, lane, &UiValue::F64(f64::from(value)))
+                    {
                         *dst = value;
                     }
                 }
@@ -718,8 +788,10 @@ impl crate::UiTree {
             // Blur columns are sparse. A zero intrinsic basis need not have
             // created the column, so publish through normal style storage.
             for (name, px) in ["filter-blur", "backdrop-blur"].into_iter().zip(blurs) {
-                if let Some(px) = px {
-                    let _ = self.apply_property(id, name, &UiValue::Length(Length::Px(px)));
+                if let Some(px) = px
+                    && self.styles.write_resolved_blur(id, name, px)
+                {
+                    self.mark_dirty(id, crate::DirtyFlags::PAINT);
                 }
             }
         }

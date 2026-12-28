@@ -344,7 +344,7 @@ impl ComputedLengths {
 
     pub(super) fn publish(
         self,
-        style: NodeStyle,
+        mut style: NodeStyle,
         density: f32,
         node: &mut fret_core::NodeMut<'_>,
         cache: &mut ComputedStyles,
@@ -360,20 +360,23 @@ impl ComputedLengths {
         if let Some(old) = cache.get_mut(&node.id())
             && old.lengths == self
             && old.density == density
-            && update_computed_paint(&mut old.style, &style, node)?
+            && update_computed_paint(&mut old.style, &mut style, node)?
         {
             return Ok(());
         }
 
         // The core style owns its calc table. Keep the evaluated operands so that
         // paint-only updates never need to reconstruct that table.
-        let resolved = self.resolve_style(style.clone(), density, node.id(), faults);
+        // Only the snapshot enters the cache. The original may own the tree's
+        // projection buffer even when the cascade emitted no paint programs.
+        let snapshot = style.clone();
+        let resolved = self.resolve_style(style, density, node.id(), faults);
         node.set_style(resolved).map_err(tree_error)?;
         cache.insert(
             node.id(),
             ComputedStyle {
                 lengths: self,
-                style,
+                style: snapshot,
                 density,
             },
         );
@@ -383,7 +386,7 @@ impl ComputedLengths {
 
 fn update_computed_paint(
     old: &mut NodeStyle,
-    next: &NodeStyle,
+    next: &mut NodeStyle,
     node: &mut fret_core::NodeMut<'_>,
 ) -> Result<bool, BundleError> {
     let opacity = std::mem::replace(&mut old.opacity, next.opacity);
@@ -397,6 +400,10 @@ fn update_computed_paint(
         old.border_color = border_color;
         return Ok(false);
     }
+    // Paint setters may temporarily take the committed calc table. Return
+    // projection storage first so that table cannot be mistaken for scratch.
+    node.recycle_style_projection(std::mem::take(next));
+    let next = old;
     if opacity != next.opacity {
         node.set_opacity(next.opacity).map_err(tree_error)?;
     }

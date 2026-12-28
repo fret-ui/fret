@@ -2256,14 +2256,18 @@ impl<'a> Projection<'a> {
     ) -> Result<(), BundleError> {
         if let Some(prop) = binding.key.builtin()
             && value.taint() == fret_loader::TAINT_PUBLIC
-            && !prop.accepts_binding(
+        {
+            let ops = bundle.dag(binding.dag).ok_or(rom::INVALID)?.ops;
+            let accepted = prop.accepts_binding(
                 &node.tag,
                 input.mount.wrapped_controller(node.node),
                 value.ty(),
-                bundle.dag(binding.dag).ok_or(rom::INVALID)?.ops,
-            )
-        {
-            return Err(rom::INVALID.into());
+                ops,
+            ) || prop.accepts_forwarded_param(value.ty(), ops)
+                && node.writebacks.iter().any(|(key, _)| key == name);
+            if !accepted {
+                return Err(rom::INVALID.into());
+            }
         }
         self.capture_value(name, binding, input, node, value, tree);
         if self.inspect_only {
@@ -2841,10 +2845,12 @@ impl<'a> Projection<'a> {
                     .resolve_style(self.style, self.units.density, node, &mut self.faults);
             computed.remove(&node);
             if retained.host_slot_style.as_deref() == Some(&resolved) {
+                target.recycle_style_projection(resolved);
                 None
             } else {
-                target.set_style(resolved.clone()).map_err(tree_error)?;
-                Some(Box::new(resolved))
+                let snapshot = Box::new(resolved.clone());
+                target.set_style(resolved).map_err(tree_error)?;
+                Some(snapshot)
             }
         } else {
             self.computed.publish(

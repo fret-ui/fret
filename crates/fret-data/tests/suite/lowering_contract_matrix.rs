@@ -1791,3 +1791,149 @@ fn relative_keyframe_fractional_fill_resolves_after_layout() {
     layout(&mut tree);
     assert_eq!(tree.transform(id).unwrap().translate[0], 30.);
 }
+
+#[test]
+fn computed_width_reuses_spilled_radius_storage_across_cache_hits_and_misses() {
+    let (mut tree, mut store, mut mount) = mount(
+        "export component Main() { col(w:240px,h:80px) { frame &card(w:min(100px,50%),h:40px,radius:changed ? min(20px,max(5px,50%) + 1px) : 0px, opacity:amount > 0.0 ? 0.5 : 1.0) } }",
+    );
+    let id = mount.named_node("card").unwrap();
+    let changed = store.path("changed");
+    let amount = store.path("amount");
+    layout(&mut tree);
+    let mut cycle = || {
+        for (flag, n) in [(true, -1.), (false, -1.), (false, 1.)] {
+            let _ = store.set(changed, flag.into());
+            let _ = store.set(amount, fret_data::UiValue::F64(n));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_clean(&mount);
+            assert_eq!(
+                tree.resolved_corners(id).top_left,
+                if flag { 20. } else { 0. }
+            );
+        }
+    };
+    cycle();
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            cycle();
+        }
+    });
+    assert_eq!(stats.bytes_total, 0, "{stats:?}");
+}
+
+#[test]
+fn conditional_inset_spreads_preserve_each_branch_segment_order() {
+    for choice in [
+        "changed ? { ...a, ...b } : { ...b, ...a }",
+        "match changed { true => { ...a, ...b }, false => { ...b, ...a } }",
+    ] {
+        let (mut tree, mut store, mut mounted) = mount(&format!(
+            "export component Main() {{ let a = {{ start:4dp }}; let b = {{ x:3dp }}; let derived = {choice}; row(pad:{{ top:2dp, ...derived }},size:80dp) {{ frame &leaf(w:.fill,h:1dp) }} }}"
+        ));
+        let path = store.path("changed");
+        for (flag, start) in [(false, 4.), (true, 3.), (false, 4.)] {
+            let _ = store.set(path, flag.into());
+            mounted.flush(&mut tree, &mut store).unwrap();
+            layout(&mut tree);
+            assert_clean(&mounted);
+            let rect = tree
+                .local_bounds(mounted.named_node("leaf").unwrap())
+                .unwrap();
+            assert_eq!(
+                [rect.x, rect.y, rect.width],
+                [start, 2., 77. - start],
+                "{choice}"
+            );
+        }
+    }
+}
+
+#[test]
+fn implicit_translation_stops_and_unfilled_restore_follow_resize() {
+    for (frames, mid, resized) in [
+        ("to { x:50% }", 45., 75.),
+        ("from { x:50% }", 45., 75.),
+        ("from { x:0px } to { x:50% }", 30., 50.),
+        ("from { x:0px } to { x:20px }", 10., 10.),
+    ] {
+        let (mut tree, mut store, mut mounted) = mount(&format!(
+            r#"
+            keyframes slide {{ {frames} }}
+            export component Main() {{ col(w:changed ? 200px : 120px,h:80px) {{
+                frame &card(w:100%,h:40px,x:25%) @animation(track:"slide",frames:slide,duration:1s,curve:.linear,fill:.none)
+            }} }}"#
+        ));
+        let id = mounted.named_node("card").unwrap();
+        layout(&mut tree);
+        assert!(tree.tick_animations(0.5));
+        assert_eq!(tree.transform(id).unwrap().translate[0], mid, "{frames}");
+        let path = store.path("changed");
+        assert!(store.set(path, true.into()));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(
+            tree.transform(id).unwrap().translate[0],
+            resized,
+            "{frames}"
+        );
+        let _ = tree.tick_animations(0.5);
+        assert!(!tree.animation_running(id));
+        assert_eq!(tree.transform(id).unwrap().translate[0], 50., "{frames}");
+        assert_clean(&mounted);
+    }
+}
+
+#[test]
+fn composite_transform_overrides_only_written_relative_lanes() {
+    for (field, expected) in [
+        ("x:6px", [[6., 20.], [6., 40.]]),
+        ("y:6px", [[60., 6.], [100., 6.]]),
+    ] {
+        let (mut tree, mut store, mut mounted) = mount(&format!(
+            "export component Main() {{ col(w:changed ? 200px : 120px,h:changed ? 80px : 40px) {{ frame &card(w:100%,h:100%,x:50%,y:50%,transform:{{{field}}}) }} }}"
+        ));
+        let id = mounted.named_node("card").unwrap();
+        let path = store.path("changed");
+        for (flag, value) in [false, true].into_iter().zip(expected) {
+            let _ = store.set(path, flag.into());
+            mounted.flush(&mut tree, &mut store).unwrap();
+            layout(&mut tree);
+            assert_eq!(tree.transform(id).unwrap().translate[..2], value, "{field}");
+            assert_clean(&mounted);
+        }
+    }
+}
+
+#[test]
+fn fixed_property_overrides_retire_deferred_paint_across_resize() {
+    use fret_data::UiValue;
+    let (mut tree, mut store, mut mounted) = mount(
+        "export component Main() { col(w:changed ? 200px : 120px,h:changed ? 80px : 40px) { frame &card(w:100%,h:100%,radius:25%,filter_blur:10%,backdrop_blur:5%,x:50%,y:25%) } }",
+    );
+    let id = mounted.named_node("card").unwrap();
+    let path = store.path("changed");
+    layout(&mut tree);
+    assert_eq!(tree.resolved_corners(id).top_left, 10.);
+    assert_eq!(tree.style(id).unwrap().filter_blur, 4.);
+    for (name, value) in [
+        ("radius", UiValue::F64(6.)),
+        ("filter-blur", UiValue::Null),
+        ("translate-x", UiValue::F64(7.)),
+    ] {
+        assert!(
+            tree.node_mut(id).unwrap().apply_property(name, &value),
+            "{name}"
+        );
+    }
+    for (flag, h) in [(true, 80.), (false, 40.)] {
+        assert!(store.set(path, flag.into()));
+        mounted.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(tree.resolved_corners(id).top_left, 6.);
+        assert_eq!(tree.style(id).unwrap().filter_blur, 0.);
+        assert_eq!(tree.style(id).unwrap().backdrop_blur, h * 0.05);
+        assert_eq!(tree.transform(id).unwrap().translate[..2], [7., h * 0.25]);
+        assert_clean(&mounted);
+    }
+}

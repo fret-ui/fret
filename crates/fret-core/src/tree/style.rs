@@ -268,7 +268,9 @@ macro_rules! style_columns {
             /// Applies a named style property shared by declarative and runtime updates.
             #[must_use]
             pub fn apply_property(&mut self, name: &str, $value: &UiValue) -> bool {
-                self.read_property(name, $value).is_some()
+                if self.read_property(name, $value).is_none() { return false; }
+                self.calcs.clear_overridden(name);
+                true
             }
 
             fn read_property(&mut self, name: &str, $value: &UiValue) -> Option<()> {
@@ -492,8 +494,9 @@ macro_rules! style_columns {
                     self.calcs.remove(id).unwrap_or_default()
                 } else { CalcLengths::default() };
                 let dirty = self.apply_style_property(id, name, $value, &mut calcs);
+                let removed = dirty.is_some() && calcs.clear_overridden(name);
                 self.store_calcs(id, calcs);
-                dirty
+                dirty.map(|flags| if removed { flags | Dirty::PAINT } else { flags })
             }
 
             fn apply_style_property(&mut self, id: NodeId, name: &str, $value: &UiValue, calcs: &mut CalcLengths) -> Option<Dirty> {
@@ -1309,6 +1312,14 @@ pub(super) struct StyleKeys {
 }
 
 impl StyleColumns {
+    pub(crate) fn write_resolved_blur(&mut self, id: NodeId, name: &str, px: f32) -> bool {
+        match name {
+            "filter-blur" => store_cold!(self, id, filter_blurs, (px != 0.).then_some(px)),
+            "backdrop-blur" => store_cold!(self, id, backdrop_blurs, (px != 0.).then_some(px)),
+            _ => false,
+        }
+    }
+
     pub(crate) fn set_query_display(&mut self, id: NodeId, display: Option<DisplayMode>) -> bool {
         update(&mut self.flags[id].query_display, display)
     }
@@ -1896,6 +1907,13 @@ fn read_edge(mut edges: EdgeInsets, side: &str, length: Length, clear: bool) -> 
 }
 
 impl crate::UiTree {
+    pub(super) fn recycle_style_projection(&mut self, mut style: NodeStyle) {
+        if style.calcs.spilled() && !self.styles.projection_calcs.spilled() {
+            style.calcs.reset();
+            self.styles.projection_calcs = style.calcs;
+        }
+    }
+
     /// Lend the next live style projection the previous cascade's cleared storage.
     /// The published style remains readable until the caller commits the new one.
     pub fn prepare_style_projection(&mut self, style: &mut NodeStyle) {

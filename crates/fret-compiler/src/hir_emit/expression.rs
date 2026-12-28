@@ -1241,6 +1241,20 @@ impl Owner<'_, '_> {
         } else {
             l.ty
         };
+        // Do not expand a shared pure call into two owned subtrees at every
+        // level of an inlined diamond. Both operands read the same register.
+        if self.origin.local.kind == ItemKind::Fn && opcode == OP_PURE_ARITH && l == r {
+            if let Some(value) = crate::model::tokens::fold_binary(ty, opcode, mode, &l, &r) {
+                return Ok(bits(ty, value));
+            }
+            return Ok(Expr {
+                ty,
+                kind: E::RepeatedBinary {
+                    mode,
+                    value: Box::new(l),
+                },
+            });
+        }
         Ok(Expr {
             ty,
             kind: E::Binary {
@@ -1521,6 +1535,9 @@ impl Owner<'_, '_> {
         if ty == value.ty {
             return Ok(value);
         }
+        if let Some(source) = self.inset_source(site) {
+            return self.expr(source, Some(ty));
+        }
         if let E::Branch { condition, yes, no } = value.kind {
             return Ok(branch(
                 *condition,
@@ -1533,13 +1550,47 @@ impl Owner<'_, '_> {
         Self::pack_insets(ty, slots)
     }
 
+    fn inset_source(&self, site: Option<ExprId>) -> Option<ExprId> {
+        self.image
+            .typed
+            .get(&self.origin)?
+            .inset_sources
+            .get(&site?)
+            .copied()
+    }
+
     fn spread_insets(
-        &self,
+        &mut self,
         site: Option<ExprId>,
         value: Expr,
         slots: &mut [Option<Expr>; 4],
     ) -> Result<()> {
         let shape = self.image.types.get(value.ty).ok_or(INVALID)?;
+        if let Some(source) = self.inset_source(site) {
+            // Canonical padding has four slots, but an omitted edge in a
+            // spread must leave an earlier segment untouched.
+            let mut present = [false; 4];
+            for (name, _) in &shape.members {
+                for &slot in fret_loader::schema::BuiltinProp::inset_slots(name).ok_or(INVALID)? {
+                    *present.get_mut(slot).ok_or(INVALID)? = true;
+                }
+            }
+            let ty = self.image.record_layout("pad", Vec::new())?;
+            let canonical = self.expr(source, Some(ty))?;
+            for (index, (slot, present)) in slots.iter_mut().zip(present).enumerate() {
+                if present {
+                    *slot = Some(Expr {
+                        ty: TY_LENGTH_ID,
+                        kind: E::Field {
+                            receiver: Box::new(canonical.clone()),
+                            index: short(index)?,
+                            optional: false,
+                        },
+                    });
+                }
+            }
+            return Ok(());
+        }
         let selected =
             site.and_then(|id| self.image.typed.get(&self.origin)?.inset_fields.get(&id));
         let mut segment = sema::InsetSegment::default();
@@ -1998,6 +2049,15 @@ impl Owner<'_, '_> {
                 self.expr(e, hint)?,
             );
         }
+        let root = self.image.active_functions.is_empty();
+        let key = (origin, want);
+        if !root
+            && let Some((arguments, result)) = self.image.function_results.get(&key)
+            && arguments == &locals
+        {
+            return Ok(result.clone());
+        }
+        let arguments = (!root).then(|| locals.clone());
         if self.image.active_functions.len() >= 32 || !self.image.active_functions.insert(origin) {
             return Err(CAP);
         }
@@ -2046,6 +2106,13 @@ impl Owner<'_, '_> {
         });
         let value = f.expr(result, ty.or(want));
         self.image.active_functions.remove(&origin);
+        if root {
+            self.image.function_results.clear();
+        } else if let (Some(args), Ok(result)) = (arguments, &value) {
+            self.image
+                .function_results
+                .insert(key, (args, result.clone()));
+        }
         value
     }
     // Preserve each alternative in a nullable slot when skin argument layouts differ.

@@ -109,6 +109,11 @@ impl NodeMut<'_> {
         self.id
     }
 
+    /// Returns unused projection storage on a style cache hit without publishing changes.
+    pub fn recycle_style_projection(&mut self, style: NodeStyle) {
+        self.tree.recycle_style_projection(style);
+    }
+
     /// Edits a style snapshot and applies the resulting per-property invalidation.
     pub fn edit_style(&mut self, edit: impl FnOnce(&mut NodeStyle)) -> Result<(), TreeError> {
         self.tree.style_mut(self.id, edit)

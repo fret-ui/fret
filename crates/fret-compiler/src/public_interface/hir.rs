@@ -3598,6 +3598,10 @@ impl<'a> Builder<'a> {
                         hash.update(&mode.to_le_bytes());
                     }
                 }
+                ExprKind::RepeatedBinary { mode, .. } => {
+                    hash.update(b"repeated_binary");
+                    hash.update(&mode.to_le_bytes());
+                }
                 ExprKind::Binary { opcode, mode, .. } => {
                     hash.update(b"binary");
                     hash.update(&[*opcode]);

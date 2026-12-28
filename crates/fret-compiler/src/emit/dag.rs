@@ -65,6 +65,7 @@ impl Expr {
             let child = |expr| (expr, depth);
             match &expr.kind {
                 Unary { value, .. }
+                | RepeatedBinary { value, .. }
                 | Field {
                     receiver: value, ..
                 }
@@ -114,6 +115,7 @@ impl Expr {
 
         match &mut self.kind {
             Unary { value, .. }
+            | RepeatedBinary { value, .. }
             | Field {
                 receiver: value, ..
             }
@@ -160,6 +162,11 @@ pub(crate) enum ExprKind {
     },
     Unary {
         opcode: u8,
+        mode: u16,
+        value: Box<Expr>,
+    },
+    // A pure arithmetic instruction whose inputs share one register.
+    RepeatedBinary {
         mode: u16,
         value: Box<Expr>,
     },
@@ -469,6 +476,10 @@ impl<'a> Builder<'a> {
             } => {
                 let value = self.lower(value, depth)?;
                 self.apply(*opcode, *mode, &[value], ty)
+            }
+            ExprKind::RepeatedBinary { mode, value } => {
+                let reg = self.lower(value, depth)?;
+                self.apply(OP_PURE_ARITH, *mode, &[reg, reg], ty)
             }
             ExprKind::Binary {
                 opcode,

@@ -767,6 +767,14 @@ impl BuiltinProp {
         )
     }
 
+    /// A forwarded optional open channel can carry an uninitialized local
+    /// state. This exception never applies to a plain property assignment.
+    pub fn accepts_forwarded_param(self, ty: u16, ops: &[u8]) -> bool {
+        self == Self::Open
+            && ty == (crate::TY_BOOL_ID | crate::NULLABLE_TYPE_BIT)
+            && matches!(ops, [crate::OP_LOAD_PARAM, _, _, _, 0, 0, 0, 0])
+    }
+
     /// A scalar style handle is legal only when every result arm is a token
     /// address. Parameters use the nominal layout, never an untyped u64.
     pub fn accepts_binding(
@@ -3125,14 +3133,18 @@ pub mod text_shadow_record {
 
 /// Field types and authored bounds for `scroll_bounce` records.
 pub mod scroll_bounce_record {
-    use crate::{TY_BOOL_ID, TY_LENGTH_ID, TY_NUMBER_ID, TY_RATIO_ID};
+    use super::PropertyDomain;
+    use crate::{TY_BOOL_ID, TY_NUMBER_ID, TY_RATIO_ID};
     use std::ops::RangeInclusive;
+
+    /// The authored length has no parent basis. Its wire representation is still Length.
+    pub const MAX_OVERSCROLL_DOMAIN: PropertyDomain = PropertyDomain::NonPercentLength;
 
     /// All fields of the record are required when it is non-null.
     pub const FIELDS: [(&str, u16); 5] = [
         ("damping", TY_NUMBER_ID),
         ("enabled", TY_BOOL_ID),
-        ("max_overscroll", TY_LENGTH_ID),
+        ("max_overscroll", MAX_OVERSCROLL_DOMAIN.abi_type().unwrap()),
         ("resistance", TY_RATIO_ID),
         ("response", TY_NUMBER_ID),
     ];
@@ -3317,6 +3329,18 @@ mod tests {
                 &[]
             ));
         }
+    }
+
+    #[test]
+    fn forwarded_open_requires_a_direct_optional_bool_parameter() {
+        use crate::*;
+        let ops = [OP_LOAD_PARAM, 128, 0, 0, 0, 0, 0, 0];
+        let ty = TY_BOOL_ID | NULLABLE_TYPE_BIT;
+        assert!(BuiltinProp::Open.accepts_forwarded_param(ty, &ops));
+        assert!(!BuiltinProp::Open.accepts_binding("col", None, ty, &ops));
+        assert!(!BuiltinProp::Open.accepts_forwarded_param(ty, &[0; 8]));
+        assert!(!BuiltinProp::Open.accepts_forwarded_param(TY_INT_ID | NULLABLE_TYPE_BIT, &ops));
+        assert!(!BuiltinProp::Disabled.accepts_forwarded_param(ty, &ops));
     }
 
     #[test]

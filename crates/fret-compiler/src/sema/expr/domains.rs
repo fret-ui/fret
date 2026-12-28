@@ -222,6 +222,27 @@ impl ExprChecker<'_> {
                 }
                 continue;
             }
+            // A sorted record cannot encode a different winning spelling per
+            // branch. Retain the constructor so the consumer can request the
+            // canonical layout before the branch values are joined.
+            if prop.domain() == D::Insets {
+                let mut origin = unwrap_group(b, site);
+                for _ in 0..env.immutable.len() {
+                    let Some(HirExpr::Ident(k)) = b.exprs().get(origin) else {
+                        break;
+                    };
+                    let Some(&init) = b.text(*k).and_then(|n| env.immutable.get(n)) else {
+                        break;
+                    };
+                    origin = unwrap_group(b, init);
+                }
+                if matches!(
+                    b.exprs().get(origin),
+                    Some(HirExpr::Ternary { .. } | HirExpr::Match { .. })
+                ) {
+                    self.inset_sources.insert(site, origin);
+                }
+            }
             for &record in &sources {
                 let Some(HirExpr::Record(args)) = b.exprs().get(record) else {
                     continue;
@@ -276,6 +297,8 @@ impl ExprChecker<'_> {
                 }
                 if known {
                     self.inset_fields.insert(site, fields);
+                } else if prop.domain() == D::Insets && sources.len() == 1 {
+                    self.inset_sources.insert(site, record);
                 }
             }
         }
@@ -887,26 +910,31 @@ impl ExprChecker<'_> {
                         Some(HirArg::Spread(s)) => pending.extend(leaves(b, *s, env)),
                         Some(HirArg::Named(_, v)) => {
                             for value in leaves(b, *v, env) {
-                                let valid = self.clamp_constant(value, env).is_none_or(
-                                    |(x, unit)| match key {
-                                        "resistance" => RESISTANCE.contains(&if unit
-                                            == Some(crate::sema::types::LENGTH_UNIT_PERCENT)
-                                        {
-                                            x / 100.0
-                                        } else {
-                                            x
-                                        }),
-                                        "response" => RESPONSE.contains(&x),
-                                        "damping" => DAMPING.contains(&x),
-                                        "max_overscroll" => {
-                                            unit != Some(crate::sema::types::LENGTH_UNIT_PERCENT)
-                                                && x >= *MAX_OVERSCROLL.start()
-                                                && (unit != Some(fret_loader::LEN_TAG_PX)
-                                                    || MAX_OVERSCROLL.contains(&x))
+                                let valid_domain = key != "max_overscroll"
+                                    || MAX_OVERSCROLL_DOMAIN != D::NonPercentLength
+                                    || self.non_percent_length(value, env);
+                                let valid = valid_domain
+                                    && self.clamp_constant(value, env).is_none_or(|(x, unit)| {
+                                        match key {
+                                            "resistance" => RESISTANCE.contains(&if unit
+                                                == Some(crate::sema::types::LENGTH_UNIT_PERCENT)
+                                            {
+                                                x / 100.0
+                                            } else {
+                                                x
+                                            }),
+                                            "response" => RESPONSE.contains(&x),
+                                            "damping" => DAMPING.contains(&x),
+                                            "max_overscroll" => {
+                                                unit != Some(
+                                                    crate::sema::types::LENGTH_UNIT_PERCENT,
+                                                ) && x >= *MAX_OVERSCROLL.start()
+                                                    && (unit != Some(fret_loader::LEN_TAG_PX)
+                                                        || MAX_OVERSCROLL.contains(&x))
+                                            }
+                                            _ => true,
                                         }
-                                        _ => true,
-                                    },
-                                );
+                                    });
                                 if !valid {
                                     self.push_error(
                                         self.expr_span(value),

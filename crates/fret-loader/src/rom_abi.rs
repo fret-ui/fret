@@ -504,6 +504,16 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
         })
     }
 
+    // Actuals encode the binding mode on their first child. Peek without
+    // advancing the preorder cursor or accepting a sibling's flags.
+    fn forwarded_actual(&self, actual: &RomTreeRecord<'_>) -> bool {
+        let next = SafeBytes(self.bytes);
+        actual.tag == RomRecordTag::Actual
+            && self.index < actual.end
+            && next.u16_le(0).and_then(RomRecordTag::from_u16) == Some(RomRecordTag::Binding)
+            && next.u16_le(16).is_some_and(|flags| flags & 3 == 3)
+    }
+
     fn parent_end(&self) -> Option<usize> {
         self.depth
             .checked_sub(1)
@@ -787,7 +797,9 @@ pub(crate) fn verify_template_bindings(
                     if !prop.accepts_numeric_bound(ty) {
                         return Err(INVALID);
                     }
-                } else if !prop.accepts_binding(host, wrapper.filter(|_| depth == 1), ty, ops) {
+                } else if !(prop.accepts_binding(host, wrapper.filter(|_| depth == 1), ty, ops)
+                    || tree.forwarded_actual(&r) && prop.accepts_forwarded_param(ty, ops))
+                {
                     return Err(INVALID);
                 }
             }

@@ -2347,7 +2347,15 @@ impl UiTree {
             return false;
         }
         match self.edit_kind(id, |kind| kind.update_property(prop, value)) {
-            Ok(Some(changed)) => return changed,
+            Ok(Some(changed)) => {
+                let removed = prop == "stroke-width"
+                    && self
+                        .styles
+                        .calcs
+                        .get_mut(id)
+                        .is_some_and(|table| table.clear_overridden(prop));
+                return changed || removed;
+            }
             Ok(None) => {}
             Err(_) => return false,
         }
@@ -2386,10 +2394,19 @@ impl UiTree {
             return changed;
         }
         if let Some(property) = MotionProperty::from_name(prop) {
+            let removed = matches!(
+                property,
+                MotionProperty::TranslateX | MotionProperty::TranslateY
+            ) && (*value == UiValue::Null || value.pixel_scalar().is_some())
+                && self
+                    .styles
+                    .calcs
+                    .get_mut(id)
+                    .is_some_and(|table| table.clear_overridden(prop));
             if self.update_animation_base(id, property, value) {
-                return false;
+                return removed;
             }
-            let changed = self.animate_property(id, property, value);
+            let changed = self.animate_property(id, property, value) || removed;
             if property.spatial() || changed {
                 return changed;
             }

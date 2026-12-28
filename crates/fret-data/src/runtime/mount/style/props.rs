@@ -888,7 +888,14 @@ impl Projection<'_> {
             }
             Transform | X | Y | Rotate | Scale | ScaleX | ScaleY | Pivot | OriginX | OriginY => {
                 if let Some(prop) = fret_loader::schema::AnimProp::from_name(prop.as_str()) {
-                    motion::project_transform(&mut self.transform, prop, value, input, self.units);
+                    motion::project_transform(
+                        &mut self.style,
+                        &mut self.transform,
+                        prop,
+                        value,
+                        input,
+                        self.units,
+                    );
                 }
             }
             Id => {
@@ -1562,9 +1569,8 @@ impl Projection<'_> {
                 (field.ty() == ty).then_some(field)
             });
         let length = max_overscroll?.as_length()?;
-        if length
-            .terms()
-            .any(|(unit, _)| unit == vm::LengthUnit::Percent)
+        if MAX_OVERSCROLL_DOMAIN == fret_loader::schema::PropertyDomain::NonPercentLength
+            && length.has_percent()
         {
             return None;
         }

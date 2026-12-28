@@ -1,8 +1,10 @@
 //! Result provenance for the scalar VM and the single-level Size constructor.
 use super::*;
 use crate::hir::BinaryOp as Op;
+use rustc_hash::FxHashMap;
+use std::rc::Rc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Shape<'a> {
     Unit(&'a str),
     // A linear sum or a choice between different units can be compared, but
@@ -20,6 +22,7 @@ enum Shape<'a> {
 }
 
 use Shape::*;
+
 impl Shape<'_> {
     fn length(self) -> bool {
         matches!(self, Unit(_) | Scaled(_) | Linear | Dynamic)
@@ -36,43 +39,102 @@ impl Shape<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Projection<'a> {
+    Field(&'a str),
+    Index(Option<i64>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Mode {
+    Comparison,
+    Quotient,
+    Size,
+    NonPercent,
+}
+
+type Arguments<'a> = Rc<BTreeMap<&'a str, Shape<'a>>>;
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct State<'a> {
+    owner: OwnerId,
+    expr: ExprId,
+    mode: Mode,
+    args: Arguments<'a>,
+    path: Vec<Projection<'a>>,
+}
+
+// One mode per proof. Both operands and every call frame share the budget.
+#[derive(Default)]
+struct Work<'a> {
+    steps: usize,
+    memo: FxHashMap<State<'a>, Shape<'a>>,
+}
+
 struct Proof<'a, 'b> {
     checker: &'b ExprChecker<'a>,
-    size: bool,
-    quotient: bool,
+    mode: Mode,
     owner: OwnerId,
     body: &'a BodyHir,
     env: &'b LocalEnv,
-    params: BTreeMap<&'a str, Shape<'a>>,
-    memo: BTreeMap<ExprId, Shape<'a>>,
+    params: Arguments<'a>,
+    work: &'b mut Work<'a>,
 }
 
 impl<'a, 'b> Proof<'a, 'b> {
-    fn new(checker: &'b ExprChecker<'a>, env: &'b LocalEnv) -> Self {
+    fn new(
+        checker: &'b ExprChecker<'a>,
+        env: &'b LocalEnv,
+        work: &'b mut Work<'a>,
+        mode: Mode,
+    ) -> Self {
         Self {
             checker,
-            size: false,
-            quotient: false,
+            mode,
             owner: checker.owner,
             body: checker.body,
             env,
-            params: BTreeMap::new(),
-            memo: BTreeMap::new(),
+            params: Default::default(),
+            work,
         }
     }
 
     fn shape(&mut self, id: ExprId, depth: usize) -> Shape<'a> {
+        self.visit(id, &[], depth)
+    }
+
+    fn visit(&mut self, id: ExprId, path: &[Projection<'a>], depth: usize) -> Shape<'a> {
+        // Charge every edge, including hits, so wide or recursive input cannot
+        // bypass the budget by repeatedly requesting the same substitution.
+        const MAX_STEPS: usize = 16_384;
+        if self.work.steps >= MAX_STEPS {
+            return Invalid;
+        }
+        self.work.steps += 1;
         let id = unwrap_group(self.body, id);
-        if let Some(&shape) = self.memo.get(&id) {
+        let state = State {
+            owner: self.owner,
+            expr: id,
+            mode: self.mode,
+            args: self.params.clone(),
+            path: path.to_vec(),
+        };
+        if let Some(&shape) = self.work.memo.get(&state) {
             return shape;
         }
-        // Stop cyclic aliases and recursive declarations even on invalid HIR.
+        // Pending states fail closed on cycles. Also bound recursion that changes arguments.
         if depth == 0 {
             return Invalid;
         }
-        self.memo.insert(id, Invalid);
-        let shape = self.compute(id, depth - 1).unwrap_or(Invalid);
-        self.memo.insert(id, shape);
+        #[cfg(test)]
+        crate::MAX_PROOF_VISITS.set(crate::MAX_PROOF_VISITS.get().max(self.work.memo.len() + 1));
+        self.work.memo.insert(state.clone(), Invalid);
+        let shape = if path.is_empty() {
+            self.compute(id, depth - 1)
+        } else {
+            self.project(id, path, depth - 1)
+        }
+        .unwrap_or(Invalid);
+        self.work.memo.insert(state, shape);
         shape
     }
 
@@ -82,7 +144,7 @@ impl<'a, 'b> Proof<'a, 'b> {
         let ty = local
             .then(|| self.checker.operand_types[id.index()])
             .flatten();
-        if self.size && local {
+        if self.mode == Mode::Size && local {
             let types = &self.checker.resolver.types;
             if self.checker.expr_types[id.index()].is_some_and(|t| {
                 matches!(
@@ -103,7 +165,7 @@ impl<'a, 'b> Proof<'a, 'b> {
         Some(match *b.exprs().get(id)? {
             HirExpr::Literal(Literal::Null) => Null,
             HirExpr::Literal(_) => match domains::number(b, id)? {
-                (_, "%") if self.size => Atom,
+                (_, "%") if self.mode == Mode::Size => Atom,
                 (_, "%") => Invalid,
                 (_, "fr") => Atom,
                 (_, "")
@@ -150,7 +212,7 @@ impl<'a, 'b> Proof<'a, 'b> {
                     Some("%") => Invalid,
                     Some("fr") => Atom,
                     Some(unit) => Unit(unit),
-                    None if self.size => Invalid,
+                    None if self.mode == Mode::Size => Invalid,
                     None => Dynamic,
                 }
             }
@@ -159,12 +221,13 @@ impl<'a, 'b> Proof<'a, 'b> {
                 if body_path_string(b, base).as_deref() == Some("container") {
                     return Some(Unit("px"));
                 }
-                self.project(base, Some(name), depth)?
+                self.visit(base, &[Projection::Field(name)], depth)
             }
-            HirExpr::Index { base, index, .. } => {
-                let index = domains::integer(b, index, self.env).map(|i| i.to_string());
-                self.project(base, index.as_deref(), depth)?
-            }
+            HirExpr::Index { base, index, .. } => self.visit(
+                base,
+                &[Projection::Index(domains::integer(b, index, self.env))],
+                depth,
+            ),
             HirExpr::Ident(_) | HirExpr::Path(_) | HirExpr::Call { .. } => {
                 let (callee, args) = match *b.exprs().get(id)? {
                     HirExpr::Call { callee, args } => (callee, args.get(b.args())?),
@@ -179,7 +242,11 @@ impl<'a, 'b> Proof<'a, 'b> {
                         return Some(self.shape(init, depth));
                     }
                     if self.env.locals.contains_key(&name) {
-                        return Some(if self.size { Invalid } else { Dynamic });
+                        return Some(if self.mode == Mode::Size {
+                            Invalid
+                        } else {
+                            Dynamic
+                        });
                     }
                 }
                 if let Some(symbol) = self.checker.universe.resolve(self.owner.file, &name) {
@@ -187,7 +254,7 @@ impl<'a, 'b> Proof<'a, 'b> {
                         symbol.kind,
                         ItemKind::Extern | ItemKind::State | ItemKind::Context
                     ) {
-                        return (!self.size).then_some(Dynamic);
+                        return (self.mode != Mode::Size).then_some(Dynamic);
                     }
                     let (_, _, body) = self.checker.universe.body(symbol.owner)?;
                     let result = body.block(body.root().fields)?.iter().find_map(|s| {
@@ -211,27 +278,26 @@ impl<'a, 'b> Proof<'a, 'b> {
                     }
                     let mut sub = Proof {
                         checker: self.checker,
-                        size: self.size,
-                        quotient: self.quotient,
+                        mode: self.mode,
                         owner: symbol.owner,
                         body,
                         env: &LocalEnv::default(),
-                        params,
-                        memo: BTreeMap::new(),
+                        params: Rc::new(params),
+                        work: self.work,
                     };
                     return Some(sub.shape(result, depth));
                 }
                 match name.as_str() {
                     "fr" => Atom,
-                    "pct" if self.size => Atom,
-                    "clamp" if self.size => Invalid,
+                    "pct" if self.mode == Mode::Size => Atom,
+                    "clamp" if self.mode == Mode::Size => Invalid,
                     "abs" | "min" | "max" | "clamp" | "lerp" | "remap" => {
                         let outputs = match name.as_str() {
                             "lerp" => args.get(..2)?,
                             "remap" => args.get(3..)?,
                             _ => args,
                         };
-                        let quotient = self.quotient;
+                        let quotient = self.mode == Mode::Quotient;
                         let shape = outputs
                             .iter()
                             .map(|a| match *a {
@@ -249,7 +315,8 @@ impl<'a, 'b> Proof<'a, 'b> {
                         // Container conditions are evaluated with layout metrics. Mixed-unit
                         // selections there resolve immediately and can be compared as pixels.
                         if matches!(shape, Unit(_) | Scaled(_) | Scalar | Dynamic)
-                            || (self.env.container_query && !self.quotient
+                            || (self.mode == Mode::NonPercent
+                                || self.env.container_query && self.mode != Mode::Quotient
                                 || matches!(name.as_str(), "abs" | "lerp" | "remap"))
                                 && shape == Linear
                         {
@@ -265,34 +332,64 @@ impl<'a, 'b> Proof<'a, 'b> {
         })
     }
 
-    fn project(&mut self, base: ExprId, key: Option<&str>, depth: usize) -> Option<Shape<'a>> {
+    // Collect selectors outside in, consuming them in reverse at constructors.
+    fn project(&mut self, id: ExprId, path: &[Projection<'a>], depth: usize) -> Option<Shape<'a>> {
         let b = self.body;
+        let (&key, rest) = path.split_last()?;
         let mut result = Null;
-        for source in domains::leaves(b, base, self.env) {
-            let args = match *b.exprs().get(source)? {
-                HirExpr::Record(args) | HirExpr::List(args) | HirExpr::Tuple(args) => {
-                    args.get(b.args())?
+        for source in domains::leaves(b, id, self.env) {
+            let selected = match *b.exprs().get(source)? {
+                HirExpr::Field { base, field, .. } => {
+                    let mut nested = path.to_vec();
+                    nested.push(Projection::Field(b.text(field)?));
+                    self.visit(base, &nested, depth)
                 }
-                HirExpr::Ident(_) | HirExpr::Field { .. } if !self.size => {
-                    result = result.join(Dynamic);
-                    continue;
+                HirExpr::Index { base, index, .. } => {
+                    let mut nested = path.to_vec();
+                    nested.push(Projection::Index(domains::integer(b, index, self.env)));
+                    self.visit(base, &nested, depth)
                 }
+                HirExpr::Record(args) => {
+                    let Projection::Field(name) = key else {
+                        return None;
+                    };
+                    let mut found = None;
+                    for arg in args.get(b.args())?.iter().rev() {
+                        found = match *arg {
+                            HirArg::Named(k, v) if b.text(k) == Some(name) => {
+                                Some(self.visit(v, rest, depth))
+                            }
+                            HirArg::Spread(v)
+                                if self.owner == self.checker.owner
+                                    && self.checker.expr_types[v.index()].is_some_and(|ty| {
+                                        self.checker.resolver.types.field(ty, name).is_some()
+                                    }) =>
+                            {
+                                Some(self.visit(v, path, depth))
+                            }
+                            _ => continue,
+                        };
+                        break;
+                    }
+                    found?
+                }
+                HirExpr::List(args) | HirExpr::Tuple(args) => {
+                    let Projection::Index(index) = key else {
+                        return None;
+                    };
+                    let mut found = None;
+                    for (i, arg) in args.get(b.args())?.iter().enumerate() {
+                        let HirArg::Value(v) = *arg else { return None };
+                        if index.is_none_or(|n| usize::try_from(n) == Ok(i)) {
+                            found = Some(found.unwrap_or(Null).join(self.visit(v, rest, depth)));
+                        }
+                    }
+                    found?
+                }
+                HirExpr::Ident(_) if self.mode != Mode::Size => Dynamic,
                 _ => return None,
             };
-            let mut selected = None;
-            for (i, arg) in args.iter().enumerate() {
-                match *arg {
-                    HirArg::Named(k, v) if b.text(k) == key => {
-                        selected = Some(self.shape(v, depth))
-                    }
-                    HirArg::Value(v) if key.is_none_or(|s| s.parse::<usize>() == Ok(i)) => {
-                        selected = Some(selected.unwrap_or(Null).join(self.shape(v, depth)))
-                    }
-                    HirArg::Spread(_) => selected = None,
-                    _ => {}
-                }
-            }
-            result = result.join(selected?);
+            result = result.join(selected);
         }
         Some(result)
     }
@@ -306,8 +403,13 @@ impl ExprChecker<'_> {
         env: &LocalEnv,
         divide: bool,
     ) -> bool {
-        let mut proof = Proof::new(self, env);
-        proof.quotient = divide;
+        let mut work = Work::default();
+        let mode = if divide {
+            Mode::Quotient
+        } else {
+            Mode::Comparison
+        };
+        let mut proof = Proof::new(self, env, &mut work, mode);
         let a = proof.shape(lhs, 64);
         let b = proof.shape(rhs, 64);
         if divide {
@@ -319,9 +421,23 @@ impl ExprChecker<'_> {
             a.length() && b.length()
         }
     }
+    pub(super) fn non_percent_length(&self, e: ExprId, env: &LocalEnv) -> bool {
+        if self.expr_types[e.index()].is_some_and(|ty| {
+            self.resolver.types.as_primitive(ty) == Some(PrimitiveType::NonPercentLength)
+        }) {
+            return true;
+        }
+        let mut work = Work::default();
+        // Opaque host inputs remain checked at runtime. Authored percent
+        // constructors (including those behind aliases) never yield Dynamic.
+        Proof::new(self, env, &mut work, Mode::NonPercent)
+            .shape(e, 64)
+            .length()
+    }
+
     pub(super) fn simple_size(&self, e: ExprId, env: &LocalEnv) -> bool {
-        let mut proof = Proof::new(self, env);
-        proof.size = true;
+        let mut work = Work::default();
+        let mut proof = Proof::new(self, env, &mut work, Mode::Size);
         let shape = proof.shape(e, 64);
         shape == Atom || shape.length()
     }

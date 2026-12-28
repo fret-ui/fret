@@ -544,6 +544,36 @@ fn manifest_path(package: &str) -> String {
 }
 
 #[cfg(test)]
+thread_local! { static MAX_PROOF_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[test]
+fn diamond_function_proof_visits_each_substitution_once() {
+    use crate::{MemoryPackageFs, compile_package};
+    let mut source = String::from("@fret(1)\nfn f0(x: Length) -> Length = x\n");
+    for i in 1..=24 {
+        let prev = i - 1;
+        source.push_str(&format!(
+            "fn f{i}(x: Length) -> Length = f{prev}(x) + f{prev}(x)\n"
+        ));
+    }
+    source.push_str("extern readonly scale: Number = \"scale\"\nexport component Main() { let result = f24(1dp) / 1dp; let dynamic = f24(scale * 1dp) / 1dp; row }");
+    let mut fs = MemoryPackageFs::new();
+    fs.insert_text(
+        "fret.toml",
+        "[package]\nname='ui'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+    );
+    fs.insert_text("main.fret", source);
+    MAX_PROOF_VISITS.set(0);
+    let output = compile_package(&fs, "", None, &Default::default());
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    assert!(
+        (24..=150).contains(&MAX_PROOF_VISITS.get()),
+        "{}",
+        MAX_PROOF_VISITS.get()
+    );
+}
+
+#[cfg(test)]
 mod controller_tests {
     use super::*;
 

@@ -87,6 +87,7 @@ pub(crate) fn error(e: LoadError) -> QueryError {
     )])
 }
 
+type FunctionResult = (BTreeMap<String, Expr>, Expr);
 type ExternBinding = (OwnerId, Option<String>, String, bool, u16);
 type Payload = Vec<(Option<String>, u16)>;
 
@@ -125,6 +126,8 @@ struct Image {
     outputs: BTreeMap<(OwnerId, String), BTreeMap<String, (u16, u16)>>,
     row_entries: BTreeMap<OwnerId, String>,
     active_functions: BTreeSet<OwnerId>,
+    // Only nested pure calls in the same root expansion share results.
+    function_results: BTreeMap<(OwnerId, Option<u16>), FunctionResult>,
     strings: Strings,
     types: Types,
     encoded: Option<crate::model::types::EncodedTypes>,

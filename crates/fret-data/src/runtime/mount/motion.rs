@@ -963,6 +963,11 @@ fn underlying(lane: MotionProperty, style: &NodeStyle, transform: Transform2d) -
             .unwrap_or_default();
         return shadow_sample(lane, shadow);
     }
+    if matches!(lane, P::TranslateX | P::TranslateY)
+        && let Some(value) = style.relative_translation(usize::from(lane == P::TranslateY))
+    {
+        return value;
+    }
     if let Some(value) = transform_lane(&mut { transform }, lane) {
         return UiValue::F64(f64::from(*value));
     }
@@ -1157,6 +1162,7 @@ fn shadow_sample(lane: MotionProperty, shadow: BoxShadow) -> UiValue {
 }
 
 pub(super) fn project_transform(
+    style: &mut NodeStyle,
     transform: &mut Option<Transform2d>,
     prop: AnimProp,
     value: vm::ValueRef<'_>,
@@ -1165,6 +1171,8 @@ pub(super) fn project_transform(
 ) {
     let null = value.is_null() == Ok(true);
     if null && prop == AnimProp::Transform {
+        style.set_border_box_length("x", &[]);
+        style.set_border_box_length("y", &[]);
         *transform = None;
     }
     if null && transform.is_none() {
@@ -1181,6 +1189,22 @@ pub(super) fn project_transform(
             transform_lane(transform.get_or_insert_with(Transform2d::default), lane)
         {
             *target = n as f32;
+            if prop == AnimProp::Transform
+                && matches!(
+                    lane,
+                    MotionProperty::TranslateX | MotionProperty::TranslateY
+                )
+                && let Some(field) = transform_field(value, lane, input)
+            {
+                let name = if lane == MotionProperty::TranslateX {
+                    "x"
+                } else {
+                    "y"
+                };
+                style::with_relative_program(field, units.density, |ops| {
+                    style.set_border_box_length(name, ops)
+                });
+            }
         }
     }
 }
