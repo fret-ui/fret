@@ -1,7 +1,7 @@
 const LITERALS = ['true', 'false', 'null'];
 const STRUCTURAL_WORDS = [
   'let', 'if', 'else', 'match', 'for', 'in', 'when', 'as', 'part', 'export', 'override',
-  'slot', 'fill', 'on', 'set', 'emit', 'provide', 'consume', 'command_context',
+  'slot', 'fill', 'on', 'set', 'emit', 'provide', 'consume', 'command_context', 'state_scope',
 ];
 const SKIN_DIRECTIVES = ['transition', 'animation', 'material'];
 const NODE_DIRECTIVES = [
@@ -140,7 +140,7 @@ module.exports = grammar({
     _top_item: ($) => choice(
       $.import_declaration, $.reexport_declaration, $.enum_declaration, $.struct_declaration,
       $.type_declaration, $.const_declaration, $.context_declaration, $.function_declaration,
-      $.tokens_declaration, $.theme_declaration, $.extern_declaration, $.action_declaration,
+      $.tokens_declaration, $.theme_declaration, $.extern_declaration, $.action_declaration, $.bus_declaration,
       $.state_declaration, $.computed_declaration, $.let_declaration, $.skin_declaration,
       $.mod_override, $.keyframes_declaration, $.keymap_declaration, $.component_declaration,
       standalone($, $._story_directive),
@@ -195,6 +195,9 @@ module.exports = grammar({
       optional(seq('=', field('host', continuation($, $._string)))), deprecations($), end($)),
     action_declaration: ($) => seq(optional($.package_visibility), 'action', field('name', $._bindable),
       $.signature, optional(seq('=', field('host', continuation($, $._string)))), deprecations($), end($)),
+    bus_declaration: ($) => seq(optional($.package_visibility), 'bus', field('name', $.type_identifier),
+      deprecations($), blockTail($, $.bus_body)),
+    bus_body: ($) => block($, $.extern_declaration, $.action_declaration),
     state_declaration: ($) => seq('state', typedName($, $._bindable), initializer($), deprecations($), end($)),
     computed_declaration: ($) => seq('computed', typedName($, $._bindable), deprecations($), valueBody($)),
     let_declaration: ($) => seq('let', field('pattern', $._let_pattern),
@@ -278,7 +281,7 @@ module.exports = grammar({
     ),
     body: ($) => block($, $._body_item),
     node: ($) => seq(field('tag', alias($._node_path, $.path)), optional(field('handle', $.handle)), optional($.actuals),
-      repeat(continuation($, choice(alias($._node_directive, $.directive_attachment), $.part_attachment))),
+      repeat(continuation($, choice(alias($._node_directive, $.directive_attachment), $.part_attachment, $.state_scope))),
       finish($, $.node_body)),
     actuals: ($) => parens($, optional(list(choice($.root_spread, $.named_actual, $._expression,
       alias($._scroll_scope, $.directive_attachment), alias($._flip, $.directive_attachment))))),
@@ -290,7 +293,8 @@ module.exports = grammar({
     place_field: ($) => seq('.', field('name', continuation($, choice($.identifier, $.tuple_index)))),
     place_index: ($) => brackets($, field('index', $._expression)),
     node_body: ($) => block($, $._body_item, $.on_handler, $.when_block, $.override_part,
-      $.export_part, $.fill_slot, $.command_context, standalone($, $._node_head_directive)),
+      $.export_part, $.fill_slot, seq($.state_scope, end($)), $.command_context, standalone($, $._node_head_directive)),
+    state_scope: ($) => seq('state_scope', field('name', $.identifier)),
     part_attachment: ($) => seq('as', optional('export'), 'part', field('name', $.identifier),
       optional(seq('=', field('forward', continuation($, $.identifier)))), optional($.part_capabilities), deprecations($)),
     part_capabilities: ($) => seq(':', continuation($, seq('Skin', $.capabilities))),

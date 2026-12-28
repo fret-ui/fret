@@ -10,10 +10,11 @@
 
 [
   "import" "export" "package" "from" "as" "enum" "struct" "type" "const" "context" "fn"
-  "extern" "readonly" "secret" "action" "state" "computed" "let" "tokens" "theme" "extends" "skin"
+  "extern" "readonly" "secret" "action" "bus" "state" "computed" "let" "tokens" "theme" "extends" "skin"
   "component" "wraps" "inout" "event" "out" "slot" "fill" "part" "override" "provide" "consume"
   "if" "else" "match" "for" "in" "key" "set" "emit" "write_intent" "on" "when" "using"
-  "keyframes" "to" "choreography" "handoff" "cue" "at" "play" "transition" "keymap" "command_context" "mask"
+  "keyframes" "to" "choreography" "handoff" "cue" "at" "play" "transition" "keymap"
+  "command_context" "state_scope" "mask"
 ] @keyword
 
 ["<=>" "<=>?" "=>" "->" "=" "?" "?." "..." "|" "!"] @operator
