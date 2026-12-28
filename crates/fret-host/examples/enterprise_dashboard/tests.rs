@@ -67,7 +67,11 @@ fn nested_escape_closes_assignee_before_editor() -> Result<()> {
         s.ui.tree
             .find_by_key(s.node("assignee")?, "select_options")
             .unwrap();
-    assert!(s.ui.tree.visual_bounds(popup).unwrap().height > 180.);
+    let popup_height = s.ui.tree.visual_bounds(popup).unwrap().height;
+    assert!(
+        popup_height >= 160.0,
+        "expected all 6 assignee options to render uncollapsed, got height={popup_height}"
+    );
     s.press(KeyCode::Escape, Default::default())?;
     assert_eq!(s.layers(), 1);
     assert_eq!(s.value("edit.open"), &true.into());

@@ -2142,7 +2142,15 @@ export component Main() {
             "resize vh={height}: viewport must fit visible half: {vp_visual:?}"
         );
         let max_scroll = scene.tree.scroll_limit(vp)[1];
-        assert!(scene.tree.set_scroll_offset(vp, [0.0, max_scroll]));
+        assert!(
+            max_scroll > 0.0,
+            "resize vh={height}: expected scrollable viewport"
+        );
+        let _ = scene.tree.set_scroll_offset(vp, [0.0, max_scroll]);
+        assert!(
+            (scene.tree.scroll_offset(vp)[1] - max_scroll).abs() < 0.5,
+            "resize vh={height}: viewport must reach bottom scroll limit {max_scroll}"
+        );
         scene.layout();
         let btn_rect = scene.tree.visual_bounds(last_btn).unwrap();
         assert!(
@@ -2252,7 +2260,12 @@ export component Main() {{
             "{label}: scroll_viewport must intersect visible surface region: {vp_visual:?}"
         );
         let max_scroll = scene.tree.scroll_limit(vp)[1];
-        assert!(scene.tree.set_scroll_offset(vp, [0.0, max_scroll]));
+        assert!(max_scroll > 0.0, "{label}: expected scrollable viewport");
+        let _ = scene.tree.set_scroll_offset(vp, [0.0, max_scroll]);
+        assert!(
+            (scene.tree.scroll_offset(vp)[1] - max_scroll).abs() < 0.5,
+            "{label}: viewport must reach bottom scroll limit {max_scroll}"
+        );
         scene.layout();
         let btn_rect = scene.tree.visual_bounds(last_btn).unwrap();
         assert!(
