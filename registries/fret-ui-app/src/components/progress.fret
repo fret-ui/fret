@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin } from "./button.fret"
@@ -7,7 +11,7 @@ import { Icon, Icons } from "@fret_ui/icons"
 
 skin ProgressTrackSkin {
     h: 6dp
-    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
+    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
     when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
     bg: $AppTokens.surface.track
     overflow: .clip
@@ -71,8 +75,8 @@ export component ProgressBar(
                 frame(
                     w: 32%,
                     h: 100%,
-                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                    bg: $AppTokens.accent.primary,
+                    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
+                    bg: brand::solid_primary(),
                     a11y: .decorative,
                 ) as export part fill: Skin<Paint> {
                     when !.reduced_motion && !.high_contrast {
@@ -90,8 +94,8 @@ export component ProgressBar(
                     skin: ProgressFillSkin,
                     transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                     h: 100%,
-                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                    bg: $AppTokens.accent.primary,
+                    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
+                    bg: brand::solid_primary(),
                     a11y: .decorative,
                 ) as export part fill: Skin<Paint> {
                     when .rtl { transform: { scale_x: fraction, pivot: (1.0, 0.5) } }
@@ -122,7 +126,7 @@ export component Progress(
 export component Spinner(
     label: String = t("fret-ui-app-spinner"),
     size: Length = 16dp,
-    color: Color = $AppTokens.accent.brand,
+    color: Color = brand::brand_fill(),
     show_label: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) {
@@ -210,7 +214,7 @@ export component Meter(
                 skin: ProgressFillSkin,
                 transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                 h: 100%,
-                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                 bg: ink,
                 a11y: .decorative,
             ) @wire(headless::Meter::Fill) as export part fill: Skin<Paint> {
@@ -236,8 +240,8 @@ export component SparkBar(
     let fraction = max > 0.0 ? clamp(0.0, value / max, 1.0) : 0.0
     let reading = value_text ?? f"{fraction * 100.0:.0}%"
     let ink = match tone {
-        .Neutral => $AppTokens.accent.primary,
-        .Accent => $AppTokens.accent.selection,
+        .Neutral => brand::solid_primary(),
+        .Accent => brand::solid_selection(),
         .Success => $AppTokens.status.success_solid,
         .Warning => $AppTokens.status.warning_solid,
         .Danger => $AppTokens.status.danger,
@@ -261,7 +265,7 @@ export component SparkBar(
                 skin: ProgressFillSkin,
                 transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                 h: 100%,
-                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                 bg: ink,
                 a11y: .decorative,
             ) as export part fill: Skin<Paint> {
@@ -315,7 +319,7 @@ export component CapacityMeter(
             w: 100%,
             skin: ProgressTrackSkin,
             h: 12dp,
-            radius: $AppTokens.radius.xs,
+            radius: radii::radius_xs(),
             gap: 2px,
             a11y: .decorative,
         ) as export part track: Skin<Paint> {
@@ -323,7 +327,7 @@ export component CapacityMeter(
                 frame(
                     w: 1fr,
                     h: 100%,
-                    radius: $AppTokens.radius.xs,
+                    radius: radii::radius_xs(),
                     bg: tick <= fraction * 20.0 ? ink : $AppTokens.surface.track,
                     a11y: .decorative,
                 ) as export part tick: Skin<Paint>

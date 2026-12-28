@@ -619,16 +619,29 @@ cpu_only! {
 
     #[test]
     fn app_selection_checkmark_contrast() {
-        use fret_core::PointerButton;
+        check_selection_marks(APP_THEMES.map(|theme| (theme, theme.to_owned())), false);
+    }
 
+    #[test]
+    fn app_dark_accent_marks() {
+        check_selection_marks(BRANDS.map(|b| ("dark", format!("dark, accent_{b}"))), true);
+    }
+
+    #[test]
+    fn app_light_accent_marks() {
+        check_selection_marks(BRANDS.map(|b| ("light", format!("light, accent_{b}"))), true);
+    }
+
+    fn check_selection_marks<const N: usize>(schemes: [(&str, String); N], branded: bool) {
+        use fret_core::PointerButton;
         let mut cpu = CpuGoldenRenderer::default();
-        let capture_dir = std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR");
+        let capture_dir = if branded { None } else { std::env::var_os("FRET_CAPTURE_P44_APP_PNG_DIR") };
         let mut strips = Vec::new();
-        for theme in APP_THEMES {
+        for (theme, stack) in schemes {
             let palette = registry_palette("app", theme);
             let ink = palette("$accent.selection_mark");
-            let minimum = if theme == "dark" { 4.5 } else { 3.0 };
-            assert!(color_contrast(ink, palette("$surface.base")) >= minimum, "{theme}");
+            let minimum = if theme == "dark" || branded { 4.5 } else { 3.0 };
+            assert!(color_contrast(ink, palette("$surface.base")) >= minimum, "{stack}");
             let selected = "$accent.selection_subtle";
             let choice = if theme == "high-contrast" { [selected, selected] } else { ["$surface.overlay", "$surface.elevated"] };
             for (component, role, backgrounds, body) in [
@@ -654,7 +667,7 @@ cpu_only! {
                 assert!(store.set(open, true.into()));
                 assert!(store.set(chosen, 1u64.into()));
                 let mut ui = mount_with_declarations(
-                    "app", theme, &[component], "extern opened: Bool?\nextern chosen: RowKey?", body, store,
+                    "app", &stack, &[component], "extern opened: Bool?\nextern chosen: RowKey?", body, store,
                 );
                 settle(&mut ui);
                 let radio = role == SemanticsRole::MenuItemRadio;
@@ -689,7 +702,7 @@ cpu_only! {
                         ui.dispatch(phase.at(PointerId::Mouse, point));
                     }
                     settle(&mut ui);
-                    let context = format!("{theme}/{component}/{role:?}/{state}");
+                    let context = format!("{stack}/{component}/{role:?}/{state}");
                     let bounds = visual(&ui, mark);
                     let image = cpu.capture(&ui).unwrap().image;
                     if radio {
@@ -704,6 +717,9 @@ cpu_only! {
                     }
                     let ratio = mark_contrast(&image, bounds, palette(expected), &context);
                     assert!(ratio >= minimum, "{context}: {ratio:.3}:1");
+                    if stack == "dark, accent_blue" && component == "Select" && state == "hovered" {
+                        crate::craft_harness::save_fixture_capture(&image, "dark-accent-blue-select.png");
+                    }
                     if capture_dir.is_some() {
                         eprintln!("{context}: {ratio:.3}:1");
                         if theme != "dark" { continue; }

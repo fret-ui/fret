@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -50,7 +52,7 @@ keyframes bottom_enter { from { transform: { y: 420dp } } to { transform: { y: 0
 keyframes bottom_exit { from { transform: { y: 0dp } } to { transform: { y: 420dp } } }
 
 skin EdgeMotion(edge: OverlayEdge, drawer: Bool) {
-    radius: drawer ? $AppTokens.radius.lg : 0dp
+    radius: drawer ? radii::radius_lg() : 0dp
     when edge != .Left && edge != .Right {
         border: { width: 0px, color: $AppTokens.border.default }
     }
@@ -243,7 +245,7 @@ skin EdgeHandleSkin {
 
 skin DrawerHandlePillSkin {
     bg: $AppTokens.border.choice
-    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
+    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
     when .hover { bg: $AppTokens.text.muted }
     when .pressed || .dragging { bg: $AppTokens.border.focus }
     when .high_contrast {

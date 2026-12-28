@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -9,7 +11,7 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
     h: clamp($AppDensityTokens.control.row_height, .fit, .unbounded)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     border: { width: $AppTokens.space.hairline, color: with_alpha($AppTokens.border.default, 0.0) }
     text_style: $AppTokens.font.body
     color: $AppTokens.text.primary

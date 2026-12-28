@@ -661,12 +661,17 @@ export component Scene() {
 }"#;
     for theme in ["light", "dark", "high_contrast"] {
         let high = theme == "high_contrast";
-        let ui = SceneBuilder::new(&SOURCE.replace("PALETTE", theme), [480, 460]).mount();
+        let source = SOURCE.replace("PALETTE", theme);
+        let touch = SceneBuilder::new(&source, [480, 460])
+            .pointer_coarse()
+            .mount();
+        assert_eq!(required_bounds(&touch, keyed(&touch, "button")).height, 44.);
+        let ui = SceneBuilder::new(&source, [480, 460]).mount();
         for (key, height, radius) in [
-            ("button", 32., 8.),
-            ("input_frame", 36., 8.),
+            ("button", 28., 8.),
+            ("input_frame", 32., 10.),
             ("switch_thumb", 16., 8.),
-            ("bold", 36., 8.),
+            ("bold", 32., 8.),
         ] {
             let id = keyed(&ui, key);
             let rect = required_bounds(&ui, id);
@@ -687,7 +692,7 @@ export component Scene() {
         let tab = package_fixtures::parts(&ui, "tab").next().unwrap();
         assert_eq!(ui.tree.style(tab).unwrap().corners.top_left, 7.);
         if !high {
-            assert_eq!(required_bounds(&ui, tray).height, 36.);
+            assert_eq!(required_bounds(&ui, tray).height, 32.);
         }
         let toggle = ui.tree.style(keyed(&ui, "bold")).unwrap();
         let inset = toggle
@@ -744,7 +749,10 @@ export component Scene() {{
                     continue;
                 }
                 let style = ui.tree.style(row).unwrap();
-                assert_eq!(style.corners.top_left, 6.);
+                assert_eq!(
+                    style.corners.top_left,
+                    if control == "CommandPalette" { 10. } else { 6. }
+                );
                 assert!(
                     !style
                         .decoration
@@ -768,7 +776,7 @@ export component Scene() {{
                     }
                 }
                 if control == "CommandPalette" {
-                    assert_eq!(required_bounds(&ui, row).height, 44.);
+                    assert_eq!(required_bounds(&ui, row).height, 32.);
                 }
             }
             assert_eq!(highlighted, 1, "{theme}/{control}");
@@ -781,7 +789,7 @@ export component Scene() {{
                 let search = keyed(&ui, "command_palette_search");
                 assert_eq!(
                     required_bounds(&ui, ui.tree.parent(search).unwrap()).height,
-                    48.
+                    32.
                 );
             }
         }
@@ -916,28 +924,78 @@ export component Scene() {{
                 .store(store)
                 .reduced_motion(reduced)
                 .mount();
-            for (visible, duration) in [(true, enter), (false, exit)] {
-                assert!(ui.store.set(open, visible.into()));
-                ui.pump(Duration::ZERO).unwrap();
-                if !reduced && theme == "light" {
-                    let frame = ui.pump(Duration::from_millis(duration / 2)).unwrap();
-                    let panel = if control == "Popover" {
-                        package_fixtures::parts(&ui, "content")
-                            .find(|&node| ui.tree.is_painted(node))
-                            .expect("popover content")
-                    } else {
-                        keyed(&ui, "dialog_panel")
-                    };
-                    let opacity = ui.tree.style(panel).unwrap().opacity;
-                    assert!(
-                        opacity > 0.0 && opacity < 1.0,
-                        "{control} at {duration}: {opacity}"
-                    );
-                    assert_ne!(frame.wake, WakeDemand::Parked, "{control} mid-flight");
-                    ui.pump(Duration::from_millis(duration / 2 + 1)).unwrap();
-                }
-                assert_parked(&mut ui);
+            assert!(ui.store.set(open, true.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            let panel = if control == "Popover" {
+                package_fixtures::parts(&ui, "content")
+                    .find(|&node| ui.tree.is_painted(node))
+                    .unwrap()
+            } else {
+                keyed(&ui, "dialog_panel")
+            };
+            let sample = |ui: &FretTester| {
+                let rect = required_bounds(ui, panel);
+                let opacity = fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel);
+                assert!(opacity >= 0.99, "{control}/{theme}: {opacity}");
+                let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+                let pixel = image
+                    .pixel(
+                        (rect.x + rect.width / 2.) as u32,
+                        (rect.y + rect.height - 12.) as u32,
+                    )
+                    .unwrap();
+                (rect, pixel)
+            };
+            let first = sample(&ui);
+            let mid_frame = ui.pump(Duration::from_millis(enter / 2)).unwrap();
+            let mid = sample(&ui);
+            ui.pump(Duration::from_millis(enter / 2 + 1)).unwrap();
+            assert_parked(&mut ui);
+            ui.pump(Duration::ZERO).unwrap();
+            let steady = sample(&ui);
+            assert_eq!(first.1, steady.1, "{control}/{theme}");
+            assert_eq!(mid.1, steady.1, "{control}/{theme}");
+            if reduced || theme == "high_contrast" {
+                assert_eq!(first, steady);
+                assert_eq!(mid, steady);
+            } else {
+                assert_ne!(mid_frame.wake, WakeDemand::Parked);
+                assert!(
+                    first.0.width < mid.0.width && mid.0.width < steady.0.width,
+                    "{control}: {first:?} {mid:?} {steady:?}"
+                );
             }
+            assert!(ui.store.set(open, false.into()));
+            ui.pump(Duration::ZERO).unwrap();
+            if !reduced && theme != "high_contrast" {
+                let frame = ui.pump(Duration::from_millis(exit / 2)).unwrap();
+                assert_ne!(frame.wake, WakeDemand::Parked);
+                let opacity = fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel);
+                assert!(
+                    opacity > 0. && opacity < 0.99,
+                    "{control} exiting: {opacity}"
+                );
+                let exiting = required_bounds(&ui, panel);
+                assert!(ui.store.set(open, true.into()));
+                ui.pump(Duration::ZERO).unwrap();
+                let resumed = fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel);
+                assert!(
+                    (resumed - opacity).abs() < 0.04,
+                    "{control}: {opacity} -> {resumed}"
+                );
+                assert!((required_bounds(&ui, panel).width - exiting.width).abs() < 1.);
+                ui.pump(Duration::from_millis(enter + 1)).unwrap();
+                // Reversing a modal also reverses the independent scrim track.
+                ui.settle(Duration::from_millis(16), 20).unwrap();
+                assert_parked(&mut ui);
+                ui.pump(Duration::ZERO).unwrap();
+                assert_eq!(sample(&ui), steady);
+                assert!(ui.store.set(open, false.into()));
+                ui.pump(Duration::ZERO).unwrap();
+                ui.pump(Duration::from_millis(exit + 1)).unwrap();
+            }
+            assert_parked(&mut ui);
+            assert!(!ui.tree.is_painted(panel));
         }
     }
 }

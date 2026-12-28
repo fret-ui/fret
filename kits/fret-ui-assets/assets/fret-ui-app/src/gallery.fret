@@ -1,4 +1,6 @@
 @fret(1)
+import "./themes/radius.fret" as radii
+
 import "./core.fret"
 
 import { AppTextSkin } from "./components/button.fret"
@@ -547,7 +549,7 @@ component GalleryCraft() {
                         w: 100%,
                         h: 102dp,
                         pad: $AppTokens.space.md,
-                        radius: $AppTokens.radius.md,
+                        radius: radii::radius_md(),
                         bg: $AppTokens.surface.elevated,
                     ) {
                         frame(

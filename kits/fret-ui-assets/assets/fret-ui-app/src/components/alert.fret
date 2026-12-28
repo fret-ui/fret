@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { StatusTone, StatusIcon, status_ink, status_tint, status_border } from "./badge.fret"
@@ -15,7 +17,7 @@ export component Alert(
         pad_x: 16dp,
         pad_y: 12dp,
         align_y: .start,
-        radius: $AppTokens.radius.lg,
+        radius: radii::radius_lg(),
         bg: tone == .Neutral ? $AppTokens.surface.raised : status_tint(tone),
         border: { width: 1px, color: status_border(tone) },
         text_style: $AppTokens.font.body,
@@ -63,8 +65,8 @@ export component AlertRoot(
         pad_y: $AppTokens.space.md,
         gap: $AppTokens.space.md,
         align_y: .start,
-        radius: $AppTokens.radius.lg,
-        corner_smoothing: $AppTokens.radius.smoothing,
+        radius: radii::radius_lg(),
+        corner_smoothing: radii::radius_smoothing(),
         bg: tone == .Neutral ? $AppTokens.surface.raised : status_tint(tone),
         border: { width: 1px, color: status_border(tone) },
         text_style: $AppTokens.font.body,

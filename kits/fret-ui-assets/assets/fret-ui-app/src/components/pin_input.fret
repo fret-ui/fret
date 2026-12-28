@@ -1,5 +1,9 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
+
+import { FocusOutlineSkin } from "./button.fret"
 
 import { Field } from "./field.fret"
 
@@ -75,7 +79,7 @@ const pin_indices: List<Int> = [
 skin PinSlotSkin(invalid: Bool) {
     align_x: .center
     align_y: .center
-    radius: $AppTokens.radius.md
+    radius: radii::radius_md()
     bg: $AppTokens.surface.input
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
@@ -133,18 +137,8 @@ export(package) component PinSlot(
         when !last { radius_top_end: 0dp; radius_bottom_end: 0dp }
         when .active && scope::pin_group.focus_within && !.disabled {
             border_color: $AppTokens.border.focus
-            z_index: 10
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
-            }
-            when invalid || .invalid {
-                border_color: $AppTokens.status.danger
-                outline: {
-                    width: $AppTokens.focus.halo_width,
-                    color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
-                }
-            }
+            bg: $AppTokens.surface.pressed
+            when invalid || .invalid { border_color: $AppTokens.status.danger }
         }
         text(private ? "•" : "", w: 100%, text_align: .center, selectable: false, a11y: .decorative)
         if !private {
@@ -199,8 +193,9 @@ component PinInputControl(
             w: clamp(0dp, row_width, 100%),
             h: .fit,
             direction: .ltr,
-            radius: $AppTokens.radius.md,
-        ) state_scope pin_group {
+            radius: radii::radius_md(),
+            skin: FocusOutlineSkin(invalid: invalid),
+        ) @visual_from(&pin_editor, .focus_visible, .invalid) state_scope pin_group {
             row(wrap: true, w: 100%, gap: 0dp, align_y: .center, a11y: .decorative, hit: .none) {
                 for index in pin_indices key index {
                     if index < slot_count {
@@ -376,8 +371,9 @@ export component SecretPinInput(
                     w: clamp(0dp, row_width, 100%),
                     h: .fit,
                     direction: .ltr,
-                    radius: $AppTokens.radius.md,
-                ) state_scope pin_group {
+                    radius: radii::radius_md(),
+                    skin: FocusOutlineSkin(invalid: invalid),
+                ) @visual_from(&pin_editor, .focus_visible, .invalid) state_scope pin_group {
                     row(
                         wrap: true,
                         w: 100%,

@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -12,7 +14,7 @@ export component Skeleton(
     frame(
         w: 100%,
         h: $AppDensityTokens.control.height,
-        radius: round ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.md,
+        radius: round ? (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()) : radii::radius_md(),
         bg: $AppTokens.surface.elevated,
         ...root,
         hit: .none,

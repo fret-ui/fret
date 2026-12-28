@@ -43,6 +43,7 @@ export tokens AppTokens as app {
         skeleton_pulse: Duration = 1000ms
     }
     surface {
+        dark: Bool = false
         track: Color = #E5E5E5
         placeholder: Color = #D4D4D4
         base: Color = #FFFFFF

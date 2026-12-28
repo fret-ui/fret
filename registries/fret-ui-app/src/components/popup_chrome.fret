@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { ElevatedSurfaceSkin, PopupMotionSkin } from "./overlay_motion.fret"
@@ -9,7 +11,7 @@ export(package) skin PopupSurfaceSkin(inverted: Bool = false) {
         bg: $AppTokens.text.primary
         color: $AppTokens.surface.overlay
         border_color: $AppTokens.text.primary
-        radius: $AppTokens.radius.md
+        radius: radii::radius_md()
         font_size: $AppTokens.font.size_xs
     }
 }

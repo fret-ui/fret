@@ -622,6 +622,196 @@ fn check_pin_slot(ui: &FretTester, slot: NodeId, expected: &str) {
 }
 
 #[test]
+fn app_pin_editor_owns_one_visible_ring_during_keyboard_selection() {
+    for theme in ["light", "dark", "high_contrast"] {
+        for (kind, ty) in [("SecretPinInput", "Secret<String>"), ("PinInput", "String")] {
+            let source = format!(
+                r#"@fret(1)
+import {{ {kind}, {theme}, AppTokens }} from "@fret_ui/app"
+export component Scene() {{
+    state code: {ty} = ""
+    col(size: 100%, pad: 24dp, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        {kind}(value <=> code)
+    }}
+}}"#
+            );
+            let mut ui = SceneBuilder::new(&source, [310, 120]).mount();
+            key_down(&mut ui, KeyCode::Tab);
+            let editor = package_fixtures::field_editor(&ui);
+            assert_eq!(ui.tree.focused(), Some(editor));
+            ui.dispatch(InputEvent::TextCommit("123456".into()));
+            ui.pump(Duration::ZERO).unwrap();
+            let group = ui.tree.parent(editor).unwrap();
+            let check = |ui: &FretTester, state: &str| {
+                let rings = ui
+                    .tree
+                    .node_ids()
+                    .filter(|&n| {
+                        ui.tree.is_painted(n)
+                            && ui
+                                .tree
+                                .style(n)
+                                .unwrap()
+                                .decoration
+                                .is_some_and(|d| d.ring_width > 0. && d.ring_color.a > 0.)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(rings, [group], "{theme}/{kind}/{state}");
+                let b = required_bounds(ui, group);
+                let image = CpuGoldenRenderer::default().capture(ui).unwrap().image;
+                let y = (b.y + b.height / 2.) as u32;
+                assert_ne!(
+                    image.pixel(b.x as u32 - 2, y),
+                    image.pixel(b.x as u32 - 6, y)
+                );
+                save_fixture_capture(&image, &format!("{kind}-{theme}-{state}.png"));
+            };
+            check(&ui, "focus");
+            if kind == "SecretPinInput" {
+                for slot in package_fixtures::parts(&ui, "slot") {
+                    assert_eq!(ui.tree.state_attr(slot, "data-active"), None);
+                }
+                continue;
+            }
+            for (state, key, modifiers, count) in [
+                (
+                    "select-all",
+                    KeyCode::Character("a".into()),
+                    Modifiers {
+                        ctrl: true,
+                        ..Default::default()
+                    },
+                    6,
+                ),
+                (
+                    "shift-left",
+                    KeyCode::Arrow(NavDirection::Left),
+                    Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    2,
+                ),
+            ] {
+                if count == 2 {
+                    key_down(&mut ui, KeyCode::End);
+                }
+                for _ in 0..if count == 2 { 2 } else { 1 } {
+                    craft_harness::modified_key_down(&mut ui, key.clone(), modifiers);
+                    ui.pump(Duration::ZERO).unwrap();
+                }
+                check(&ui, state);
+                assert_eq!(
+                    package_fixtures::parts(&ui, "slot")
+                        .filter(|&id| ui.tree.state_attr(id, "data-active") == Some("true"))
+                        .count(),
+                    count
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn app_disabled_rating_preserves_full_and_logical_half_star_paint() {
+    for theme in ["light", "dark", "high_contrast"] {
+        let source = format!(
+            r#"@fret(1)
+import {{ AppTokens, Rating, {theme} }} from "@fret_ui/app"
+extern readonly inactive: Bool
+export component Scene() {{
+    col(size: 100%, pad: 12dp, bg: $AppTokens.surface.base) @theme(apply: {theme}) {{
+        Rating(value: 0.0, disabled: inactive, allow_half: true)
+        Rating(value: 3.5, disabled: inactive, allow_half: true)
+        Rating(value: 5.0, disabled: inactive, allow_half: true)
+        frame(key: "ink", size: 1dp, bg: inactive ? $AppTokens.text.disabled : $AppTokens.text.primary)
+    }}
+}}"#
+        );
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            let mut store = DataStore::new();
+            let path = store.path("inactive");
+            assert!(store.set(path, false.into()));
+            let mut ui = SceneBuilder::new(&source, [190, 130])
+                .direction(dir)
+                .store(store)
+                .mount();
+            for disabled in [false, true] {
+                if disabled {
+                    assert!(ui.store.set(path, true.into()));
+                    ui.pump(Duration::ZERO).unwrap();
+                }
+                let ink = ui.tree.style(keyed(&ui, "ink")).unwrap().background;
+                let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+                save_fixture_capture(
+                    &image,
+                    &format!("rating-{theme}-{dir:?}-disabled-{disabled}.png"),
+                );
+                let mut items = package_fixtures::parts(&ui, "item").collect::<Vec<_>>();
+                items.sort_by_key(|&id| {
+                    let b = required_bounds(&ui, id);
+                    (
+                        b.y as i32,
+                        if dir == Direction::Ltr {
+                            b.x as i32
+                        } else {
+                            -(b.x as i32)
+                        },
+                    )
+                });
+                assert_eq!(items.len(), 15);
+                for (row, score) in items.chunks_exact(5).zip([0.0_f32, 3.5, 5.0]) {
+                    for (i, &item) in row.iter().enumerate() {
+                        let b = required_bounds(&ui, item);
+                        let [empty, fill] = ui.tree.children(item)[..] else {
+                            panic!("expected two clips")
+                        };
+                        let fraction = (score - i as f32).clamp(0., 1.);
+                        assert_eq!(
+                            ui.tree.is_painted(empty),
+                            fraction < 1.,
+                            "{dir:?} {score}/{i} disabled={disabled}"
+                        );
+                        assert_eq!(ui.tree.is_painted(fill), fraction > 0.);
+                        if fraction == 0. {
+                            continue;
+                        }
+                        let painted = required_bounds(&ui, fill);
+                        assert_eq!(painted.width, b.width * fraction);
+                        assert_eq!(
+                            painted.x,
+                            if dir == Direction::Ltr {
+                                b.x
+                            } else {
+                                b.x + b.width - painted.width
+                            }
+                        );
+                        if fraction == 0.5 {
+                            let rest = required_bounds(&ui, empty);
+                            assert_eq!(rest.width, painted.width);
+                            assert!(!rects_overlap(painted, rest, 0.));
+                        }
+                        let glyph = ui.tree.children(fill)[0];
+                        assert_eq!(ui.tree.node_foreground(glyph), ink);
+                        let has_ink =
+                            (painted.y as u32..(painted.y + painted.height) as u32).any(|y| {
+                                (painted.x as u32..(painted.x + painted.width) as u32).any(|x| {
+                                    let [r, g, b, a] = image.pixel(x, y).unwrap();
+                                    fret_render::Color::from_srgb8(r, g, b, a) == ink
+                                })
+                            });
+                        assert!(
+                            has_ink,
+                            "{theme} {dir:?} {score} {i} disabled={disabled} {painted:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn pin_caret_is_centered_only_at_empty_insertions_and_private_slots_are_constant() {
     for scale in [1.0, 2.0] {
         let mut bullet_width = None;

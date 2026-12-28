@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
@@ -32,7 +34,7 @@ export component FileDropzone(
             w: 100%,
             pad: $AppTokens.space.xl,
             bg: $AppTokens.surface.raised,
-            radius: $AppTokens.radius.lg,
+            radius: radii::radius_lg(),
             border: { width: 1px, color: $AppTokens.border.default },
             border_style: .dashed,
             skin: FocusSkin,

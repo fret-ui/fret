@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -108,7 +110,7 @@ export component AlertDialogContent(
         skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
         gap: $AppTokens.space.md,
         pad: $AppTokens.space.xl,
-        radius: $AppTokens.radius.lg,
+        radius: radii::radius_lg(),
         anchor: .center,
         ...root,
     ) as export part content: Skin<Paint, Typography> {
@@ -144,8 +146,8 @@ export component AlertDialogHeader(...root: Props<Layout, Paint, Typography, A11
 export component AlertDialogMedia(...root: Props<Layout, Paint, Typography, A11y>) {
     row(
         size: 64dp,
-        radius: $AppTokens.radius.md,
-        corner_smoothing: $AppTokens.radius.smoothing,
+        radius: radii::radius_md(),
+        corner_smoothing: radii::radius_smoothing(),
         bg: $AppTokens.surface.elevated,
         align_x: .center,
         align_y: .center,
@@ -375,7 +377,7 @@ export component ConfirmDialog(
                         pad: $AppTokens.space.sm,
                         bg: $AppTokens.status.danger_tint,
                         border: { width: 1px, color: $AppTokens.status.danger_border },
-                        radius: $AppTokens.radius.sm,
+                        radius: radii::radius_sm(),
                     ) {
                         text(
                             impact,

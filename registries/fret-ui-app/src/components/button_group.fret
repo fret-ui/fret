@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { LayoutOrientation } from "./separator.fret"
@@ -36,8 +38,8 @@ export component ButtonGroup(
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint> {
         when attached {
-            radius: $AppTokens.radius.md
-            corner_smoothing: $AppTokens.radius.smoothing
+            radius: radii::radius_md()
+            corner_smoothing: radii::radius_smoothing()
             overflow: .clip
             border: {
                 width: 1px,

@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -62,14 +64,14 @@ context command_palette_ctx: CommandPaletteContext = {}
 // The fixed-window adapter uses the same scalable baseline as its authored row.
 const command_row_extent: Length = 4.25rem
 
-skin CommandOptionSkin(modal: Bool = false) {
+skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
     ...InstantPressMotionSkin
     ...FocusSkin
-    h: clamp($AppDensityTokens.control.height, .fit, .unbounded)
+    h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded)
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
-    radius: modal ? $AppTokens.radius.lg : $AppTokens.radius.sm
+    radius: modal ? radii::radius_lg() : radii::radius_sm()
     color: $AppTokens.text.primary
     when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
     when .high_contrast {
@@ -80,21 +82,21 @@ skin CommandOptionSkin(modal: Bool = false) {
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
-skin CommandSearchRowSkin {
-    h: clamp($AppDensityTokens.control.height, .fit, .unbounded)
+skin CommandSearchRowSkin(coarse: Bool) {
+    h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded)
     margin: $AppTokens.space.xs
     margin_bottom: 0dp
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     gap: $AppTokens.space.sm
     align_y: .center
-    radius: $AppTokens.radius.lg
+    radius: radii::radius_lg()
     bg: $AppTokens.surface.elevated
-    when .high_contrast { border: { width: 1px, color: $AppTokens.border.strong } }
+    when .high_contrast { box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong } }
 }
 
-skin CommandSearchSkin {
+skin CommandSearchSkin(coarse: Bool) {
     ...EditorInk
-    h: clamp($AppDensityTokens.control.height, .fit, 88dp)
+    h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, 88dp)
     pad_x: 0dp
     pad_y: $AppTokens.space.xs
     bg: #00000000
@@ -334,7 +336,7 @@ export component CommandInput(
     row(
         key: "command_input_wrapper",
         w: .fill,
-        skin: CommandSearchRowSkin,
+        skin: CommandSearchRowSkin(coarse: $env.pointer_coarse),
         ...root,
     ) as export part command_input_wrapper: Skin<Paint> {
         if len(pages) > 0 {
@@ -347,7 +349,7 @@ export component CommandInput(
                     w: clamp(0dp, .fit, 120dp),
                     pad_x: 6dp,
                     pad_y: 2dp,
-                    radius: $AppTokens.radius.xs,
+                    radius: radii::radius_xs(),
                     bg: $AppTokens.surface.hover,
                     border: { width: 1px, color: $AppTokens.border.subtle },
                     color: $AppTokens.text.secondary,
@@ -369,7 +371,7 @@ export component CommandInput(
         text_input(
             key: "command_input",
             w: 1fr,
-            skin: CommandSearchSkin,
+            skin: CommandSearchSkin(coarse: $env.pointer_coarse),
             value <=>? query using .change,
             placeholder: placeholder,
             a11y_label: placeholder,
@@ -458,7 +460,7 @@ export component CommandItem<K>(
     let modal = ctx.modal
     row &option(
         w: 100%,
-        skin: CommandOptionSkin(modal: modal),
+        skin: CommandOptionSkin(coarse: $env.pointer_coarse, modal: modal),
         gap: $AppTokens.space.sm,
         align_y: .center,
         ...root,
@@ -682,7 +684,7 @@ export component CommandOption(
     let show_disabled_reason = item.disabled && item.disabled_reason != null
     row &option(
         w: 100%,
-        skin: CommandOptionSkin(modal: modal),
+        skin: CommandOptionSkin(coarse: $env.pointer_coarse, modal: modal),
         gap: $AppTokens.space.sm,
         align_y: .center,
         ...root,
@@ -786,7 +788,7 @@ export component CommandOption(
 }
 
 export(package) component RegisteredCommandRow(modal: Bool) wraps headless::CommandPalette::Option {
-    row(w: 100%, skin: CommandOptionSkin(modal: modal), align_y: .center, gap: $AppTokens.space.sm)
+    row(w: 100%, skin: CommandOptionSkin(coarse: $env.pointer_coarse, modal: modal), align_y: .center, gap: $AppTokens.space.sm)
         as export part option: Skin<Paint, Typography>
         @container(axis: .inline) {
         text("", w: 1fr, truncate: true, selectable: false)
@@ -813,7 +815,7 @@ skin CommandPalettePanelSkin {
     ...ElevatedSurfaceSkin(elevation: .Modal)
     pad: 0dp
     gap: 0dp
-    radius: $AppTokens.radius.xl
+    radius: radii::radius_xl()
     border: { width: 1px, color: $AppTokens.border.default }
     overflow: .clip
 }
@@ -925,7 +927,7 @@ export component CommandPalette(
             on dismiss => emit self::dismiss()
             row(
                 w: .fill,
-                skin: CommandSearchRowSkin,
+                skin: CommandSearchRowSkin(coarse: $env.pointer_coarse),
             ) {
                 if len(pages) > 0 {
                     CommandBackButton(label: back_label) {
@@ -937,7 +939,7 @@ export component CommandPalette(
                             w: clamp(0dp, .fit, 120dp),
                             pad_x: 6dp,
                             pad_y: 2dp,
-                            radius: $AppTokens.radius.xs,
+                            radius: radii::radius_xs(),
                             bg: $AppTokens.surface.hover,
                             border: { width: 1px, color: $AppTokens.border.subtle },
                             color: $AppTokens.text.secondary,
@@ -958,7 +960,7 @@ export component CommandPalette(
                 text_input(
                     key: "command_palette_search",
                     w: 1fr,
-                    skin: CommandSearchSkin,
+                    skin: CommandSearchSkin(coarse: $env.pointer_coarse),
                     value <=>? query using .change,
                     placeholder: search_label,
                     a11y_label: search_label,
@@ -1035,7 +1037,7 @@ export component CommandPalette(
                                 modal: modal,
                                 compact_secondary: !variable_height,
                                 h: variable_height ? clamp(
-                                    $AppDensityTokens.control.height,
+                                    app_target($env.pointer_coarse, $AppDensityTokens.control.height),
                                     .fit,
                                     .unbounded,
                                 ) : command_row_extent,

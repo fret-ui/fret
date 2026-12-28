@@ -1011,13 +1011,13 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
                     && key.as_deref() == Some("game-curtain")
                 {
                     assert!(
-                        samples
-                            .iter()
-                            .any(|s| !s.is_settled() && s.effective_opacity() < 0.99)
+                        valid_curtain_fade(samples.iter().map(|s| (
+                            s.is_painted(),
+                            s.is_settled(),
+                            s.effective_opacity()
+                        ))),
+                        "{mode:?}: {samples:?}"
                     );
-                    assert!(samples.iter().any(|s| s.is_settled()
-                        && s.is_painted()
-                        && s.effective_opacity() >= 0.99));
                     saw_curtain_fade = true;
                     continue;
                 }
@@ -1038,7 +1038,10 @@ fn run_bucket_shard(bucket: StoryBucket, shard: usize, shards: usize) {
             }
             assert_eq!(saw_curtain_fade, curtain, "missing scene fade in {mode:?}");
             if story.header.id == "game.tactical-hud" && mode == SweepMode::TextScale2x {
-                assert_eq!(report.inventory().succeeded_count(), 3);
+                // Three inventory buttons plus the bounded vertical viewport.
+                let inventory = report.inventory();
+                assert_eq!(inventory.by_role().get("Button"), Some(&3), "{inventory:?}");
+                assert_eq!(inventory.succeeded_count(), 4, "{inventory:?}");
             }
         }
     }
@@ -1571,4 +1574,30 @@ fn universal_ux_sweep_warmed_steady_state_allocations() {
         "Warmed steady-state allocation violations:\n{}",
         summary_failures.join("\n")
     );
+}
+
+fn valid_curtain_fade(samples: impl IntoIterator<Item = (bool, bool, f32)>) -> bool {
+    let mut previous = 0.0;
+    let mut intermediate = false;
+    let mut settled = false;
+    for (painted, endpoint, opacity) in samples {
+        if !painted || !(previous..=1.0).contains(&opacity) || settled {
+            return false;
+        }
+        intermediate |= !endpoint && opacity > 0.0 && opacity < 0.99;
+        settled = endpoint;
+        previous = opacity;
+    }
+    intermediate && settled && previous >= 0.99
+}
+
+#[test]
+fn game_curtain_requires_a_painted_monotonic_fade() {
+    let start = (true, false, 0.0);
+    let mid = (true, false, 0.5);
+    let end = (true, true, 1.0);
+    assert!(valid_curtain_fade([start, mid, end]));
+    assert!(!valid_curtain_fade([start, (false, false, 0.5), end]));
+    assert!(!valid_curtain_fade([start, (true, false, 1.0), end]));
+    assert!(!valid_curtain_fade([start, mid, (true, false, 0.3), end]));
 }

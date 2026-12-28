@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin, FocusSkin, SolidFocusSkin } from "./button.fret"
@@ -8,7 +10,7 @@ import { ScrollOrientation } from "./scroll_area.fret"
 export skin GridTileSkin {
     ...FocusSkin
     pad: $AppTokens.space.xs
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.subtle }
     when .hover && !.selected {
@@ -103,7 +105,7 @@ export component DataGrid(
         bg: $AppTokens.surface.base,
         skin: AppTextSkin,
         border: { width: 1px, color: $AppTokens.border.subtle },
-        radius: $AppTokens.radius.lg,
+        radius: radii::radius_lg(),
         overflow: .clip,
         gap: $AppTokens.space.xs,
         ...root,

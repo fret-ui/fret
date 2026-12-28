@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
 import { LayoutOrientation } from "./separator.fret"
@@ -39,14 +43,17 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     )
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
     border: { width: 1px, color: #00000000 }
     text_style: $AppTokens.font.body
     font_size: $AppTokens.font.size_md
     font_weight: 500
     color: mix_color($AppTokens.text.secondary, $AppTokens.text.primary, 0.25)
     cursor: .default
-    when .high_contrast { color: $AppTokens.text.primary }
+    when .high_contrast {
+        color: $AppTokens.text.primary
+        when .hover && !.pressed && !.selected && !.disabled { bg: $AppTokens.surface.hover }
+    }
     when (.hover || .active || .pressed || .selected) && !.disabled {
         color: $AppTokens.text.primary
     }
@@ -72,8 +79,8 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                     ]
                 }
                 when .high_contrast {
-                    bg: $AppTokens.accent.primary
-                    color: $AppTokens.text.on_accent
+                    bg: brand::solid_primary()
+                    color: brand::solid_ink()
                     border_color: $AppTokens.border.strong
                     box_shadow: null
                 }
@@ -103,7 +110,7 @@ skin TabSelectionSkin {
     display: .none
     a11y: .decorative
     hit: .none
-    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
     border: { width: 1px, color: #00000000 }
     when .selected && !.disabled {
         display: .auto
@@ -325,7 +332,7 @@ export(package) component ScrollableTabsList(
             width: underline || !contrast ? 0px : 1px,
             color: contrast ? $AppTokens.border.subtle : #00000000,
         },
-        radius: underline ? 0dp : $AppTokens.radius.lg,
+        radius: underline ? 0dp : radii::radius_lg(),
         focusable: false,
         a11y_label: label,
     ) as export part strip: Skin<Paint> {
@@ -392,7 +399,7 @@ export component TabsList(
             width: underline || !contrast ? 0px : 1px,
             color: contrast ? $AppTokens.border.subtle : #00000000,
         },
-        radius: underline ? 0dp : $AppTokens.radius.lg,
+        radius: underline ? 0dp : radii::radius_lg(),
         a11y_label: label,
         ...root,
     ) as export part strip: Skin<Paint> {
@@ -464,7 +471,7 @@ export component TabsTrigger<K>(
                 frame(
                     key: "tab_dirty",
                     size: 6dp,
-                    radius: $AppTokens.radius.pill,
+                    radius: radii::radius_pill(),
                     bg: $AppTokens.accent.selection_mark,
                     item_key: value,
                     hit: .none,
@@ -474,7 +481,7 @@ export component TabsTrigger<K>(
                     as export part dirty_indicator: Skin<Paint>
                     @visual_from(&tab_row, .selected, .pressed, .disabled) {
                     when .selected && !.pressed && !.disabled {
-                        bg: contrast && !underline ? $AppTokens.text.on_accent : $AppTokens.accent.selection_mark
+                        bg: contrast && !underline ? brand::solid_ink() : $AppTokens.accent.selection_mark
                     }
                     when .disabled { bg: $AppTokens.text.disabled }
                 }
@@ -517,8 +524,8 @@ export component TabsIndicator(...root: Props<Layout, Paint, Motion, A11y>) wrap
         h: underline && !vertical ? 2dp : 0dp,
         opacity: underline ? 1.0 : 0.0,
         anchor: vertical ? .top_start : .bottom_start,
-        bg: $AppTokens.accent.primary,
-        radius: $AppTokens.radius.pill,
+        bg: brand::solid_primary(),
+        radius: radii::radius_pill(),
         a11y: .decorative,
         hit: .none,
         ...root,
@@ -540,7 +547,7 @@ export component TabsClose<K>(
         disabled: disabled,
         size: $env.pointer_coarse ? 28dp : 18dp,
         hit_slop: $env.pointer_coarse ? 8dp : 3dp,
-        radius: $AppTokens.radius.xs,
+        radius: radii::radius_xs(),
         color: $AppTokens.text.muted,
         item_key: value,
         a11y_label: close_prefix == null ? t("fret-ui-app-close-tab", args: { label: label }) : f"{close_prefix ?? ""} {label}",
@@ -548,10 +555,10 @@ export component TabsClose<K>(
     ) as export part close: Skin<Paint> {
         // A selected high-contrast tab uses the accent surface.
         when .high_contrast && !underline && .active && !.hover && !.pressed && !.disabled {
-            color: $AppTokens.text.on_accent
+            color: brand::solid_ink()
         }
         when .high_contrast && !underline && .active && .focus_visible && !.disabled {
-            outline: { width: 2px, color: $AppTokens.text.on_accent }
+            outline: { width: 2px, color: brand::solid_ink() }
         }
         when .hover && !.disabled {
             bg: $AppTokens.surface.hover

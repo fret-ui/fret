@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { InstantPressMotionSkin } from "./overlay_motion.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -47,7 +49,7 @@ export skin FieldSkin(invalid: Bool = false) {
     h: clamp($AppDensityTokens.control.height, .fit, 88dp)
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     pad_y: $AppTokens.space.xs
-    radius: $AppTokens.radius.lg
+    radius: radii::radius_lg()
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
@@ -529,7 +531,7 @@ export component InputGroupButton(
         size: size,
         detent: false,
         icon_tier: .Xs,
-        radius: $AppTokens.radius.reveal,
+        radius: radii::radius_reveal(),
         disabled: disabled,
         ...root,
     ) as export part trigger = trigger {
@@ -822,7 +824,7 @@ skin NumberStepSkin(coarse: Bool) {
     size: app_target(coarse, 24dp)
     align_x: .center
     align_y: .center
-    radius: $AppTokens.radius.xs
+    radius: radii::radius_xs()
     border: { width: 1px, color: #00000000 }
     color: $AppTokens.text.secondary
     cursor: .pointer

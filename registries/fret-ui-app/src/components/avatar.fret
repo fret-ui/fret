@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icon } from "@fret_ui/icons"
@@ -19,7 +23,7 @@ export component Avatar(
         w: size,
         h: size,
         bg: $AppTokens.surface.elevated,
-        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+        radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
         overflow: .clip,
         ...root,
         role: .img,
@@ -68,7 +72,7 @@ export component AvatarRoot(
         w: resolved_size,
         h: resolved_size,
         bg: $AppTokens.surface.elevated,
-        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+        radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
         border: { width: 1px, color: #00000000 },
         ...root,
         role: .img,
@@ -96,7 +100,7 @@ export component AvatarImage(
         h: 100%,
         z_index: 1,
         display: source != null ? .auto : .none,
-        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+        radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
         overflow: .clip,
         a11y: .decorative,
         hit: .none,
@@ -119,7 +123,7 @@ export component AvatarFallback(
         h: 100%,
         z_index: 0,
         bg: $AppTokens.surface.elevated,
-        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+        radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
         overflow: .clip,
         a11y: .decorative,
         ...root,
@@ -149,12 +153,12 @@ export component AvatarBadge(
     consume avatar_size as size
     let dot_size = size <= 1.5rem ? 8dp : size >= 2.5rem ? 12dp : 10dp
     let badge_ink = match tone {
-        .Neutral => $AppTokens.text.on_accent,
+        .Neutral => brand::solid_ink(),
         .Info => $AppTokens.status.info_on_solid,
         .Success => $AppTokens.status.success_on_solid,
         .Warning => $AppTokens.status.warning_on_solid,
         .Danger => $AppTokens.status.danger_on_solid,
-        StatusTone::Custom(_) => $AppTokens.text.on_accent,
+        StatusTone::Custom(_) => brand::solid_ink(),
     }
     stack(
         key: "avatar_badge",
@@ -162,9 +166,9 @@ export component AvatarBadge(
         h: dot_size,
         anchor: .bottom_end,
         z_index: 2,
-        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+        radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
         bg: match tone {
-            .Neutral => $AppTokens.accent.primary,
+            .Neutral => brand::solid_primary(),
             .Info => $AppTokens.status.info_solid,
             .Success => $AppTokens.status.success_solid,
             .Warning => $AppTokens.status.warning_solid,

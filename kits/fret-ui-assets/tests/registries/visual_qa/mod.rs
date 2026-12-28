@@ -127,6 +127,11 @@ fn mount_with_materials(
         .chain(symbols.iter().copied())
         .collect::<Vec<_>>()
         .join(", ");
+    let selection = if theme_name.contains(',') {
+        format!("[{theme_name}]")
+    } else {
+        theme_name.to_owned()
+    };
     let source = format!(
         r#"
         @fret(1)
@@ -135,7 +140,7 @@ fn mount_with_materials(
         {declarations}
         export component Fixture() {{
             col &canvas(key: "canvas", w: {width}px, h: {height}px, pad: 20px, gap: 12px, align_x: .start,
-                bg: ${tokens}.surface.base) @theme(apply: {theme_name}) {{
+                bg: ${tokens}.surface.base) @theme(apply: {selection}) {{
                 {body}
             }}
         }}

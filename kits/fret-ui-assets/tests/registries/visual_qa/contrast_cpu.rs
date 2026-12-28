@@ -269,3 +269,85 @@ export component Scene() {{
         assert!(color_contrast(ring.ring_color, palette("$surface.base")) >= 3.0);
     }
 }
+
+const BRANDS: [&str; 5] = ["zinc", "blue", "rose", "amber", "pine"];
+
+#[test]
+fn app_brand_slider_and_solid_button_contrast_on_both_schemes() {
+    let mut cpu = CpuGoldenRenderer::default();
+    for theme in ["light", "dark"] {
+        for brand in BRANDS {
+            let stack = format!("{theme}, accent_{brand}");
+            let mut ui = mount(
+                "app",
+                &stack,
+                &["Slider", "Button", "ButtonGroup"],
+                r#"
+                Slider(value: 50.0, w: 216dp)
+                Button(label: "Unavailable", disabled: true)
+                Button(label: "Selected", selected: true)
+                ButtonGroup {
+                    Button(label: "Back")
+                    Button(label: "Joined", selected: true)
+                    Button(label: "Next")
+                }"#,
+                DataStore::new(),
+            );
+            settle(&mut ui);
+            let image = cpu.capture(&ui).unwrap().image;
+            if brand == "blue" {
+                crate::craft_harness::save_fixture_capture(
+                    &image,
+                    &format!("{theme}-accent-blue-slider-buttons.png"),
+                );
+            }
+            let sample =
+                |x: f32, y: f32| image.pixel((x * SCALE) as u32, (y * SCALE) as u32).unwrap();
+            let track = visual(&ui, crate::craft_harness::keyed(&ui, "slider_track"));
+            let y = track.y + track.height / 2.;
+            let ratio = contrast_ratio(
+                sample(track.x + track.width * 0.25, y),
+                sample(track.x + track.width * 0.75, y),
+            );
+            assert!(ratio >= 3., "{stack} slider {ratio}");
+            for label in ["Unavailable", "Selected", "Joined"] {
+                let button = only(
+                    &ui,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+                );
+                let b = visual(&ui, button);
+                let fill = sample(b.x + 8., b.y + 6.);
+                let [red, green, blue, alpha] = fill;
+                let background = Color::from_srgb8(red, green, blue, alpha);
+                let ink = ui.tree.node_foreground(part_in(&ui, button, "caption"));
+                let minimum = if label == "Unavailable" { 3. } else { 4.5 };
+                assert!(
+                    color_contrast(ink, background) >= minimum,
+                    "{stack} {label}: {ink:?} on {fill:?}"
+                );
+                let x = b.x + b.width / 2.;
+                if label != "Unavailable" {
+                    let edge = sample(x, b.y + 0.25);
+                    let outside = sample(x, b.y - 3.);
+                    assert!(
+                        contrast_ratio(edge, outside) >= 3.,
+                        "{stack} {label} edge on surface"
+                    );
+                    assert!(
+                        contrast_ratio(edge, fill) >= 3.,
+                        "{stack} {label}: {edge:?} on {fill:?}"
+                    );
+                } else {
+                    let mut best = 1.0_f32;
+                    for py in ((b.y + 6.) * SCALE) as u32..((b.y + b.height - 6.) * SCALE) as u32 {
+                        for px in ((b.x + 6.) * SCALE) as u32..((b.x + b.width - 6.) * SCALE) as u32
+                        {
+                            best = best.max(contrast_ratio(image.pixel(px, py).unwrap(), fill));
+                        }
+                    }
+                    assert!(best >= 3., "{stack} disabled pixels: {best}");
+                }
+            }
+        }
+    }
+}

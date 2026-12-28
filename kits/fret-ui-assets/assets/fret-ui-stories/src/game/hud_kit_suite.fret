@@ -48,6 +48,7 @@ fn append_chat(messages: List<hud::ChatMessage>, message: hud::ChatMessage) -> L
 }
 
 export component Story() {
+    let text_rtl = $view.is_rtl
     state zoom: Int = 1
     state paused: Bool = false
     scroll_view &story_viewport(
@@ -63,7 +64,7 @@ export component Story() {
             stack &field(
                 key: "hud-story-field",
                 w: 100%,
-                h: 316dp,
+                h: max(316dp, 148dp + 12rem),
                 bg: $GameTokens.band,
                 border: { width: $GameTokens.outline_width, color: $GameTokens.outline },
                 overflow: .clip,
@@ -75,33 +76,46 @@ export component Story() {
                     offset_y: 12dp,
                 )
                 hud::ThreatRing(show_guide: true, anchor: .top, offset_y: 102dp)
-                hud::NameplatePool(
-                    anchor: .top_start,
-                    margin_start: 16dp,
-                    w: 176dp,
-                    h: 100%,
-                    plates: [
-                        { id: 3u64, name: "Iris", x: 88.0, y: 76.0, health: 0.76, shield: 0.24 },
-                    ],
-                )
-                hud::NameplatePool(
-                    anchor: .top_end,
-                    margin_end: 16dp,
-                    w: 176dp,
-                    h: 100%,
-                    plates: [
-                        {
-                            id: 4u64,
-                            name: "Gate Warden",
-                            x: 88.0,
-                            y: 76.0,
-                            health: 0.52,
-                            shield: 0.1,
-                            hostile: true,
-                            elite: true,
-                        },
-                    ],
-                )
+                // World coordinates stay physical. Each plate restores the viewport text direction.
+                stack(
+                    key: "world-nameplates",
+                    w: 100%,
+                    h: 7rem + 40dp,
+                    anchor: .top,
+                    offset_y: 60dp + 2rem,
+                    direction: .ltr,
+                    hit: .none,
+                ) {
+                    hud::NameplatePool(
+                        text_rtl: text_rtl,
+                        anchor: .top_start,
+                        margin_start: 16dp,
+                        w: 176dp,
+                        h: 100%,
+                        plates: [
+                            { id: 3u64, name: "Iris", x: 88.0, y: 0.0, health: 0.76, shield: 0.24 },
+                        ],
+                    )
+                    hud::NameplatePool(
+                        text_rtl: text_rtl,
+                        anchor: .top_end,
+                        margin_end: 16dp,
+                        w: 176dp,
+                        h: 100%,
+                        plates: [
+                            {
+                                id: 4u64,
+                                name: "Gate Warden",
+                                x: 88.0,
+                                y: 0.0,
+                                health: 0.52,
+                                shield: 0.1,
+                                hostile: true,
+                                elite: true,
+                            },
+                        ],
+                    )
+                }
                 hud::WorldMarkerPool()
                 hud::DamageNumberPool()
                 hud::ResourceBar(
@@ -110,7 +124,7 @@ export component Story() {
                     margin_start: 16dp,
                     margin_bottom: 16dp,
                 )
-                hud::CombatFeed(anchor: .top_end, margin_end: 16dp, offset_y: 124dp)
+                hud::CombatFeed(anchor: .bottom_end, margin_end: 16dp, margin_bottom: 16dp)
             }
             flow(wrap: true, w: 100%, gap: 12dp, align_y: .start) {
                 col(w: clamp(max(244dp, 14rem), 1fr, .unbounded), gap: 12dp) {

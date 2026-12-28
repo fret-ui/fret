@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens } from "../themes/comfortable.fret"
@@ -73,7 +75,7 @@ export component FieldGroup(
                 a11y_live: .assertive,
                 color: $AppTokens.status.danger_ink,
                 bg: $AppTokens.status.danger_tint,
-                radius: $AppTokens.radius.sm,
+                radius: radii::radius_sm(),
                 pad_x: $AppDensityTokens.control.pad_x,
                 pad_y: $AppDensityTokens.control.pad_y,
                 overflow_wrap: .anywhere,

@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
@@ -61,11 +65,11 @@ export component Stepper(
                 fill prefix {
                     frame(
                         size: 24dp,
-                        radius: $AppTokens.radius.pill,
-                        bg: step.id == current ? $AppTokens.accent.primary : $AppTokens.surface.raised,
+                        radius: radii::radius_pill(),
+                        bg: step.id == current ? brand::solid_primary() : $AppTokens.surface.raised,
                         border: {
                             width: 1px,
-                            color: step.id == current ? $AppTokens.accent.primary : $AppTokens.border.default,
+                            color: step.id == current ? brand::solid_primary() : $AppTokens.border.default,
                         },
                         a11y: .decorative,
                     ) {
@@ -74,7 +78,7 @@ export component Stepper(
                                 glyph: $Icons.check,
                                 anchor: .center,
                                 size: 14dp,
-                                color: step.id == current ? $AppTokens.text.on_accent : step.disabled ? $AppTokens.text.disabled : $AppTokens.status.success_ink,
+                                color: step.id == current ? brand::solid_ink() : step.disabled ? $AppTokens.text.disabled : $AppTokens.status.success_ink,
                                 a11y: .decorative,
                             )
                         } else {
@@ -83,7 +87,7 @@ export component Stepper(
                                 anchor: .center,
                                 font_size: $AppTokens.font.size_xs,
                                 font_weight: 500,
-                                color: step.id == current ? $AppTokens.text.on_accent : step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
+                                color: step.id == current ? brand::solid_ink() : step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                                 font_numeric: .tabular,
                                 selectable: false,
                             )
@@ -194,8 +198,8 @@ export component StepperTrigger(
         pad_y: $AppTokens.space.xs,
         gap: $AppTokens.space.sm,
         align_y: .center,
-        radius: $AppTokens.radius.md,
-        corner_smoothing: $AppTokens.radius.smoothing,
+        radius: radii::radius_md(),
+        corner_smoothing: radii::radius_smoothing(),
         border: { width: 1px, color: #00000000 },
         skin: [InteractiveSurfaceMotionSkin, SolidFocusSkin],
         a11y_label: label != "" ? label : null,
@@ -225,7 +229,7 @@ export component StepperIndicator(
     let is_active = step_state == .Active
     let is_completed = step_state == .Completed
     let indicator_h = max(24dp, 1.75rem)
-    let indicator_ink = is_active ? $AppTokens.text.on_accent : item_disabled ? $AppTokens.text.disabled : is_completed ? $AppTokens.status.success_ink : $AppTokens.text.secondary
+    let indicator_ink = is_active ? brand::solid_ink() : item_disabled ? $AppTokens.text.disabled : is_completed ? $AppTokens.status.success_ink : $AppTokens.text.secondary
     row(
         key: "stepper_indicator",
         w: clamp(indicator_h, .fit, .unbounded),
@@ -233,12 +237,12 @@ export component StepperIndicator(
         pad_x: 6dp,
         align_x: .center,
         align_y: .center,
-        radius: $AppTokens.radius.pill,
-        bg: is_active ? $AppTokens.accent.primary : is_completed ? $AppTokens.status.success_tint : $AppTokens.surface.raised,
+        radius: radii::radius_pill(),
+        bg: is_active ? brand::solid_primary() : is_completed ? $AppTokens.status.success_tint : $AppTokens.surface.raised,
         color: indicator_ink,
         border: {
             width: 1px,
-            color: is_active ? $AppTokens.accent.primary : is_completed ? $AppTokens.status.success_border : $AppTokens.border.default,
+            color: is_active ? brand::solid_primary() : is_completed ? $AppTokens.status.success_border : $AppTokens.border.default,
         },
         a11y: .decorative,
         ...root,
@@ -315,7 +319,7 @@ export component StepperSeparator(completed: Bool = false, ...root: Props<Layout
         w: vertical ? 1px : 24dp,
         h: vertical ? 20dp : 1px,
         margin_start: vertical ? $AppTokens.space.xs + indicator_h * 0.5 : 0dp,
-        bg: done ? $AppTokens.accent.primary : $AppTokens.border.subtle,
+        bg: done ? brand::solid_primary() : $AppTokens.border.subtle,
         a11y: .decorative,
         ...root,
     ) as export part separator: Skin<Paint>

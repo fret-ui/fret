@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 export enum ResizableOrientation { Horizontal, Vertical }
@@ -25,7 +29,7 @@ skin ResizableDividerSkin(quiet: Bool) {
         bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.65)
         when .high_contrast { bg: $AppTokens.text.primary }
     }
-    when .active && !.disabled { bg: $AppTokens.accent.primary }
+    when .active && !.disabled { bg: brand::solid_primary() }
     when .focus_visible {
         bg: $AppTokens.border.focus
         outline: { width: 1px, color: $AppTokens.border.focus }
@@ -33,7 +37,7 @@ skin ResizableDividerSkin(quiet: Bool) {
 }
 
 skin ResizableGripSkin {
-    radius: $AppTokens.radius.pill
+    radius: radii::radius_pill()
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.default }
     box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
@@ -47,7 +51,7 @@ skin ResizableGripSkin {
     }
     when .active && !.disabled {
         bg: $AppTokens.surface.pressed;
-        border_color: $AppTokens.accent.primary;
+        border_color: brand::solid_primary();
         box_shadow: null
     }
     when .focus_visible {

@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { app_target } from "../themes/comfortable.fret"
 
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
@@ -83,7 +85,7 @@ export component SearchInput(
                 size: app_target($env.pointer_coarse, 24dp),
                 align_x: .center,
                 align_y: .center,
-                radius: $AppTokens.radius.reveal,
+                radius: radii::radius_reveal(),
                 hit: .opaque,
                 a11y_label: clear_label,
                 disabled: disabled,

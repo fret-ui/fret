@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -205,10 +209,10 @@ skin ToggleGroupItemSkin(variant: ToggleVariant) {
     when .high_contrast {
         border: { width: 1px, color: $AppTokens.border.default }
         when .checked && !.pressed && !.disabled {
-            bg: $AppTokens.accent.primary
-            color: $AppTokens.text.on_accent
-            border_color: $AppTokens.accent.primary
-            when .hover { bg: $AppTokens.accent.hover }
+            bg: brand::solid_primary()
+            color: brand::solid_ink()
+            border_color: brand::solid_primary()
+            when .hover { bg: brand::solid_hover() }
         }
         when .checked && .disabled {
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
@@ -252,9 +256,9 @@ skin ToggleGroupJoinedItemSkin {
     when .focus_visible && !.disabled { z_index: 10 }
     when .high_contrast {
         when .checked && !.pressed && !.disabled {
-            bg: $AppTokens.accent.primary
-            color: $AppTokens.text.on_accent
-            when .hover { bg: $AppTokens.accent.hover }
+            bg: brand::solid_primary()
+            color: brand::solid_ink()
+            when .hover { bg: brand::solid_hover() }
         }
         when .checked && .disabled {
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
@@ -281,8 +285,8 @@ skin ToggleGroupRootSkin(
     contrast: Bool,
     variant: ToggleVariant,
 ) {
-    radius: joined ? $AppTokens.radius.md : 0dp
-    corner_smoothing: joined ? $AppTokens.radius.smoothing : 0.0
+    radius: joined ? radii::radius_md() : 0dp
+    corner_smoothing: joined ? radii::radius_smoothing() : 0.0
     overflow: joined ? .clip : .visible
     border: {
         width: show_outer_border ? 1px : 0px,

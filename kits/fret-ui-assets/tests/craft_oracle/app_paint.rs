@@ -301,9 +301,15 @@ export component Scene() {
     assert!(ui.store.set(open, true.into()));
     ui.pump(Duration::ZERO).unwrap();
     assert!(ui.tree.layers().contains(panel));
+    let assert_opaque = |ui: &FretTester| {
+        assert!(ui.tree.is_painted(panel));
+        assert!(fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel) >= 0.99);
+    };
+    assert_opaque(&ui);
     let first = capture(&ui);
     let first_bounds = required_bounds(&ui, panel);
     ui.pump(Duration::from_millis(50)).unwrap();
+    assert_opaque(&ui);
     let incoming = capture(&ui);
     let incoming_bounds = required_bounds(&ui, panel);
     assert_eq!(
@@ -326,13 +332,15 @@ export component Scene() {
     save_fixture_capture(&incoming, "presence-mid.png");
     save_fixture_capture(&steady, "presence-steady.png");
     assert!(
-        off <= start && start < mid && mid < on,
+        off < start && (start - on).abs() < 0.01 && (mid - on).abs() < 0.01,
         "first enter {off}, {start}, {mid}, {on}"
     );
 
     assert!(ui.store.set(open, false.into()));
     ui.pump(Duration::ZERO).unwrap();
     ui.pump(Duration::from_millis(40)).unwrap();
+    let opacity = fret_test::ux_oracles::effective_node_opacity(&ui.tree, panel);
+    assert!(opacity > 0. && opacity < 0.99);
     let exiting = sample(&capture(&ui));
     assert!(
         off < exiting && exiting < on,
@@ -353,6 +361,14 @@ export component Scene() {
         WakeDemand::Parked
     );
     assert_eq!(sample(&capture(&ui)), on);
+    assert!(ui.store.set(open, false.into()));
+    ui.pump(Duration::ZERO).unwrap();
+    assert_eq!(
+        ui.pump(Duration::from_millis(150)).unwrap().wake,
+        WakeDemand::Parked
+    );
+    assert!(!ui.tree.layers().contains(panel));
+    assert_eq!(sample(&capture(&ui)), off);
 }
 
 #[test]

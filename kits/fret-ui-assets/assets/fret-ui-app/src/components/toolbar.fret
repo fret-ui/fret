@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { LayoutOrientation } from "./separator.fret"
@@ -28,7 +30,7 @@ export component Toolbar(
     ) as export part root: Skin<Layout, Paint> {
         when framed {
             pad: 4dp
-            radius: $AppTokens.radius.md
+            radius: radii::radius_md()
             border: { width: 1px, color: $AppTokens.border.subtle }
             when !.high_contrast {
                 box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }

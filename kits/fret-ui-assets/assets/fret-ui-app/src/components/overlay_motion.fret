@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { motion_instant, AppTokens } from "../themes/light.fret"
 
 export enum OverlayElevation { Popup, Modal }
@@ -38,8 +40,8 @@ export(package) skin OverlaySurfaceSkin {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: $AppTokens.radius.lg
-    corner_smoothing: $AppTokens.radius.smoothing
+    radius: radii::radius_lg()
+    corner_smoothing: radii::radius_smoothing()
     pad: $AppTokens.space.md
 }
 
@@ -53,7 +55,7 @@ export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popu
         ]
     }
     when elevation == .Modal {
-        radius: $AppTokens.radius.xl
+        radius: radii::radius_xl()
         box_shadow: { offset_y: 2dp, blur: 6dp, spread: -2dp, color: $AppTokens.shadow.modal_key }
     }
     when .high_contrast { box_shadow: null }

@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin } from "./button.fret"
@@ -29,7 +31,7 @@ export component EmptyState(
                 w: 40dp,
                 margin_bottom: $AppTokens.space.sm,
                 h: 40dp,
-                radius: $AppTokens.radius.lg,
+                radius: radii::radius_lg(),
                 bg: $AppTokens.surface.elevated,
                 a11y: .decorative,
             ) as export part icon: Skin<Paint> {
@@ -134,8 +136,8 @@ export component EmptyRoot(
         gap: compact ? $AppTokens.space.md : $AppTokens.space.lg,
         align_x: .center,
         align_y: .center,
-        radius: $AppTokens.radius.lg,
-        corner_smoothing: $AppTokens.radius.smoothing,
+        radius: radii::radius_lg(),
+        corner_smoothing: radii::radius_smoothing(),
         border: {
             width: bordered ? 1px : 0px,
             color: bordered ? $AppTokens.border.default : #00000000,
@@ -172,8 +174,8 @@ export component EmptyMedia(
         w: variant == .Icon ? 40dp : .fit,
         h: variant == .Icon ? 40dp : .fit,
         margin_bottom: $AppTokens.space.xs,
-        radius: variant == .Icon ? $AppTokens.radius.lg : 0dp,
-        corner_smoothing: $AppTokens.radius.smoothing,
+        radius: variant == .Icon ? radii::radius_lg() : 0dp,
+        corner_smoothing: radii::radius_smoothing(),
         bg: variant == .Icon ? $AppTokens.surface.elevated : #00000000,
         border: { width: 1px, color: #00000000 },
         align_x: .center,

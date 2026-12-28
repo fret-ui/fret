@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 export(package) skin TagBorder {
@@ -23,7 +25,7 @@ export component Tag(
         gap: $AppTokens.space.xs,
         pad_x: $AppTokens.space.sm,
         pad_y: 2px,
-        radius: $AppTokens.radius.pill,
+        radius: radii::radius_pill(),
         bg: $AppTokens.surface.elevated,
         color: $AppTokens.text.secondary,
         font_weight: 500,

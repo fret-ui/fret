@@ -553,6 +553,7 @@ fn segments_tabs_and_password_submit_paint_press_without_advancing_time() {
             r#"@fret(1)
 
 import "@fret_ui/app/core"
+import { Icons } from "@fret_ui/icons"
 
 import { AppTokens } from "@fret_ui/app/themes"
 extern password: Secret<String> = "host.password"
@@ -560,7 +561,10 @@ action test_submit() = "test.submit"
 "#,
             r#"
 button &before(key: "before", w: 70px, h: 28px, a11y_label: "Before")
-SegmentedControl(items: [{ id: 1, label: "Preview" }, { id: 2, label: "Export" }], selected: 1)
+SegmentedControlRoot::<RowKey>(value: 1u64, calm: true) {
+    SegmentedControlItem::<RowKey>(value: 1u64, label: "Preview")
+    SegmentedControlItem::<RowKey>(value: 2u64, label: "Export", icon: $Icons.play)
+}
 Tabs(items: [{ id: 1, label: "Overview" }, { id: 2, label: "History" }], selected: 1)
 PasswordInput(value <=> password, show_submit: true, submit_label: "Submit password")
     as part submit = submit {
@@ -589,6 +593,21 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
         for (target, control) in [("item", item), ("tab", tab), ("submit", submit)] {
             let bounds = tester.tree.visual_bounds(control).unwrap();
             let resting = tester.tree.style(control).unwrap().background;
+            let pixels = |ui: &FretTester| {
+                let image = fret_test::golden::CpuGoldenRenderer::default()
+                    .capture(ui)
+                    .unwrap()
+                    .image;
+                let mut region = Vec::new();
+                for y in bounds.y as u32..(bounds.y + bounds.height) as u32 {
+                    for x in bounds.x as u32..(bounds.x + bounds.width) as u32 {
+                        region.push(image.pixel(x, y).unwrap());
+                    }
+                }
+                region
+            };
+            tester.pump(Duration::ZERO).unwrap();
+            let rest_pixels = pixels(&tester);
             tester.hover(&Finder::Id(control), true).unwrap();
             tester.pump(Duration::ZERO).unwrap();
             let hovered_frame = tester.pump(Duration::from_millis(120)).unwrap();
@@ -599,12 +618,34 @@ frame(key: "primary_ink", w: 0dp, h: 0dp, bg: $AppTokens.text.primary, hit: .non
                 assert_ne!(quad(&tester, bounds).0, resting, "{theme}/{target}");
                 assert_ne!(hover_fill, press_color);
             }
+            let hover_pixels = pixels(&tester);
+            assert!(rest_pixels != hover_pixels, "{theme}/{target} hover");
+            if target != "submit" {
+                let label = if target == "item" {
+                    "Export"
+                } else {
+                    "History"
+                };
+                let text = crate::craft_harness::required_text(&tester, label);
+                assert_eq!(tester.tree.node_foreground(text), primary_ink);
+                if theme == "high-contrast" {
+                    assert_eq!(
+                        quad(&tester, bounds).0,
+                        registry_palette("app", theme)("$surface.hover")
+                    );
+                }
+            }
             let point = center(&tester, control);
             let button = PointerButton::Primary;
             tester.dispatch(PointerPhase::Down(button).at(PointerId::Mouse, point));
             let pressed_frame = tester.pump(Duration::ZERO).unwrap();
             let pressed_bounds = tester.tree.visual_bounds(control).unwrap();
             assert_eq!(pressed_frame.elapsed, hovered_frame.elapsed);
+            let pressed_pixels = pixels(&tester);
+            assert!(
+                pressed_pixels != hover_pixels && pressed_pixels != rest_pixels,
+                "{theme}/{target} press"
+            );
             if target == "submit" {
                 let pressed = quad(&tester, pressed_bounds).0;
                 assert_ne!(pressed, hover_fill, "{theme}/{target}: delayed press");

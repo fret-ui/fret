@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
@@ -50,7 +52,7 @@ skin ComboboxSearchSkin {
     pad_y: $AppTokens.space.xs
     bg: $AppTokens.surface.input
     border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: $AppTokens.radius.xs
+    radius: radii::radius_xs()
     box_shadow: null
     when .high_contrast && .focused { border_color: $AppTokens.focus.edge_color }
 }
@@ -67,7 +69,7 @@ export struct SelectedItem {
 skin ChipCloseSkin {
     align_x: .center
     align_y: .center
-    radius: $AppTokens.radius.xs
+    radius: radii::radius_xs()
     ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
@@ -77,7 +79,7 @@ skin ComboboxInlineAffordanceSkin(coarse: Bool) {
     size: app_target(coarse, 24dp)
     align_x: .center
     align_y: .center
-    radius: $AppTokens.radius.xs
+    radius: radii::radius_xs()
     color: $AppTokens.text.muted
     ...InteractiveSurfaceMotionSkin
     when .hover && !.disabled { bg: $AppTokens.surface.hover }
@@ -866,7 +868,7 @@ component TagEditor(
                             gap: $AppTokens.space.xs,
                             align_y: .center,
                             bg: $AppTokens.accent.subtle,
-                            radius: $AppTokens.radius.sm,
+                            radius: radii::radius_sm(),
                         )
                             @animation(
                                 frames: tag_chip_enter,
@@ -939,7 +941,7 @@ component TagEditor(
                                 gap: $AppTokens.space.xs,
                                 align_y: .center,
                                 bg: $AppTokens.accent.subtle,
-                                radius: $AppTokens.radius.sm,
+                                radius: radii::radius_sm(),
                                 item_key: tag,
                             )
                                 @animation(
@@ -1041,7 +1043,7 @@ component TagEditor(
                 align_y: .center,
                 pad: $AppTokens.space.sm,
                 bg: $AppTokens.status.danger_tint,
-                radius: $AppTokens.radius.sm,
+                radius: radii::radius_sm(),
             ) as export part error_banner: Skin<Paint> {
                 text &tag_error(
                     error,

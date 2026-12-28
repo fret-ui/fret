@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { attached_buttons, attached_button_orientation } from "./button_group.fret"
@@ -57,7 +61,7 @@ export(package) skin CloseButtonSkin(coarse: Bool) {
     ...SolidFocusSkin
     size: coarse ? 36dp : 24dp
     hit_slop: coarse ? 4dp : 0dp
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     align_x: .center
     align_y: .center
     color: $AppTokens.text.muted
@@ -94,8 +98,8 @@ export(package) skin AppControl(coarse: Bool = false) {
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.xs
-    radius: $AppTokens.radius.sm
-    corner_smoothing: $AppTokens.radius.smoothing
+    radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.default }
     color: $AppTokens.text.primary
@@ -125,7 +129,7 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
     h: clamp($AppDensityTokens.control.height, .fit, 80dp)
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.xs
-    radius: $AppTokens.radius.md
+    radius: radii::radius_md()
     text_style: $AppTokens.font.body
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     font_weight: 500
@@ -174,13 +178,13 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
     ...InstantPressMotionSkin
     ...RaisedControlSkin(enabled: variant == .Outline)
-    corner_smoothing: $AppTokens.radius.smoothing
+    corner_smoothing: radii::radius_smoothing()
     bg: $AppTokens.surface.raised
     color: button_ink(variant)
     border: { width: 1px, color: $AppTokens.border.default }
     when variant == .Solid {
-        bg: $AppTokens.accent.primary
-        border_color: $AppTokens.accent.primary
+        bg: brand::solid_primary()
+        border_color: brand::solid_primary()
     }
     when variant == .Secondary {
         bg: $AppTokens.surface.elevated
@@ -205,8 +209,8 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         }
         when variant == .Outline && .high_contrast { border_color: $AppTokens.border.strong }
         when variant == .Solid {
-            bg: $AppTokens.accent.hover
-            border_color: $AppTokens.accent.hover
+            bg: brand::solid_hover()
+            border_color: brand::solid_hover()
         }
         when variant == .Destructive || variant == .DestructiveSolid {
             bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.01)
@@ -215,8 +219,8 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     when .pressed && !.disabled {
         bg: $AppTokens.surface.pressed
         when variant == .Solid {
-            bg: $AppTokens.accent.active
-            border_color: $AppTokens.accent.active
+            bg: brand::solid_active()
+            border_color: brand::solid_active()
         }
         when variant == .Destructive || variant == .DestructiveSolid {
             bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.02)
@@ -230,9 +234,9 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         @transition(prop: .border_color, duration: motion_instant, curve: .linear)
         when variant == .Solid {
             bg: mix_color(
-                $AppTokens.accent.primary,
+                brand::solid_primary(),
                 $AppTokens.surface.raised,
-                $AppTokens.control.disabled_fill_mix,
+                brand::solid_disabled_mix(),
             )
             border_color: #00000000
         }
@@ -263,9 +267,9 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         z_index: 2
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
         border_color: $AppTokens.focus.edge_color
-        when variant == .Solid { border_color: $AppTokens.text.on_accent }
+        when variant == .Solid { border_color: brand::solid_ink() }
         when variant == .Destructive || variant == .DestructiveSolid {
-            border_color: mix_color($AppTokens.text.on_accent, $AppTokens.text.on_track, 0.35)
+            border_color: mix_color(brand::solid_ink(), $AppTokens.text.on_track, 0.35)
         }
         outline: {
             width: $AppTokens.focus.halo_width,
@@ -291,7 +295,7 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
         when .selected {
             box_shadow: { inset: true, spread: 2px, color: $AppTokens.accent.selection_mark }
             when variant == .Solid {
-                box_shadow: { inset: true, spread: 2px, color: $AppTokens.text.on_accent }
+                box_shadow: { inset: true, spread: 2px, color: brand::solid_ink() }
             }
             when variant == .Destructive || variant == .DestructiveSolid {
                 box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger_on_solid }
@@ -311,7 +315,7 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
                 }
             }
             when variant == .Destructive || variant == .DestructiveSolid {
-                border_color: mix_color($AppTokens.text.on_accent, $AppTokens.text.on_track, 0.35)
+                border_color: mix_color(brand::solid_ink(), $AppTokens.text.on_track, 0.35)
             }
         }
     }
@@ -322,8 +326,8 @@ export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
 
 export skin ButtonSkin(variant: ButtonVariant = .Solid) {
     let destructive = variant == .Destructive || variant == .DestructiveSolid
-    let selected_border = variant == .Solid ? $AppTokens.accent.selection_on_solid : destructive ? (
-        $AppTokens.contrast.high ? $AppTokens.accent.selection_on_solid : mix_color(
+    let selected_border = variant == .Solid ? brand::solid_selected_edge() : destructive ? (
+        $AppTokens.contrast.high ? brand::solid_selected_edge() : mix_color(
             $AppTokens.text.primary,
             $AppTokens.status.danger,
             0.03,
@@ -333,7 +337,7 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
 
     when .selected && !.hover && !.pressed && !.disabled {
         border_color: selected_border
-        when variant == .Solid { bg: $AppTokens.accent.solid_selected }
+        when variant == .Solid { bg: brand::solid_selected() }
         when variant == .Outline || variant == .Ghost || variant == .Secondary {
             bg: $AppTokens.accent.selection_subtle
         }
@@ -363,7 +367,7 @@ keyframes rotate_loading { from { rotate: 0deg } to { rotate: 360deg } }
 
 export(package) fn button_ink(variant: ButtonVariant) -> Color {
     match variant {
-        .Solid => $AppTokens.text.on_accent,
+        .Solid => brand::solid_ink(),
         .Destructive | .DestructiveSolid => $AppTokens.status.danger_on_solid,
         _ => $AppTokens.text.primary,
     }
@@ -443,15 +447,15 @@ context inside_button_wrapper: Bool = false
 
 fn joined_selected_stroke(variant: ButtonVariant) -> Color {
     match variant {
-        .Solid => $AppTokens.accent.selection_on_solid,
-        .Destructive | .DestructiveSolid => $AppTokens.contrast.high ? $AppTokens.accent.selection_on_solid : $AppTokens.text.primary,
+        .Solid => brand::solid_selected_edge(),
+        .Destructive | .DestructiveSolid => $AppTokens.contrast.high ? brand::solid_selected_edge() : $AppTokens.text.primary,
         _ => $AppTokens.contrast.high ? $AppTokens.accent.selection_mark : $AppTokens.border.strong,
     }
 }
 
 fn joined_focus_inner_keyline(variant: ButtonVariant) -> Color {
     match variant {
-        .Solid => $AppTokens.text.on_accent,
+        .Solid => brand::solid_ink(),
         .Destructive | .DestructiveSolid => $AppTokens.status.danger_on_solid,
         _ => $AppTokens.surface.raised,
     }
@@ -565,9 +569,9 @@ export(package) component PressButton(
                     }
                     when .high_contrast {
                         box_shadow: [
-                            { inset: true, spread: 4px, color: $AppTokens.text.on_accent },
+                            { inset: true, spread: 4px, color: brand::solid_ink() },
                             { inset: true, spread: 3px, color: $AppTokens.border.focus },
-                            { inset: true, spread: 1px, color: $AppTokens.text.on_accent },
+                            { inset: true, spread: 1px, color: brand::solid_ink() },
                         ]
                     }
                 }
@@ -689,9 +693,9 @@ export component HoldButton(
                     }
                     when .high_contrast {
                         box_shadow: [
-                            { inset: true, spread: 4px, color: $AppTokens.text.on_accent },
+                            { inset: true, spread: 4px, color: brand::solid_ink() },
                             { inset: true, spread: 3px, color: $AppTokens.border.focus },
-                            { inset: true, spread: 1px, color: $AppTokens.text.on_accent },
+                            { inset: true, spread: 1px, color: brand::solid_ink() },
                         ]
                     }
                 }
@@ -703,11 +707,11 @@ export component HoldButton(
             w: 100%,
             h: 2dp,
             anchor: .bottom,
-            radius: $AppTokens.radius.pill,
+            radius: radii::radius_pill(),
             bg: match variant {
-                .Solid => $AppTokens.text.on_accent,
+                .Solid => brand::solid_ink(),
                 .Destructive | .DestructiveSolid => $AppTokens.status.danger_on_solid,
-                _ => $AppTokens.accent.selection,
+                _ => brand::solid_selection(),
             },
             transform: { scale_x: 0.0, pivot: (0.0, 0.5) },
             a11y: .decorative,

@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -126,7 +128,7 @@ component DialogPinnedPanel(
         h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
         pad: $AppTokens.space.xl,
         gap: $AppTokens.space.md,
-        radius: $AppTokens.radius.xl,
+        radius: radii::radius_xl(),
         skin: [ElevatedSurfaceSkin(elevation: .Modal), animated ? ModalMotionSkin : null],
         anchor: .center,
         ...root,
@@ -168,7 +170,7 @@ export component DialogContent(
         w: clamp(0dp, 512dp, max(0px, 100vw - 2 * $AppTokens.space.sm)),
         h: clamp(0dp, .fit, max(0px, 100vh - 2 * $AppTokens.space.sm)),
         pad: $AppTokens.space.xl,
-        radius: $AppTokens.radius.xl,
+        radius: radii::radius_xl(),
         skin: [ElevatedSurfaceSkin(elevation: .Modal), ModalMotionSkin],
         anchor: .center,
         ...root,

@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { InstantPressMotionSkin, inverted_surface } from "./overlay_motion.fret"
 
 import { ActivationMode } from "./tabs.fret"
@@ -63,7 +67,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
     align_y: .center
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
-    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
     text_style: $AppTokens.font.body
     font_size: $AppTokens.font.size_md
     font_weight: 500
@@ -74,7 +78,10 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
     )
     border: { width: 1px, color: #00000000 }
     cursor: .default
-    when .hover && !.checked && !.disabled { color: $AppTokens.text.primary }
+    when .hover && !.checked && !.disabled {
+        color: $AppTokens.text.primary
+        when .high_contrast && !.pressed { bg: $AppTokens.surface.hover }
+    }
     when .checked && !.disabled {
         bg: $AppTokens.surface.tab_tray
         color: $AppTokens.text.primary
@@ -93,11 +100,11 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
             }
         }
         when .high_contrast {
-            bg: $AppTokens.accent.primary
-            color: $AppTokens.text.on_accent
+            bg: brand::solid_primary()
+            color: brand::solid_ink()
             when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.strong }
             box_shadow: null
-            when .hover { bg: $AppTokens.accent.hover }
+            when .hover { bg: brand::solid_hover() }
         }
     }
     when .pressed && !.disabled && !.checked { transform: { y: 1px } }
@@ -120,7 +127,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
     when .focus_visible && !.disabled { box_shadow: null }
     when .focus_visible && .checked && !.disabled && !.pressed {
         when .high_contrast {
-            box_shadow: { color: $AppTokens.text.on_accent, spread: 2px, inset: true }
+            box_shadow: { color: brand::solid_ink(), spread: 2px, inset: true }
         }
     }
 }
@@ -132,7 +139,7 @@ skin SegmentItemIndicatorSkin(invalid: Bool, calm: Bool = false) {
     display: .none
     hit: .none
     a11y: .decorative
-    radius: max(0dp, $AppTokens.radius.lg - $AppDensityTokens.control.tray_pad)
+    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
     border: { width: 1px, color: #00000000 }
     when .checked && !.disabled {
         display: .auto
@@ -184,8 +191,8 @@ export component SegmentedControlRoot<K>(
         pad: $AppDensityTokens.control.tray_pad,
         gap: $AppDensityTokens.control.tray_gap,
         bg: $AppTokens.surface.tab_tray,
-        radius: $AppTokens.radius.lg,
-        corner_smoothing: $AppTokens.radius.smoothing,
+        radius: radii::radius_lg(),
+        corner_smoothing: radii::radius_smoothing(),
         ...root,
         orientation: .horizontal,
         activation: activation == .Manual ? .manual : .automatic,
@@ -221,7 +228,7 @@ export component SegmentedControlItem<K>(
     stack &seg(
         skin: SegmentItemSkin(invalid: invalid, coarse: $env.pointer_coarse, calm: calm),
         w: clamp(minimum, .fit, 100%),
-        corner_smoothing: $AppTokens.radius.smoothing,
+        corner_smoothing: radii::radius_smoothing(),
         item_key: value,
         a11y_label: label != "" ? label : null,
         disabled: disabled,
@@ -236,7 +243,7 @@ export component SegmentedControlItem<K>(
             frame(
                 key: "segment_selection",
                 skin: SegmentItemIndicatorSkin(invalid: invalid, calm: calm),
-                corner_smoothing: $AppTokens.radius.smoothing,
+                corner_smoothing: radii::radius_smoothing(),
             )
                 @wire(headless::RadioGroup::Indicator)
                 as export part indicator: Skin<Paint>
@@ -258,13 +265,9 @@ export component SegmentedControlItem<K>(
                 anchor: .center,
                 align_y: .center,
                 gap: $AppTokens.space.xs,
-                color: $AppTokens.text.primary,
+                color: .inherit,
                 hit: .none,
-            ) @visual_from(&seg, .checked, .pressed, .disabled) {
-                when .checked && .high_contrast && !.disabled {
-                    color: $AppTokens.text.on_accent
-                }
-                when .disabled { color: $AppTokens.text.disabled }
+            ) {
                 provide inverted_surface: inverted
                 if let glyph = icon {
                     Icon(glyph: glyph, size: 16dp, color: null, a11y: .decorative, hit: .none)

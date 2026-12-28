@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_row_min_height, app_target } from "../themes/comfortable.fret"
@@ -74,7 +78,7 @@ skin MenuEntrySkin(coarse: Bool, selected: Bool = false, validates: Bool = true)
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     color: $AppTokens.text.primary
     cursor: .default
     ...InteractiveSurfaceMotionSkin
@@ -232,7 +236,7 @@ component MenuRadio(
             frame(
                 w: 8dp,
                 h: 8dp,
-                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                 anchor: .center,
                 bg: item.disabled ? $AppTokens.text.disabled : $AppTokens.accent.selection_mark,
                 a11y: .decorative,
@@ -622,7 +626,7 @@ export component ContextMenu(
 
 skin CompoundMenuEntrySkin(coarse: Bool, validates: Bool = false) {
     ...MenuEntrySkin(coarse: coarse, validates: validates)
-    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.xs
+    radius: radii::radius_md() == 0dp ? 0dp : radii::radius_xs()
 }
 
 component CompoundMenuGroup(label: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
@@ -822,7 +826,7 @@ component CompoundMenuRadioItem<K>(
             frame(
                 w: 8dp,
                 h: 8dp,
-                radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                 anchor: .center,
                 bg: $AppTokens.accent.selection_mark,
                 a11y: .decorative,
@@ -869,11 +873,11 @@ component CompoundMenuShortcut(
 skin CompoundMenuSubTriggerSkin(coarse: Bool) {
     ...CompoundMenuEntrySkin(coarse: coarse, validates: false)
     when .open && !.pressed && !.disabled {
-        bg: mix_color($AppTokens.surface.elevated, $AppTokens.accent.primary, 0.08)
+        bg: mix_color($AppTokens.surface.elevated, brand::solid_primary(), 0.08)
         when !.focus_visible { border_color: $AppTokens.border.strong }
         when .high_contrast {
             bg: $AppTokens.accent.selection_subtle
-            when !.focus_visible { border_color: $AppTokens.accent.selection }
+            when !.focus_visible { border_color: brand::solid_selection() }
         }
     }
 }
@@ -882,8 +886,8 @@ skin DropdownMenuTriggerSkin(variant: ButtonVariant = .Outline) {
     ...ButtonSkin(variant: variant)
     when .open && !.pressed && !.disabled {
         when variant == .Solid {
-            bg: $AppTokens.accent.active
-            border_color: $AppTokens.accent.active
+            bg: brand::solid_active()
+            border_color: brand::solid_active()
             when .high_contrast { border_color: $AppTokens.border.focus }
         }
         when variant == .Destructive || variant == .DestructiveSolid {
@@ -1152,7 +1156,7 @@ export component DropdownMenuTrigger(
                     Icon(
                         glyph: $Icons.chevron_down,
                         size: 16dp,
-                        color: variant == .Solid ? $AppTokens.text.on_accent : (
+                        color: variant == .Solid ? brand::solid_ink() : (
                             variant == .Destructive || variant == .DestructiveSolid
                         ) ? $AppTokens.status.danger_on_solid : $AppTokens.text.muted,
                         a11y: .decorative,

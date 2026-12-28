@@ -546,3 +546,131 @@ import {{ light }} from "@fret_ui/app/themes"
         )
         .unwrap();
 }
+
+#[test]
+fn app_command_search_and_options_honor_pointer_targets() {
+    use crate::craft_harness::{SceneBuilder, required_bounds};
+    for (input, body) in [
+        (
+            "command_palette_search",
+            r#"CommandPalette(open <=> opened, items: [{id: 1u64, label: "Run"}])"#,
+        ),
+        (
+            "command_input",
+            r#"CommandDialog(open <=> opened) {
+            CommandInput(query <=> query)
+            CommandList { CommandItem(value: "run", label: "Run") }
+        }"#,
+        ),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import "@fret_ui/app"
+export component Scene() {{
+    state opened: Bool = true
+    state query: String = ""
+    stack(w: 100vw,h: 100vh) @portal_host(space: .local, clip: .surface, modal: .local) {{
+        col(size: 100%) @theme(apply: [light,nova]) {{ {body} }}
+    }}
+}}"#
+        );
+        for coarse in [false, true] {
+            let builder = SceneBuilder::new(&source, [640, 480]);
+            let ui = if coarse {
+                builder.pointer_coarse()
+            } else {
+                builder
+            }
+            .mount();
+            let search = keyed(&ui, input);
+            let option = package_fixtures::parts(&ui, "option")
+                .find(|&id| ui.tree.is_painted(id))
+                .unwrap();
+            for id in [search, ui.tree.parent(search).unwrap(), option] {
+                let b = required_bounds(&ui, id);
+                assert_eq!(
+                    b.height,
+                    if coarse { 44. } else { 32. },
+                    "{input} coarse={coarse} {id:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn app_virtual_command_option_uses_the_same_pointer_floor() {
+    use crate::craft_harness::{compile_scene, required_bounds, surface_environment};
+    use fret_data::{
+        ValueKey,
+        patch::{EnvironmentScope, KeyedVecAdapter, VirtualAdapters, VirtualRowSize},
+    };
+    let module = compile_scene(
+        r#"@fret(1)
+import { CommandPalette, CommandOptionData, nova } from "@fret_ui/app"
+extern readonly commands: VirtualAdapter<CommandOptionData>? = "commands"
+export component Scene() {
+    state opened: Bool = true
+    col(w: 100vw, h: 100vh) @theme(apply: nova) {
+        CommandPalette(open <=> opened, presentation: .Embedded, show_trigger: false,
+            virtualized: true, variable_height: true, adapter: commands)
+    }
+}"#,
+        "variable command rows",
+    );
+    let mut rows = KeyedVecAdapter::new(
+        1,
+        vec![1u64, 2],
+        VirtualRowSize::Estimated(36.),
+        |&id| ValueKey::U64(id),
+        |&id| {
+            Some(record([
+                ("id", id.into()),
+                ("label", format!("Command {id}").into()),
+                ("disabled", false.into()),
+                ("shortcut", UiValue::Null),
+                ("detail", UiValue::Null),
+                ("disabled_reason", UiValue::Null),
+                ("icon", UiValue::Null),
+                ("keywords", UiValue::Null),
+                ("always_visible", false.into()),
+                ("has_submenu", false.into()),
+            ]))
+        },
+    );
+    rows.set_visible(0..2).unwrap();
+    for coarse in [false, true] {
+        let mut adapters = VirtualAdapters::default();
+        adapters
+            .insert("commands", rows.snapshot().unwrap())
+            .unwrap();
+        let size = [480., 360.];
+        let env = surface_environment(size).with(|env| {
+            env.pointer_coarse = coarse;
+            env.reduced_motion = Some(true);
+        });
+        let mut ui = FretTester::mount_compiled(
+            module.clone(),
+            "Scene",
+            size.into(),
+            DataStore::new(),
+            MountOptions {
+                environment: EnvironmentScope::Initial(env),
+                virtual_adapters: Some(adapters),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        let mut options = package_fixtures::parts(&ui, "option")
+            .filter(|&id| ui.tree.is_painted(id))
+            .map(|id| required_bounds(&ui, id))
+            .collect::<Vec<_>>();
+        assert_eq!(options.len(), 2);
+        options.sort_by(|a, b| a.y.total_cmp(&b.y));
+        for option in &options {
+            assert_eq!(option.height, if coarse { 44. } else { 32. });
+        }
+        assert!(options[0].y + options[0].height <= options[1].y);
+    }
+}

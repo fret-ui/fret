@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { app_target } from "../themes/comfortable.fret"
@@ -138,7 +140,7 @@ export component PopoverContent(
         h: clamp(0dp, .fit, min(480dp, max(0dp, 100vh - 24dp))),
         skin: PopupPanelSkin,
         pad: 16dp,
-        radius: $AppTokens.radius.lg,
+        radius: radii::radius_lg(),
         ...root,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()

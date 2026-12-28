@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
@@ -34,7 +38,7 @@ export component Switch(
         ),
         gap: $AppTokens.space.md,
         align_y: .center,
-        radius: $AppTokens.radius.sm,
+        radius: radii::radius_sm(),
         cursor: .pointer,
         border: { width: 1px, color: #00000000 },
         skin: [AppTextSkin, FocusSkin(invalid: aria_invalid)],
@@ -71,8 +75,8 @@ export component Switch(
             pad_x: inset,
             align_y: .center,
             radius: resolved_track_radius(
-                $AppTokens.radius.md,
-                $AppTokens.radius.pill,
+                radii::radius_md(),
+                radii::radius_pill(),
                 track_height,
             ),
             bg: $AppTokens.surface.track,
@@ -85,16 +89,16 @@ export component Switch(
             @visual_from(&trigger, .checked, .hover, .pressed, .disabled) {
             // The first checked projection arrives after mount. Keep the fill in sync
             // with the thumb ink and animate only the thumb's travel.
-            when .checked { bg: $AppTokens.accent.selection }
+            when .checked { bg: brand::solid_selection() }
             when .hover && !.disabled && !.high_contrast {
                 bg: mix_color($AppTokens.surface.track, $AppTokens.border.strong, 0.25)
                 outline: { width: 1px, color: $AppTokens.border.strong }
-                when .checked { bg: $AppTokens.accent.hover }
+                when .checked { bg: brand::solid_hover() }
             }
             when .pressed && !.disabled && !.high_contrast {
                 bg: mix_color($AppTokens.surface.track, $AppTokens.border.strong, 0.38)
                 outline: { width: 1px, color: $AppTokens.border.focus }
-                when .checked { bg: $AppTokens.accent.active }
+                when .checked { bg: brand::solid_active() }
             }
             when .high_contrast {
                 box_shadow: null
@@ -111,14 +115,14 @@ export component Switch(
                     max(
                         0dp,
                         resolved_track_radius(
-                            $AppTokens.radius.md,
-                            $AppTokens.radius.pill,
+                            radii::radius_md(),
+                            radii::radius_pill(),
                             track_height,
                         ) - inset,
                     ),
                 ),
                 bg: (
-                    $AppTokens.surface.clip == .BorderBox ? $AppTokens.text.primary : $AppTokens.text.on_selection
+                    $AppTokens.surface.clip == .BorderBox ? $AppTokens.text.primary : brand::solid_selection_ink()
                 ),
                 box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key },
                 transform: { x: 0px },
@@ -149,7 +153,7 @@ export component Switch(
                     when !.checked && !.disabled { bg: $AppTokens.text.muted }
                 }
                 when .checked {
-                    bg: $AppTokens.text.on_selection
+                    bg: brand::solid_selection_ink()
                     transform: { x: thumb_travel }
                 }
                 when .rtl && .checked { transform: { x: 0dp - thumb_travel } }

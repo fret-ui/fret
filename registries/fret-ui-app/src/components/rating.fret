@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { app_target } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -27,7 +29,7 @@ const rating_indices: List<Int> = [
 ]
 
 skin RatingSkin(invalid: Bool = false) {
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     font_family: $AppTokens.font.ui
     font_size: $AppTokens.font.size_3xl
     line_height: 1.2x
@@ -95,9 +97,11 @@ export component Rating(
                         h: extent,
                         overflow: .clip,
                         a11y: .decorative,
-                    ) @visual_from(&star, .checked, .indeterminate) {
+                    ) @visual_from(&star, .checked, .indeterminate, .disabled) {
                         when .checked { visible: false }
+                        when .disabled && .checked { visible: false }
                         when .indeterminate { w: 50% }
+                        when .disabled && .indeterminate { w: 50% }
                         text(
                             "☆",
                             w: extent,
@@ -117,9 +121,12 @@ export component Rating(
                         overflow: .clip,
                         visible: false,
                         a11y: .decorative,
-                    ) @visual_from(&star, .checked, .indeterminate) {
+                    ) @visual_from(&star, .checked, .indeterminate, .disabled) {
                         when .checked || .indeterminate { visible: true }
+                        when .disabled && .checked { visible: true }
+                        when .disabled && .indeterminate { visible: true }
                         when .indeterminate { w: 50% }
+                        when .disabled && .indeterminate { w: 50% }
                         text(
                             "★",
                             skin: RatingItemSkin,

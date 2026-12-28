@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppDensityTokens } from "../themes/comfortable.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -121,7 +125,7 @@ export component TableRoot(
         key: "table_root",
         w: 100%,
         bg: $AppTokens.surface.raised,
-        radius: $AppTokens.radius.md,
+        radius: radii::radius_md(),
         border: { width: 1px, color: $AppTokens.border.subtle },
         overflow: .clip,
         ...root,
@@ -285,7 +289,7 @@ export component TableHead(
                     key: "data_table_resize_indicator",
                     w: 1px,
                     h: 18dp,
-                    radius: $AppTokens.radius.grip,
+                    radius: radii::radius_grip(),
                     bg: $AppTokens.border.subtle,
                     hit: .none,
                     a11y: .decorative,
@@ -296,7 +300,7 @@ export component TableHead(
                     }
                     when .pressed {
                         scale_x: 2.0
-                        bg: $AppTokens.accent.primary
+                        bg: brand::solid_primary()
                     }
                 }
             }
@@ -503,7 +507,7 @@ export component DataTable(
         key: "data_table",
         w: 100%,
         bg: $AppTokens.surface.raised,
-        radius: $AppTokens.radius.md,
+        radius: radii::radius_md(),
         border: { width: 1px, color: $AppTokens.border.subtle },
         overflow: .clip,
         ...root,
@@ -614,7 +618,7 @@ export component DataTable(
                                         key: "data_table_resize_indicator",
                                         w: 1px,
                                         h: 18dp,
-                                        radius: $AppTokens.radius.grip,
+                                        radius: radii::radius_grip(),
                                         bg: mix_color(
                                             $AppTokens.border.default,
                                             $AppTokens.border.strong,
@@ -633,7 +637,7 @@ export component DataTable(
                                         }
                                         when .pressed {
                                             w: 2dp
-                                            bg: $AppTokens.accent.primary
+                                            bg: brand::solid_primary()
                                         }
                                     }
                                 }

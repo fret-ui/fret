@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { InstantPressMotionSkin, InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { AppTokens } from "../themes/light.fret"
@@ -81,7 +85,7 @@ skin CalendarDaySkin {
     h: max($AppDensityTokens.control.height, 1.25rem + 10dp)
     align_x: .center
     align_y: .center
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     color: $AppTokens.text.primary
     when .hover && !.selected && !.disabled { bg: $AppTokens.surface.hover }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
@@ -95,8 +99,8 @@ skin CalendarNavSkin {
     align_y: .center
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.xs
-    radius: $AppTokens.radius.sm
-    corner_smoothing: $AppTokens.radius.smoothing
+    radius: radii::radius_sm()
+    corner_smoothing: radii::radius_smoothing()
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     bg: #00000000
@@ -120,7 +124,7 @@ skin CalendarPaneSkin(jumping: Bool) {
     when jumping {
         bg: $AppTokens.surface.elevated
         border: { width: 1px, color: $AppTokens.border.default }
-        radius: $AppTokens.radius.md
+        radius: radii::radius_md()
         pad: $AppTokens.space.xs
     }
 }
@@ -430,7 +434,7 @@ export component CalendarBody(
                                     day.is_in_range || day.is_in_preview_range
                                 )
                                 let joined = band && (day.joins_before || day.joins_after)
-                                let ink = solid ? $AppTokens.text.on_accent : day.in_current_month || band ? $AppTokens.text.primary : $AppTokens.text.muted
+                                let ink = solid ? brand::solid_ink() : day.in_current_month || band ? $AppTokens.text.primary : $AppTokens.text.muted
                                 stack &cell(
                                     w: 100%,
                                     grid_col: day.column + 1,
@@ -468,8 +472,8 @@ export component CalendarBody(
                                         frame(
                                             key: "calendar_cap",
                                             anchor: .fill,
-                                            radius: $AppTokens.radius.sm,
-                                            bg: $AppTokens.accent.primary,
+                                            radius: radii::radius_sm(),
+                                            bg: brand::solid_primary(),
                                             hit: .none,
                                             a11y: .decorative,
                                         ) @visual_from(&grid, .focus_visible) {
@@ -488,7 +492,7 @@ export component CalendarBody(
                                             anchor: .bottom_center,
                                             offset_y: -3dp,
                                             size: 4dp,
-                                            radius: $AppTokens.radius.xs,
+                                            radius: radii::radius_xs(),
                                             bg: solid ? ink : $AppTokens.text.primary,
                                             a11y: .decorative,
                                             hit: .none,

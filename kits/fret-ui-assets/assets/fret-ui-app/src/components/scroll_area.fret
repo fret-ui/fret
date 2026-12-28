@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { FocusOutlineSkin } from "./button.fret"
@@ -60,14 +62,14 @@ export(package) component ScrollEdgeFade(vertical: Bool = true, ...root: Props<L
 }
 
 skin ScrollTrackSkin {
-    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
+    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
     when .hover { bg: $AppTokens.control.scroll_track_hover }
 }
 
 skin ScrollThumbSkin {
     ...FocusOutlineSkin
     bg: $AppTokens.text.muted
-    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill)
+    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill())
     when .hover { bg: $AppTokens.text.secondary }
     when .pressed || .active { bg: $AppTokens.text.primary }
 }

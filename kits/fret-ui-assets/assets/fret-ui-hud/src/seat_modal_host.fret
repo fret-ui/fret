@@ -44,12 +44,6 @@ export component SeatModalHost(
             )
                 @portal(to: &pane)
                 @animation(
-                    frames: hud_fade_in,
-                    track: "arrival",
-                    duration: $GameTokens.motion.modal_enter,
-                    phase: .enter,
-                )
-                @animation(
                     frames: hud_fade_out,
                     track: "departure",
                     duration: $GameTokens.motion.modal_exit,
@@ -63,7 +57,15 @@ export component SeatModalHost(
                     w: clamp(0dp, 100%, 360dp * $GameViewportTokens.scale),
                     h: clamp(0dp, .fit, 100%),
                     skin: [HudPanelSkin, HudFocusSkin],
-                ) @focus(remember: true) as export part dialog: Skin<Paint, Typography, Motion> {
+                )
+                    @focus(remember: true)
+                    @animation(
+                        frames: hud_fade_in,
+                        track: "arrival",
+                        duration: $GameTokens.motion.modal_enter,
+                        phase: .enter,
+                    )
+                    as export part dialog: Skin<Paint, Typography, Motion> {
                     HudLabel(label: title, heading: true, role: .heading)
                     slot modal {}
                 }

@@ -978,37 +978,87 @@ fn game_theme_text_scale_keeps_inventory_in_the_action_area() {
         "@fret_ui/stories/src/game/tactical_hud.fret",
         package_fixtures::standard_tags(),
     );
-    for scale in [1., 2.] {
-        let size = [960., 680.];
-        let env = surface_environment(size).with_font_scale(scale);
-        let mut ui = FretTester::mount_compiled(
-            module.clone(),
-            "Story",
-            size.into(),
-            DataStore::new(),
-            MountOptions {
-                environment: EnvironmentScope::Initial(env),
-                ..MountOptions::default()
-            },
-        )
-        .unwrap();
-        pin_fonts(&mut ui, APP_FONTS);
-        ui.pump(Duration::ZERO).unwrap();
-        ui.pump(Duration::from_millis(300)).unwrap();
-        capture_fixture(&mut ui, &format!("game-tactical-hud-{scale}x.png"));
-        let buttons = Finder::Role(SemanticsRole::Button).find(&ui.snapshot());
-        assert_eq!(buttons.len(), 3);
-        for button in buttons {
-            let b = ui.tree.visual_bounds(button).unwrap();
-            assert!(
-                b.width >= 44.
-                    && b.height >= 44.
-                    && b.x >= 0.
-                    && b.y >= 0.
-                    && b.x + b.width <= size[0]
-                    && b.y + b.height <= size[1],
-                "{scale}x {b:?}"
-            );
+    use fret_core::layout::Direction;
+    for width in [720., 960.] {
+        for scale in [1., 1.5, 2.] {
+            for dir in [Direction::Ltr, Direction::Rtl] {
+                let size = [width, 680.];
+                let env = surface_environment(size).with_font_scale(scale);
+                let mut store = DataStore::new();
+                crate::craft_harness::set_fixture_locale(&mut store, dir);
+                let mut ui = FretTester::mount_compiled(
+                    module.clone(),
+                    "Story",
+                    size.into(),
+                    store,
+                    MountOptions {
+                        environment: EnvironmentScope::Initial(env),
+                        ..MountOptions::default()
+                    },
+                )
+                .unwrap();
+                pin_fonts(&mut ui, APP_FONTS);
+                ui.pump(Duration::ZERO).unwrap();
+                ui.pump(Duration::from_millis(300)).unwrap();
+                let case = format!("game-tactical-hud-{width}-{scale}x-{dir:?}");
+                capture_fixture(&mut ui, &format!("{case}.png"));
+                let vitals = ["shield-vital", "health-vital", "echo-marker"]
+                    .map(|name| crate::craft_harness::required_bounds(&ui, keyed(&ui, name)));
+                for pair in vitals.windows(2) {
+                    assert!(
+                        !crate::craft_harness::rects_overlap(pair[0], pair[1], 0.),
+                        "{case} {pair:?}"
+                    );
+                }
+                // Prompts describe physical bindings. They are non-interactive groups.
+                for name in ["A Select", "B Back", "X Compare"] {
+                    let chip = crate::craft_harness::only(&ui, Finder::Label(name));
+                    let b = crate::craft_harness::required_bounds(&ui, chip);
+                    assert!(
+                        b.x >= 0.
+                            && b.y >= 0.
+                            && b.x + b.width <= width
+                            && b.y + b.height <= size[1],
+                        "{case} {name} {b:?}"
+                    );
+                    assert!(ui.tree.point_passes_clips(chip, [b.x + 0.5, b.y + 0.5]));
+                    assert!(
+                        ui.tree
+                            .point_passes_clips(chip, [b.x + b.width - 0.5, b.y + b.height - 0.5])
+                    );
+                }
+                let buttons = Finder::Role(SemanticsRole::Button).find(&ui.snapshot());
+                assert_eq!(buttons.len(), 3);
+                for button in buttons {
+                    let b = crate::craft_harness::required_bounds(&ui, button);
+                    assert!(
+                        b.width >= 44.
+                            && b.height >= 44.
+                            && b.x >= 0.
+                            && b.y >= 0.
+                            && b.x + b.width <= width
+                            && b.y + b.height <= size[1],
+                        "{case}: {b:?}"
+                    );
+                    for x in [b.x + 0.5, b.x + b.width - 0.5] {
+                        for y in [b.y + 0.5, b.y + b.height - 0.5] {
+                            assert!(
+                                ui.tree.point_passes_clips(button, [x, y]),
+                                "{case}: {b:?} at {x},{y}"
+                            );
+                        }
+                    }
+                    let hit = ui
+                        .tree
+                        .hit_test(ui.root(), [b.x + b.width / 2., b.y + b.height / 2.]);
+                    assert!(
+                        std::iter::successors(hit, |&n| ui.tree.parent(n)).any(|n| n == button),
+                        "{case}: {b:?} hit {hit:?}"
+                    );
+                    ui.click(&Finder::Id(button), true).unwrap();
+                    ui.pump(Duration::ZERO).unwrap();
+                }
+            }
         }
     }
 }
@@ -1021,45 +1071,94 @@ fn game_theme_text_scale_separates_minimap_and_hotbar() {
         "@fret_ui/stories/src/game/hud_kit_suite.fret",
         package_fixtures::standard_tags(),
     );
-    let size = [1024., 816.];
-    let mut ui = FretTester::mount_compiled(
-        module,
-        "Story",
-        size.into(),
-        DataStore::new(),
-        MountOptions {
-            input_roles: vec![("player_two".into(), fret_core::SeatId(1))],
-            environment: EnvironmentScope::Initial(surface_environment(size).with_font_scale(2.)),
-            ..MountOptions::default()
-        },
-    )
-    .unwrap();
-    pin_fonts(&mut ui, APP_FONTS);
-    ui.pump(Duration::ZERO).unwrap();
-    ui.pump(Duration::from_millis(300)).unwrap();
-    capture_fixture(&mut ui, "game-hud-kit-suite-2x.png");
-    let bounds = |label| {
-        let buttons = Finder::Label(label)
-            .and(Finder::Role(SemanticsRole::Button))
-            .find(&ui.snapshot());
-        let [id] = buttons.as_slice() else {
-            panic!("{label}: {buttons:?}")
-        };
-        let b = ui.tree.visual_bounds(*id).unwrap();
-        assert!(
-            b.width >= 44.
-                && b.height >= 44.
-                && b.x >= 0.
-                && b.y >= 0.
-                && b.x + b.width <= size[0]
-                && b.y + b.height <= size[1],
-            "{label}: {b:?}"
-        );
-        b
-    };
-    let zoom = bounds("Zoom in");
-    let heal = bounds("Y, LT, Heal");
-    assert!(zoom.x + zoom.width <= heal.x, "{zoom:?} {heal:?}");
+    use crate::craft_harness::{rects_overlap, required_bounds};
+    use fret_core::layout::Direction;
+    for (width, scale) in [
+        (1024., 2.),
+        (720., 1.5),
+        (720., 2.),
+        (960., 1.5),
+        (960., 2.),
+    ] {
+        for dir in [Direction::Ltr, Direction::Rtl] {
+            let size = [width, 816.];
+            let mut store = DataStore::new();
+            crate::craft_harness::set_fixture_locale(&mut store, dir);
+            let mut ui = FretTester::mount_compiled(
+                module.clone(),
+                "Story",
+                size.into(),
+                store,
+                MountOptions {
+                    input_roles: vec![("player_two".into(), fret_core::SeatId(1))],
+                    environment: EnvironmentScope::Initial(
+                        surface_environment(size).with_font_scale(scale),
+                    ),
+                    ..MountOptions::default()
+                },
+            )
+            .unwrap();
+            pin_fonts(&mut ui, APP_FONTS);
+            ui.pump(Duration::ZERO).unwrap();
+            ui.pump(Duration::from_millis(300)).unwrap();
+            capture_fixture(
+                &mut ui,
+                &format!("game-hud-kit-suite-{width}-{scale}x-{dir:?}.png"),
+            );
+            let compass = required_bounds(&ui, keyed(&ui, "hud-compass"));
+            let field = required_bounds(&ui, keyed(&ui, "hud-story-field"));
+            let [iris, warden] = ["Iris", "Gate Warden"].map(|label| {
+                let cards = Finder::Label(label)
+                    .and(Finder::Role(SemanticsRole::ListItem))
+                    .find(&ui.snapshot());
+                let [card] = cards[..] else {
+                    panic!("{label}: {cards:?}")
+                };
+                let plate = required_bounds(&ui, card);
+                assert_eq!(ui.tree.resolved_layout_direction(card), dir);
+                assert!(
+                    plate.y >= compass.y + compass.height + 4.
+                        && plate.y + plate.height <= field.y + field.height
+                        && plate.x >= field.x
+                        && plate.x + plate.width <= field.x + field.width,
+                    "{width}/{scale}/{dir:?} {label}: {plate:?}, {compass:?}, {field:?}"
+                );
+                plate
+            });
+            assert!(
+                iris.x + iris.width + 8. <= warden.x && !rects_overlap(iris, warden, 0.),
+                "{iris:?} {warden:?}"
+            );
+            if width != 1024. {
+                continue;
+            }
+            let bounds = |label| {
+                let buttons = Finder::Label(label)
+                    .and(Finder::Role(SemanticsRole::Button))
+                    .find(&ui.snapshot());
+                let [id] = buttons.as_slice() else {
+                    panic!("{label}: {buttons:?}")
+                };
+                let b = ui.tree.visual_bounds(*id).unwrap();
+                assert!(
+                    b.width >= 44.
+                        && b.height >= 44.
+                        && b.x >= 0.
+                        && b.y >= 0.
+                        && b.x + b.width <= size[0]
+                        && b.y + b.height <= size[1],
+                    "{label}: {b:?}"
+                );
+                b
+            };
+            let zoom = bounds("Zoom in");
+            let heal = bounds("Y, LT, Heal");
+            match dir {
+                Direction::Ltr => assert!(zoom.x + zoom.width <= heal.x, "{zoom:?} {heal:?}"),
+                Direction::Rtl => assert!(heal.x + heal.width <= zoom.x, "{zoom:?} {heal:?}"),
+            }
+        }
+    }
 }
 
 #[test]
@@ -1090,7 +1189,7 @@ export component Fixture() {
         writeln!(source, "col(w: 1fr, h: 100%, pad: 12dp, gap: 8dp, bg: $AppTokens.surface.base) @theme(apply: {scheme}) {{").unwrap();
         for brand in brands {
             for (density, _, radius, _) in metrics {
-                let palette = if scheme == "high_contrast" {
+                let palette = if scheme == "high_contrast" && density == "compact" {
                     format!("accent_{brand}, high_contrast")
                 } else {
                     format!("{scheme}, accent_{brand}")
@@ -1099,8 +1198,8 @@ export component Fixture() {
                 row(key: "{scheme}-{brand}-{density}", w: 100%, align_y: .center, gap: 8dp, bg: $AppTokens.surface.base)
                     @theme(apply: [{palette}, radius_{radius}, {density}]) {{
                     Button(label: "{brand} / {density}", w: 1fr, block: true)
-                    frame(w: $AppTokens.radius.lg, h: 8dp, bg: $AppTokens.accent.hover)
-                    frame(w: 8dp, h: 8dp, bg: $AppTokens.accent.active)
+                    frame(w: radius_lg(), h: 8dp, bg: solid_hover())
+                    frame(w: 8dp, h: 8dp, bg: solid_active())
                 }}"#).unwrap();
             }
         }
@@ -1126,6 +1225,17 @@ export component Fixture() {
                 };
                 let button = &ui.tree.find_by_key(*surface_node, "button").unwrap();
                 assert_eq!(ui.tree.bounds(*button).unwrap().height, height, "{key}");
+                let button_radius = match density {
+                    "compact" => 0.,
+                    "nova" => 8.,
+                    "comfortable" => 12.,
+                    _ => unreachable!(),
+                };
+                assert_eq!(
+                    ui.tree.style(*button).unwrap().corners.top_left,
+                    button_radius,
+                    "{key}"
+                );
                 assert_eq!(ui.tree.bounds(*hover).unwrap().width, radius, "{key}");
                 let fill = ui.tree.style(*button).unwrap().background;
                 assert_eq!(*primary.get_or_insert(fill), fill, "{key}");
@@ -1774,4 +1884,43 @@ export component Fixture() {
             color_contrast(fg, sel_bg)
         );
     }
+}
+
+#[test]
+fn app_nested_axes_keep_high_contrast_selectors_and_palette() {
+    use crate::craft_harness::{SceneBuilder, color_contrast};
+    let source = r##"@fret(1)
+import "@fret_ui/app"
+export component Scene() {
+    col(size: 100%) @theme(apply: high_contrast) {
+        col @theme(apply: radius_soft) {
+            frame(key: "radius", size: 6dp, bg: #000000) { when .high_contrast { bg: #FFFFFF } }
+            col @theme(apply: accent_blue) {
+                frame(key: "accent", size: 6dp, bg: #000000) { when .high_contrast { bg: #FFFFFF } }
+                Button(label: "Continue")
+            }
+        }
+        frame(key: "scheme", size: 6dp, bg: #000000) @theme(apply: light) { when .high_contrast { bg: #FFFFFF } }
+    }
+}"##;
+    let ui = SceneBuilder::new(source, [280, 200]).mount();
+    for name in ["radius", "accent"] {
+        assert_eq!(
+            ui.tree.style(keyed(&ui, name)).unwrap().background,
+            fret_render::Color::WHITE
+        );
+    }
+    assert_eq!(
+        ui.tree.style(keyed(&ui, "scheme")).unwrap().background,
+        fret_render::Color::BLACK
+    );
+    let button = keyed(&ui, "button");
+    let style = ui.tree.style(button).unwrap();
+    assert_eq!(style.corners.top_left, 12.);
+    assert!(
+        color_contrast(
+            ui.tree.node_foreground(ui.tree.children(button)[0]),
+            style.background
+        ) >= 7.
+    );
 }

@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
@@ -16,7 +20,7 @@ import { Spinner } from "./progress.fret"
 skin ToastSurfaceSkin {
     ...ElevatedSurfaceBaseSkin
     pad: 16dp
-    radius: $AppTokens.radius.lg
+    radius: radii::radius_lg()
     font_size: $AppTokens.font.size_sm
 }
 
@@ -393,7 +397,7 @@ export component UndoToast(
                     row(
                         w: 100%,
                         h: 2px,
-                        radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                        radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                         overflow: .clip,
                         key: "remaining_track",
                         bg: $AppTokens.border.default,
@@ -404,8 +408,8 @@ export component UndoToast(
                             key: "remaining_fill",
                             w: pct(clamp(0.0, fraction, 1.0) * 100.0),
                             h: 100%,
-                            radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
-                            bg: $AppTokens.accent.selection,
+                            radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
+                            bg: brand::solid_selection(),
                             a11y: .decorative,
                         )
                     }

@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icons } from "@fret_ui/icons"
@@ -12,7 +14,7 @@ skin DisclosureTriggerSkin {
     font_weight: 500
     pad_y: $AppTokens.space.lg
     gap: $AppTokens.space.lg
-    radius: $AppTokens.radius.md
+    radius: radii::radius_md()
     cursor: .pointer
     when .high_contrast {
         when .hover && !.disabled { bg: $AppTokens.surface.hover }

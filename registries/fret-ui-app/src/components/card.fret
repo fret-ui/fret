@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppTextSkin } from "./button.fret"
@@ -14,8 +16,8 @@ export skin PanelSkin {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: $AppTokens.radius.xl
-    corner_smoothing: $AppTokens.radius.smoothing
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
     when !.high_contrast {
         box_shadow: [
             { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -32,8 +34,8 @@ skin CardRootSkin(size: CardSize = .Default) {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.subtle }
-    radius: $AppTokens.radius.xl
-    corner_smoothing: $AppTokens.radius.smoothing
+    radius: radii::radius_xl()
+    corner_smoothing: radii::radius_smoothing()
     when !.high_contrast {
         box_shadow: [
             { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },

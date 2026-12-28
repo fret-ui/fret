@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { AppDensityTokens, app_target } from "../themes/comfortable.fret"
@@ -43,7 +47,7 @@ fn sortable_edge(raw: String) -> SortableEdge = match raw {
 skin SortableListSkin {
     pad: $AppTokens.space.sm
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.lg
+    radius: radii::radius_lg()
     bg: $AppTokens.surface.elevated
     border: { width: 1px, color: $AppTokens.border.subtle }
     when .high_contrast { border_color: $AppTokens.border.default }
@@ -66,7 +70,7 @@ skin SortableItemSkin {
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.md
+    radius: radii::radius_md()
     bg: $AppTokens.surface.raised
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
@@ -103,7 +107,7 @@ skin SortableHandleSkin(coarse: Bool) {
     ...FocusSkin(validates: false)
     w: coarse ? app_target(true, 28dp) : 24dp
     h: coarse ? app_target(true, 28dp) : 24dp
-    radius: $AppTokens.radius.sm
+    radius: radii::radius_sm()
     border: { width: 1px, color: #00000000 }
     cursor: .grab
     when .hover && !.disabled && !.pressed && !.dragging {
@@ -132,10 +136,10 @@ skin SortableOverlaySkin {
     pad_x: $AppDensityTokens.control.pad_x
     pad_y: $AppDensityTokens.control.pad_y
     gap: $AppTokens.space.sm
-    radius: $AppTokens.radius.md
+    radius: radii::radius_md()
     bg: $AppTokens.surface.overlay
     color: $AppTokens.text.primary
-    border: { width: 1px, color: $AppTokens.accent.primary }
+    border: { width: 1px, color: brand::solid_primary() }
     box_shadow: { offset_y: 8dp, blur: 20dp, color: $AppTokens.shadow.overlay }
     when .high_contrast {
         border_color: $AppTokens.border.focus
@@ -145,8 +149,8 @@ skin SortableOverlaySkin {
 }
 
 skin SortableIndicatorSkin {
-    radius: $AppTokens.radius.pill
-    bg: $AppTokens.accent.primary
+    radius: radii::radius_pill()
+    bg: brand::solid_primary()
     when .high_contrast { bg: $AppTokens.border.focus }
 }
 
@@ -324,7 +328,7 @@ export component SortableHandle(
                     row(gap: 2dp, hit: .none, a11y: .decorative) {
                         frame(
                             size: 2.5dp,
-                            radius: $AppTokens.radius.pill,
+                            radius: radii::radius_pill(),
                             bg: $AppTokens.text.secondary,
                             hit: .none,
                             a11y: .decorative,
@@ -337,35 +341,7 @@ export component SortableHandle(
                         }
                         frame(
                             size: 2.5dp,
-                            radius: $AppTokens.radius.pill,
-                            bg: $AppTokens.text.secondary,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
-                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
-                            when .disabled { bg: $AppTokens.text.disabled }
-                        }
-                    }
-                    row(gap: 2dp, hit: .none, a11y: .decorative) {
-                        frame(
-                            size: 2.5dp,
-                            radius: $AppTokens.radius.pill,
-                            bg: $AppTokens.text.secondary,
-                            hit: .none,
-                            a11y: .decorative,
-                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
-                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
-                            when .disabled { bg: $AppTokens.text.disabled }
-                        }
-                        frame(
-                            size: 2.5dp,
-                            radius: $AppTokens.radius.pill,
+                            radius: radii::radius_pill(),
                             bg: $AppTokens.text.secondary,
                             hit: .none,
                             a11y: .decorative,
@@ -380,7 +356,7 @@ export component SortableHandle(
                     row(gap: 2dp, hit: .none, a11y: .decorative) {
                         frame(
                             size: 2.5dp,
-                            radius: $AppTokens.radius.pill,
+                            radius: radii::radius_pill(),
                             bg: $AppTokens.text.secondary,
                             hit: .none,
                             a11y: .decorative,
@@ -393,7 +369,35 @@ export component SortableHandle(
                         }
                         frame(
                             size: 2.5dp,
-                            radius: $AppTokens.radius.pill,
+                            radius: radii::radius_pill(),
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                    }
+                    row(gap: 2dp, hit: .none, a11y: .decorative) {
+                        frame(
+                            size: 2.5dp,
+                            radius: radii::radius_pill(),
+                            bg: $AppTokens.text.secondary,
+                            hit: .none,
+                            a11y: .decorative,
+                        ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
+                            when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
+                            when (.hover || .pressed || .dragging) && !.disabled {
+                                bg: $AppTokens.text.primary
+                            }
+                            when .disabled { bg: $AppTokens.text.disabled }
+                        }
+                        frame(
+                            size: 2.5dp,
+                            radius: radii::radius_pill(),
                             bg: $AppTokens.text.secondary,
                             hit: .none,
                             a11y: .decorative,

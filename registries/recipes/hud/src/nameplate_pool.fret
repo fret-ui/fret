@@ -19,6 +19,7 @@ fn plate_left(x: Number, width: Number) -> Length {
 
 export component NameplatePool(
     plates: List<Nameplate> = [],
+    text_rtl: Bool = $view.is_rtl,
     label: String = t("fret-ui-hud-nearby-units"),
     ally_label: String = t("fret-ui-hud-ally"),
     hostile_label: String = t("fret-ui-hud-enemy"),
@@ -26,7 +27,6 @@ export component NameplatePool(
     health_label: String = t("fret-ui-hud-health"),
     ...root: Props<Layout, Paint, A11y>,
 ) {
-    let surface_rtl = $view.is_rtl
     stack &pool(
         w: clamp(0dp, $view.w, 100%),
         h: clamp(0dp, $view.h, 100%),
@@ -40,7 +40,7 @@ export component NameplatePool(
         for plate in plates key plate.id {
             let ink = plate.hostile ? $GameTokens.faction.enemy : $GameTokens.faction.friendly
             col &card(
-                direction: surface_rtl ? .rtl : .ltr,
+                direction: text_rtl ? .rtl : .ltr,
                 w: clamp(0dp, 100%, 176dp * $GameViewportTokens.scale),
                 anchor: .top_start,
                 offset_x: plate_left(plate.x, container.w / 1px / $view.hud_scale),

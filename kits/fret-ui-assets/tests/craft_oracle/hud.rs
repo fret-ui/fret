@@ -2621,3 +2621,47 @@ export component Scene() {
         }
     }
 }
+
+#[test]
+fn game_seat_modal_keeps_the_scrim_full_bleed_during_card_arrival() {
+    let source = r##"@fret(1)
+import { SeatModalHost } from "@fret_ui/hud_recipes"
+extern readonly open: Bool
+export component Scene() {
+    col(w: 100vw, h: 100vh, pad: 12dp, bg: #FFFFFF) {
+        SeatModalHost(w: 536dp, h: 336dp, open: open, title: "Paused", reduced_transparency: true) {
+            fill content { frame(size: 100%) }
+            fill modal { text("Resume") }
+        }
+    }
+}"##;
+    let mut store = DataStore::new();
+    let open = store.path("open");
+    assert!(store.set(open, false.into()));
+    let mut ui = SceneBuilder::new(source, [560, 360])
+        .store(store)
+        .reduced_motion(false)
+        .mount();
+    assert!(ui.store.set(open, true.into()));
+    let mut widths = Vec::new();
+    for ms in [0, 50, 300] {
+        ui.pump(Duration::from_millis(ms)).unwrap();
+        let modal = package_fixtures::part(&ui, "modal");
+        let card = package_fixtures::part(&ui, "dialog");
+        let image = CpuGoldenRenderer::default().capture(&ui).unwrap().image;
+        save_fixture_capture(&image, &format!("seat-modal-{ms}.png"));
+        assert_eq!(
+            required_bounds(&ui, modal),
+            fret_render::Rect::new(12., 12., 536., 336.)
+        );
+        widths.push(required_bounds(&ui, card).width);
+        let expected = image.pixel(24, 24).unwrap();
+        assert_ne!(expected, image.pixel(10, 10).unwrap());
+        for x in [12, 547] {
+            for y in [12, 347] {
+                assert_eq!(image.pixel(x, y).unwrap(), expected, "{ms}ms");
+            }
+        }
+    }
+    assert!(widths[0] < widths[1] && widths[1] < widths[2], "{widths:?}");
+}

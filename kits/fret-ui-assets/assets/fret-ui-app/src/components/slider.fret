@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { InteractiveSurfaceMotionSkin } from "./overlay_motion.fret"
 
 import { LayoutOrientation } from "./separator.fret"
@@ -11,26 +15,26 @@ import { AppTextSkin, FocusSkin } from "./button.fret"
 
 skin SliderThumbSkin(invalid: Bool = false) {
     bg: $AppTokens.slider.thumb
-    border: { width: 1px, color: $AppTokens.accent.primary }
+    border: { width: 1px, color: brand::solid_primary() }
     box_shadow: [
         { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
         { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
     ]
-    when .hover && !.disabled { border_color: $AppTokens.accent.hover }
+    when .hover && !.disabled { border_color: brand::solid_hover() }
     when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.strong
         box_shadow: null
     }
-    radius: $AppTokens.radius.md == 0dp ? 0dp : min(
-        $AppTokens.radius.pill,
-        $AppTokens.radius.slider_thumb,
+    radius: radii::radius_md() == 0dp ? 0dp : min(
+        radii::radius_pill(),
+        radii::radius_slider_thumb(),
     )
     cursor: .default
     ...InteractiveSurfaceMotionSkin
     when (.pressed || .active) && !.disabled {
         bg: mix_color($AppTokens.slider.thumb, $AppTokens.surface.pressed, 0.35)
-        border_color: $AppTokens.accent.selection_active
+        border_color: brand::solid_selection_active()
         @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear)
         when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
             bg: $AppTokens.surface.base
@@ -142,7 +146,7 @@ export component Slider<T>(
                     key: "slider_track",
                     size: 100%,
                     bg: $AppTokens.slider.track,
-                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                     a11y: .decorative,
                     hit: .none,
                 )
@@ -150,7 +154,7 @@ export component Slider<T>(
                     key: "slider_fill",
                     w: vertical ? 100% : 0px,
                     h: vertical ? 0px : 100%,
-                    radius: ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill),
+                    radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
                     bg: $AppTokens.slider.fill,
                     a11y: .decorative,
                     hit: .none,

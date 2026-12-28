@@ -1,4 +1,6 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
 import { AppTokens } from "../themes/light.fret"
 
 import { Icon, Icons } from "@fret_ui/icons"
@@ -75,7 +77,7 @@ export component Badge(
         align_y: .center,
         bg: status_tint(tone),
         border: { width: 1px, color: status_border(tone) },
-        radius: pill ? ($AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.pill) : $AppTokens.radius.sm,
+        radius: pill ? (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()) : radii::radius_sm(),
         color: ink,
         font_size: $AppTokens.font.size_xs,
         font_weight: 600,
@@ -89,7 +91,7 @@ export component Badge(
                 frame(
                     w: 6dp,
                     h: 6dp,
-                    radius: $AppTokens.radius.md == 0dp ? 0dp : $AppTokens.radius.badge_marker,
+                    radius: radii::radius_md() == 0dp ? 0dp : radii::radius_badge_marker(),
                     bg: ink,
                     a11y: .decorative,
                 )

@@ -1,12 +1,44 @@
 @fret(1)
 import { AppTokens } from "./light.fret"
 
-// Pair solid fills with their ink. Apply after light or dark, e.g.
-// [dark, accent_blue, radius_sharp, compact]. Put high_contrast last to
-// give the accessibility palette precedence over brand colors.
+// Brands supply solid paints only. Marks and tracks use scheme-specific ink.
+export tokens AppAccentTokens {
+    enabled: Bool = false
+    accent {
+        primary: Color = #171717
+        hover: Color = #262626
+        active: Color = #404040
+    }
+}
 
-export theme accent_zinc for AppTokens {
-    text { on_accent = #FFFFFF }
+fn use_brand() -> Bool = $AppAccentTokens.enabled && !$AppTokens.contrast.high
+
+export fn solid_primary() -> Color = use_brand() ? $AppAccentTokens.accent.primary : $AppTokens.accent.primary
+
+export fn solid_hover() -> Color = use_brand() ? $AppAccentTokens.accent.hover : $AppTokens.accent.hover
+
+export fn solid_active() -> Color = use_brand() ? $AppAccentTokens.accent.active : $AppTokens.accent.active
+
+export fn solid_selection() -> Color = use_brand() ? $AppAccentTokens.accent.primary : $AppTokens.accent.selection
+
+export fn solid_selection_hover() -> Color = use_brand() ? $AppAccentTokens.accent.hover : $AppTokens.accent.selection_hover
+
+export fn solid_selection_active() -> Color = use_brand() ? $AppAccentTokens.accent.active : $AppTokens.accent.selection_active
+
+export fn brand_fill() -> Color = use_brand() ? $AppAccentTokens.accent.primary : $AppTokens.accent.brand
+
+export fn solid_selected() -> Color = use_brand() ? $AppAccentTokens.accent.primary : $AppTokens.accent.solid_selected
+
+export fn solid_selected_edge() -> Color = use_brand() ? $AppTokens.surface.dark ? #FFFFFF : #000000 : $AppTokens.accent.selection_on_solid
+
+export fn solid_ink() -> Color = use_brand() ? #FFFFFF : $AppTokens.text.on_accent
+
+export fn solid_selection_ink() -> Color = use_brand() ? #FFFFFF : $AppTokens.text.on_selection
+
+export fn solid_disabled_mix() -> Ratio = use_brand() ? ($AppTokens.surface.dark ? 0.5 : 0.08) : $AppTokens.control.disabled_fill_mix
+
+export theme accent_zinc for AppAccentTokens {
+    enabled = true
     accent {
         primary = #6B6B75
         hover = #71717A
@@ -14,8 +46,8 @@ export theme accent_zinc for AppTokens {
     }
 }
 
-export theme accent_blue for AppTokens {
-    text { on_accent = #FFFFFF }
+export theme accent_blue for AppAccentTokens {
+    enabled = true
     accent {
         primary = #2563EB
         hover = #2868F2
@@ -23,8 +55,8 @@ export theme accent_blue for AppTokens {
     }
 }
 
-export theme accent_rose for AppTokens {
-    text { on_accent = #FFFFFF }
+export theme accent_rose for AppAccentTokens {
+    enabled = true
     accent {
         primary = #D61B45
         hover = #E11D48
@@ -32,8 +64,8 @@ export theme accent_rose for AppTokens {
     }
 }
 
-export theme accent_amber for AppTokens {
-    text { on_accent = #FFFFFF }
+export theme accent_amber for AppAccentTokens {
+    enabled = true
     accent {
         primary = #AF5008
         hover = #B95309
@@ -41,8 +73,8 @@ export theme accent_amber for AppTokens {
     }
 }
 
-export theme accent_pine for AppTokens {
-    text { on_accent = #FFFFFF }
+export theme accent_pine for AppAccentTokens {
+    enabled = true
     accent {
         primary = #117964
         hover = #12816A

@@ -1,7 +1,53 @@
 @fret(1)
 import { AppTokens } from "./light.fret"
 
-export theme radius_sharp for AppTokens {
+// Resolve the optional axis at the use site so a custom scheme or Mod can
+// still supply its own radii when the caller has not selected a radius theme.
+export tokens AppRadiusTokens {
+    enabled: Bool = false
+    radius {
+        smoothing: Ratio = $AppRadiusTokens.radius.md == 0dp ? 0.0 : 0.6
+        badge_marker: Length = 3dp
+        grip: Length = 1dp
+        reveal: Length = $AppRadiusTokens.radius.md == 0dp ? 0dp : 5dp
+        slider_thumb: Length = 8dp
+        xs: Length = 4dp
+        sm: Length = 6dp
+        md: Length = 8dp
+        lg: Length = 10dp
+        xl: Length = 14dp
+        "2xl": Length = 16dp
+        full: Length = $AppRadiusTokens.radius.md == 0dp ? 0dp : 50vmax
+        pill: Length = $AppRadiusTokens.radius.full
+    }
+}
+
+export fn radius_smoothing() -> Ratio = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.smoothing : $AppTokens.radius.smoothing
+
+export fn radius_badge_marker() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.badge_marker : $AppTokens.radius.badge_marker
+
+export fn radius_grip() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.grip : $AppTokens.radius.grip
+
+export fn radius_reveal() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.reveal : $AppTokens.radius.reveal
+
+export fn radius_slider_thumb() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.slider_thumb : $AppTokens.radius.slider_thumb
+
+export fn radius_xs() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.xs : $AppTokens.radius.xs
+
+export fn radius_sm() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.sm : $AppTokens.radius.sm
+
+export fn radius_md() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.md : $AppTokens.radius.md
+
+export fn radius_lg() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.lg : $AppTokens.radius.lg
+
+export fn radius_xl() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.xl : $AppTokens.radius.xl
+
+export fn radius_full() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.full : $AppTokens.radius.full
+
+export fn radius_pill() -> Length = $AppRadiusTokens.enabled ? $AppRadiusTokens.radius.pill : $AppTokens.radius.pill
+
+export theme radius_sharp for AppRadiusTokens {
+    enabled = true
     radius {
         badge_marker = 0dp
         grip = 0dp
@@ -15,7 +61,8 @@ export theme radius_sharp for AppTokens {
     }
 }
 
-export theme radius_default for AppTokens {
+export theme radius_default for AppRadiusTokens {
+    enabled = true
     radius {
         badge_marker = 3dp
         grip = 1dp
@@ -29,7 +76,8 @@ export theme radius_default for AppTokens {
     }
 }
 
-export theme radius_soft for AppTokens {
+export theme radius_soft for AppRadiusTokens {
+    enabled = true
     radius {
         badge_marker = 4dp
         grip = 2dp

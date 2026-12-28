@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { Icon, Icons } from "@fret_ui/icons"
 
 import { AppTokens } from "../themes/light.fret"
@@ -29,7 +33,7 @@ skin SidebarLabelSkin {
 skin SidebarCanvasSkin(inset: Bool) {
     when inset {
         bg: $AppTokens.surface.raised
-        radius: $AppTokens.radius.lg
+        radius: radii::radius_lg()
         border: { width: 1px, color: $AppTokens.border.subtle }
         box_shadow: [
             { offset_y: 1px, inset: true, color: $AppTokens.shadow.rim_top },
@@ -50,7 +54,7 @@ skin SidebarButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
     gap: $AppTokens.space.sm
     ...InteractiveSurfaceMotionSkin
     ...SolidFocusSkin(inset: true)
-    radius: $AppTokens.radius.md
+    radius: radii::radius_md()
     border: { width: 1px, color: #00000000 }
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_sm
@@ -65,9 +69,9 @@ skin SidebarButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
     }
     when current && .high_contrast && !.pressed && !.disabled {
         bg: $AppTokens.accent.selection_subtle
-        border_color: $AppTokens.accent.selection
+        border_color: brand::solid_selection()
         box_shadow: null
-        when .hover && !.disabled { border_color: $AppTokens.accent.selection_hover }
+        when .hover && !.disabled { border_color: brand::solid_selection_hover() }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed; box_shadow: null }
     when .focus_visible { box_shadow: null }
@@ -260,8 +264,8 @@ skin SidebarMenuButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
     gap: $AppTokens.space.sm
     ...InteractiveSurfaceMotionSkin
     ...SolidFocusSkin(inset: true)
-    radius: $AppTokens.radius.md
-    corner_smoothing: $AppTokens.radius.smoothing
+    radius: radii::radius_md()
+    corner_smoothing: radii::radius_smoothing()
     border: { width: 1px, color: #00000000 }
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_sm
@@ -274,9 +278,9 @@ skin SidebarMenuButtonSkin(current: Bool, compact: Bool, coarse: Bool) {
     }
     when current && .high_contrast && !.pressed && !.disabled {
         bg: $AppTokens.accent.selection_subtle
-        border_color: $AppTokens.accent.selection
+        border_color: brand::solid_selection()
         box_shadow: null
-        when .hover && !.disabled { border_color: $AppTokens.accent.selection_hover }
+        when .hover && !.disabled { border_color: brand::solid_selection_hover() }
     }
     when .pressed && !.disabled { bg: $AppTokens.surface.pressed; box_shadow: null }
     when .focus_visible { box_shadow: null }

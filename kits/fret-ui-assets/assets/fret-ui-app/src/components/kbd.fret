@@ -1,4 +1,8 @@
 @fret(1)
+import "../themes/radius.fret" as radii
+
+import "../themes/accent.fret" as brand
+
 import { AppTokens } from "../themes/light.fret"
 
 import { inverted_surface } from "./overlay_motion.fret"
@@ -122,7 +126,7 @@ skin KbdSkin(inverted: Bool = false, active: Bool = false) {
     align_y: .center
     pad_x: $AppTokens.space.xs
     pad_y: 2dp
-    radius: $AppTokens.radius.xs
+    radius: radii::radius_xs()
     bg: $AppTokens.surface.elevated
     border: {
         width: 1px,
@@ -138,14 +142,14 @@ skin KbdSkin(inverted: Bool = false, active: Bool = false) {
         box_shadow: null
     }
     when active {
-        bg: $AppTokens.accent.primary
-        border_color: $AppTokens.accent.primary
-        color: $AppTokens.text.on_accent
+        bg: brand::solid_primary()
+        border_color: brand::solid_primary()
+        color: brand::solid_ink()
         box_shadow: null
         when .high_contrast {
-            bg: $AppTokens.accent.primary
-            border_color: $AppTokens.accent.primary
-            color: $AppTokens.text.on_accent
+            bg: brand::solid_primary()
+            border_color: brand::solid_primary()
+            color: brand::solid_ink()
             box_shadow: null
         }
     }
@@ -153,7 +157,7 @@ skin KbdSkin(inverted: Bool = false, active: Bool = false) {
         h: 20dp
         pad_x: 6dp
         pad_y: 0dp
-        radius: $AppTokens.radius.sm
+        radius: radii::radius_sm()
         bg: mix_color($AppTokens.text.primary, $AppTokens.surface.overlay, 0.16)
         border: { width: 0px, color: #00000000 }
         box_shadow: null
