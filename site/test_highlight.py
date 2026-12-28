@@ -139,9 +139,9 @@ class HighlightTest(unittest.TestCase):
     def test_scope_vocabulary_matches_live_editor_and_zed(self):
         editors = EDITOR_QUERY.parents[2]
         root = editors.parent
-        syntax = (root / 'kits/fret-editor/src/syntax.rs').read_text(encoding='utf-8')
+        syntax = (root / 'kits/fret-editor-core/src/syntax.rs').read_text(encoding='utf-8')
         match = re.search(r'fn keyword\(s: &str\) -> bool \{(.*?)\n\}', syntax, re.S)
-        self.assertIsNotNone(match, 'fret-editor keyword table missing')
+        self.assertIsNotNone(match, 'fret-editor-core keyword table missing')
         _, _, expected_keywords = fret_vocabulary()
         editor_keywords = set(re.findall(r'"(\w+)"', match[1]))
         self.assertEqual(editor_keywords, expected_keywords | {'false', 'null', 'true'}, 'KEYWORDS')
