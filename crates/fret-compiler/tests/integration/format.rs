@@ -9,8 +9,8 @@ use fret_syntax::{
 
 #[test]
 fn canonical_spacing_and_layout() {
-    let source = "\u{feff} \t@fret(1)\r\nimport{A,b as c}from\"./a.fret\"\r\nconst n:Int=1+2\r\ncomponent Demo(inout ! value : Number){\r\n    text(f\"λ { value +  1.0 :.2}\",w:24dp)\r\n}\r\n\r\n";
-    let expected = "\u{feff}@fret(1)\nimport { A, b as c } from \"./a.fret\"\n\nconst n: Int = 1 + 2\n\ncomponent Demo(inout! value: Number) {\n    text(f\"λ {value + 1.0:.2}\", w: 24dp)\n}\n";
+    let source = "\u{feff} \t@fret(1)\r\nimport{A,b as c}from\"./a.fret\"\r\nconst n:Int=1+2\r\ncomponent Demo(inout  value : Number){\r\n    text(f\"λ { value +  1.0 :.2}\",w:24dp)\r\n}\r\n\r\n";
+    let expected = "\u{feff}@fret(1)\nimport { A, b as c } from \"./a.fret\"\n\nconst n: Int = 1 + 2\n\ncomponent Demo(inout value: Number) {\n    text(f\"λ {value + 1.0:.2}\", w: 24dp)\n}\n";
     assert_eq!(format_source(source).unwrap(), expected);
     assert_eq!(format_source(expected).unwrap(), expected);
     assert!(format_edits(expected).unwrap().is_empty());
@@ -303,16 +303,16 @@ export component Accordion(title: String, open: Bool) {
         if open { slot }
     }
 }
-export component ScrubNumber(inout! value: Number, ...root: Props<Layout>) {
+export component ScrubNumber(inout value: Number, ...root: Props<Layout>) {
     frame(...root) { text(f"{value}") }
 }
-export component SplitPanel(inout! ratio: Ratio, ...root: Props<Layout>) {
+export component SplitPanel(inout ratio: Ratio, ...root: Props<Layout>) {
     row(...root) {
         col(w: fr(ratio)) { slot first }
         col(w: 1fr) { slot second }
     }
 }
-export component TextInput(inout! value: String, ...root: Props<Layout>) {
+export component TextInput(inout value: String, ...root: Props<Layout>) {
     text(value, ...root)
 }
 "#,
@@ -365,7 +365,7 @@ when ! disabled && attention || highlight{border:{width:1px,color:$colors . laye
 part badge { when .pressed { bg:#123456 ; color : #ffffffff } }
 }
 @ mod override Gallery { part badge{when .hover{bg:#778899}} }
-export component Gallery<T>(inout! value : T, inout secondary : T?=null,... root: Props<Layout,Paint,A11y>)
+export component Gallery<T>(inout value : T, inout secondary : T?=null,... root: Props<Layout,Paint,A11y>)
  wraps headless :: Gallery
  @deprecated( note: "Prefer the new gallery", since: "1.0.0", replace_with: "NextGallery" )
  @max_depth( 3, remaining as steps )
@@ -519,7 +519,7 @@ fn all_directives_and_v1_syntax_are_stable_at_each_width() {
 fn wraps_only_inside_the_cst_delimiters_that_allow_it() {
     let source = r#"@fret(1)
 fn compute(alpha: Int, beta: Int, gamma: Int) -> Int = alpha + beta + gamma
-component Screen(inout! value: Int) {
+component Screen(inout value: Int) {
 col(w: 36dp, pad: 4dp, color: #abcdef) @theme(apply: choose ? light : Dark) {
 let items: List<Int> = [11111, 22222, 33333, 44444]
 let fields: Data = { alpha: 111, beta: 222, gamma: 333 }

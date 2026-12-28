@@ -77,13 +77,13 @@ export component Accordion(title: String, open: Bool) {
     }
 }
 
-export component ScrubNumber(inout! value: Number, ...root: Props<Layout>) {
+export component ScrubNumber(inout value: Number, ...root: Props<Layout>) {
     frame(...root) {
         text(f"{value}")
     }
 }
 
-export component SplitPanel(inout! ratio: Ratio, ...root: Props<Layout>) {
+export component SplitPanel(inout ratio: Ratio, ...root: Props<Layout>) {
     row(...root) {
         col(w: fr(ratio)) {
             slot first
@@ -94,7 +94,7 @@ export component SplitPanel(inout! ratio: Ratio, ...root: Props<Layout>) {
     }
 }
 
-export component TextInput(inout! value: String, ...root: Props<Layout>) {
+export component TextInput(inout value: String, ...root: Props<Layout>) {
     text(value, ...root)
 }
 "#;
@@ -183,7 +183,7 @@ struct Callsign {
 action relay(value: Secret<String?>) = "hud.relay"
 
 export component PhantomHudReadout(
-    inout! charge: Number,
+    inout charge: Number,
     hidden_charge: Secret<Number>,
     pilot: Secret<Callsign>,
     tracked: Secret<Callsign?>,
@@ -1359,4 +1359,46 @@ export theme alert for Hud { tone = .Urgent }
         Some(fret_loader::SLOT_TYPE_TAG_DISCRETE_ENUM)
     );
     assert_eq!(raw.u32_le(32), Some(1)); // Urgent
+}
+
+#[test]
+fn local_state_prefixes_test_presence_even_for_explicit_null() {
+    for actual in ["", "active: true", "active: null", "active <=> flag"] {
+        for target in [
+            "Child(value <=>? active ?? current)",
+            "provide choice <=>? active ?? current; row",
+        ] {
+            let mut fs = MemoryPackageFs::new();
+            fs.insert_text(
+                "app/fret.toml",
+                "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='src/main.fret'\n",
+            );
+            fs.insert_text(
+                "app/src/main.fret",
+                format!(
+                    r#"@fret(1)
+context choice: Bool?
+component Child(inout value: Bool? = state(false)) {{ row }}
+component Parent(inout active: Bool? = state(false)) {{
+    state current: Bool? = true
+    {target}
+    button {{ on press => emit write_intent(active ?? current, false) }}
+}}
+export component App() {{ state flag: Bool? = true; Parent({actual}) }}
+"#
+                ),
+            );
+            let output = compile(&fs, "app", None);
+            let bundle = verify_app(&output, [1, 0, 0]);
+            let dags = verify_dags(&bundle, &TypeTable::verify(&bundle));
+            assert!(
+                dags.iter().any(|dag| {
+                    dag.ops().any(|op| op[0] == fret_loader::OP_IS_PROVIDED)
+                        && dag.ops().any(|op| op[0] == OP_BRANCH_FALSE)
+                        && dag.ops().any(|op| op[0] == OP_PHI_MERGE)
+                }),
+                "{actual} / {target}"
+            );
+        }
+    }
 }

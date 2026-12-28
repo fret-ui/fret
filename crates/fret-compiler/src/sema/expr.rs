@@ -228,7 +228,9 @@ pub fn check_non_component_body(universe: &SemaUniverse<'_>, owner: OwnerId) -> 
 #[derive(Debug, Clone)]
 struct LocalBinding {
     controller_payload: bool,
-    relay: bool,
+    // Presence is a property of the channel. Readability also depends on flow facts.
+    maybe_provided: bool,
+    unbacked: bool,
     ty: TypeId,
     writable: bool,
     is_param: bool,
@@ -306,12 +308,11 @@ struct LocalEnv {
     scroll_guard: bool,
     scroll_axis: Option<String>,
     int_constants: BTreeMap<String, i64>,
-    optional_channel: BTreeSet<String>,
 }
 
 impl LocalEnv {
     fn requires_forwarding(&self, name: &str) -> bool {
-        self.optional_channel.contains(name)
+        self.locals.get(name).is_some_and(|l| l.maybe_provided)
     }
 
     fn bind(
@@ -325,12 +326,12 @@ impl LocalEnv {
         if name != "_" && !name.is_empty() {
             self.immutable.remove(&name);
             self.int_constants.remove(&name);
-            self.optional_channel.remove(&name);
             self.locals.insert(
                 name,
                 LocalBinding {
                     controller_payload: false,
-                    relay: false,
+                    maybe_provided: false,
+                    unbacked: false,
                     ty,
                     writable,
                     is_param,
@@ -657,11 +658,12 @@ impl<'a> ExprChecker<'a> {
             }
             let channel = param.inout.is_some();
             env.bind(pname.clone(), ty, channel, channel, true);
-            if matches!(param.inout, Some(crate::hir::InoutMode::PureRelay)) {
-                env.optional_channel.insert(pname.clone());
-                if let Some(local) = env.locals.get_mut(&pname) {
-                    local.relay = true;
-                }
+            if let Some(mode) = param.inout
+                && mode != crate::hir::InoutMode::Required
+                && let Some(local) = env.locals.get_mut(&pname)
+            {
+                local.maybe_provided = true;
+                local.unbacked = mode == crate::hir::InoutMode::PureRelay;
             }
         }
 
@@ -1210,7 +1212,7 @@ impl<'a> ExprChecker<'a> {
             if let Some(a) = node_actuals_block(self.body, node) {
                 for s in self.body.block(a).unwrap_or_default() {
                     if let HirStmt::Attr(id) = *s {
-                        let (key, op, binding) = match self.body.attrs().get(id) {
+                        let (key, op) = match self.body.attrs().get(id) {
                             Some(HirAttr::Property(None, _)) => {
                                 self.resolver.error_at(
                                     self.owner,
@@ -1220,12 +1222,12 @@ impl<'a> ExprChecker<'a> {
                                 );
                                 continue;
                             }
-                            Some(HirAttr::Property(Some(k), _)) => (*k, BindOp::Value, None),
-                            Some(HirAttr::Binding(k, op, block)) => (*k, *op, Some(*block)),
+                            Some(HirAttr::Property(Some(k), _)) => (*k, BindOp::Value),
+                            Some(HirAttr::Binding(k, op, _)) => (*k, *op),
                             _ => continue,
                         };
                         if supplied
-                            .insert(self.body.text(key).unwrap_or_default(), (op, binding))
+                            .insert(self.body.text(key).unwrap_or_default(), op)
                             .is_some()
                         {
                             self.resolver.error_at(
@@ -1264,11 +1266,7 @@ impl<'a> ExprChecker<'a> {
                 let key = c_body.text(p.name).unwrap_or_default();
                 let actual = supplied.get(key).copied();
                 if p.inout == Some(crate::hir::InoutMode::Required)
-                    && !match actual {
-                        Some((BindOp::Writable, _)) => true,
-                        Some((BindOp::Forward, Some(block))) => self.forward_has_writer(block, env),
-                        _ => false,
-                    }
+                    && actual != Some(BindOp::Writable)
                 {
                     self.resolver.error_at(
                         self.owner,
@@ -2550,7 +2548,8 @@ impl<'a> ExprChecker<'a> {
                 .any(|s| matches!(s, HirStmt::Expr(_)))
             && let Some(local) = env.locals.get_mut(&local_name)
         {
-            local.relay = true;
+            local.maybe_provided = true;
+            local.unbacked = true;
         }
     }
 
@@ -2586,16 +2585,11 @@ impl<'a> ExprChecker<'a> {
                     HirStmt::Control(Control::Place, b) => Some(b),
                     _ => None,
                 }) {
-                    if self.body.block(pb).unwrap_or_default().iter().any(|s| {
-                        let HirStmt::Expr(e) = *s else {
-                            return false;
-                        };
-                        body_path_string(self.body, e).is_some_and(|n| env.requires_forwarding(&n))
-                    }) {
+                    if self.place_may_be_omitted(pb, env) {
                         self.resolver.error_owner(
                             self.owner,
                             "E407",
-                            "an unbacked relay requires a forwarding binding",
+                            "a potentially read-only port requires a forwarding binding",
                         );
                     }
                     let place_ty = self.check_place_block(pb, env);
@@ -2634,42 +2628,6 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    fn forward_has_writer(&self, block: Block, env: &LocalEnv) -> bool {
-        let Some(operand) = self
-            .body
-            .block(block)
-            .unwrap_or_default()
-            .iter()
-            .find_map(|s| {
-                if let HirStmt::Expr(e) = *s {
-                    Some(e)
-                } else {
-                    None
-                }
-            })
-        else {
-            return false;
-        };
-        let mut root = unwrap_group(self.body, operand);
-        while let Some(HirExpr::Field {
-            base,
-            optional: false,
-            ..
-        }) = self.body.exprs().get(root)
-        {
-            root = unwrap_group(self.body, *base);
-        }
-        let Some(HirExpr::Ident(name)) = self.body.exprs().get(root) else {
-            return false;
-        };
-        self.body.text(*name).is_some_and(|name| {
-            env.locals
-                .get(name)
-                .is_some_and(|local| local.writable && !local.relay)
-                && !env.requires_forwarding(name)
-        })
-    }
-
     fn check_forward_channel_expr(
         &mut self,
         eid: ExprId,
@@ -2689,11 +2647,8 @@ impl<'a> ExprChecker<'a> {
                 pending.extend([*rhs, *lhs]);
                 continue;
             }
-            let (ty, relay) = self.channel_operand(id, env, expected);
-            if !pending.is_empty()
-                && !relay
-                && !body_path_string(self.body, id).is_some_and(|n| env.requires_forwarding(&n))
-            {
+            let (ty, maybe_provided) = self.channel_operand(id, env, expected);
+            if !pending.is_empty() && !maybe_provided {
                 self.push_error(
                     self.expr_span(id),
                     "E407",
@@ -2701,7 +2656,7 @@ impl<'a> ExprChecker<'a> {
                 );
             }
             if let Some(exp) = expected {
-                if self.is_writable_expr(id, env) || relay {
+                if self.is_writable_expr(id, env) || maybe_provided {
                     TaintFirewall::check_channel_taint(
                         &self.resolver.types,
                         ty,
@@ -2730,11 +2685,14 @@ impl<'a> ExprChecker<'a> {
             root = unwrap_group(self.body, *base);
         }
         if let Some(n) = body_path_string(self.body, root)
-            && env.locals.get(&n).is_some_and(|l| l.relay)
+            && env.requires_forwarding(&n)
         {
+            if env.locals.get(&n).is_some_and(|l| !l.unbacked) {
+                return (self.check_expr(id, env, hint), true);
+            }
             let mut channel_env = env.clone();
             if let Some(l) = channel_env.locals.get_mut(&n) {
-                l.relay = false;
+                l.unbacked = false;
             }
             (self.check_expr(id, &channel_env, hint), true)
         } else {
@@ -2759,7 +2717,7 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
-    fn place_is_relay(&self, b: Block, env: &LocalEnv) -> bool {
+    fn place_may_be_omitted(&self, b: Block, env: &LocalEnv) -> bool {
         self.body
             .block(b)
             .unwrap_or_default()
@@ -2768,8 +2726,7 @@ impl<'a> ExprChecker<'a> {
                 HirStmt::Expr(e) => body_path_string(self.body, e),
                 _ => None,
             })
-            .and_then(|n| env.locals.get(&n))
-            .is_some_and(|l| l.relay)
+            .is_some_and(|n| env.requires_forwarding(&n))
     }
 
     fn check_place_block(&mut self, pblock: Block, env: &LocalEnv) -> TypeId {
@@ -3164,7 +3121,7 @@ impl<'a> ExprChecker<'a> {
                                 "an unconditional place must end the write_intent chain",
                             );
                         }
-                        unconditional = !self.place_is_relay(pb, env);
+                        unconditional = !self.place_may_be_omitted(pb, env);
                         let ty = self.check_place_block(pb, env);
                         if let Some(expected) = first_ty {
                             TaintFirewall::check_channel_taint(
@@ -3555,7 +3512,7 @@ impl<'a> ExprChecker<'a> {
                     && let Some(n) = body_path_string(self.body, *e)
                     && let Some(l) = env.locals.get_mut(&n)
                 {
-                    l.relay = false;
+                    l.unbacked = false;
                 }
             }
             _ => {}
@@ -3567,7 +3524,7 @@ impl<'a> ExprChecker<'a> {
             return self.resolver.types.unknown();
         };
         if let Some(local) = env.locals.get(name) {
-            if local.relay {
+            if local.unbacked {
                 self.push_error(
                     self.expr_span(expr_id),
                     "E415",

@@ -409,6 +409,13 @@ fn primitive_press_checks_the_event_owner_not_just_the_enclosing_component() {
                     ),
                 1,
             );
+            let unwired = source
+                .replace(&format!("@wire(headless::{wrapper}::Trigger) "), "")
+                .replace(
+                    "col {",
+                    &format!("col {{ row @wire(headless::{wrapper}::Trigger);"),
+                );
+            check_rule(rule, &unwired, 1);
             check_rule(rule, &source.replace(wrapper, "Toggle"), 1);
         }
         check_rule(

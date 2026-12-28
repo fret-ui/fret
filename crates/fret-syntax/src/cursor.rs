@@ -145,7 +145,7 @@ mod tests {
 const n: Int =",
             "@fret(1)
 component F() { text( }",
-            "@fret(1)\r\n// 🦀\r\nexport component Panel<K>(inout! selected: K, title: String) { col { if true { text(title) } else { slot } } }",
+            "@fret(1)\r\n// 🦀\r\nexport component Panel<K>(inout selected: K, title: String) { col { if true { text(title) } else { slot } } }",
             "@fret(1)\nexport skin Button(tone: Bool = true) { when tone && !.disabled { opacity: 0.2 } }\nfn inc(n: Int) -> Int = n + 1",
             "@fret(1)\ncomponent Partial( { text(\"é\")",
         ] {

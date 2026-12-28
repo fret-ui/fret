@@ -121,7 +121,7 @@ impl Walk<'_> {
                 || matches!(role, Some("dialog" | "alertdialog" | "popover" | "popup"));
         let content = parent.popup
             || matches!(role, Some("listbox" | "menu" | "dialog"))
-            || part(b, n) == Some("content")
+            || wire_role(b, n) == Some("content")
                 && matches!(
                     self.wrapped_controller,
                     Some(RootController::Native(
@@ -175,12 +175,17 @@ impl Walk<'_> {
                 c.wraps
                     .as_ref()
                     .is_some_and(|w| w.path.ends_with("CommandPalette"))
-                    && !c.parts.contains_key("trigger")
+                    && !crate::hir::wire_table::WireRole::lookup("CommandPalette", "Trigger")
+                        .is_some_and(|w| {
+                            c.state_scopes
+                                .controller_roles
+                                .contains_key(&(w.controller.0, w.role.0))
+                        })
             }) && !b
                 .nodes()
                 .values()
                 .iter()
-                .any(|child| part(b, child) == Some("trigger"));
+                .any(|child| wire_role(b, child) == Some("trigger"));
             if matches!(name, "dialog" | "Dialog" | "Modal" | "Overlay" | "overlay")
                 || backdrop
                 || command

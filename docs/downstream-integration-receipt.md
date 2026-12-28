@@ -264,7 +264,7 @@ skin ToolSkin {
     }
 }
 
-component Adjustment(label: String, inout! setting: Number?) wraps headless::DragNumber {
+component Adjustment(label: String, inout setting: Number?) wraps headless::DragNumber {
     row &number(
         value <=> setting,
         minimum: -1.0,
@@ -284,21 +284,21 @@ component Adjustment(label: String, inout! setting: Number?) wraps headless::Dra
             pad: 5px,
             bg: #202f3c,
             color: #eff6f9,
-        ) as part input
-        row(w: 40px, h: 30px, bg: #344e5e, align_x: .center, align_y: .center) as part handle {
+        ) @wire(headless::DragNumber::Input) as part input
+        row(w: 40px, h: 30px, bg: #344e5e, align_x: .center, align_y: .center) @wire(headless::DragNumber::Handle) as part handle {
             text("Drag", color: #eff6f9, selectable: false)
         }
     }
 }
 
-component CompareTool(inout! checked: Bool) wraps headless::Toggle {
+component CompareTool(inout checked: Bool) wraps headless::Toggle {
     row &compare_toggle(
         value <=> checked,
         w: 144px,
         skin: ToolSkin,
         align_y: .center,
         a11y_label: "Compare source",
-    ) as part trigger {
+    ) @wire(headless::Toggle::Trigger) as part trigger {
         text("Compare source", selectable: false)
     }
 }

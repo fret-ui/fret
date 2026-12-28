@@ -228,7 +228,7 @@ impl Walk<'_> {
             && matches!(wrapped, Some(Controller::Overlay | Controller::EdgeOverlay))
             && body_nodes(b, node)
                 .into_iter()
-                .filter(|&h| b.nodes().get(h).and_then(|n| part(b, n)) == Some("close"))
+                .filter(|&h| b.nodes().get(h).and_then(|n| wire_role(b, n)) == Some("close"))
                 .count()
                 > 1
         {

@@ -485,13 +485,19 @@ fn surfaces_and_narrow_bar_handle_multi_hop_wrappers_tokens_size_shorthand_and_r
 
     for (trigger, content, call, warnings) in [
         ("slot trigger", "", "", 1),
+        (r#"button(label: "Open") as export part trigger"#, "", "", 1),
         (
             "",
             "slot trigger",
             " { fill trigger { button(label: \"Open\") } }",
             1,
         ),
-        ("button(label: \"Open\") as export part trigger", "", "", 0),
+        (
+            "button(label: \"Open\") @wire(headless::CommandPalette::Trigger) as export part trigger",
+            "",
+            "",
+            0,
+        ),
     ] {
         expect_warnings(
             &format!(
@@ -523,7 +529,7 @@ fn surfaces_and_narrow_bar_handle_multi_hop_wrappers_tokens_size_shorthand_and_r
             row {
                 CommandDialog() {
                     fill trigger {
-                        button(label: "Open") as part trigger
+                        button(label: "Open") @wire(headless::CommandPalette::Trigger) as part trigger
                     }
                 }
             }

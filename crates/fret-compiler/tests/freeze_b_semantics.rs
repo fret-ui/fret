@@ -430,6 +430,79 @@ fn through_fill() {
     );
 }
 #[test]
+fn forwarding_preserves_slot_placement_and_role_requirements() {
+    for fallback in ["", " {row @wire(headless::ScrollArea::Viewport)}"] {
+        let src = format!(
+            "component Area() wraps headless::ScrollArea {{ row {{ slot viewport{fallback} }} }}
+component Proxy() {{ Area() {{ fill viewport => slot viewport }} }}
+component Relay() {{ Proxy() {{ fill viewport => slot body }} }}
+export component App() {{ Relay() {{ fill body {{ TARGET }} }} }}"
+        );
+        let omitted = src.replace("Relay() { fill body { TARGET } }", "Relay()");
+        check(&omitted, fallback.is_empty().then_some("E205"));
+        for caller in [
+            src.clone(),
+            src.replace("Relay() { fill body {", "Proxy() { fill viewport {"),
+        ] {
+            let viewport = "row @wire(headless::ScrollArea::Viewport)";
+            check(&caller.replace("TARGET", viewport), None);
+            for invalid in [
+                "row as part viewport",
+                "row {row @wire(headless::ScrollArea::Viewport)}",
+                "row @wire(headless::ScrollArea::Viewport); row @wire(headless::ScrollArea::Viewport)",
+                "row @wire(headless::Slider::Thumb)",
+            ] {
+                check(&caller.replace("TARGET", invalid), Some("E205"));
+            }
+        }
+    }
+    let separate = "component Area() wraps headless::ScrollArea {row {slot viewport {row @wire(headless::ScrollArea::Viewport)}; slot caption}}
+component Proxy() {Area() {fill viewport => slot viewport; fill caption => slot label}}
+export component App() {Proxy() {fill viewport {row @wire(headless::ScrollArea::Viewport)}; fill label {text(\"Title\")}}}";
+    check(separate, None);
+    let open_slots = separate.replace(
+        "slot viewport {row @wire(headless::ScrollArea::Viewport)}",
+        "slot viewport",
+    );
+    check(&open_slots, None);
+    check(
+        &open_slots.replace(
+            "row @wire(headless::ScrollArea::Viewport)",
+            "row as part viewport",
+        ),
+        Some("E205"),
+    );
+    check(&separate.replace("fill viewport {row @wire(headless::ScrollArea::Viewport)}; fill label {text(\"Title\")}", "fill viewport {row}; fill label {row @wire(headless::ScrollArea::Viewport)}"), Some("E205"));
+    check(
+        &separate.replace(
+            "fill viewport {row @wire(headless::ScrollArea::Viewport)",
+            "fill viewport {row as part viewport",
+        ),
+        Some("E205"),
+    );
+    let alternative = "component Choice(flag: Bool) {if flag {listbox {slot item}} else {tree_view {row @wire(headless::TreeView::Content); slot item}}}
+component Proxy(flag: Bool) {Choice(flag: flag) {fill item => slot item}}
+export component App() {Proxy(flag: true) {fill item {row @wire(headless::Listbox::Option)}}}";
+    check(alternative, None);
+    check(
+        &alternative.replace("Listbox::Option", "TreeView::Item"),
+        None,
+    );
+    check(
+        &alternative.replace("Listbox::Option", "Slider::Thumb"),
+        Some("E205"),
+    );
+    let track = "component Area() wraps headless::ScrollArea {row {row @wire(headless::ScrollArea::Viewport); row @wire(headless::ScrollArea::VerticalTrack) {slot grip}}}
+component Proxy() {Area() {fill grip => slot handle}}
+export component App() {Proxy() {fill handle {row @wire(headless::ScrollArea::VerticalThumb)}}}";
+    check(track, None);
+    check(
+        &track.replace("VerticalThumb", "HorizontalThumb"),
+        Some("E205"),
+    );
+}
+
+#[test]
 fn wire_structure() {
     check(
         "export component App() wraps headless::Toggle {row as export part trigger: Skin<Paint>}",
@@ -743,8 +816,6 @@ fn receiver_ownership_and_forwarded_contracts() {
         r#"struct Inner { label:String } struct Model { inner:Inner } export component App(){let scope:Model={inner:{label:"x"}};text(scope.inner.label)}"#,
         "export component Content() wraps headless::Menu::Content {col {frame @wire(headless::Menu::Arrow)}} export component App(){row}",
         "export component App(){text_input {export on {change}}}",
-        "component Child(inout value:Bool){row} export component App(inout open:Bool=state(false)){Child(value := open)}",
-        "component Child(inout value:Bool){row} export component App(inout open:Bool=state(false)){Child(value <=>? open)}",
         "enum Mode {Slow,Fast} skin S(mode:Mode=Mode::Fast){match mode { Mode::Fast => {opacity:0.5}, _ => {opacity:1} }} export component App(inout mode: Mode = state(Mode::Fast)){row}",
     ] {
         check(src, None);

@@ -83,13 +83,6 @@ pub(super) fn states(controller: Controller, part: Option<&str>) -> &'static [&'
     }
 }
 
-fn wire_role(b: &BodyHir, n: &HirNode) -> Option<&'static str> {
-    sema::component::structure::node_items(b, n).find_map(|s| {
-        let HirStmt::Attach(id) = s else { return None };
-        Some(b.attachments().get(id)?.wire?.spec()?.name)
-    })
-}
-
 fn supports(
     b: &BodyHir,
     node: &HirNode,
@@ -111,30 +104,13 @@ fn supports(
     };
     let native = Controller::for_node_tag(tag);
     let wire = wire_role(b, node);
-    let mut parts = wire
-        .into_iter()
-        .chain(
-            b.block(node.children)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|s| {
-                    let HirStmt::Part(h) = *s else { return None };
-                    let p = b.parts().get(h)?;
-                    if p.inner.is_some() {
-                        return None;
-                    }
-                    b.text(p.name)
-                })
-                .filter(|_| wire.is_none()),
-        )
-        .peekable();
-    let bound = parts.peek().is_some();
+    let bound = wire.is_some();
     let attached = controller.or(native);
     if directive(D::AttachTo)
         || matches!(tag, "host_slot" | "render_slot" | "viewport" | "canvas")
         || bound && attached.is_none()
         || native.is_some_and(|c| states(c, None).contains(&state))
-        || attached.is_some_and(|c| parts.any(|p| states(c, Some(p)).contains(&state)))
+        || attached.is_some_and(|c| wire.is_some_and(|p| states(c, Some(p)).contains(&state)))
         || !bound && controller.is_some_and(|c| states(c, None).contains(&state))
     {
         return true;
@@ -254,7 +230,7 @@ impl Walk<'_> {
             let actual = sema::nominal_name(b, n.tag).unwrap_or_default();
             let controller = if is_root(b, target) {
                 wrapped
-            } else if part(b, n).is_some() {
+            } else if wire_role(b, n).is_some() {
                 parent.controller.or(wrapped)
             } else {
                 None
@@ -281,7 +257,14 @@ impl Walk<'_> {
             });
             let keyboard =
                 state == "pressed" && keyboard_press(b, n, &actual, controller, root, wire);
+            // A caller may supply visual projections to a surface with no local controller.
+            // This cannot confer keyboard activation or a behavioral role.
+            let external_surface = controller.is_none()
+                && Controller::for_node_tag(&actual).is_none()
+                && part(b, n).is_some()
+                && wire.is_none();
             if !(custom
+                || external_surface
                 || projected
                 || keyboard
                 || forwarded && root && wrapped.is_none()
@@ -412,7 +395,7 @@ fn keyboard_press(
         control,
         Some(Button | Toggle | Checkbox | Switch | Typewriter)
     ) || matches!(
-        (controller, wire.or_else(|| part(b, n))),
+        (controller, wire),
         (
             Some(Button | Toggle | Checkbox | Switch | CheckboxGroup),
             Some("trigger")

@@ -344,6 +344,22 @@ pub struct ComponentContract {
 /// Lower and upper occurrence bounds keyed by controller and role IDs.
 pub type WireCounts = BTreeMap<(u8, u8), (u32, u32)>;
 
+/// The same slot may be hosted by different controllers on exclusive branches.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct WirePath {
+    owner: u8,
+    roles: Vec<Option<&'static str>>,
+}
+
+/// One nested controller instance. Its exposed slots must be checked together,
+/// independently of other instances of the same controller type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlotController {
+    id: u8,
+    slots: BTreeSet<String>,
+    fixed: WireCounts,
+}
+
 /// Name-only state scope and cross-component controller wire effects.
 /// Body-local handles stay in the full summary.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -365,8 +381,11 @@ pub struct ScopeContract {
     /// Unconsumed `@wire` counts inside named slot fallback bodies (applied only when a caller
     /// does not explicitly `fill` that slot).
     pub slot_wire_roles: BTreeMap<String, WireCounts>,
-    /// True if an unconsumed `slot` is exposed to caller-supplied `@wire` roles.
-    pub has_wire_slot: bool,
+    /// Controller-relative paths to each rendered slot, including the role of its parent.
+    slot_paths: BTreeMap<String, BTreeSet<WirePath>>,
+    nested_controllers: Vec<SlotController>,
+    /// Endpoints a replacement must supply at this slot, even if a sibling has the same role.
+    slot_required_roles: BTreeMap<String, BTreeSet<(u8, u8)>>,
     /// Enclosing nested controller IDs that own a slot across branches inside this
     /// component's body (propagates through `fill callee_slot => slot` forwards).
     pub slot_controllers: BTreeMap<String, BTreeSet<u8>>,

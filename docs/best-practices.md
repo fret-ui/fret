@@ -211,13 +211,15 @@ reports the topmost eligible receiver at the sampled position.
 ## 4. Give controls, accessibility and localization one owner each
 
 Use the [cookbook](custom-controls-cookbook.md) to pick a registered tag or a controller
-wrapper. A custom button uses `wraps headless::Button` and a single `as export part trigger`.
+wrapper. A custom button uses `wraps headless::Button` and a single
+`@wire(headless::Button::Trigger)`. Add `as export part trigger: Skin<Paint>`
+when callers need to style that surface.
 The trigger owns focus, activation and its accessible label. Mark visual-only chrome
 `a11y: .decorative`. Test the accessible action alongside pointer and keyboard input.
 After layout, `UiTree::ime_query` provides the candidate rectangle and input purpose.
 Respect `InputResponse::accepts_text` and deliver committed text only once.
 
-For controlled edits, bind required `inout!` ports with `<=>`. Forward optional channels
+For controlled edits, bind required `inout` ports with `<=>`. Forward optional channels
 with `<=>?`. Apply a [`TransactionSink`](../crates/fret-core/src/behaviors/edit_session.rs)
 batch once per terminal transaction after publication releases its guard. Preview live
 changes, commit one undo entry and return canonical receipts. Test veto, retry, delayed

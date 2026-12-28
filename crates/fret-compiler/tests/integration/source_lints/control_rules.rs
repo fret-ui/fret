@@ -448,7 +448,7 @@ export component App() wraps headless::Field {
         (
             r#"
 skin Active { when .active { bg: #fff } }
-export component App(inout! page: Int) wraps headless::Carousel {
+export component App(inout page: Int) wraps headless::Carousel {
     col(page <=> page) {
         box(skin: Active) @wire(headless::Carousel::Slide) as part slide
         button(skin: Active) @wire(headless::Carousel::Dot) as part dot
@@ -1033,12 +1033,19 @@ component Relay() {
 }
 "#;
     for (content, count) in [
-        ("base_button { row as part trigger; row(role: .link) }", 0),
+        ("base_button { row as part trigger; row(role: .link) }", 1),
         (
-            "base_button { row as part trigger { row(role: .link) }; row(role: .link) }",
+            "base_button { row @wire(headless::Button::Trigger) as part trigger; row(role: .link) }",
+            0,
+        ),
+        (
+            "base_button { row @wire(headless::Button::Trigger) as part trigger { row(role: .link) }; row(role: .link) }",
             1,
         ),
-        ("base_button { base_button { row as part trigger } }", 1),
+        (
+            "base_button { base_button { row @wire(headless::Button::Trigger) as part trigger } }",
+            1,
+        ),
         ("Action() { fill other { row(role: .link) } }", 0),
         (
             "Action() { fill action { row(role: .link) }; fill other { button } }",

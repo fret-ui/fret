@@ -7,8 +7,7 @@ component Child(inout active: Bool = state(false)) { row(visible: active) }
 export component App(inout active: Bool = state(false)) {
     state current: Bool = active
     let selected = is_provided(active) ? active : current
-    let fallback = active ?? current
-    col(visible: selected) { Child(active <=>? active) }
+    col(visible: selected) { Child(active <=>? active ?? current) }
 }
 "#;
 
@@ -103,11 +102,11 @@ export component App(inout active: Bool = state(false)) {
         HANDLER_FALLBACK.replace("visible: selected", "visible: selected || active");
     let forwarding_only = FORWARDED_FALLBACK
         .replace(
-            "    let selected = is_provided(active) ? active : current\n    let fallback = active ?? current\n",
+            "    let selected = is_provided(active) ? active : current\n",
             "",
         )
         .replace(
-            "col(visible: selected) { Child(active <=>? active) }",
+            "col(visible: selected) { Child(active <=>? active ?? current) }",
             "Child(active <=>? active)",
         );
     let different_default =

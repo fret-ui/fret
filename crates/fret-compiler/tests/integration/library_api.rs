@@ -21,7 +21,7 @@ export enum Tone { Quiet, Loud }
 export tokens Palette { ink: Color = #fff; space: Length = 8dp }
 export theme dark for Palette { ink = #111 }
 export skin Face(emphasis: Bool = false) { opacity: emphasis ? 1.0 : 0.8 }
-export component Row(title: Caption = "Name", inout value: Bool = state(false), inout! required: Bool,
+export component Row(title: Caption = "Name", inout value: Bool = state(false), inout required: Bool,
                      ...root: Props<Layout, Paint>) {
     event choose(label: String, selected: Bool)
     out enabled: Bool = value
@@ -1103,7 +1103,7 @@ fn library_api_breaks_on_removed_paths_aliases_fields_bindings_and_capabilities(
     check(
         MANIFEST,
         FACADE,
-        &SOURCE.replace("inout value: Bool = state(false)", "inout! value: Bool"),
+        &SOURCE.replace("inout value: Bool = state(false)", "inout value: Bool"),
         "library_breaking_signature",
         "narrowed its accepted bindings",
     );

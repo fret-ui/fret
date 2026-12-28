@@ -14,8 +14,10 @@ pinned schema with `fret check <file.fret> --schema-json`.
 - Use typed `tokens` and `theme ... for` with lexical `@theme`. Style headless
   controls with pure-static `skin` and single-node `when` predicates. Declare
   public skinning endpoints as `as export part name: Skin<...>` and keep
-  controller ownership of focus, semantics, and writes.
-- Connect `inout!` ports with `<=>` and forward optional channels with `<=>?`.
+  controller ownership of focus, semantics, and writes explicit with
+  `@wire(headless::<Controller>::<Role>)`.
+- Bind required `inout` ports with `<=>`. Use `<=>?` to forward channels to
+  `inout?` relays or `inout` ports with a `state(...)` default.
   Mark sensitive fields `Secret<T>`. Keep public effects driven by public
   inputs and give secret text extrinsic width, constant height, and clipping
   on both axes.

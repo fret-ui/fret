@@ -729,7 +729,7 @@ impl<'a> LowerScratch<'a> {
         if matches!(text, "export" | "package" | "inout" | "readonly" | "secret")
             && ck == K::Ident
             && !matches!(k, K::Name | K::SurfaceKey)
-            || matches!(ck, K::Bang | K::Question) && k == K::Param
+            || ck == K::Question && k == K::Param
         {
             b.map.anchor(Anchor::Modifier, t.range())
         }
@@ -1795,7 +1795,7 @@ impl<'a> Builder<'a> {
             }
             return Ok(V::Stmt(S::Expr(expr)));
         }
-        let binding = if has(c, K::Bind) || has(c, K::ColonEq) {
+        let binding = if has(c, K::Bind) {
             BindOp::Writable
         } else if has(c, K::BindForward) {
             BindOp::Forward
@@ -2136,6 +2136,10 @@ impl<'a> Builder<'a> {
                     span,
                 )?)
             }
+            // Recovery must not turn obsolete operators into valid ports or writes.
+            K::Param if has(c, K::Bang) => S::Error,
+            K::Provide if has(c, K::ColonEq) => S::Error,
+            K::Binding if has(c, K::ColonEq) => S::Expr(self.expr(E::Error, span)?),
             K::Binding if binding == BindOp::Value => S::Expr(expr.ok_or(ArenaError)?),
             K::Binding => return Ok(V::Binding(binding, self.block(c)?)),
             K::Property | K::Actual | K::ContextEntry => {
@@ -2161,12 +2165,11 @@ impl<'a> Builder<'a> {
                 )?)
             }
             K::Param | K::SkinParam | K::FnParam => {
-                let state_initializer =
-                    if word(c, "inout") && !has(c, K::Question) && !has(c, K::Bang) {
-                        expr.and_then(|e| self.state_initializer(e))
-                    } else {
-                        None
-                    };
+                let state_initializer = if word(c, "inout") && !has(c, K::Question) {
+                    expr.and_then(|e| self.state_initializer(e))
+                } else {
+                    None
+                };
                 let inout_kind = word(c, "inout").then(|| {
                     if has(c, K::Question) {
                         InoutKind::Relay
@@ -2800,7 +2803,7 @@ mod adr0029 {
     #[test]
     fn ownership_agrees_with_ast_including_recovered_relay_defaults() {
         let parsed = parse("@fret(1)
-component P(inout x: Bool, inout? y: Bool?, inout? bad: Int = state(0), inout z: Int = state(/*init*/ inc(2)), inout old: Bool? = null, inout! required: Bool, inout: Bool, ordinary: Int = state(1), inout other: Int = pkg::state(1), inout pair: Int = state(1, 2), inout named: Int = state(x: 1)) {}");
+component P(inout x: Bool, inout? y: Bool?, inout? bad: Int = state(0), inout z: Int = state(/*init*/ inc(2)), inout old: Bool? = null, inout required: Bool, inout: Bool, ordinary: Int = state(1), inout other: Int = pkg::state(1), inout pair: Int = state(1, 2), inout named: Int = state(x: 1)) {}");
         assert_eq!(parsed.diagnostics().len(), 1);
         let lowered = lower(parsed.cursor()).unwrap();
         lowered.validate().unwrap();

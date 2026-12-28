@@ -108,7 +108,7 @@ fn studio_workbench_typed_tree() {
             .nth(1)
             .unwrap()
             .mode(),
-        ParamMode::RequiredInout
+        ParamMode::Inout
     );
     let studio = component(&module, "StudioWorkbench");
     assert_eq!(

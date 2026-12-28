@@ -454,6 +454,20 @@ impl<'a> Parser<'a> {
         });
     }
 
+    pub(super) fn writable_binding(&mut self) {
+        if self.kind() == K::ColonEq {
+            self.error(
+                D::UnexpectedToken,
+                "use `<=>` instead of `:=` for a writable binding",
+            );
+            self.bump();
+            self.newlines();
+        } else if !self.expect_cont(K::Bind) {
+            return;
+        }
+        self.writable();
+    }
+
     pub(super) fn binding(&mut self) {
         self.node(K::Binding, |p| {
             if p.eat_cont(K::Colon) {
@@ -461,8 +475,8 @@ impl<'a> Parser<'a> {
             } else {
                 if p.eat_cont(K::BindForward) {
                     p.expr();
-                } else if p.eat_cont(K::ColonEq) || p.expect_cont(K::Bind) {
-                    p.writable();
+                } else {
+                    p.writable_binding();
                 }
                 if p.at("using") {
                     p.node(K::Policy, |p| {

@@ -379,94 +379,37 @@ impl ExprChecker<'_> {
             .or(val_ty)
             .map(|t| self.resolver.types.list_elem(t).unwrap_or(t))
             .map(|t| self.resolver.types.strip_option(t));
-        let mut thumbs = 0;
-        let mut dynamic = false;
-        let mut container = None;
-        if matches!(
+        let wires = crate::sema::component::structure::event_wires(
+            self.universe,
+            self.owner.file,
+            b,
+            node_body_block(b, node),
             ctrl,
-            Slider | Listbox | Accordion | Sortable | SlotTransfer | TreeView | ToggleGroup | Tabs
-        ) {
-            let mut queue = vec![(node_body_block(b, node)?, false)];
-            while let Some((sc, nested)) = queue.pop() {
-                for s in b.block(sc).unwrap_or_default() {
-                    match *s {
-                        HirStmt::Control(
-                            Control::If | Control::For | Control::Scope | Control::Else,
-                            x,
-                        ) => queue.push((x, true)),
-                        HirStmt::Node(id) => {
-                            if let Some(child) = b.nodes().get(id) {
-                                if let Some(x) = node_body_block(b, child) {
-                                    queue.push((x, nested));
-                                }
-                                for part in b.block(child.children).unwrap_or_default() {
-                                    if let HirStmt::Part(p) = *part
-                                        && let Some(part) = b.parts().get(p)
-                                    {
-                                        let name = b.text(part.name)?;
-                                        if name == "thumb" {
-                                            thumbs += 1;
-                                            dynamic |= nested;
-                                        }
-                                        let mut keys = Vec::new();
-                                        let key_part = match ctrl {
-                                            Listbox => name == "option",
-                                            Accordion => matches!(name, "trigger" | "content"),
-                                            TreeView | ToggleGroup => name == "item",
-                                            Tabs => name == "tab",
-                                            SlotTransfer => name == "slot",
-                                            Sortable => {
-                                                matches!(name, "sortable_item" | "sortable_list")
-                                            }
-                                            _ => false,
-                                        };
-                                        if !key_part {
-                                            continue;
-                                        }
-                                        if let Some(k) = node_prop_expr(b, child, "item_key") {
-                                            keys.push(k);
-                                        } else if let Some(k) = node_prop_expr(b, child, "id")
-                                            .or_else(|| node_prop_expr(b, child, "row_key"))
-                                        {
-                                            keys.push(k);
-                                        }
-                                        // A node key supplies a fallback only for a missing or nullable item key.
-                                        if let Some(k) = node_prop_expr(b, child, "key")
-                                            && keys.first().is_none_or(|&primary| {
-                                                let ty = self.check_expr(primary, env, None);
-                                                self.resolver.types.is_option(ty)
-                                                    || self.resolver.types.is_unknown(ty)
-                                            })
-                                        {
-                                            keys.push(k);
-                                        }
-                                        for k in keys {
-                                            let t = self.check_expr(k, env, None);
-                                            let t = self.resolver.types.strip_option(t);
-                                            if self.resolver.types.is_unknown(t) {
-                                                continue;
-                                            }
-                                            let slot = if name == "sortable_list" {
-                                                &mut container
-                                            } else {
-                                                &mut item
-                                            };
-                                            if slot.is_some_and(|prev| prev != t) && ctrl != Slider
-                                            {
-                                                self.resolver.error_at(
-                                                    self.owner,
-                                                    id,
-                                                    "E205",
-                                                    "conflicting RowKey type",
-                                                );
-                                            }
-                                            *slot = Some(t);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
+        );
+        let mut container = None;
+        for (nodes, slot) in [
+            (&wires.items, &mut item),
+            (&wires.containers, &mut container),
+        ] {
+            for &id in nodes {
+                let child = b.nodes().get(id)?;
+                // A presentation key is a fallback only for absent or nullable item keys.
+                for k in crate::sema::component::structure::event_keys(b, child)
+                    .into_iter()
+                    .flatten()
+                {
+                    let ty = self.check_expr(k, env, None);
+                    let t = self.resolver.types.strip_option(ty);
+                    if self.resolver.types.is_unknown(t) {
+                        continue;
+                    }
+                    if slot.is_some_and(|prev| prev != t) {
+                        self.resolver
+                            .error_at(self.owner, id, "E205", "conflicting RowKey type");
+                    }
+                    *slot = Some(t);
+                    if !self.resolver.types.is_option(ty) {
+                        break;
                     }
                 }
             }
@@ -488,13 +431,13 @@ impl ExprChecker<'_> {
             (ToastViewport, "expanded_change") => one("expanded", boolean),
             (Rating, "change") => one("value", number),
             (Slider, "change") => {
-                if dynamic {
+                if wires.dynamic_thumbs {
                     self.resolver
                         .error_owner(self.owner, "E205", "dynamic Slider value shape");
                 }
                 one(
                     "value",
-                    if thumbs > 1
+                    if wires.thumbs > 1
                         || val_ty.is_some_and(|ty| self.resolver.types.list_elem(ty).is_some())
                     {
                         self.resolver.types.list(number)

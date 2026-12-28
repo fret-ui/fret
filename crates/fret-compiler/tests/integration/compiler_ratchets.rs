@@ -457,7 +457,7 @@ export component App() { Glyph(fill: $T.c) }
 #[test]
 fn rating_has_a_numeric_port_and_boolean_options() {
     let source = r#"
-export component App(inout! score: Number) wraps headless::Rating {
+export component App(inout score: Number) wraps headless::Rating {
     event changed(Number)
     row(value <=> score, count: 5, allow_half: true, allow_clear: false) {
         on change(next) => emit self::changed(next)
@@ -827,7 +827,7 @@ export component App() {
 }
 
 #[test]
-fn slider_change_uses_forwarded_values_or_resolved_thumb_parts() {
+fn slider_change_uses_forwarded_values_or_resolved_thumb_wires() {
     let source = r#"
 component Range(...root: Props<Layout>) wraps headless::Slider {
     event changed(List<Number>)
@@ -873,7 +873,53 @@ export component App() {
 }
 
 #[test]
-fn native_selection_uses_part_keys_and_forwarded_modes() {
+fn native_payloads_follow_wires_across_components_and_stop_at_nested_controllers() {
+    let slider = r#"
+export component Grip() wraps headless::Slider::Thumb { row }
+export component App() {
+    event changed(List<Number>)
+    slider {
+        on change(next) => emit self::changed(next)
+        row @wire(headless::Slider::Track) {
+            Grip()
+            row @wire(headless::Slider::Thumb) as part handle
+        }
+    }
+}"#;
+    clean(&package("app", slider));
+    rejects(
+        &package(
+            "app",
+            &slider.replace("Grip()\n", "row as part thumb; slider { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) as part thumb }\n"),
+        ),
+        "E205",
+        "",
+    );
+    let choices = r#"
+export component App() {
+    event picked(List<String>)
+    listbox(multiple: true) {
+        on select(keys) => emit self::picked(keys)
+        row(item_key: "one") @wire(headless::Listbox::Option) as part caption
+    }
+}"#;
+    clean(&package("app", choices));
+    clean(&package("app", &choices.replace(" as part caption", "")));
+    rejects(
+        &package(
+            "app",
+            &choices.replace(
+                "@wire(headless::Listbox::Option) as part caption",
+                "as part option; listbox { row(item_key: 42) @wire(headless::Listbox::Option) as part option }",
+            ),
+        ),
+        "E205",
+        "RowKey type",
+    );
+}
+
+#[test]
+fn native_selection_uses_wire_keys_and_forwarded_modes() {
     let source = r#"
 component OptionRoot(id: String, ...root: Props<Paint>) { row(item_key: id, ...root) }
 component OptionSurface(id: String, ...root: Props<Paint>) { OptionRoot(id: id, ...root) }

@@ -39,7 +39,8 @@ pub(crate) fn state_receiver(b: &BodyHir, id: ExprId) -> Option<StateReceiver> {
 enum Site {
     Prop(u8, String),
     Role(u8, u8),
-    Slot,
+    Slot(String),
+    Fill(String, Option<Box<Site>>),
 }
 enum Walk {
     Block(Block, Rc<Tree>),
@@ -49,13 +50,33 @@ enum Walk {
     Merge { alternative: bool },
     Loop,
     Controller(&'static ControllerSpec, Counts),
-    ConsumeControllers(BTreeSet<u8>),
+    CollectFill(String),
+    RequireRoles(String, BTreeSet<(u8, u8)>),
+    CheckFills(OwnerId),
     SlotFallback(String),
     Discard,
 }
 #[derive(Clone, Default)]
 struct Counts(BTreeMap<Site, (u32, u32)>);
+fn placed_at(placement: Placement, roles: &[Option<&str>]) -> bool {
+    let direct = roles.len() == 1;
+    match placement {
+        Placement::DirectChild => direct,
+        Placement::Descendant => true,
+        Placement::DescendantOf(k) => roles.contains(&Some(k)),
+        Placement::DirectChildOrChildOf(k) => direct || roles.last() == Some(&Some(k)),
+    }
+}
+
 impl Counts {
+    fn add_roles(&mut self, roles: &WireCounts) {
+        for (&(controller, role), &(lo, hi)) in roles {
+            let entry = self.0.entry(Site::Role(controller, role)).or_default();
+            entry.0 = entry.0.saturating_add(lo);
+            entry.1 = entry.1.saturating_add(hi);
+        }
+    }
+
     fn add(&mut self, k: Site) {
         let n = self.0.entry(k).or_default();
         n.0 += 1;
@@ -84,7 +105,7 @@ struct Tree {
     portal: Option<NodeId>,
     providers: BTreeSet<String>,
     ancestors: BTreeSet<crate::hir::Symbol>,
-    roles: Vec<Option<&'static str>>,
+    paths: BTreeSet<WirePath>,
     controller: Option<&'static ControllerSpec>,
     slot_controllers: BTreeSet<u8>,
     nested_controller: bool,
@@ -95,12 +116,15 @@ impl Tree {
         self.portal = Some(node);
         self.providers.clear();
     }
-    fn fill(&mut self, c: &ComponentContract, name: &str, id: NodeId) -> Option<BTreeSet<u8>> {
+    fn fill(&mut self, c: &ComponentContract, name: &str, id: NodeId) -> bool {
         if c.state_scopes.portal_slots.contains(name) {
             self.portal(id);
         }
         if let Some(names) = c.state_scopes.at_slots.get(name) {
             self.providers.extend(names.iter().cloned());
+        }
+        if let Some(paths) = c.state_scopes.slot_paths.get(name) {
+            self.paths.clone_from(paths);
         }
         if let Some(ctrls) = c.state_scopes.slot_controllers.get(name)
             && !ctrls.is_empty()
@@ -113,10 +137,30 @@ impl Tree {
                 })
                 .flatten();
             self.nested_controller = true;
-            self.roles.clear();
-            return Some(ctrls.clone());
+            return true;
         }
-        None
+        false
+    }
+}
+
+fn fill_name(b: &BodyHir, stmt: HirStmt) -> Option<&str> {
+    match stmt {
+        HirStmt::Control(Control::Fill(_), a) => Some(
+            b.block(a)?
+                .iter()
+                .find_map(|s| match *s {
+                    HirStmt::Label(k) => b.text(k),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+        ),
+        HirStmt::Forward(id) => {
+            let f = b.forwards().get(id)?;
+            (f.kind == ForwardKind::Slot)
+                .then(|| f.inner.and_then(|s| b.text(s)).unwrap_or_default())
+        }
+        other if is_flow_stmt(other) => Some(""),
+        _ => None,
     }
 }
 
@@ -209,6 +253,13 @@ impl Check<'_, '_> {
         if t.portal.is_some() {
             self.scopes.portal_slots.insert(k.into());
         }
+        if t.controller.is_some() || !t.slot_controllers.is_empty() {
+            self.scopes
+                .slot_paths
+                .entry(k.into())
+                .or_default()
+                .extend(t.paths.iter().cloned());
+        }
         if t.nested_controller {
             let entry = self
                 .scopes
@@ -258,14 +309,75 @@ impl Check<'_, '_> {
                 Walk::Controller(controller, defaults) => {
                     let children = counts.last_mut().expect("controller path counts");
                     children.merge(defaults, false);
-                    self.check_counts(controller, children);
+                    self.check_counts(controller, children, true);
                     children.0.retain(|k, _| matches!(k, Site::Prop(..)));
                 }
-                Walk::ConsumeControllers(ctrls) => {
+                Walk::RequireRoles(name, required) => {
+                    let actual = counts.last().expect("replacement counts");
+                    for (controller, role) in required {
+                        if actual
+                            .0
+                            .get(&Site::Role(controller, role))
+                            .is_none_or(|&(lo, _)| lo == 0)
+                            && let Some(wire) = WireRole::from_ids(controller, role)
+                            && let Some(spec) = wire.spec()
+                        {
+                            self.r.error_owner(
+                                self.owner,
+                                "E205",
+                                format!("fill {name} requires @wire role {}", spec.nominal),
+                            );
+                        }
+                    }
+                }
+                Walk::CollectFill(name) => {
                     let children = counts.last_mut().expect("slot controller counts");
-                    children
-                        .0
-                        .retain(|k, _| !matches!(k, Site::Role(c, _) if ctrls.contains(c)));
+                    children.0 = std::mem::take(&mut children.0)
+                        .into_iter()
+                        .map(|(key, range)| {
+                            let key = match key {
+                                Site::Prop(..) => key,
+                                _ => Site::Fill(name.clone(), Some(Box::new(key))),
+                            };
+                            (key, range)
+                        })
+                        .collect();
+                    // Preserve even an empty replacement, which suppresses its fallback.
+                    children.add(Site::Fill(name, None));
+                }
+                Walk::CheckFills(owner) => {
+                    let children = counts.last_mut().expect("collected fills");
+                    let scopes = &self
+                        .r
+                        .universe
+                        .component_contract(owner)
+                        .expect("callee")
+                        .state_scopes;
+                    for group in &scopes.nested_controllers {
+                        let mut effective = Counts::default();
+                        effective.add_roles(&group.fixed);
+                        for slot in &group.slots {
+                            let mut filled = false;
+                            for (key, &range) in &children.0 {
+                                if let Site::Fill(name, site) = key
+                                    && name == slot
+                                {
+                                    filled = true;
+                                    let Some(site) = site else { continue };
+                                    let n = effective.0.entry((**site).clone()).or_default();
+                                    n.0 = n.0.saturating_add(range.0);
+                                    n.1 = n.1.saturating_add(range.1);
+                                }
+                            }
+                            if !filled && let Some(fallback) = scopes.slot_wire_roles.get(slot) {
+                                effective.add_roles(fallback);
+                            }
+                        }
+                        if let Some(ctrl) = CONTROLLERS.iter().find(|c| c.id.0 == group.id) {
+                            self.check_counts(ctrl, &effective, true);
+                        }
+                    }
+                    children.0.retain(|k, _| !matches!(k, Site::Fill(..)));
                 }
                 Walk::SlotFallback(slot_name) => {
                     let fallback = counts.last_mut().expect("slot fallback counts");
@@ -312,36 +424,49 @@ impl Check<'_, '_> {
         {
             let mut filled = (*t).clone();
             filled.fill = None;
-            let key = match stmt {
-                HirStmt::Control(Control::Fill(_), a) => {
-                    b.block(a).unwrap_or_default().iter().find_map(|s| {
-                        if let HirStmt::Label(k) = *s {
-                            b.text(k)
-                        } else {
-                            None
-                        }
-                    })
+            if matches!(
+                stmt,
+                HirStmt::Control(Control::ExportGroup(_) | Control::Scope, _)
+            ) {
+                filled.fill = t.fill;
+            } else if let Some(name) = fill_name(b, stmt) {
+                if filled.fill(c, name, n) {
+                    pending.push(Walk::CollectFill(name.into()));
                 }
-                HirStmt::Forward(id) => b
-                    .forwards()
-                    .get(id)
-                    .and_then(|f| f.inner)
-                    .and_then(|k| b.text(k)),
-                HirStmt::Control(Control::ExportGroup(_) | Control::Scope, _) => {
-                    filled.fill = t.fill;
-                    None
+                let scopes = &c.state_scopes;
+                let required = scopes.slot_required_roles.get(name);
+                if let HirStmt::Forward(id) = stmt
+                    && let Some(f) = b.forwards().get(id)
+                {
+                    let outer = f
+                        .effective_outer
+                        .and_then(|s| b.text(s))
+                        .unwrap_or_default();
+                    if let Some(roles) = required {
+                        self.scopes
+                            .slot_required_roles
+                            .entry(outer.into())
+                            .or_default()
+                            .extend(roles);
+                    }
+                    // A true delegation inherits the inner fallback unless the caller overrides it.
+                    let scope = |block| {
+                        b.block(block)?.iter().find_map(|s| match *s {
+                            HirStmt::Control(Control::Scope, inner) => Some(inner),
+                            _ => None,
+                        })
+                    };
+                    let custom = scope(f.payload).and_then(scope).is_some();
+                    if !custom && let Some(roles) = scopes.slot_wire_roles.get(name) {
+                        self.scopes
+                            .slot_wire_roles
+                            .insert(outer.into(), roles.clone());
+                    }
+                } else if let Some(required) = required
+                    && matches!(stmt, HirStmt::Control(Control::Fill(_), _))
+                {
+                    pending.push(Walk::RequireRoles(name.into(), required.clone()));
                 }
-                _ => None,
-            };
-            if filled.fill.is_none()
-                && (is_flow_stmt(stmt)
-                    || matches!(
-                        stmt,
-                        HirStmt::Control(Control::Fill(_), _) | HirStmt::Forward(_)
-                    ))
-                && let Some(ctrls) = filled.fill(c, key.unwrap_or_default(), n)
-            {
-                pending.push(Walk::ConsumeControllers(ctrls));
             }
             Rc::new(filled)
         } else {
@@ -373,12 +498,10 @@ impl Check<'_, '_> {
                     let sname = slot.name.and_then(|k| b.text(k)).unwrap_or_default();
                     self.slot(sname, &t);
                     let mut c = Counts::default();
-                    c.add(Site::Slot);
+                    c.add(Site::Slot(sname.into()));
                     result.push(c);
                     pending.push(Walk::Merge { alternative: false });
-                    if !t.nested_controller {
-                        pending.push(Walk::SlotFallback(sname.to_owned()));
-                    }
+                    pending.push(Walk::SlotFallback(sname.to_owned()));
                     pending.push(Walk::Block(slot.contract, t));
                     return;
                 }
@@ -392,12 +515,10 @@ impl Check<'_, '_> {
                             .unwrap_or_default();
                         self.slot(sname, &t);
                         let mut c = Counts::default();
-                        c.add(Site::Slot);
+                        c.add(Site::Slot(sname.into()));
                         result.push(c);
                         pending.push(Walk::Merge { alternative: false });
-                        if !t.nested_controller {
-                            pending.push(Walk::SlotFallback(sname.to_owned()));
-                        }
+                        pending.push(Walk::SlotFallback(sname.to_owned()));
                     }
                     pending.push(Walk::Block(f.payload, t));
                     return;
@@ -597,7 +718,7 @@ impl Check<'_, '_> {
                                             bit & !c.root_capability_mask.unwrap_or_default() != 0
                                                 || c.root_exclusions.contains(name)
                                         }
-                                        Site::Role(_, _) | Site::Slot => false,
+                                        Site::Role(_, _) | Site::Slot(_) | Site::Fill(..) => false,
                                     })
                                 {
                                     self.r.error_at(
@@ -630,20 +751,18 @@ impl Check<'_, '_> {
             && let Some(spec) = w.spec()
         {
             role = Some(spec.name);
-            let direct = t.roles.len() == 1;
-            let placed = match spec.placement {
-                Placement::DirectChild => direct,
-                Placement::Descendant => true,
-                Placement::DescendantOf(k) => t.roles.contains(&Some(k)),
-                Placement::DirectChildOrChildOf(k) => direct || t.roles.last() == Some(&Some(k)),
-            };
+            let placed = t
+                .paths
+                .iter()
+                .filter(|p| p.owner == w.controller.0)
+                .all(|path| placed_at(spec.placement, &path.roles));
             if root_wire.is_none()
                 && ((t
                     .controller
                     .is_some_and(|ctrl| ctrl.id != w.controller || !placed))
                     || (t.controller.is_none()
                         && !t.slot_controllers.is_empty()
-                        && !t.slot_controllers.contains(&w.controller.0)))
+                        && (!placed || !t.slot_controllers.contains(&w.controller.0))))
             {
                 self.r.error_at(
                     self.owner,
@@ -673,38 +792,11 @@ impl Check<'_, '_> {
                     .wraps
                     .as_ref()
                     .is_some_and(|w| w.wire_role.is_none() && w.controller_id.is_some());
-                let mut filled_slots: BTreeSet<&str> = BTreeSet::new();
-                if !c.state_scopes.slot_wire_roles.is_empty() {
-                    for s in node_items(b, node) {
-                        match s {
-                            HirStmt::Control(Control::Fill(_), a) => {
-                                let name = b
-                                    .block(a)
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .find_map(|st| match *st {
-                                        HirStmt::Label(k) => b.text(k),
-                                        _ => None,
-                                    })
-                                    .unwrap_or_default();
-                                filled_slots.insert(name);
-                            }
-                            HirStmt::Forward(fid) => {
-                                if let Some(f) = b.forwards().get(fid)
-                                    && f.kind == ForwardKind::Slot
-                                {
-                                    filled_slots.insert(
-                                        f.inner.and_then(|k| b.text(k)).unwrap_or_default(),
-                                    );
-                                }
-                            }
-                            other if is_flow_stmt(other) => {
-                                filled_slots.insert("");
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                let filled_slots: BTreeSet<_> = node_body_block(b, node)
+                    .into_iter()
+                    .flat_map(|body| super::structure::flattened(b, body))
+                    .filter_map(|&s| fill_name(b, s))
+                    .collect();
                 let merge_roles = |roles: &BTreeMap<(u8, u8), (u32, u32)>,
                                    counts: &mut Counts,
                                    r: &mut HirResolver<'_>| {
@@ -738,13 +830,12 @@ impl Check<'_, '_> {
                     &c.state_scopes.wire_roles
                 };
                 merge_roles(roles, target, self.r);
-                for (sname, roles) in &c.state_scopes.slot_wire_roles {
-                    if !filled_slots.contains(sname.as_str()) {
+                for (name, roles) in &c.state_scopes.slot_wire_roles {
+                    if !filled_slots.contains(name.as_str())
+                        && !c.state_scopes.slot_controllers.contains_key(name)
+                    {
                         merge_roles(roles, target, self.r);
                     }
-                }
-                if c.state_scopes.has_wire_slot {
-                    counts.add(Site::Slot);
                 }
             }
             t.fill = Some((c.owner, id));
@@ -767,9 +858,25 @@ impl Check<'_, '_> {
             t.controller = Some(ctrl);
             t.slot_controllers.clear();
             t.nested_controller = true;
-            t.roles.clear();
+            t.paths.clear();
         }
-        t.roles.push(role);
+        if t.paths.is_empty() {
+            if let Some(ctrl) = t.controller {
+                t.paths.insert(WirePath {
+                    owner: ctrl.id.0,
+                    roles: vec![role],
+                });
+            }
+        } else {
+            t.paths = t
+                .paths
+                .into_iter()
+                .map(|mut path| {
+                    path.roles.push(role);
+                    path
+                })
+                .collect();
+        }
         result.push(counts);
         pending.push(Walk::Merge { alternative: false });
         if let Some(ctrl) = nested {
@@ -782,19 +889,95 @@ impl Check<'_, '_> {
             }
             pending.push(Walk::Controller(ctrl, defaults));
         }
+        if let Some(c) = c
+            && !c.state_scopes.nested_controllers.is_empty()
+        {
+            pending.push(Walk::CheckFills(c.owner));
+        }
         pending.push(Walk::Block(node.children, Rc::new(t)));
     }
-    fn check_counts(&mut self, c: &ControllerSpec, counts: &Counts) {
-        let has_slot = counts.0.contains_key(&Site::Slot);
-        for spec in c.roles {
-            let (lo, hi) = counts
+    fn check_counts(&mut self, c: &ControllerSpec, counts: &Counts, nested: bool) {
+        let slots: Vec<_> = counts
+            .0
+            .keys()
+            .filter_map(|site| match site {
+                Site::Slot(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        if nested && !slots.is_empty() {
+            let fixed = counts
                 .0
-                .get(&Site::Role(c.id.0, spec.wire.role.0))
+                .iter()
+                .filter_map(|(site, &range)| match *site {
+                    Site::Role(ctrl, role) if ctrl == c.id.0 => Some(((ctrl, role), range)),
+                    _ => None,
+                })
+                .collect();
+            self.scopes.nested_controllers.push(SlotController {
+                id: c.id.0,
+                slots: slots.iter().copied().cloned().collect(),
+                fixed,
+            });
+        }
+        let mut effective = counts.clone();
+        for &slot in &slots {
+            if let Some(fallback) = self.scopes.slot_wire_roles.get(slot) {
+                effective.add_roles(fallback);
+            }
+        }
+        for spec in c.roles {
+            let key = (c.id.0, spec.wire.role.0);
+            let (lo, hi) = effective
+                .0
+                .get(&Site::Role(key.0, key.1))
                 .copied()
                 .unwrap_or_default();
-            let missing = !has_slot
-                && ((matches!(spec.cardinality, Cardinality::One) && lo == 0)
-                    || (matches!(spec.cardinality, Cardinality::OneOrMore) && hi == 0));
+            let required = matches!(spec.cardinality, Cardinality::One | Cardinality::OneOrMore);
+            let mut missing =
+                required && (hi == 0 || spec.cardinality == Cardinality::One && lo == 0);
+            if required {
+                // A fallback that supplies a mandatory endpoint binds that obligation to
+                // its slot. Optional decoration roles can disappear with the fallback.
+                for &slot in &slots {
+                    if self
+                        .scopes
+                        .slot_wire_roles
+                        .get(slot)
+                        .and_then(|r| r.get(&key))
+                        .is_some_and(|&(lo, _)| lo > 0)
+                    {
+                        self.scopes
+                            .slot_required_roles
+                            .entry(slot.clone())
+                            .or_default()
+                            .insert(key);
+                    }
+                }
+            }
+            if missing {
+                let mut eligible = slots.iter().copied().filter(|slot| {
+                    self.scopes.slot_paths.get(*slot).is_some_and(|paths| {
+                        paths.iter().any(|p| p.owner == c.id.0)
+                            && paths
+                                .iter()
+                                .filter(|p| p.owner == c.id.0)
+                                .all(|path| placed_at(spec.placement, &path.roles))
+                    })
+                });
+                // Ambiguous slots remain a joint constraint on this instance. At the
+                // call site all filled slots and the remaining fallbacks are checked together.
+                if let Some(first) = eligible.next() {
+                    if eligible.next().is_none() {
+                        self.scopes
+                            .slot_required_roles
+                            .entry(first.clone())
+                            .or_default()
+                            .insert(key);
+                    }
+                    missing = false;
+                }
+            }
             let too_many = spec.max_count.is_some_and(|m| {
                 if m == 1 {
                     hi > 1
@@ -896,7 +1079,6 @@ pub(super) fn validate<'a>(
     if let Some(ctrl) = controller
         && owns_controller
     {
-        let mut effective = counts.clone();
         for (site, &range) in &counts.0 {
             if let Site::Role(controller, role) = *site {
                 check
@@ -905,24 +1087,14 @@ pub(super) fn validate<'a>(
                     .insert((controller, role), range);
             }
         }
-        for roles in check.scopes.slot_wire_roles.values() {
-            for (&(controller, role), &(lo, hi)) in roles {
-                let bounds = effective.0.entry(Site::Role(controller, role)).or_default();
-                bounds.0 = bounds.0.saturating_add(lo);
-                bounds.1 = bounds.1.saturating_add(hi);
-            }
-        }
-        check.check_counts(ctrl, &effective);
+        check.check_counts(ctrl, &counts, false);
     } else {
         for (site, &range) in &counts.0 {
             match *site {
                 Site::Role(ctrl_id, role_id) => {
                     check.scopes.wire_roles.insert((ctrl_id, role_id), range);
                 }
-                Site::Slot => {
-                    check.scopes.has_wire_slot = true;
-                }
-                Site::Prop(..) => {}
+                Site::Slot(_) | Site::Fill(..) | Site::Prop(..) => {}
             }
         }
     }

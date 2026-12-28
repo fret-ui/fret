@@ -987,8 +987,8 @@ export component App() {
 #[test]
 fn host_bus_keeps_distinct_wraps_of_the_same_controller() {
     let output = app(r#"
-component First(inout! value: Number) wraps headless::Slider { row(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
-component Second(inout! value: Number) wraps headless::Slider { row(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
+component First(inout value: Number) wraps headless::Slider { row(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
+component Second(inout value: Number) wraps headless::Slider { row(value <=> value) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
 component Third() wraps headless::Slider { row { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) } }
 export component App() {
     state value: Number = 1.0

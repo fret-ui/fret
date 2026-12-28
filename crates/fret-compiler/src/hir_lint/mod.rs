@@ -390,11 +390,7 @@ impl Walk<'_> {
         let is_root = sema::component::component_body_block(b)
             .and_then(|block| b.block(block))
             .is_some_and(|s| s.contains(&HirStmt::Node(id)));
-        let has_part = b
-            .block(node.children)
-            .unwrap_or_default()
-            .iter()
-            .any(|s| matches!(s, HirStmt::Part(_)));
+        let has_part = part(b, node).is_some();
         let node_wrapped = if is_root {
             self.wrapped_controller
         } else if matches!(self.wrapped_controller, Some(RootController::Host)) && has_part {
@@ -583,7 +579,9 @@ impl Walk<'_> {
         if (click && matches!(tag.as_str(), "row" | "col" | "frame")
             || tag == "button" && disallowed)
             && !matches!(component, Some("Button" | "IconButton"))
+            // This authoring rule targets raw shells, excluding named visual subparts.
             && matches!(part(b, node), None | Some("root"))
+            && wire_role(b, node).is_none()
             && !(is_root
                 && matches!(
                     self.wrapped_controller,

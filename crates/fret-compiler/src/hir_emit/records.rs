@@ -509,6 +509,8 @@ impl Owner<'_, '_> {
         if tag == Tag::Provide {
             let value = if control == Control::Provide(BindOp::Writable) {
                 self.writable(nested(self.body, block, Control::Place)?)?.1
+            } else if control == Control::Provide(BindOp::Forward) {
+                self.forward_value(expr.ok_or(INVALID)?, Some(ty))?
             } else {
                 self.expr(expr.ok_or(INVALID)?, Some(ty))?
             };
@@ -3614,58 +3616,14 @@ impl Owner<'_, '_> {
             })
     }
 
-    fn part_key_and_thumbs(
-        &self,
-        children: Option<Block>,
-        part_names: &[&str],
-    ) -> (Option<u16>, usize) {
-        let mut stack: Vec<Block> = children.into_iter().collect();
-        let mut key_ty: Option<u16> = None;
-        let mut count_parts = 0usize;
-        let b = self.body;
-        while let Some(block) = stack.pop() {
-            for &st in b.block(block).unwrap_or_default() {
-                match st {
-                    HirStmt::Node(nid) => {
-                        if let Some(node) = b.nodes().get(nid) {
-                            let child_stmts = b.block(node.children).unwrap_or_default();
-                            let matches_part = child_stmts.iter().any(|s| {
-                                matches!(
-                                    *s,
-                                    HirStmt::Part(p)
-                                        if b.parts()
-                                            .get(p)
-                                            .and_then(|vp| b.text(vp.name))
-                                            .is_some_and(|n| part_names.contains(&n))
-                                )
-                            });
-                            if matches_part {
-                                count_parts += 1;
-                                // An explicit item_key owns the event payload. The node's
-                                // presentation key can have an unrelated type.
-                                if key_ty.is_none() {
-                                    key_ty = sema::component::node_prop_expr(b, node, "item_key")
-                                        .or_else(|| sema::component::node_prop_expr(b, node, "key"))
-                                        .and_then(|e| self.infer_key_expr_ty(e));
-                                }
-                            }
-                            stack.push(node.children);
-                        }
-                    }
-                    HirStmt::Control(_, inner) | HirStmt::ValueArm(inner) => stack.push(inner),
-                    HirStmt::Slot(sid) => {
-                        if part_names.contains(&"thumb") {
-                            count_parts = count_parts.saturating_add(2);
-                        }
-                        if let Some(slot) = b.slots().get(sid) {
-                            stack.push(slot.contract);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        (key_ty, count_parts)
+    fn wire_key_type(&self, nodes: &[NodeId]) -> Option<u16> {
+        nodes.iter().find_map(|&id| {
+            let node = self.body.nodes().get(id)?;
+            sema::component::structure::event_keys(self.body, node)
+                .into_iter()
+                .flatten()
+                .find_map(|e| self.infer_key_expr_ty(e))
+        })
     }
 
     fn infer_key_expr_ty(&self, e: ExprId) -> Option<u16> {
@@ -3731,33 +3689,20 @@ impl Owner<'_, '_> {
             }
         };
 
-        let part_names: &[&str] = match controller {
-            Slider => &["thumb"],
-            Tabs => &["tab"],
-            Accordion => &["trigger", "content"],
-            TreeView | CheckboxGroup | ToggleGroup | RadioGroup | Menu | MenuItem | MenuBar => {
-                &["item"]
-            }
-            Listbox | Select | Combobox | CommandPalette => &["option"],
-            SlotTransfer => &["slot"],
-            Sortable => &["sortable_item"],
-            _ => &[],
-        };
-        let (part_key, part_count) = if part_names.is_empty() {
-            (None, 0)
-        } else {
-            self.part_key_and_thumbs(children, part_names)
-        };
-
+        let wires = sema::component::structure::event_wires(
+            self.resolver.universe,
+            self.origin.file,
+            self.body,
+            children,
+            controller,
+        );
+        let item_key = self.wire_key_type(&wires.items);
+        let list_key = self.wire_key_type(&wires.containers);
         let key_from_val =
             value_ty.map(|ty| self.image.types.list_elem(ty).unwrap_or(ty) & !NULLABLE_TYPE_BIT);
-        let row_key = part_key
+        let row_key = item_key
             .or(key_from_val)
-            .or_else(|| {
-                (controller == Sortable)
-                    .then(|| self.part_key_and_thumbs(children, &["sortable_list"]).0)
-                    .flatten()
-            })
+            .or(list_key)
             .or_else(|| {
                 (controller == Sortable)
                     .then(|| {
@@ -3782,14 +3727,7 @@ impl Owner<'_, '_> {
             })
             .unwrap_or(TY_U64_ID);
         let optional_key = row_key | NULLABLE_TYPE_BIT;
-        let container_key = if controller == Sortable {
-            self.part_key_and_thumbs(children, &["sortable_list"])
-                .0
-                .unwrap_or(row_key)
-                | NULLABLE_TYPE_BIT
-        } else {
-            optional_key
-        };
+        let container_key = list_key.unwrap_or(row_key) | NULLABLE_TYPE_BIT;
         let selected_key = if value_ty == Some(row_key) {
             row_key
         } else {
@@ -3807,7 +3745,8 @@ impl Owner<'_, '_> {
                 .flatten()
                 .any(|e| e.ty & NULLABLE_TYPE_BIT != 0);
         let slider_list = if controller == Slider {
-            if part_count >= 2 || value_ty.is_some_and(|t| self.image.types.list_elem(t).is_some())
+            if wires.thumbs >= 2
+                || value_ty.is_some_and(|t| self.image.types.list_elem(t).is_some())
             {
                 Some(true)
             } else {

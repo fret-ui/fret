@@ -235,10 +235,11 @@ impl Walk<'_> {
             && (body_nodes(b, node).into_iter().any(|h| {
                 b.nodes()
                     .get(h)
-                    .is_some_and(|n| part(b, n) == Some("trigger"))
+                    .is_some_and(|n| wire_role(b, n) == Some("trigger"))
             }) || callee
                 .is_some_and(|c| c.slots.values().any(|s| s.parts.contains("trigger"))));
-        let owns = assigned_action(parent.controller.or(control), part(b, node)) || parent.trigger;
+        let owns =
+            assigned_action(parent.controller.or(control), wire_role(b, node)) || parent.trigger;
         let interactive = role.is_some()
             || action_role(real("role"))
             || activation
@@ -907,7 +908,7 @@ fn slot_placement(
                         u.component_contract(owner)
                             .and_then(|c| c.wraps.as_ref())
                             .and_then(|w| Controller::for_tag(&w.path)),
-                        label,
+                        wire_role(b, n),
                     ) || delegated.is_some() && label == delegated;
                     next.interactive |= action && inner.is_none()
                         || action_role(dot("role"))

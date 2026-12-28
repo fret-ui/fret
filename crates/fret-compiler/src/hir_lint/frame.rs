@@ -36,7 +36,19 @@ impl Frame<'_> {
             let child = match s {
                 HirStmt::Node(h) => {
                     let Some(n) = b.nodes().get(h) else { continue };
-                    let p = part(b, n);
+                    let p = wire_role(b, n).or_else(|| {
+                        let tag = sema::nominal_name(b, n.tag)?;
+                        let owner = self.u.resolve(self.owner.file, &tag)?.owner;
+                        Some(
+                            self.u
+                                .component_contract(owner)?
+                                .wraps
+                                .as_ref()?
+                                .wire_role?
+                                .spec()?
+                                .name,
+                        )
+                    });
                     use Controller::*;
                     if matches!(
                         (self.control, p),
@@ -162,7 +174,7 @@ impl Walk<'_> {
         let viewport = control == ScrollBar
             && body_nodes(b, n)
                 .iter()
-                .any(|&h| b.nodes().get(h).and_then(|n| part(b, n)) == Some("viewport"));
+                .any(|&h| b.nodes().get(h).and_then(|n| wire_role(b, n)) == Some("viewport"));
         let frame = Frame {
             b,
             owner: self.owner,

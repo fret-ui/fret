@@ -77,7 +77,7 @@ impl Walk<'_> {
             Some(RootController::Native(
                 Controller::Button | Controller::HoldButton
             ))
-        ) && (is_root(b, id) || part(b, node) == Some("trigger")))
+        ) && (is_root(b, id) || wire_role(b, node) == Some("trigger")))
             && let Some(item) = self.snapshot.item_id(self.owner.local)
         {
             for stmt in b.block(node.children).unwrap_or_default() {

@@ -496,7 +496,6 @@ impl<'a> Layout<'a> {
             (K::FretHeader, _) => true,
             (_, K::Colon) => right.owner == K::TernaryExpr,
             (_, K::Question) if matches!(right.owner, K::TypeExpr | K::Param) => false,
-            (_, K::Bang) if right.owner == K::Param => false,
             (_, K::Lt | K::Gt) if matches!(right.owner, K::TypeArgs | K::TypeParams) => false,
             (K::Lt, _) if matches!(left.owner, K::TypeArgs | K::TypeParams) => false,
             (K::Bang | K::Minus, _) if left.owner == K::PrefixExpr => false,

@@ -1500,7 +1500,7 @@ fn loop_directives_attach_to_the_source_or_an_eager_inner_loop() {
 fn components_places_slots_and_handlers_have_typed_roles() {
     let source = r#"component PropsExample<T>(
     title: String,
-    inout! item: T,
+    inout item: T,
     inout selection: T? = null,
     ...root: Props<Layout, Paint>,
 ) wraps headless::Example {
@@ -1551,7 +1551,7 @@ fn components_places_slots_and_handlers_have_typed_roles() {
             .collect::<Vec<_>>(),
         [
             ParamMode::Input,
-            ParamMode::RequiredInout,
+            ParamMode::Inout,
             ParamMode::Inout,
             ParamMode::RootProps
         ]
@@ -1586,7 +1586,7 @@ fn components_places_slots_and_handlers_have_typed_roles() {
     assert!(root.descendants().any(|node| node.kind() == K::MatchNode));
     assert!(root.descendants().any(|node| node.kind() == K::ElseHandler));
     assert!(root.descendants().any(|node| node.kind() == K::ElseNode));
-    let p = invalid(parse_top_item, "component C(inout! value: Int = 1) {}");
+    let p = invalid(parse_top_item, "component C(inout? value: Int = 1) {}");
     assert_eq!(
         expect_code(&p, D::DefaultOnRequiredInout).spec_code(),
         Some("E414")
@@ -1880,4 +1880,17 @@ component Wrapper() { Child() {
             .count(),
         1
     );
+}
+
+#[test]
+fn obsolete_port_and_binding_spellings_have_migration_diagnostics() {
+    for (source, replacement) in [
+        ("component C(inout! value: Int) {}", "`inout`"),
+        ("component C() { Child(value := place) }", "`<=>`"),
+        ("component C() { provide channel := place }", "`<=>`"),
+    ] {
+        let p = invalid(parse_top_item, source);
+        assert_eq!(p.diagnostics().len(), 1, "{source}: {:?}", p.diagnostics());
+        assert!(p.diagnostics()[0].message.contains(replacement));
+    }
 }

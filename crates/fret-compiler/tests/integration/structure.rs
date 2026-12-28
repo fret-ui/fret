@@ -78,8 +78,36 @@ fn wrapped_components_require_one_root_and_one_declared_spread_at_that_root() {
 }
 
 #[test]
+fn obsolete_syntax_fails_compilation_with_migration_guidance() {
+    for (src, replacement) in [
+        ("export component App(inout! x: Bool) { row }", "`inout`"),
+        (
+            "component Child(inout value: Bool) {row} export component App(inout open: Bool = state(false)) {Child(value := open)}",
+            "`<=>`",
+        ),
+        (
+            "context choice: Bool; export component App(inout open: Bool) {provide choice := open; row}",
+            "`<=>`",
+        ),
+    ] {
+        let mut fs = app_fs("export component App() { row }", "");
+        fs.insert_text("app/src/main.fret", format!("@fret(1)\n{src}"));
+        let output = compile_package(&fs, "app", None, &CompileOptions::default());
+        assert!(output.fretb.is_none());
+        assert!(
+            output
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error && d.message.contains(replacement)),
+            "{src}: {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
 fn required_inout_accepts_only_a_writable_link_and_forbids_a_default() {
-    let target = "component Editor(inout! value: Int) { row }\n";
+    let target = "component Editor(inout value: Int) { row }\n";
     for caller in [
         "Editor(value: 0)",
         "Editor(value <=>? text_value)",
@@ -92,12 +120,37 @@ fn required_inout_accepts_only_a_writable_link_and_forbids_a_default() {
         contains(&output, "E407");
     }
     contains(
-        &app("export component App(inout! value: Int = 0) { row }\n"),
+        &app("export component App(inout value: Int = 0) { row }\n"),
         "E414",
     );
     clean(&app(&format!(
         "{target}export component App() {{\nstate store: Int = 0\nEditor(value <=> store using .enter | .blur)\n}}\n"
     )));
+}
+
+#[test]
+fn required_ports_cannot_be_forwarded_through_maybe_writable_parents() {
+    for actual in ["open: false", "", "open <=> flag"] {
+        for op in ["<=>?", "<=>"] {
+            let source = format!(
+                "component Child(inout value: Bool) {{ row }}
+component Parent(inout open: Bool = state(false)) {{ Child(value {op} open) }}
+export component App() {{ state flag: Bool = true; Parent({actual}) }}"
+            );
+            let output = app(&source);
+            contains(&output, "E407");
+            assert!(output.fretb.is_none());
+            if actual == "open <=> flag" {
+                let controlled = app(&source.replace(" = state(false)", ""));
+                if op == "<=>" {
+                    clean(&controlled);
+                    assert!(controlled.fretb.is_some());
+                } else {
+                    contains(&controlled, "E407");
+                }
+            }
+        }
+    }
 }
 
 #[test]

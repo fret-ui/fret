@@ -225,7 +225,7 @@ fn media_texture_bindings_are_typed_and_read_only() {
         for property in ["texture", "fallback_texture"] {
             let compile = |ty: &str, actual: &str| {
                 let source = format!(
-                    "export component App(inout! source: {ty}) {{ {tag}({property}{actual}) }}"
+                    "export component App(inout source: {ty}) {{ {tag}({property}{actual}) }}"
                 );
                 app(&app_files(&source, ""))
             };
@@ -246,8 +246,8 @@ fn media_texture_bindings_are_typed_and_read_only() {
         }
     }
     let component = app_files(
-        "component Media(inout! texture: Int) { text(f\"{texture}\") }
-         export component App(inout! source: Int) { Media(texture <=> source) }",
+        "component Media(inout texture: Int) { text(f\"{texture}\") }
+         export component App(inout source: Int) { Media(texture <=> source) }",
         "",
     );
     clean(&app(&component));

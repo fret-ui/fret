@@ -877,9 +877,9 @@ fn new_authoring_lints_catch_real_traps_and_stay_quiet_on_valid_patterns() {
     );
     assert_eq!(lint(&good_handle, "invalid_a11y_relation_ref"), None);
 
-    // 4. overlay_dismiss_deadlock catches duplicate simultaneous close parts, allows mutually exclusive branches and close actions.
+    // 4. overlay_dismiss_deadlock catches duplicate simultaneous close wires, allows mutually exclusive branches and close actions.
     let dup_close = check(
-        "export component Sheet() wraps headless::Dialog { col { button as part close; button as part close } }\n",
+        "export component Sheet() wraps headless::Dialog { col { row @wire(headless::Dialog::Content); button @wire(headless::Dialog::Close) as part close; button @wire(headless::Dialog::Close) as part close } }\n",
         "",
     );
     assert_eq!(
@@ -887,7 +887,7 @@ fn new_authoring_lints_catch_real_traps_and_stay_quiet_on_valid_patterns() {
         Some(Severity::Warning)
     );
     let branch_close = check(
-        "export component Sheet(alt: Bool) wraps headless::Dialog { col { if alt { button as part close } else { button as part close } } }\n",
+        "export component Sheet(alt: Bool) wraps headless::Dialog { col { row @wire(headless::Dialog::Content); if alt { button @wire(headless::Dialog::Close) as part close } else { button @wire(headless::Dialog::Close) as part close } } }\n",
         "",
     );
     assert_eq!(lint(&branch_close, "overlay_dismiss_deadlock"), None);

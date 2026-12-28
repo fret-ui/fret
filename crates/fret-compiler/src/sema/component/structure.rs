@@ -1,6 +1,7 @@
 //! Contract checks that depend on the effective flow of a call site.
 use super::*;
-use crate::hir::{Forward, Handle};
+use crate::hir::{Forward, Handle, wire_table::CONTROLLERS};
+use crate::model::nodes::Controller;
 use fret_loader::schema::{CAP_A11Y, CAP_COMPOSITE, CAP_HIT, CAP_LAYOUT, CAP_TRANSFORM};
 
 pub(super) fn exclusive(a: &[BranchCondition], b: &[BranchCondition]) -> bool {
@@ -231,6 +232,136 @@ pub(crate) fn node_items<'a>(b: &'a BodyHir, node: &HirNode) -> impl Iterator<It
     .flatten()
     .flat_map(|x| b.block(x).unwrap_or_default())
     .copied()
+}
+
+pub(crate) fn node_wire(b: &BodyHir, node: &HirNode) -> Option<WireRole> {
+    node_items(b, node).find_map(|stmt| {
+        let HirStmt::Attach(id) = stmt else {
+            return None;
+        };
+        b.attachments().get(id)?.wire
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct EventWires {
+    pub thumbs: u32,
+    pub dynamic_thumbs: bool,
+    pub items: Vec<NodeId>,
+    pub containers: Vec<NodeId>,
+}
+
+/// Collect only endpoints owned by this controller. A nested controller can itself
+/// carry an outer role, but its descendants belong to the new controller.
+pub(crate) fn event_wires(
+    universe: &SemaUniverse<'_>,
+    file: FileId,
+    b: &BodyHir,
+    children: Option<Block>,
+    controller: Controller,
+) -> EventWires {
+    use Controller::*;
+    let mut result = EventWires::default();
+    let roles: &[&str] = match controller {
+        Slider => &["thumb"],
+        Tabs => &["tab"],
+        Accordion => &["trigger", "content"],
+        TreeView | CheckboxGroup | ToggleGroup | RadioGroup | Menu | MenuBar => &["item"],
+        Listbox | Select | Combobox | CommandPalette => &["option"],
+        SlotTransfer => &["slot"],
+        Sortable => &["sortable_item", "sortable_list"],
+        _ => return result,
+    };
+    let Some(owner) = CONTROLLERS
+        .iter()
+        .find(|spec| Controller::for_tag(spec.tag) == Some(controller))
+    else {
+        return result;
+    };
+    let Some(children) = children else {
+        return result;
+    };
+    let mut stack = vec![(children, false)];
+    while let Some((block, dynamic)) = stack.pop() {
+        for &stmt in b.block(block).unwrap_or_default() {
+            match stmt {
+                HirStmt::Node(id) => {
+                    let Some(node) = b.nodes().get(id) else {
+                        continue;
+                    };
+                    let tag = nominal_name(b, node.tag).unwrap_or_default();
+                    let contract = universe
+                        .resolve(file, &tag)
+                        .and_then(|sym| universe.component_contract(sym.owner));
+                    let wraps = contract.and_then(|c| c.wraps.as_ref());
+                    let mut record = |wire: WireRole, (lo, hi): (u32, u32)| {
+                        if wire.controller != owner.id || hi == 0 {
+                            return;
+                        }
+                        let Some(role) = wire.spec().filter(|r| roles.contains(&r.name)) else {
+                            return;
+                        };
+                        match role.name {
+                            "thumb" => {
+                                result.thumbs = result.thumbs.saturating_add(hi);
+                                result.dynamic_thumbs |= dynamic || lo != hi;
+                            }
+                            "sortable_list" => result.containers.push(id),
+                            _ => result.items.push(id),
+                        }
+                    };
+                    if let Some(wire) = node_wire(b, node) {
+                        record(wire, (1, 1));
+                    }
+                    if let Some(c) = contract {
+                        for (&(ctrl, role), &range) in &c.state_scopes.wire_roles {
+                            if let Some(wire) = WireRole::from_ids(ctrl, role) {
+                                record(wire, range);
+                            }
+                        }
+                        if let Some(wire) = wraps.and_then(|w| w.wire_role)
+                            && !c
+                                .state_scopes
+                                .wire_roles
+                                .contains_key(&(wire.controller.0, wire.role.0))
+                        {
+                            record(wire, (1, 1));
+                        }
+                    }
+                    let nested = wraps
+                        .is_some_and(|w| w.controller_id.is_some() && w.wire_role.is_none())
+                        || contract.is_none()
+                            && (Controller::for_node_tag(&tag).is_some()
+                                || tag.starts_with("headless::"));
+                    if !nested && let Some(body) = node_body_block(b, node) {
+                        stack.push((body, dynamic));
+                    }
+                }
+                HirStmt::Control(Control::If | Control::For | Control::Match, inner) => {
+                    stack.push((inner, true))
+                }
+                HirStmt::Control(
+                    Control::Scope | Control::Else | Control::Arm | Control::Fill(_),
+                    inner,
+                )
+                | HirStmt::ValueArm(inner) => stack.push((inner, dynamic)),
+                HirStmt::Slot(id) => {
+                    if let Some(slot) = b.slots().get(id) {
+                        stack.push((slot.contract, dynamic));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    result
+}
+
+pub(crate) fn event_keys(b: &BodyHir, node: &HirNode) -> [Option<ExprId>; 2] {
+    let primary = ["item_key", "id", "row_key"]
+        .into_iter()
+        .find_map(|k| node_prop_expr(b, node, k));
+    [primary, node_prop_expr(b, node, "key")]
 }
 
 fn names(mask: u8) -> String {

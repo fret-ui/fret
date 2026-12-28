@@ -44,24 +44,25 @@ impl<'a> Parser<'a> {
             } else {
                 let mark = p.mark();
                 let inout = p.eat_word("inout");
-                let (required, optional_inout) = if inout && p.kind() == K::Colon {
+                let optional_inout = if inout && p.kind() == K::Colon {
                     p.finish(mark, K::Name);
-                    (false, false)
+                    false
                 } else {
-                    let required = inout && p.eat(K::Bang);
-                    let optional_inout = inout && !required && p.eat(K::Question);
+                    if inout && p.kind() == K::Bang {
+                        p.error(
+                            D::UnexpectedToken,
+                            "use `inout` instead of `inout!` for a required port",
+                        );
+                        p.bump();
+                    }
+                    let optional = inout && p.eat(K::Question);
                     p.decl_value_name(true);
-                    (required, optional_inout)
+                    optional
                 };
                 p.expect_cont(K::Colon);
                 p.type_expr();
-                if (required || optional_inout) && p.kind() == K::Eq {
-                    let message = if required {
-                        "inout! cannot declare a default"
-                    } else {
-                        "inout? cannot declare a default"
-                    };
-                    p.error(D::DefaultOnRequiredInout, message);
+                if optional_inout && p.kind() == K::Eq {
+                    p.error(D::DefaultOnRequiredInout, "inout? cannot declare a default");
                 }
                 p.default_value();
                 p.decl_suffixes();
@@ -707,10 +708,7 @@ impl<'a> Parser<'a> {
                 self.newlines();
                 self.expr();
             }
-            K::Bind => {
-                self.eat_cont(K::Bind);
-                self.writable();
-            }
+            K::Bind | K::ColonEq => self.writable_binding(),
             _ => self.missing(D::UnexpectedToken, "expected a context binding"),
         }
         self.leaf_end();

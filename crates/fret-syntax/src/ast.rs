@@ -658,10 +658,9 @@ accessors!(Out, name -> Name, type_expr -> TypeExpr, expression -> Expr, pure_bl
 pub enum ParamMode {
     Input,
     Inout,
-    RequiredInout,
     RootProps,
 }
-/// Syntactic port ownership, independent of the legacy `ParamMode` spelling.
+/// Ownership of an `inout` parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InoutKind {
     Controlled,
@@ -708,8 +707,6 @@ impl Param {
     pub fn mode(&self) -> ParamMode {
         if token(self.syntax(), K::Ellipsis).is_some() {
             ParamMode::RootProps
-        } else if token(self.syntax(), K::Bang).is_some() {
-            ParamMode::RequiredInout
         } else if word(self.syntax(), "inout") {
             ParamMode::Inout
         } else {
@@ -804,7 +801,7 @@ impl BindingMode {
         direct_tokens(node).find_map(|operator| {
             Some(match operator.kind() {
                 K::Colon => Self::Read,
-                K::Bind | K::ColonEq => Self::Write,
+                K::Bind => Self::Write,
                 K::BindForward => Self::Forward,
                 _ => return None,
             })

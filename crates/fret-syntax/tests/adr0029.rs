@@ -46,7 +46,7 @@ fn ownership_is_separate_from_nullability_and_default_expressions() {
     let source = r#"@fret(1)
 component Ports(inout required: Bool, inout? relay: Bool?, inout? bad: Bool = true,
     inout local: Int = state(/* init */ inc(2)), inout legacy: Bool? = null,
-    inout! old: Bool, inout: Bool, ordinary: Bool = state(true),
+    inout old: Bool, inout: Bool, ordinary: Bool = state(true),
     inout other: Bool = pkg::state(true), inout pair: Bool = state(1, 2),
     inout named: Bool = state(x: 1), inout? invalid: Int = state(42)) {}
 "#;
