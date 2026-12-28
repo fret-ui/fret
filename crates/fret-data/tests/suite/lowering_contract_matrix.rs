@@ -1071,13 +1071,13 @@ fn typography_percent_programs_resolve_against_root_font_size() {
 }
 
 #[test]
-fn geometry_bounds_survive_axis_projection_and_reflow() {
+fn atomic_axis_clamps_survive_projection_and_reflow() {
     let (mut tree, mut store, mut mount) = mount(
         r#"
         export component Main() {
             col(w: changed ? 300px : 200px, h: 200px) {
-                frame &limited(max: min(125px, 50%), w: 100%, h: 20px)
-                frame &floor(w: 1px, h: 1px, min: max(5px, 10%))
+                frame &limited(w: clamp(0px, 100%, min(125px, 50%)), h: 20px)
+                frame &floor(w: clamp(max(5px, 10%), 1px, .unbounded), h: clamp(max(5px, 10%), 1px, .unbounded))
             }
         }"#,
     );
@@ -1090,5 +1090,160 @@ fn geometry_bounds_survive_axis_projection_and_reflow() {
         let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
         assert_eq!(rect("limited").width, cap);
         assert_eq!((rect("floor").width, rect("floor").height), (floor, 20.));
+    }
+}
+
+#[test]
+fn dynamic_inverted_clamp_uses_its_lower_bound() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main(){ row(w:200px,h:80px,gap:clamp(20px,50%,changed ? 10px : 40px)){ frame(size:5px); frame &after(size:5px) } }"#,
+    );
+    let path = store.path("changed");
+    for (flag, gap) in [(false, 40.), (true, 20.), (false, 40.)] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        assert_eq!(
+            tree.local_bounds(mount.named_node("after").unwrap())
+                .unwrap()
+                .x,
+            gap + 5.
+        );
+    }
+}
+
+#[test]
+fn border_and_visual_percentages_use_current_geometry() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main(){ col(w:changed ? 300px : 200px,h:250px){
+        frame &box_node(w:120px,h:100px,border_width:10%,x:50%,outline:{width:10%,color:#fff},drop_shadow:{blur:5%,x:25%,y:10%,color:#fff})
+        frame &self_node(w:changed ? 100px : 80px,h:120px,x:50%,outline:{width:10%,color:#fff})
+    } }"#,
+    );
+    let path = store.path("changed");
+    for (flag, border, w) in [(false, 20., 80.), (true, 30., 100.), (false, 20., 80.)] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        let panel = mount.named_node("box_node").unwrap();
+        let own = mount.named_node("self_node").unwrap();
+        let style = tree.style(panel).unwrap();
+        assert_eq!(style.border_width, border);
+        assert_eq!(style.decoration.unwrap().ring_width, 10.);
+        assert_eq!(style.drop_shadow.unwrap().offset, [30., 10.]);
+        assert_eq!(style.drop_shadow.unwrap().blur, 5.);
+        assert_eq!(tree.transform(panel).unwrap().translate[0], 60.);
+        assert_eq!(tree.transform(own).unwrap().translate[0], w / 2.);
+        assert_eq!(
+            tree.style(own).unwrap().decoration.unwrap().ring_width,
+            w / 10.
+        );
+    }
+}
+
+#[test]
+fn percent_blur_respects_accessibility_and_later_paint() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"skin Glass { backdrop_blur: 10% }
+    export component Main(){ col { frame &glass(size:80px,skin:Glass); frame &fixed(size:80px,skin:Glass,backdrop_blur:3px) } }"#,
+    );
+    let mut env = fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., 300.]), 1., 1.);
+    for reduced in [true, false, true, false] {
+        env.reduced_transparency = reduced;
+        mount.set_surface_environment(env);
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        for (name, blur) in [("glass", 8.), ("fixed", 3.)] {
+            assert_eq!(
+                tree.style(mount.named_node(name).unwrap())
+                    .unwrap()
+                    .backdrop_blur,
+                if reduced { 0. } else { blur }
+            );
+        }
+    }
+}
+
+#[test]
+fn rich_spans_resolve_composite_font_percentages() {
+    let (tree, _, mount) = mount(
+        r#"export component Main(){ rich_text &caption(rich([span("Hello",font_size:min(20px,50%),letter_spacing:min(2px,5%))])) }"#,
+    );
+    let Some(NodeKind::RichText(text)) = tree.kind(mount.named_node("caption").unwrap()) else {
+        panic!("expected rich text")
+    };
+    assert_eq!(text.spans[0].size, Some(8.));
+    assert_eq!(text.spans[0].letter_spacing, Some(0.8));
+    assert_clean(&mount);
+}
+
+#[test]
+fn changing_percent_radius_is_allocation_and_layout_free() {
+    let (mut tree, mut store, mut mount) =
+        mount(r#"export component Main() { frame &card(size:80px,radius:changed ? 25% : 50%) }"#);
+    let id = mount.named_node("card").unwrap();
+    let path = store.path("changed");
+    layout(&mut tree);
+    let mut update = |flag: bool| {
+        assert!(store.set(path, flag.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        assert!(!tree.node_layout_pending(id));
+        assert_eq!(
+            tree.resolved_corners(id).top_left,
+            if flag { 20. } else { 40. }
+        );
+    };
+    update(true);
+    update(false);
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            update(true);
+            update(false);
+        }
+    });
+    assert_eq!(stats.bytes_total, 0, "{stats:?}");
+}
+
+#[test]
+fn zero_coercions_and_size_atoms_reach_layout_without_faults() {
+    let (mut tree, _, mount) = mount(
+        r#"
+        fn id<T>(x:T) -> T = x
+        fn cap(x: UpperBound = 0) -> Length = clamp(0px,20px,x)
+        fn widen(x:Length) -> Size = x
+        export component Main() {
+            col(w:200px,h:200px) {
+                frame &defaulted(w:cap(),h:1px)
+                frame &generic(w:cap(id::<UpperBound>(0)),h:1px)
+                frame &plus(w:0 + 1dp,h:1dp + 0)
+                frame &lesser(w:min(0,1dp),h:min(1dp,0))
+                frame &bounded(w:clamp(1dp,widen(5dp),10dp),h:1px)
+                frame &fit(w:clamp(10px,.fit,1fr),h:1px)
+                frame &flex(w:clamp(10px,1fr,60px),h:1px)
+            }
+        }"#,
+    );
+    layout(&mut tree);
+    assert_clean(&mount);
+    for (name, width) in [
+        ("defaulted", 0.),
+        ("generic", 0.),
+        ("plus", 1.),
+        ("lesser", 0.),
+        ("bounded", 5.),
+        ("fit", 10.),
+        ("flex", 60.),
+    ] {
+        assert_eq!(
+            tree.local_bounds(mount.named_node(name).unwrap())
+                .unwrap()
+                .width,
+            width,
+            "{name}"
+        );
     }
 }

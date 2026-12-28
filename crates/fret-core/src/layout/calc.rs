@@ -21,7 +21,34 @@ pub struct CalcId(u32);
 #[derive(Debug, Default, Clone, PartialEq)]
 // Virtual placement edits clone the authored style even when the expression
 // itself is unchanged. Keep the common single-expression table inline.
-pub struct CalcLengths(SmallVec<[Option<Arc<Expression>>; 1]>);
+pub struct CalcLengths(SmallVec<[Option<Entry>; 1]>);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    Percent(PaintLength, f32),
+    Program(Arc<Expression>),
+}
+impl Entry {
+    fn program(&self) -> Option<&Expression> {
+        if let Self::Program(p) = self {
+            Some(p)
+        } else {
+            None
+        }
+    }
+    fn target(&self) -> Option<PaintLength> {
+        match self {
+            Self::Percent(target, _) => Some(*target),
+            Self::Program(p) => p.paint,
+        }
+    }
+    fn resolve(&self, view: ViewportMetrics, basis: f32) -> f32 {
+        match self {
+            Self::Percent(_, part) => basis * (*part / 100.0),
+            Self::Program(p) => p.resolve(view, basis),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct LengthContext<'a> {
@@ -74,7 +101,7 @@ impl CalcLengths {
         }
         let info = inspect(ops.iter().copied().map(Some))?;
         (info.result == Dimension::Length).then_some(())?;
-        self.intern(Ops::from_slice(ops), info)
+        self.intern(Ops::from_slice(ops), info, true)
     }
 
     /// Evaluates a postfix length for a property whose percentage basis is already known.
@@ -84,7 +111,7 @@ impl CalcLengths {
         {
             return None;
         }
-        resolve_ops(ops, viewport, basis)
+        resolve_ops(ops, viewport, basis, true)
     }
 
     /// Packs a checked postfix length for transport across value bindings.
@@ -200,13 +227,13 @@ impl CalcLengths {
             return self.parse(text);
         }
         let (ops, info) = decode_expression(value)?;
-        self.intern(ops, info)
+        self.intern(ops, info, false)
     }
 
     pub(crate) fn parse(&mut self, text: &str) -> Option<Length> {
         let ops = parse_ops(text)?;
         let info = inspect(ops.iter().copied().map(Some))?;
-        self.intern(ops, info)
+        self.intern(ops, info, false)
     }
 
     pub(crate) fn linear(&mut self, terms: impl IntoIterator<Item = Length>) -> Option<Length> {
@@ -221,35 +248,69 @@ impl CalcLengths {
             }
         }
         let info = inspect(ops.iter().copied().map(Some))?;
-        self.intern(ops, info)
+        self.intern(ops, info, false)
     }
 
-    fn intern(&mut self, ops: Ops, info: ProgramInfo) -> Option<Length> {
+    fn intern(&mut self, ops: Ops, info: ProgramInfo, min_wins: bool) -> Option<Length> {
         if let Some(index) = self.0.iter().position(|entry| {
-            entry
-                .as_deref()
-                .is_some_and(|expr| expr.paint.is_none() && expr.ops.as_ref() == ops.as_slice())
+            entry.as_ref().and_then(Entry::program).is_some_and(|expr| {
+                expr.min_wins == min_wins
+                    && expr.paint.is_none()
+                    && expr.ops.as_ref() == ops.as_slice()
+            })
         }) {
             return Some(Length::Calc(CalcId(index as u32)));
         }
         let expr = Expression {
+            min_wins,
             paint: None,
             ops: ops.into_vec().into_boxed_slice(),
             units: info.units,
             percent: info.percent,
         };
         let index = if let Some(index) = self.0.iter().position(Option::is_none) {
-            self.0[index] = Some(Arc::new(expr));
+            self.0[index] = Some(Entry::Program(Arc::new(expr)));
             index
         } else {
             let index = self.0.len();
             if index > crate::runtime::CALC_POOL_INDEX_MASK as usize {
                 return None;
             }
-            self.0.push(Some(Arc::new(expr)));
+            self.0.push(Some(Entry::Program(Arc::new(expr))));
             index
         };
         Some(Length::Calc(CalcId(index as u32)))
+    }
+
+    pub(super) fn border_lengths(&self, node: NodeId) -> Option<[Option<LengthPercentage>; 7]> {
+        let mut lengths = [None; 7];
+        let mut found = false;
+        for (index, slot) in self.0.iter().enumerate() {
+            if let Some(PaintLength::Border(side)) = slot.as_ref().and_then(Entry::target) {
+                let handle = (u64::from(node_index(node)) << 32)
+                    | u64::from(crate::runtime::encode_calc_handle(index as u32, true));
+                lengths[usize::from(side)] = Some(match slot {
+                    Some(Entry::Percent(_, percent)) => LengthPercentage::percent(*percent / 100.0),
+                    _ => LengthPercentage::calc(CalcHandle::from_bits(handle)),
+                });
+                found = true;
+            }
+        }
+        found.then_some(lengths)
+    }
+
+    pub(crate) fn same_layout(&self, other: Option<&Self>) -> bool {
+        fn layout(table: Option<&CalcLengths>) -> impl Iterator<Item = (usize, &Entry)> {
+            table
+                .into_iter()
+                .flat_map(|t| t.0.iter().enumerate())
+                .filter_map(|(index, slot)| {
+                    let entry = slot.as_ref()?;
+                    matches!(entry.target(), None | Some(PaintLength::Border(_)))
+                        .then_some((index, entry))
+                })
+        }
+        layout(Some(self)).eq(layout(other))
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -259,7 +320,7 @@ impl CalcLengths {
     pub(crate) fn retain(&mut self, used: &[CalcId]) {
         for (index, expr) in self.0.iter_mut().enumerate() {
             if !used.contains(&CalcId(index as u32))
-                && !expr.as_ref().is_some_and(|e| e.paint.is_some())
+                && !expr.as_ref().is_some_and(|e| e.target().is_some())
             {
                 *expr = None;
             }
@@ -273,11 +334,13 @@ impl CalcLengths {
     }
 
     fn get(&self, id: CalcId) -> Option<&Expression> {
-        self.0.get(id.0 as usize)?.as_deref()
+        self.0.get(id.0 as usize)?.as_ref().and_then(Entry::program)
     }
 
     pub(super) fn resolve(&self, id: CalcId, viewport: ViewportMetrics, basis: f32) -> f32 {
-        self.get(id)
+        self.0
+            .get(id.0 as usize)
+            .and_then(Option::as_ref)
             .map_or(0.0, |expr| expr.resolve(viewport, basis))
     }
 }
@@ -285,7 +348,14 @@ impl CalcLengths {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PaintLength {
     Radius,
-    LogicalCorner(usize),
+    LogicalCorner(u8),
+    Translate(u8),
+    Border(u8),
+    BoxShadow(u8, u8),
+    RingWidth,
+    RingOffset,
+    ShadowOffset(u8),
+    ShadowBlur,
     StrokeWidth,
     FilterBlur,
     BackdropBlur,
@@ -296,6 +366,20 @@ impl crate::NodeStyle {
     /// program clears a preceding declaration when the cascade supplies pixels.
     pub fn set_border_box_length(&mut self, name: &str, ops: &[Op]) -> Option<()> {
         let target = match name {
+            "border_width" => PaintLength::Border(0),
+            "border_left_width" => PaintLength::Border(1),
+            "border_right_width" => PaintLength::Border(2),
+            "border_top_width" => PaintLength::Border(3),
+            "border_bottom_width" => PaintLength::Border(4),
+            "border_start_width" => PaintLength::Border(5),
+            "border_end_width" => PaintLength::Border(6),
+            "x" => PaintLength::Translate(0),
+            "y" => PaintLength::Translate(1),
+            "outline.width" => PaintLength::RingWidth,
+            "outline.offset" => PaintLength::RingOffset,
+            "drop_shadow.x" => PaintLength::ShadowOffset(0),
+            "drop_shadow.y" => PaintLength::ShadowOffset(1),
+            "drop_shadow.blur" => PaintLength::ShadowBlur,
             "radius" => PaintLength::Radius,
             "radius_top_start" => PaintLength::LogicalCorner(0),
             "radius_top_end" => PaintLength::LogicalCorner(1),
@@ -306,23 +390,38 @@ impl crate::NodeStyle {
             "backdrop_blur" => PaintLength::BackdropBlur,
             _ => return None,
         };
+        self.set_relative_length(target, ops)
+    }
+
+    /// Install one property of a particular shadow layer in the ordered stack.
+    pub fn set_shadow_length(&mut self, layer: u8, field: u8, ops: &[Op]) -> Option<()> {
+        (layer < 4 && matches!(field, 0 | 3..=5)).then_some(())?;
+        self.set_relative_length(PaintLength::BoxShadow(layer, field), ops)
+    }
+
+    fn set_relative_length(&mut self, target: PaintLength, ops: &[Op]) -> Option<()> {
         let entry = if ops.is_empty() {
             None
         } else {
             let info = inspect(ops.iter().copied().map(Some))?;
             (ops.len() <= MAX_OPS && info.result == Dimension::Length).then_some(())?;
-            Some(Arc::new(Expression {
-                ops: ops.into(),
-                units: info.units,
-                percent: info.percent,
-                paint: Some(target),
-            }))
+            if let [Op::Length(Length::Percent(part))] = ops {
+                Some(Entry::Percent(target, *part))
+            } else {
+                Some(Entry::Program(Arc::new(Expression {
+                    ops: ops.into(),
+                    units: info.units,
+                    percent: info.percent,
+                    min_wins: true,
+                    paint: Some(target),
+                })))
+            }
         };
         // Layout lengths hold stable table indices, so never shift an old entry.
         let slots = &mut self.calcs.0;
         if let Some(slot) = slots
             .iter_mut()
-            .find(|e| e.as_ref().is_some_and(|e| e.paint == Some(target)))
+            .find(|e| e.as_ref().is_some_and(|e| e.target() == Some(target)))
         {
             *slot = entry;
         } else if entry.is_some() {
@@ -351,13 +450,87 @@ impl crate::UiTree {
             let size = layout.measured.size;
             let basis = size.width.min(size.height).max(0.0);
             let mut blurs = [None; 2];
+            let mut translate = [None; 2];
             for expr in table.0.iter().flatten() {
-                let Some(target) = expr.paint else { continue };
+                let Some(target) = expr.target() else {
+                    continue;
+                };
                 let Some(view) = self.layout_view(id) else {
                     continue;
                 };
-                let px = expr.resolve(view, basis).max(0.0);
+                let raw = expr.resolve(
+                    view,
+                    match target {
+                        PaintLength::Translate(0)
+                        | PaintLength::ShadowOffset(0)
+                        | PaintLength::BoxShadow(_, 3) => size.width,
+                        PaintLength::Translate(_)
+                        | PaintLength::ShadowOffset(_)
+                        | PaintLength::BoxShadow(_, 4) => size.height,
+                        _ => basis,
+                    },
+                );
+                let px = raw.max(0.0);
                 match target {
+                    PaintLength::Border(side) => {
+                        let border = layout.measured.border;
+                        match side {
+                            0 => self.styles.visual[id].border_width = border.left,
+                            1..=4 => {
+                                if let Some(edges) = self.styles.border_widths.get_mut(id) {
+                                    let i = usize::from(side - 1);
+                                    edges[i] = Some(
+                                        [border.left, border.right, border.top, border.bottom][i],
+                                    );
+                                }
+                            }
+                            _ => {
+                                if let Some(edges) = self.styles.border_inline_widths.get_mut(id) {
+                                    let i = usize::from(side - 5);
+                                    edges[i] =
+                                        Some(if (i == 0) != self.layout.direction(id).is_rtl() {
+                                            border.left
+                                        } else {
+                                            border.right
+                                        });
+                                }
+                            }
+                        }
+                    }
+                    PaintLength::BoxShadow(layer, field) => {
+                        if let Some(shadow) = self
+                            .styles
+                            .decorations
+                            .get_mut(id)
+                            .and_then(|d| d.shadows.get_mut(usize::from(layer)))
+                        {
+                            match field {
+                                0 => shadow.blur = px,
+                                3 => shadow.offset[0] = raw,
+                                4 => shadow.offset[1] = raw,
+                                _ => shadow.spread = raw,
+                            }
+                        }
+                    }
+                    PaintLength::Translate(i) => translate[usize::from(i)] = Some(raw),
+                    PaintLength::RingWidth | PaintLength::RingOffset => {
+                        if let Some(ring) = self.styles.decorations.get_mut(id) {
+                            if target == PaintLength::RingWidth {
+                                ring.ring_width = px;
+                            } else {
+                                ring.ring_offset = raw;
+                            }
+                        }
+                    }
+                    PaintLength::ShadowOffset(_) | PaintLength::ShadowBlur => {
+                        if let Some(Some(shadow)) = self.styles.drop_shadows.get_mut(id) {
+                            if let PaintLength::ShadowOffset(i) = target {
+                                shadow.offset[usize::from(i)] = raw;
+                            } else {
+                                shadow.blur = px;
+                            }
+                        }
+                    }
                     PaintLength::Radius => {
                         self.styles.visual[id].corners = fret_render::Corners {
                             top_left: px,
@@ -368,7 +541,7 @@ impl crate::UiTree {
                     }
                     PaintLength::LogicalCorner(index) => {
                         if let Some(corners) = self.styles.logical_corners.get_mut(id) {
-                            corners[index] = Some(px);
+                            corners[usize::from(index)] = Some(px);
                         }
                     }
                     PaintLength::StrokeWidth => {
@@ -379,6 +552,15 @@ impl crate::UiTree {
                     PaintLength::FilterBlur => blurs[0] = Some(px),
                     PaintLength::BackdropBlur => blurs[1] = Some(px),
                 }
+            }
+            if translate.iter().any(Option::is_some) {
+                let mut transform = self.transform(id).unwrap_or_default();
+                for (dst, src) in transform.translate.iter_mut().zip(translate) {
+                    if let Some(value) = src {
+                        *dst = value;
+                    }
+                }
+                self.write_transform(id, transform);
             }
             // Blur columns are sparse. A zero intrinsic basis need not have
             // created the column, so publish through normal style storage.
@@ -393,6 +575,7 @@ impl crate::UiTree {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Expression {
+    min_wins: bool,
     paint: Option<PaintLength>,
     ops: Box<[Op]>,
     units: UnitFlags,
@@ -611,11 +794,11 @@ fn parse_ops(text: &str) -> Option<Ops> {
 
 impl Expression {
     fn resolve(&self, viewport: ViewportMetrics, basis: f32) -> f32 {
-        resolve_ops(&self.ops, viewport, basis).unwrap_or_default()
+        resolve_ops(&self.ops, viewport, basis, self.min_wins).unwrap_or_default()
     }
 }
 
-fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32> {
+fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32, min_wins: bool) -> Option<f32> {
     use Operator::*;
     let [width, height] = viewport.size;
     // Keep percentage dependence local to each operand. A percentage in the
@@ -644,7 +827,7 @@ fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32>
                 let (upper, upper_relative) = stack.pop()?;
                 let (preferred, preferred_relative) = stack.pop()?;
                 let (lower, lower_relative) = stack.pop()?;
-                if lower > upper && !(lower_relative || upper_relative) {
+                if lower > upper && !(min_wins || lower_relative || upper_relative) {
                     return None;
                 }
                 relative = lower_relative || preferred_relative || upper_relative;
@@ -677,7 +860,7 @@ fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32>
 #[test]
 fn only_percentage_bounds_can_cross_during_intrinsic_sizing() {
     let view = ViewportMetrics::new([200., 100.]);
-    let resolve = |source, basis| resolve_ops(&parse_ops(source)?, view, basis);
+    let resolve = |source, basis| resolve_ops(&parse_ops(source)?, view, basis, false);
     assert_eq!(resolve("clamp(50px, 25%, 20px)", 100.), None);
     let relative = "clamp(10px, 30px, min(50%, 40px))";
     assert_eq!(resolve(relative, 0.), Some(10.));

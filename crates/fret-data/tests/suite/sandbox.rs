@@ -50,18 +50,24 @@ fn archive(source: &str, profile: &MountProfile) -> ModArchive {
 }
 
 fn mount_host(tree: &mut UiTree, store: &mut DataStore, profile: MountProfile) -> MountedBundle {
+    mount_host_source(tree, store, profile, HOST)
+}
+
+fn mount_host_source(
+    tree: &mut UiTree,
+    store: &mut DataStore,
+    profile: MountProfile,
+    source: &str,
+) -> MountedBundle {
+    let mut fs = package("", ">=1.0, <2.0");
+    fs.insert_text("host/src/main.fret", source);
     let title = store.path("host.title");
     let secret = store.path("host.secret");
     assert!(store.set(title, "Trusted HUD".into()));
     assert!(store.set(secret, "Private profile".into()));
     assert!(store.set_privacy(secret, PathPrivacy::Secret));
-    let bundle = FretBundle::compile_package(
-        &package("", ">=1.0, <2.0"),
-        "host",
-        None,
-        &CompileOptions::default(),
-    )
-    .unwrap();
+    let bundle =
+        FretBundle::compile_package(&fs, "host", None, &CompileOptions::default()).unwrap();
     bundle
         .mount(
             "Main",
@@ -376,4 +382,31 @@ fn mount_profile_tightened_is_monotonic_and_never_weakens_sandbox_to_trusted() {
             .gpu_surface
             .is_none()
     );
+}
+
+#[test]
+fn mod_blur_replaces_the_deferred_host_program() {
+    use fret_core::layout::{LayoutPass, ViewportMetrics};
+    let profile = MountProfile::default();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let source = HOST.replace(
+        "opacity: 0.8",
+        "opacity: 0.8, size: 100px, backdrop_blur: 10%",
+    );
+    let mut host = mount_host_source(&mut tree, &mut store, profile, &source);
+    let layer = archive(
+        "@mod override Main { part card { backdrop_blur: 4dp } }",
+        &profile,
+    );
+    host.mount_mod(&layer, &mut tree, &mut store).unwrap();
+    host.flush(&mut tree, &mut store).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])));
+    assert_eq!(
+        tree.style(host.named_node("card").unwrap())
+            .unwrap()
+            .backdrop_blur,
+        4.
+    );
+    assert_eq!(host.lower_fault_count(), 0);
 }

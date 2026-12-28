@@ -413,6 +413,11 @@ impl LanguageServer for Backend {
                                 } else {
                                     item.label
                                 };
+                                if item.kind == CompletionKind::Property
+                                    && let Some(candidate) = assist.recovered_property(byte, &label)
+                                {
+                                    return candidate;
+                                }
                                 Candidate::new(label, completion_kind(item.kind), item.detail)
                             })
                             .collect::<Vec<_>>();
@@ -484,7 +489,20 @@ impl LanguageServer for Backend {
                     &scope,
                     index.position(byte)?,
                 )?;
-                (hover.span.bytes, hover.contents)
+                let span = hover.span.bytes;
+                let contents = if !index.parse().is_ok()
+                    && let Some(key) = source.text().get(span.start..span.end)
+                    && let Some(candidate) = assist.recovered_property(byte, key)
+                {
+                    format!(
+                        "{key}: {}\n\n{}",
+                        candidate.detail,
+                        candidate.documentation.unwrap_or_default()
+                    )
+                } else {
+                    hover.contents
+                };
+                (span, contents)
             };
             Some(Hover {
                 contents: HoverContents::Markup(MarkupContent {

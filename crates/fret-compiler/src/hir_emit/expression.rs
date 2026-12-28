@@ -185,6 +185,23 @@ impl Owner<'_, '_> {
     ) -> Result<Expr> {
         let b = self.body;
         let id = sema::unwrap_group(b, id);
+        let operand = self
+            .image
+            .typed
+            .get(&self.origin)
+            .and_then(|body| body.operand_types.get(id.index()))
+            .copied()
+            .flatten();
+        let want = match (b.exprs().get(id), operand) {
+            (
+                Some(HirExpr::Literal(Literal::Int(n))),
+                Some(
+                    sema::types::PrimitiveType::Length
+                    | sema::types::PrimitiveType::NonPercentLength,
+                ),
+            ) if b.text(*n) == Some("0") => Some(TY_LENGTH_ID),
+            _ => want,
+        };
         let want = want
             .or_else(|| self.image.layouts.get(&(self.origin, id)).copied())
             .map(|t| t & !NULLABLE_TYPE_BIT);
@@ -242,6 +259,15 @@ impl Owner<'_, '_> {
             HirExpr::Call { callee, args } => self.expr_call(id, callee, args, want),
             HirExpr::TokenRef(segs, ns) => self.expr_token(segs, ns, want),
             HirExpr::Ident(_) | HirExpr::Path(_) => self.expr_path(id, want),
+            HirExpr::DotMember {
+                name,
+                has_argument_list: false,
+                ..
+            } if b.text(name) == Some("unbounded")
+                && operand != Some(sema::types::PrimitiveType::UpperBound) =>
+            {
+                Err(INVALID)
+            }
             HirExpr::DotMember {
                 name,
                 has_argument_list: false,
@@ -1106,7 +1132,14 @@ impl Owner<'_, '_> {
                 b.exprs().get(sema::unwrap_group(b, rhs)),
                 Some(HirExpr::Literal(Literal::Str(_)))
             );
-        let mut l = self.expr(lhs, text_comparison.then_some(TY_STRING_ID))?;
+        let hint = if matches!(op, Op::Add | Op::Subtract)
+            && matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID))
+        {
+            Some(TY_LENGTH_ID)
+        } else {
+            text_comparison.then_some(TY_STRING_ID)
+        };
+        let mut l = self.expr(lhs, hint)?;
         let hint = match op {
             Op::Divide | Op::Multiply => None,
             Op::Coalesce | Op::Equal | Op::NotEqual => Some(l.ty & !NULLABLE_TYPE_BIT),
@@ -1893,7 +1926,9 @@ impl Owner<'_, '_> {
         for p in params {
             let n = body.text(p.name).ok_or(INVALID)?;
             if !f.locals.contains_key(n) {
-                let value = f.expr(p.default.ok_or(INVALID)?, None)?;
+                let hint =
+                    p.ty.and_then(|t| f.image.annotations.get(&(origin, t)).copied());
+                let value = f.expr(p.default.ok_or(INVALID)?, hint)?;
                 f.locals.insert(n.to_owned(), value);
             }
         }
@@ -2327,7 +2362,9 @@ impl Owner<'_, '_> {
                 "repeat" if idx == 0 => Some(TY_INT_ID),
                 "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
                 "clamp" if want == Some(TY_SIZE_SPEC_ID) => Some(TY_SIZE_SPEC_ID),
-                "min" | "max" | "clamp" if want == Some(TY_LENGTH_ID) => Some(TY_LENGTH_ID),
+                "min" | "max" | "clamp" if matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
+                    Some(TY_LENGTH_ID)
+                }
                 "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => Some(TY_NUMBER_ID),
                 "oklch" if idx < 2 => Some(TY_NUMBER_ID),
                 "mix_color" | "with_alpha" => Some(if idx + 1 == arity {

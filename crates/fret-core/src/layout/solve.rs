@@ -1573,6 +1573,14 @@ impl Solve<'_> {
     }
 
     fn layout_node(&mut self, id: TaffyId, node: NodeId, input: LayoutInput) -> LayoutOutput {
+        // A flex/grid parent consults the child style before compute_child_layout.
+        // Install handles before that first read, also for fixed-size leaves.
+        if !self.layout_calcs.is_empty() {
+            for index in 0..self.children(id).len() {
+                let child = self.children(id)[index];
+                self.project_border_lengths(child);
+            }
+        }
         let display = self.style(node).display;
         let contents = self.nodes[node].contents;
         if display != TaffyDisplay::None {
@@ -2025,7 +2033,63 @@ impl LayoutPartialTree for Solve<'_> {
 }
 
 impl Solve<'_> {
+    // Carry border expressions into the same solver percentage path as padding.
+    // Only the affected style changes, and its handles survive parent-only resizes.
+    fn project_border_lengths(&mut self, node: NodeId) {
+        let Some([uniform, left, right, top, bottom, start, end]) = self
+            .layout_calcs
+            .get(node)
+            .and_then(|t| t.border_lengths(node))
+        else {
+            return;
+        };
+        let row = &mut self.nodes[node];
+        let direction = row.direction.unwrap_or_default();
+        let lengths = |widths: [Option<f32>; 4]| widths.map(|v| v.map(LengthPercentage::length));
+        let mut sides = lengths(
+            self.authored
+                .border_width_overrides(node)
+                .copied()
+                .unwrap_or_default(),
+        );
+        for (edge, value) in sides.iter_mut().zip([left, right, top, bottom]) {
+            *edge = value.or(*edge);
+        }
+        let [a, b] = self
+            .authored
+            .border_inline_widths(node)
+            .copied()
+            .unwrap_or_default()
+            .map(|v| v.map(LengthPercentage::length));
+        self.authored
+            .border_edge_precedence(node)
+            .resolve_overrides(&mut sides, [start.or(a), end.or(b)], direction);
+        let previous = self.styles.style(row.style);
+        let [left, right, top, bottom] = sides.map(|v| {
+            v.or(uniform)
+                .unwrap_or_else(|| {
+                    LengthPercentage::length(self.authored.visual[node].border_width)
+                })
+                .into()
+        });
+        let border = Edges {
+            left,
+            right,
+            top,
+            bottom,
+        };
+        if previous.border != border {
+            let mut style = previous.clone();
+            style.border = border;
+            row.reads_parent(&style);
+            row.style = self.styles.sync(node, row.style, style, true).0;
+        }
+    }
+
     fn compute_node(&mut self, id: TaffyId, node: NodeId, mut input: LayoutInput) -> LayoutOutput {
+        if node == self.root && !self.layout_calcs.is_empty() {
+            self.project_border_lengths(node);
+        }
         let mut on_split_spine = self.split.contains(node);
         let style = self.style(node);
         let visible = style.display != TaffyDisplay::None;

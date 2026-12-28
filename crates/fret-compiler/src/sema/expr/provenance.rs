@@ -157,13 +157,25 @@ impl ExprChecker<'_> {
                 if name == "clamp" {
                     return matches!(args.get(b.args()).and_then(|a|a.get(1)),Some(HirArg::Value(v)) if matches!(number(b,*v),Some((_,"fr"))) || dot_member_name(b,*v).is_some());
                 }
-                self.universe.resolve(self.owner.file,&name)
-                    .filter(|s|s.kind==ItemKind::Fn)
-                    .and_then(|s|self.universe.body(s.owner))
-                    .is_some_and(|(_,_,fb)|fb.block(fb.root().fields).unwrap_or_default().iter().any(|s| {
-                        let HirStmt::Type(t) = *s else {return false;};
-                        matches!(fb.types().get(t),Some(HirType::Named{path:head,..}) if nominal_name(fb,*head).as_deref()==Some("Size"))
-                    }))
+                let Some((_, _, function)) = self
+                    .universe
+                    .resolve(self.owner.file, &name)
+                    .filter(|s| s.kind == ItemKind::Fn)
+                    .and_then(|s| self.universe.body(s.owner))
+                else {
+                    return false;
+                };
+                let fields = function.block(function.root().fields).unwrap_or_default();
+                let returns_size = fields.iter().any(|stmt| {
+                    let HirStmt::Type(ty) = *stmt else { return false; };
+                    matches!(function.types().get(ty),Some(HirType::Named{path,..}) if nominal_name(function,*path).as_deref()==Some("Size"))
+                });
+                returns_size && fields.iter().any(|stmt| {
+                    let HirStmt::Expr(value) = *stmt else { return false; };
+                    any(function,value,&LocalEnv::default(),|_,expr| {
+                        matches!(expr,HirExpr::Call{callee,..} if body_path_string(function,callee).as_deref()==Some("clamp"))
+                    })
+                })
             } else {
                 false
             }
@@ -187,14 +199,21 @@ impl ExprChecker<'_> {
                 pending.push(if *flag { *then_expr } else { *else_expr });
                 continue;
             }
-            if matches!(
-                self.expr_types
-                    .get(id.index())
-                    .copied()
-                    .flatten()
-                    .and_then(|t| self.resolver.types.as_primitive(t)),
-                Some(PrimitiveType::Size | PrimitiveType::UpperBound)
-            ) {
+            if matches!(b.exprs().get(id), Some(HirExpr::Call {callee,..}) if matches!(body_path_string(b,*callee).as_deref(),Some("fr"|"flex_fit")))
+                || matches!(
+                    self.expr_types
+                        .get(id.index())
+                        .copied()
+                        .flatten()
+                        .and_then(|t| self.resolver.types.as_primitive(t)),
+                    Some(
+                        PrimitiveType::Size
+                            | PrimitiveType::UpperBound
+                            | PrimitiveType::Length
+                            | PrimitiveType::NonPercentLength
+                    )
+                )
+            {
                 let mut portable = portable_size(b, id);
                 if let Some(HirExpr::Field { base, field, .. }) = b.exprs().get(id)
                     && let Some(t) = self.expr_types.get(base.index()).copied().flatten()

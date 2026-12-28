@@ -555,13 +555,13 @@ fn numeric_controller_bounds_use_the_controller_context() {
     clean(&package(
         "app",
         r#"
-component SliderRoot(lo: Number) { row(min: lo) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb); row(min: 8dp) } }
+component SliderRoot(lo: Number) { row(min: lo) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb); row(w: clamp(8dp, .fit, 32dp)) } }
 export component App(lo: Number) wraps headless::Slider { SliderRoot(lo: lo) }
 "#,
     ));
     clean(&package(
         "app",
-        "export component App() { row(min: 8dp, max: 32dp) }",
+        "export component App() { row(w: clamp(8dp, .fit, 32dp)) }",
     ));
     rejects(
         &package("app", "export component App() { row(min: 8) }"),
@@ -579,12 +579,12 @@ component Volume(lo: Number, hi: Number?) wraps headless::Slider {
     Relay(min: lo, max: hi, step: 0.5) { row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }
 }
 component Scroll(by: Number) wraps headless::ScrollArea { Relay(step: by) { row @wire(headless::ScrollArea::Viewport) } }
-export component App() { col { Surface(min: 8dp); Volume(lo: 0, hi: 1); Scroll(by: 1) } }
+export component App() { col { Surface(w: clamp(8dp, .fit, 32dp)); Volume(lo: 0, hi: 1); Scroll(by: 1) } }
 "#;
     clean(&package("app", source));
     for (from, to) in [
         ("min: lo", "min: 8dp"),
-        ("min: 8dp", "min: 8"),
+        ("w: clamp(8dp, .fit, 32dp)", "min: 8"),
         ("step: by", "step: 8dp"),
     ] {
         rejects(&package("app", &source.replace(from, to)), "E205", "");
@@ -1387,7 +1387,7 @@ fn only_portable_size_constructors_cross_host_action_boundaries() {
         ".fit",
         ".fill",
         "fr(1)",
-        "min(fr(1), fr(2))",
+        "fr(2)",
         "flex_fit(1)",
         "clamp(12px, .fit, 60px)",
         "24px + 2rem",
@@ -1770,4 +1770,159 @@ fn reusable_lengths_widen_to_either_policy_but_never_narrow() {
         "E205",
         "expected Length",
     );
+}
+
+#[test]
+fn host_properties_enforce_scalar_and_source_nullability() {
+    for props in [
+        "z_index: false",
+        "display: true",
+        "gap: null",
+        "gap: x",
+        "min: 20px",
+        "max: .unbounded",
+        "border: {width: cap, color: #fff}",
+        "border: {width: .unbounded, color: #fff}",
+        "pad: {start: b ? .fit : .fill}",
+        "pad: {start: match b {true => 1fr, false => 2px}}",
+        "pad: {...bad}",
+        "border: edge",
+    ] {
+        let out = package(
+            "app",
+            &format!(
+                "export component App(b: Bool) {{ let x: Length? = null; let cap: UpperBound = .unbounded; let bad = {{ start: cap }}; let edge = {{width: cap}}; row({props}) }}"
+            ),
+        );
+        rejects(&out, "E205", "");
+    }
+}
+
+#[test]
+fn upper_bound_has_no_nullable_encoding() {
+    for expr in ["b ? .unbounded : null", "cap ?? 20dp", "cap == null"] {
+        rejects(
+            &package(
+                "app",
+                &format!(
+                    "export component App(b: Bool,cap:UpperBound) {{ let bad = {expr}; row }}"
+                ),
+            ),
+            "E205",
+            "UpperBound",
+        );
+    }
+    rejects(
+        &package(
+            "app",
+            "fn capped(x: Length, cap: UpperBound?) -> Length = clamp(10px, x, cap ?? 30px)\nexport component App() { row(gap: capped(60px, .unbounded)) }",
+        ),
+        "E205",
+        "UpperBound",
+    );
+    rejects(
+        &package(
+            "app",
+            "export component App() { let bad: Length? = .unbounded; row }",
+        ),
+        "E205",
+        "",
+    );
+}
+
+#[test]
+fn size_algebra_checks_each_operand_before_emit() {
+    for expr in [
+        "clamp(1dp, .fit, 2fr)",
+        "clamp(1dp, .auto, 5dp)",
+        "clamp(1dp, flex_fit(1), 5dp)",
+        "min(1fr, 30px)",
+        "min(fr(1), fr(2))",
+        "max(.fit, 2px)",
+        "lerp(1fr, 2dp, 0.5)",
+        "remap(1, 0, 2, 1dp, .unbounded)",
+    ] {
+        rejects(
+            &package(
+                "app",
+                &format!("export component App() {{ row(w: {expr}) }}"),
+            ),
+            "E205",
+            "",
+        );
+    }
+    for slot in ["gap", "w"] {
+        rejects(
+            &package(
+                "app",
+                &format!("export component App() {{ row({slot}: clamp(10px, 3px, 5px)) }}"),
+            ),
+            "E215",
+            "",
+        );
+    }
+    for expr in [
+        "min(1dp, 0)",
+        "min(0, 1dp)",
+        "0 + 1dp",
+        "1dp + 0",
+        "clamp(0, bound(2dp), 5dp)",
+        "cap()",
+        "clamp(0, 30dp, id::<UpperBound>(0))",
+    ] {
+        clean(&package(
+            "app",
+            &format!(
+                "fn id<T>(x: T) -> T = x\nfn bound(x: Length) -> Size = x\nfn cap(x: UpperBound = 0) -> Length = clamp(0px, 20px, x)\nexport component App() {{ row(w: {expr}) }}"
+            ),
+        ));
+    }
+}
+
+#[test]
+fn length_results_consider_every_operand_and_preserve_independent_errors() {
+    for expr in [
+        "min(2dp, 50%)",
+        "max(50%, 2dp)",
+        "clamp(1dp, 50%, .unbounded)",
+    ] {
+        rejects(
+            &package(
+                "app",
+                &format!(
+                    "export component App() {{ let a: NonPercentLength = {expr}; row(gap: a) }}"
+                ),
+            ),
+            "E205",
+            "NonPercentLength",
+        );
+    }
+    let out = package(
+        "app",
+        "export component App() { let broken: Int = true; let xs: List<Int> = [broken, 1]; row(gap: clamp(broken, 1fr, 2px)) }",
+    );
+    let errors = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    rejects(&out, "E205", "invalid clamp operand");
+    assert!(!errors.iter().any(|d| d.message.contains("unresolved")));
+}
+
+#[test]
+fn opaque_style_projection_cannot_escape_through_option_or_spread() {
+    for expr in ["t?.font_size", "{...t}", "id::<Style?>(t)?.font_size"] {
+        rejects(
+            &package(
+                "app",
+                &format!(
+                    "type Style = TextStyle\nfn id<T>(x: T) -> T = x\nexport component App(t: Style?) {{ let x = {expr}; row }}"
+                ),
+            ),
+            "E205",
+            "opaque",
+        );
+    }
 }

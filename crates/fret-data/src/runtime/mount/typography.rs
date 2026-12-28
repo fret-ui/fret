@@ -229,6 +229,28 @@ impl Typography {
         self.overrides.insert(flag);
     }
 
+    pub(super) fn selected_style(
+        &mut self,
+        address: u64,
+        input: &Inputs<'_>,
+        units: PixelUnits,
+        tree: &mut vm::Scratch<'_>,
+    ) -> Option<()> {
+        let schema = u16::try_from(address >> 16).ok()?;
+        let (token, image, pools) = input.token(schema, address as u16)?;
+        (token.tag == 12).then_some(())?;
+        let style = *pools.text_styles.get(token.words[0] as usize)?;
+        let mut present = style.present_mask;
+        while present != 0 {
+            let member = present.trailing_zeros() as u8;
+            present &= present - 1;
+            let (unit, bits) = style_member(style, member)?;
+            let index = usize::from(member) + usize::from(member >= 4);
+            self.literal(index, unit, bits, image, units, tree);
+        }
+        Some(())
+    }
+
     pub(super) fn evaluated(
         &mut self,
         prop: BuiltinProp,
@@ -238,6 +260,7 @@ impl Typography {
         tree: &mut vm::Scratch<'_>,
     ) {
         if prop == BuiltinProp::TextStyle {
+            // Anonymous structural literals are not interned tokens.
             for (member, &prop) in METRICS
                 .iter()
                 .filter(|&&prop| prop != BuiltinProp::TextAlign)

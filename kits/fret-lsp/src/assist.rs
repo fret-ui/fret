@@ -557,6 +557,16 @@ impl Assist<'_> {
             .collect()
     }
 
+    pub(crate) fn recovered_property(&self, byte: usize, key: &str) -> Option<Candidate> {
+        let context = context(self.document, byte);
+        let owner = self.owner(&context)?;
+        let tag = self.tag(&owner)?;
+        let prop = AuthoringSchema::intrinsic(key)?;
+        let descriptor = canonical_descriptor_property(tag, key)?;
+        prop.accepts_host(&tag.key)
+            .then(|| intrinsic_candidate(&tag.key, key, &descriptor.kind))
+    }
+
     pub(crate) fn completions(
         &self,
         byte: usize,
@@ -1060,7 +1070,7 @@ impl Assist<'_> {
                     for property in descriptor_properties(tag) {
                         let key = source_property_key(&property.key);
                         if forwarded_property(tag, &key, &root) && names.insert(key.clone()) {
-                            let mut choice = intrinsic_candidate(&key, &property.kind);
+                            let mut choice = intrinsic_candidate(&tag.key, &key, &property.kind);
                             choice.suffix = ": ";
                             choices.push(choice);
                         }
@@ -1073,10 +1083,13 @@ impl Assist<'_> {
                 descriptor_properties(tag)
                     .filter_map(|property| {
                         let key = source_property_key(&property.key);
-                        if !names.insert(key.clone()) {
+                        if AuthoringSchema::intrinsic(&key)
+                            .is_some_and(|prop| !prop.accepts_host(&tag.key))
+                            || !names.insert(key.clone())
+                        {
                             return None;
                         }
-                        let mut choice = intrinsic_candidate(&key, &property.kind);
+                        let mut choice = intrinsic_candidate(&tag.key, &key, &property.kind);
                         choice.suffix = ": ";
                         if let Some(extra) = builtin_property_docs(tag, &property.key) {
                             let docs = choice.documentation.get_or_insert_with(String::new);
@@ -1761,12 +1774,12 @@ impl Assist<'_> {
                 if let Some(tag) = self.tag(&owner)
                     && let Some(property) = canonical_descriptor_property(tag, key.text())
                 {
-                    let intrinsic = AuthoringSchema::intrinsic(key.text());
+                    let candidate = intrinsic_candidate(&tag.key, key.text(), &property.kind);
                     let mut detail = format!(
                         "{}: {}{}\nBindings: {:?}\nEffects: {:?}",
                         key.text(),
-                        intrinsic.map_or(property.kind.as_str(), |p| p.domain_name()),
-                        if intrinsic.map_or(property.nullable, |p| p.nullable()) {
+                        candidate.detail,
+                        if candidate.documentation.is_none() && property.nullable {
                             "?"
                         } else {
                             ""
@@ -1787,8 +1800,8 @@ impl Assist<'_> {
                             port.phase, port.id, port.commit
                         );
                     }
-                    if let Some(prop) = intrinsic {
-                        let _ = write!(detail, "\n\n{}", prop.summary());
+                    if let Some(summary) = candidate.documentation {
+                        let _ = write!(detail, "\n\n{summary}");
                     }
                     if let Some(docs) = builtin_property_docs(tag, &property.key) {
                         let _ = write!(detail, "\n\n{docs}");
@@ -2124,17 +2137,18 @@ fn after_property_colon(site: &SyntaxNode, byte: usize) -> bool {
     }
 }
 
-fn intrinsic_candidate(key: &str, fallback: &str) -> Candidate {
+fn intrinsic_candidate(host: &str, key: &str, fallback: &str) -> Candidate {
     let Some(prop) = AuthoringSchema::intrinsic(key) else {
         return Candidate::new(key, Item::PROPERTY, fallback);
     };
+    let prop = prop.for_host(host);
     let mut choice = Candidate::new(
-        prop.as_str(),
+        key,
         Item::PROPERTY,
         format!(
             "{}{}",
             prop.domain_name(),
-            if prop.nullable() { "?" } else { "" }
+            if prop.source_nullable() { "?" } else { "" }
         ),
     );
     // Structural properties also expose the descriptor's host value kind.
@@ -2151,7 +2165,7 @@ fn exclusion_candidates(capability: Option<&str>) -> Vec<Candidate> {
         .filter(|prop| {
             prop.root_caps() != 0 && capability.is_none_or(|cap| prop.in_capability(cap))
         })
-        .map(|prop| intrinsic_candidate(prop.as_str(), ""))
+        .map(|prop| intrinsic_candidate("", prop.as_str(), ""))
         .collect()
 }
 
@@ -2564,10 +2578,25 @@ pub(crate) fn import_path_at(
 #[test]
 fn intrinsic_completion_metadata_round_trips_the_entire_authoring_schema() {
     for &prop in AuthoringSchema::INTRINSICS {
-        let item = intrinsic_candidate(prop.as_str(), "");
+        let item = intrinsic_candidate("", prop.as_str(), "");
         assert_eq!(item.label, prop.as_str());
         assert_eq!(item.documentation.as_deref(), Some(prop.summary()));
         assert_eq!(item.detail.trim_end_matches('?'), prop.domain_name());
-        assert_eq!(item.detail.ends_with('?'), prop.nullable());
+        assert_eq!(item.detail.ends_with('?'), prop.source_nullable());
+    }
+}
+
+#[test]
+fn intrinsic_details_resolve_source_domains_by_host() {
+    for (host, key, expected) in [
+        ("slider", "min", "Number?"),
+        ("slider", "max", "Number?"),
+        ("rich_text", "text", "RichText"),
+        ("row", "pad", "Insets"),
+        ("row", "color", "Color?"),
+    ] {
+        let item = intrinsic_candidate(host, key, "");
+        assert_eq!(item.label, key);
+        assert_eq!(item.detail, expected);
     }
 }

@@ -220,3 +220,36 @@ fn text_style_ordinals_match_the_interned_metric_pool() {
         );
     }
 }
+
+/// A dynamic choice between interned styles selects their schema/slot address.
+/// Resolve the address against the active theme only after the choice is made.
+pub(super) fn style_selection(value: &Expr) -> Option<Expr> {
+    match &value.kind {
+        E::Load {
+            opcode: OP_LOAD_TOKEN,
+            a,
+            b,
+        } if *a >= 2 => Some(crate::model::expr::constant(
+            TY_U64_ID,
+            (u64::from(*a) << 16) | u64::from(*b),
+        )),
+        E::Branch { condition, yes, no } => Some(expression::branch(
+            (**condition).clone(),
+            style_selection(yes)?,
+            style_selection(no)?,
+        )),
+        _ => None,
+    }
+}
+
+#[test]
+fn dynamic_style_dag_selects_handles_without_field_reads() -> Result<()> {
+    use crate::model::expr::load;
+    let token = |slot| load(FIRST_NOMINAL_TYPE_ID, OP_LOAD_TOKEN, 2, slot);
+    let choice = expression::branch(load(TY_BOOL_ID, OP_LOAD_STATE, 1, 0), token(1), token(2));
+    let dag = style_selection(&choice).ok_or(INVALID)?;
+    assert_eq!(dag.ty, TY_U64_ID);
+    assert_eq!(dag.preorder().count(), 4);
+    assert!(dag.preorder().all(|e| !matches!(e.kind, E::Field { .. })));
+    Ok(())
+}

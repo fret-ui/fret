@@ -3112,3 +3112,50 @@ fn w3b_2a_official_registries_full_compile_output_parity() {
         assert_compile_output_parity(&format!("registry_{dir}"), &one_shot, &actual);
     }
 }
+
+#[test]
+fn shared_query_firewall_recovers_after_secondary_owner_errors() {
+    let mut fs = app("import { Title } from \"widgets\"\nexport component App() { Title() }");
+    fs.insert_text(
+        "host/fret.toml",
+        format!("{APP}\n[dependencies]\nwidgets={{path='../widgets'}}\n"),
+    );
+    fs.insert_text("widgets/fret.toml", "[package]\nname='widgets'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/index.fret'\n");
+    let file = "widgets/src/index.fret";
+    let good = "@fret(1)\nexport component Title() { row }\n";
+    fs.insert_text(file, good);
+    let mut db = QueryDb::new(32768);
+    let p = db.load_package_graph(&fs, "host", None).unwrap();
+    let id = p.files_by_path[file];
+    let cold = db.emit_package_rom(p.root).unwrap();
+    for bad in [
+        "fn unused() -> Length { true }",
+        "component Unused() { row(gap: false) }",
+        "skin Broken { gap: true }",
+        "component Broken() { row as export part surface: Skin<Paint> { when .hover { color: true } } }",
+    ] {
+        let broken = format!("{good}{bad}\n");
+        fs.insert_text(file, broken.clone());
+        db.set_source(id, broken.into());
+        let out = compile_package(&fs, "host", None, &CompileOptions::default());
+        assert!(
+            out.fretb.is_none() && out.diagnostics.iter().any(|d| d.code == "E205"),
+            "{bad}: {:?}",
+            out.diagnostics
+        );
+        let err = db.emit_package_rom(p.root).unwrap_err();
+        assert!(
+            matches!(&err, QueryError::PackageLoad(ds) if ds.iter().any(|d| d.code=="E205")),
+            "{bad}: {err:?}"
+        );
+        fs.insert_text(file, good);
+        db.set_source(id, good.into());
+        assert_eq!(db.emit_package_rom(p.root).unwrap(), cold);
+        assert_eq!(
+            compile_package(&fs, "host", None, &CompileOptions::default())
+                .fretb
+                .unwrap(),
+            cold.as_ref()
+        );
+    }
+}

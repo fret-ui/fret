@@ -402,6 +402,8 @@ impl Projection<'_> {
                 | RadiusBottomStart
                 | RadiusBottomEnd
                 | StrokeWidth
+                | X
+                | Y
         ) || (input.layer.is_none() && matches!(prop, FilterBlur | BackdropBlur))
         {
             faults.defer_paint(&mut self.style, value, density);
@@ -686,6 +688,20 @@ impl Projection<'_> {
                 })();
             }
             Outline => {
+                let len = value.len().unwrap_or_default();
+                let field = |slot| input.layer.is_none().then(|| value.field(slot)).flatten();
+                faults.defer_field(
+                    &mut self.style,
+                    "outline.width",
+                    len.checked_sub(1).and_then(field),
+                    density,
+                );
+                faults.defer_field(
+                    &mut self.style,
+                    "outline.offset",
+                    if len == 3 { field(1) } else { None },
+                    density,
+                );
                 // Record members are sorted by name: color, optional offset, width.
                 let ring = (|| {
                     let len = value.len()?;
@@ -715,6 +731,21 @@ impl Projection<'_> {
                 }
             }
             BoxShadow => {
+                for index in 0..4u8 {
+                    let layer = if value.is_list_or_tuple() {
+                        value.field(usize::from(index))
+                    } else {
+                        (index == 0).then_some(value)
+                    };
+                    for field in [0u8, 3, 4, 5] {
+                        let source = layer
+                            .filter(|_| input.layer.is_none())
+                            .and_then(|v| v.field(usize::from(field)));
+                        faults.defer(source, density, |ops| {
+                            self.style.set_shadow_length(index, field, ops)
+                        });
+                    }
+                }
                 let limit = input.layer.map(|layer| layer.summary.max_blur_radius_dp);
                 let shadows = paint::box_shadows(value, self.units, limit);
                 if limit.is_some() {
@@ -1160,7 +1191,7 @@ impl Projection<'_> {
                 }
             }
             Border | BorderStart | BorderEnd | BorderTop | BorderBottom => {
-                self.project_border_record(prop, value)
+                self.project_border_record(prop, value, node.node)
             }
             BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
             | BorderRightColor | BorderTopColor | BorderBottomColor => {
@@ -1188,7 +1219,15 @@ impl Projection<'_> {
             }
             BorderWidth | BorderXWidth | BorderYWidth | BorderLeftWidth | BorderRightWidth
             | BorderTopWidth | BorderBottomWidth | BorderStartWidth | BorderEndWidth => {
-                let width = self.pixels(value).map(|width| width.max(0.0));
+                let width = self.units.value_pixels(value).map(|width| width.max(0.0));
+                let edges = match prop {
+                    BorderXWidth => &[BorderLeftWidth, BorderRightWidth][..],
+                    BorderYWidth => &[BorderTopWidth, BorderBottomWidth][..],
+                    _ => std::slice::from_ref(&prop),
+                };
+                for edge in edges {
+                    faults.defer_field(&mut self.style, edge.as_str(), Some(value), density);
+                }
                 if prop == BorderXWidth {
                     self.border_width(BorderEdge::Left, width, defaults.border_width);
                     self.border_width(BorderEdge::Right, width, defaults.border_width);
@@ -1320,6 +1359,22 @@ impl Projection<'_> {
             }
             DropShadow => {
                 use fret_loader::schema::text_shadow_record as fields;
+                for (name, slot) in [
+                    ("drop_shadow.x", fields::X_4),
+                    ("drop_shadow.y", fields::Y_4),
+                    ("drop_shadow.blur", fields::BLUR_4),
+                ] {
+                    faults.defer_field(
+                        &mut self.style,
+                        name,
+                        if input.layer.is_none() {
+                            value.field(slot)
+                        } else {
+                            None
+                        },
+                        density,
+                    );
+                }
                 let shadow = (|| {
                     let length = |slot| self.pixels(value.field(slot)?);
                     Some(
@@ -1383,7 +1438,13 @@ impl Projection<'_> {
             }
             FontFamily | FontSize | FontWeight | LineHeight | TextAlign | FontStyle
             | FontNumeric | LetterSpacing | Lang | OverflowWrap | TextStyle => {
-                if binding.is_none_or(|binding| binding.pool != 5) {
+                if prop == TextStyle
+                    && let Some(address) = value.as_u64()
+                {
+                    self.typography
+                        .selected_style(address, input, self.units, tree)
+                        .ok_or(rom::INVALID)?;
+                } else if binding.is_none_or(|binding| binding.pool != 5) {
                     self.typography
                         .evaluated(prop, value, bundle, self.units, tree);
                 }
@@ -1433,24 +1494,6 @@ impl Projection<'_> {
                             .filter(|text| !text.is_empty())
                             .map(smol_str::SmolStr::new),
                     );
-                }
-            }
-            Max if null => {
-                self.style.max_width = defaults.max_width;
-                self.style.max_height = defaults.max_height;
-            }
-            Min | Max if value.as_length().is_some() => {
-                if let Some(bound) = value
-                    .as_length()
-                    .and_then(|v| faults.length(&mut self.style, value, v, density))
-                {
-                    if prop == Min {
-                        self.style.min_width = bound;
-                        self.style.min_height = bound;
-                    } else {
-                        self.style.max_width = bound;
-                        self.style.max_height = bound;
-                    }
                 }
             }
             // The property bus forwards these values to the owning controller.
@@ -1908,7 +1951,12 @@ fn set_border_style(style: &mut NodeStyle, border: fret_render::BorderStyle) {
 }
 
 impl Projection<'_> {
-    fn project_border_record(&mut self, prop: BuiltinProp, value: vm::ValueRef<'_>) {
+    fn project_border_record(
+        &mut self,
+        prop: BuiltinProp,
+        value: vm::ValueRef<'_>,
+        node: fret_core::NodeId,
+    ) {
         use border_edge_record as fields;
         let edge = border_edge(prop);
         let color = |field: vm::ValueRef<'_>| field.as_color();
@@ -1933,6 +1981,24 @@ impl Projection<'_> {
             self.border_color(edge, Some(color), Default::default());
         }
         if let Some(width) = width {
+            let field = (0..value.len().unwrap_or_default())
+                .filter_map(|i| value.field(i))
+                .find(|field| field.as_length().is_some());
+            let key = match edge {
+                BorderEdge::All => "border_width",
+                BorderEdge::Top => "border_top_width",
+                BorderEdge::Bottom => "border_bottom_width",
+                BorderEdge::Left => "border_left_width",
+                BorderEdge::Right => "border_right_width",
+                BorderEdge::Start => "border_start_width",
+                BorderEdge::End => "border_end_width",
+            };
+            let mut faults = PropertyFaults {
+                faults: &mut self.faults,
+                node,
+                prop,
+            };
+            faults.defer_field(&mut self.style, key, field, self.units.density);
             self.border_width(edge, Some(width), 0.0);
         }
         if let Some(style) = style {

@@ -2252,6 +2252,20 @@ impl<'a> Projection<'a> {
         value: vm::ValueRef<'_>,
         tree: &mut vm::Scratch<'_>,
     ) -> Result<(), BundleError> {
+        if let Some(prop) = binding.key.builtin()
+            && matches!(
+                prop.domain(),
+                fret_loader::schema::PropertyDomain::Length
+                    | fret_loader::schema::PropertyDomain::Size
+                    | fret_loader::schema::PropertyDomain::Insets
+                    | fret_loader::schema::PropertyDomain::Int
+                    | fret_loader::schema::PropertyDomain::Bool
+            )
+            && value.taint() == fret_loader::TAINT_PUBLIC
+            && !prop.accepts_abi(&node.tag, value.ty())
+        {
+            return Err(rom::INVALID.into());
+        }
         self.capture_value(name, binding, input, node, value, tree);
         if self.inspect_only {
             if let Some(flag) = binding.key.builtin().and_then(authored_state) {
@@ -2274,6 +2288,9 @@ impl<'a> Projection<'a> {
                 PropKey::Builtin(BuiltinProp::BackdropBlur | BuiltinProp::FilterBlur)
             ) {
                 let length = self.pixels(value);
+                if let PropKey::Builtin(prop) = binding.key {
+                    self.style.set_border_box_length(prop.as_str(), &[]);
+                }
                 let (radius_px, default) =
                     if binding.key == PropKey::Builtin(BuiltinProp::FilterBlur) {
                         (&mut self.style.filter_blur, node.defaults.style.filter_blur)
@@ -2754,6 +2771,7 @@ impl<'a> Projection<'a> {
             self.style.focus_mode = fret_core::FocusMode::Click;
         }
         if self.reduced_transparency {
+            self.style.set_border_box_length("backdrop_blur", &[]);
             self.style.backdrop_blur = 0.0;
         }
     }

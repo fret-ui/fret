@@ -27,7 +27,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | BorderEndWidth | BorderLeftWidth | BorderRightWidth | BorderTopWidth
         | BorderBottomWidth | Radius | RadiusTopStart | RadiusTopEnd | RadiusBottomStart
         | RadiusBottomEnd | BackdropBlur | FilterBlur | X | Y | FontSize | LetterSpacing
-        | HitSlop | Len | StrokeWidth | Min | Max | FitTolerance => "8px",
+        | HitSlop | Len | StrokeWidth | FitTolerance => "8px",
         Bg | Tint | BorderColor | BorderStartColor | BorderEndColor | BorderLeftColor
         | BorderRightColor | BorderTopColor | BorderBottomColor | Color | FallbackColor | Fill
         | CaretColor | SelectionColor | PlaceholderColor => "#369",
@@ -38,7 +38,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         AriaValuemin => "1",
         AriaValuemax => "10",
         GridCol | GridRow | ColSpan | RowSpan | ZIndex | AriaValuenow | TabIndex | MaxLines
-        | VisibleChars | DragHandle | DragKind | MinLines => "2",
+        | VisibleChars | DragHandle | DragKind | MinLines | Min | Max | StretchShrink => "2",
         Id => "7",
         Wrap
         | Dense
@@ -75,7 +75,7 @@ fn authored_value(prop: BuiltinProp) -> String {
         | OmitCenter
         | RadialClockwise
         | Interactive
-        | StretchShrink => "true",
+        => "true",
         SplitScope => "{ ratio: ratio(0.5), min_split: 8px, max_split: 32px }",
         ScrollBounce => "{ enabled: true, resistance: ratio(0.4), max_overscroll: 48px, response: 12.0, damping: 1.0 }",
         Inset | NineSlice => "{ top: 2px, end: 3px, bottom: 4px, start: 5px }",
@@ -141,6 +141,7 @@ fn every_builtin_property_reaches_the_verified_cascade() {
             Placeholder | Value | Readonly | ReadOnly | CaretColor | SelectionColor
             | PlaceholderColor => "text_input",
             Text | Content => "text",
+            Min | Max => "meter",
             _ => ELEMENT_PROPERTIES
                 .iter()
                 .find_map(|(tag, props)| props.contains(&name).then_some(*tag))

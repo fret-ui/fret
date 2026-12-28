@@ -153,11 +153,20 @@ component Wrapper(...root: Props<Layout, Paint>) { Icon(glyph: "", ...root) }
 export component Main() { Wrapper( ) }
 "#;
     lsp.open(&file, 1, source).await;
-    let result = lsp.request_at(
-        "textDocument/completion", &file, source, source.rfind(')').unwrap(),
-    ).await;
-    let labels: Vec<_> = result.as_array().unwrap().iter()
-        .map(|item| item["label"].as_str().unwrap()).collect();
+    let result = lsp
+        .request_at(
+            "textDocument/completion",
+            &file,
+            source,
+            source.rfind(')').unwrap(),
+        )
+        .await;
+    let labels: Vec<_> = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
     assert!(labels.contains(&"w"), "{labels:?}");
     assert!(labels.contains(&"bg"), "{labels:?}");
     assert!(!labels.contains(&"a11y_label"), "{labels:?}");
@@ -272,7 +281,9 @@ async fn scroll_query_and_flip_payload_completions_describe_their_types() {
         let result = lsp
             .request_at("textDocument/completion", &file, &source, cursor)
             .await;
-        let items = result.as_array().unwrap_or_else(|| panic!("{marked}: {result}"));
+        let items = result
+            .as_array()
+            .unwrap_or_else(|| panic!("{marked}: {result}"));
         assert_eq!(items.len(), expected.len(), "{marked}: {result}");
         for (label, ty) in expected {
             let item = items.iter().find(|item| item["label"] == *label).unwrap();
@@ -1045,25 +1056,38 @@ async fn directive_positions_preserve_module_declarations_and_exclude_layout_que
         "@mod override|",
         "export component Main() { frame { @fl|(duration: 160ms) } }",
         "export component Main() { frame(w: scroll.can_scroll_| ? 10dp : 20dp) }",
-    ].into_iter().enumerate() {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let module = marked.starts_with('@');
         let marked = format!("@fret(1)\n{marked}\n");
         let cursor = marked.find('|').unwrap();
         let source = marked.replace('|', "");
         lsp.replace_text(&file, i as i32 + 2, &source).await;
-        let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+        let result = lsp
+            .request_at("textDocument/completion", &file, &source, cursor)
+            .await;
         let items = result.as_array().unwrap();
         if module {
-            let item = items.iter().find(|item| item["label"] == "@mod override")
+            let item = items
+                .iter()
+                .find(|item| item["label"] == "@mod override")
                 .unwrap_or_else(|| panic!("{marked}: {result}"));
             assert_eq!(item["textEdit"]["newText"], "@mod override");
-            assert_eq!(item["textEdit"]["range"], json!({
-                "start": position(&source, "@fret(1)\n".len()),
-                "end": position(&source, source.trim_end().len()),
-            }));
+            assert_eq!(
+                item["textEdit"]["range"],
+                json!({
+                    "start": position(&source, "@fret(1)\n".len()),
+                    "end": position(&source, source.trim_end().len()),
+                })
+            );
         } else {
-            assert!(items.iter().all(|item| item["label"] != "@flip"
-                && !item["label"].as_str().unwrap().starts_with("scroll.")), "{marked}: {result}");
+            assert!(
+                items.iter().all(|item| item["label"] != "@flip"
+                    && !item["label"].as_str().unwrap().starts_with("scroll.")),
+                "{marked}: {result}"
+            );
         }
     }
 }
@@ -1075,14 +1099,78 @@ async fn incomplete_expression_keeps_sibling_intrinsic_hover_and_completion() {
     let mut lsp = Session::new(&root).await;
     let source = "@fret(1)\nexport component Main() { col { row(gap: 1dp + )\n row(pad: 2dp, gap: 4dp) } }\n";
     lsp.open(&file, 1, source).await;
-    let issues = lsp.diagnostics(&file,Some(1)).await;
+    let issues = lsp.diagnostics(&file, Some(1)).await;
     assert!(issues.iter().any(|d| d["severity"] == 1), "{issues:?}");
-    assert!(!issues.iter().any(|d| d["code"]=="E205"),"{issues:?}");
-    let gap=source.rfind("gap:").unwrap();
-    let hover=lsp.request_at("textDocument/hover",&file,source,gap+1).await;
-    let text=hover["contents"]["value"].as_str().unwrap();
-    let prop=fret_tooling::catalog::AuthoringSchema::intrinsic("gap").unwrap();
-    assert!(text.contains(prop.summary()) && text.contains("Length"),"{text}");
-    let choices=lsp.request_at("textDocument/completion",&file,source,gap+2).await;
-    assert!(choices.as_array().unwrap().iter().any(|item|item["label"]=="gap" && item["detail"]=="Length"),"{choices}");
+    assert!(!issues.iter().any(|d| d["code"] == "E205"), "{issues:?}");
+    let gap = source.rfind("gap:").unwrap();
+    let hover = lsp
+        .request_at("textDocument/hover", &file, source, gap + 1)
+        .await;
+    let text = hover["contents"]["value"].as_str().unwrap();
+    let prop = fret_tooling::catalog::AuthoringSchema::intrinsic("gap").unwrap();
+    assert!(
+        text.contains(prop.summary()) && text.contains("Length"),
+        "{text}"
+    );
+    let choices = lsp
+        .request_at("textDocument/completion", &file, source, gap + 2)
+        .await;
+    assert!(
+        choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "gap" && item["detail"] == "Length"),
+        "{choices}"
+    );
+}
+
+#[tokio::test]
+async fn sema_poison_has_one_precise_range_and_recovers_on_edit() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("poison.fret"));
+    let mut lsp = Session::new(&root).await;
+    let source = "@fret(1)\nexport component Main() { let broken: Length = true; let dependent = broken.bad + 2dp; row(pad: 2dp, gap: dependent) }\n";
+    lsp.open(&file, 1, source).await;
+    let issues = lsp.diagnostics(&file, Some(1)).await;
+    let errors = issues
+        .iter()
+        .filter(|d| d["severity"] == 1)
+        .collect::<Vec<_>>();
+    assert_eq!(errors.len(), 1, "{issues:?}");
+    let at = source.find("true").unwrap();
+    assert_eq!(errors[0]["code"], "E205");
+    assert_eq!(
+        errors[0]["range"],
+        json!({"start":position(source,at),"end":position(source,at+4)})
+    );
+    let pad = source.find("pad:").unwrap();
+    let hover = lsp
+        .request_at("textDocument/hover", &file, source, pad + 1)
+        .await;
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("Insets"),
+        "{hover}"
+    );
+    let choices = lsp
+        .request_at("textDocument/completion", &file, source, pad + 2)
+        .await;
+    assert!(
+        choices
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["label"] == "pad"
+                && item["detail"].as_str().unwrap().starts_with("Insets")),
+        "{choices}"
+    );
+    let fixed = source
+        .replace("true", "2dp")
+        .replace("broken.bad", "broken");
+    lsp.replace_text(&file, 2, &fixed).await;
+    let issues = lsp.diagnostics(&file, Some(2)).await;
+    assert!(!issues.iter().any(|d| d["severity"] == 1), "{issues:?}");
 }

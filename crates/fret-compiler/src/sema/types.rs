@@ -390,6 +390,9 @@ impl TypeArena {
 
     /// Constructs `List<elem>`.
     pub fn list(&mut self, elem: TypeId) -> TypeId {
+        if elem == TypeId::ERROR {
+            return elem;
+        }
         self.intern(TypeKind::List(elem))
     }
 
@@ -558,8 +561,17 @@ impl TypeArena {
         }
     }
 
+    pub(super) fn opaque_style(&self, ty: TypeId) -> bool {
+        let ty = self.strip_option(ty);
+        let ty = self.strip_option(self.secret_inner(ty).unwrap_or(ty));
+        matches!(self.get(ty), TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle")
+    }
+
     /// Looks up a field on a struct, record, or tuple type (stripping option).
     pub fn field(&self, ty: TypeId, member: &str) -> Option<(usize, TypeId)> {
+        if self.opaque_style(ty) {
+            return None;
+        }
         match self.get(self.strip_option(ty)) {
             TypeKind::Nominal(def) if def.kind == NominalKind::Struct => def
                 .members

@@ -672,8 +672,7 @@ fn span_style(
         }
         if let Some(size) = value
             .field(fields::FONT_SIZE)
-            .and_then(vm::ValueRef::as_length)
-            .and_then(|length| units.for_font().pixels(length))
+            .and_then(|field| units.for_font().value_pixels(field))
         {
             style.size = Some(size.max(1.0));
         }
@@ -692,8 +691,7 @@ fn span_style(
         }
         if let Some(spacing) = value
             .field(fields::LETTER_SPACING)
-            .and_then(vm::ValueRef::as_length)
-            .and_then(|length| units.for_font().pixels(length))
+            .and_then(|field| units.for_font().value_pixels(field))
         {
             style.letter_spacing = Some(spacing);
         }

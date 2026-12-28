@@ -375,8 +375,8 @@ impl_builtin_props! {
         (W, "w", Size, false, CAP_LAYOUT, true, "Width (`w`)."),
         (H, "h", Size, false, CAP_LAYOUT, true, "Height (`h`)."),
         (Size, "size", Size, false, CAP_LAYOUT, true, "Shorthand for equal width and height (`size`)."),
-        (Min, "min", Length, false, CAP_LAYOUT, true, "Minimum width/height layout bound or controller lower bound (`min`)."),
-        (Max, "max", UpperBound, true, CAP_LAYOUT, true, "Maximum width/height layout bound or controller upper bound (`max`)."),
+        (Min, "min", Number, true, CAP_LAYOUT, true, "Numeric controller minimum."),
+        (Max, "max", Number, true, CAP_LAYOUT, true, "Numeric controller maximum."),
         (Display, "display", Keyword, false, CAP_LAYOUT, false, "Layout participation mode (`display`).", DisplayKeyword::NAMES),
         (AspectRatio, "aspect_ratio", Number, true, CAP_LAYOUT, true, "Preferred aspect ratio (`aspect_ratio`)."),
         (Overflow, "overflow", Keyword, false, CAP_LAYOUT, true, "Overflow behavior on both axes (`overflow`).", OverflowKeyword::NAMES),
@@ -577,7 +577,7 @@ impl_builtin_props! {
         (DismissOnWheel, "dismiss_on_wheel", Bool, false, 0, false, "Dismiss overlay on scroll wheel (`dismiss_on_wheel`)."),
         (SafeCorridor, "safe_corridor", Bool, false, 0, false, "Enable the hover corridor between a portal panel and its anchor (`safe_corridor`)."),
         (Draggable, "draggable", Bool, false, 0, false, "Draggable flag (`draggable`)."),
-        (DragKind, "drag_kind", String, false, 0, false, "Drag kind identifier (`drag_kind`)."),
+        (DragKind, "drag_kind", Key, false, 0, false, "Drag kind identifier (`drag_kind`)."),
         (DragHandle, "drag_handle", Contextual, false, 0, false, "Drag handle flag (`drag_handle`)."),
         (DragEffect, "drag_effect", Keyword, false, 0, false, "Drag effect mode (`drag_effect`).", DragEffectKeyword::NAMES),
         (DragPreview, "drag_preview", Contextual, false, 0, false, "Drag preview mode (`drag_preview`)."),
@@ -639,6 +639,174 @@ impl_builtin_props! {
 }
 
 impl BuiltinProp {
+    /// Resolve host-specific spellings before checking an assignment or displaying its type.
+    pub fn for_host(self, tag: &str) -> Self {
+        match (tag, self) {
+            ("rich_text" | "rich-text", Self::Text | Self::Content | Self::Value) => Self::RichText,
+            ("icon", Self::Src) => Self::Icon,
+            _ => self,
+        }
+    }
+
+    /// Control ports use numeric bounds. A layout axis carries its own bounds.
+    pub fn accepts_host(self, host: &str) -> bool {
+        !matches!(self, Self::Min | Self::Max)
+            || matches!(
+                host.strip_prefix("headless::").unwrap_or(host),
+                "Slider"
+                    | "slider"
+                    | "Meter"
+                    | "meter"
+                    | "progress"
+                    | "Progress"
+                    | "spin_button"
+                    | "spin-button"
+                    | "SpinButton"
+                    | "DragNumber"
+                    | "drag_number"
+                    | "drag-number"
+            )
+    }
+
+    /// Check a verified DAG's result against the destination before publication.
+    /// Sparse records and named enums have nominal IDs assigned per bundle.
+    pub fn accepts_abi(self, host: &str, ty: u16) -> bool {
+        use crate::*;
+        use PropertyDomain as D;
+        let prop = self.for_host(host);
+        if !prop.accepts_host(host) {
+            return false;
+        }
+        if ty == TY_NULL_LITERAL {
+            return prop.source_nullable();
+        }
+        let base = ty & !NULLABLE_TYPE_BIT;
+        let nominal = base >= FIRST_NOMINAL_TYPE_ID;
+        match prop.domain() {
+            D::Keyword => {
+                nominal
+                    || base == TY_U64_ID
+                    || (matches!(prop, Self::PixelSnap | Self::AriaCurrent) && base == TY_BOOL_ID)
+                    || (matches!(
+                        prop,
+                        Self::Role
+                            | Self::A11yRole
+                            | Self::VisibleCharsMode
+                            | Self::NineSliceX
+                            | Self::NineSliceY
+                    ) && base == TY_STRING_ID)
+            }
+            D::Size => matches!(base, TY_LENGTH_ID | TY_SIZE_SPEC_ID),
+            D::Insets => nominal || base == TY_LENGTH_ID,
+            D::Number | D::Opacity | D::Ratio => {
+                matches!(base, TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID)
+            }
+            D::Length if prop.as_str().starts_with("margin_") => {
+                matches!(base, TY_LENGTH_ID | TY_U64_ID)
+            }
+            D::Radius | D::Tolerance => matches!(base, TY_LENGTH_ID | TY_U64_ID),
+            D::RichText => matches!(base, TY_RICH_TEXT_ID | TY_RICH_SPAN_ID),
+            D::TextStyle => nominal || base == TY_U64_ID,
+            D::Toggle => matches!(base, TY_BOOL_ID | TY_U64_ID),
+            D::Paint => matches!(base, TY_COLOR_ID | TY_GRADIENT_ID | TY_U64_ID),
+            D::Record | D::Tracks | D::Shadows => nominal,
+            domain => domain.abi_type().is_none_or(|id| id == base),
+        }
+    }
+
+    /// Authored null clears a value independently of its storage representation.
+    pub const fn source_nullable(self) -> bool {
+        self.nullable()
+            || matches!(
+                self,
+                Self::Color
+                    | Self::Bg
+                    | Self::Fill
+                    | Self::Tint
+                    | Self::Outline
+                    | Self::TextShadow
+                    | Self::TextOutline
+                    | Self::DropShadow
+                    | Self::BoxShadow
+                    | Self::BackdropBlur
+                    | Self::FilterBlur
+                    | Self::AriaCurrent
+                    | Self::TestId
+                    | Self::LabelledBy
+                    | Self::DescribedBy
+                    | Self::ItemKey
+                    | Self::Key
+                    | Self::AriaValuenow
+                    | Self::DragKind
+                    | Self::DragHandle
+                    | Self::DragPreview
+                    | Self::TabIndex
+                    | Self::Checked
+                    | Self::Placeholder
+                    | Self::EnsureVisibleKey
+                    | Self::PixelSnap
+                    | Self::VisibleCharsMode
+                    | Self::ClipPath
+                    | Self::MaxLines
+                    | Self::RadiusTopStart
+                    | Self::RadiusTopEnd
+                    | Self::RadiusBottomStart
+                    | Self::RadiusBottomEnd
+                    | Self::Value
+            )
+    }
+
+    /// Canonical wire ordinals for structured properties with fixed layouts.
+    pub const fn record_fields(self) -> Option<&'static [(&'static str, u16)]> {
+        use crate::{
+            NULLABLE_TYPE_BIT as N, TY_BOOL_ID as B, TY_COLOR_ID as C, TY_LENGTH_ID as L,
+            TY_RATIO_ID as R, TY_U64_ID as U,
+        };
+        Some(match self {
+            Self::Border
+            | Self::BorderStart
+            | Self::BorderEnd
+            | Self::BorderTop
+            | Self::BorderBottom => &[("color", C | N), ("style", U | N), ("width", L | N)],
+            Self::SplitScope => &[
+                ("leaf_min", L),
+                ("max_split", L),
+                ("min_field", L),
+                ("min_split", L),
+                ("ratio", R),
+            ],
+            Self::TextShadow | Self::DropShadow => &[("blur", L), ("color", C), ("x", L), ("y", L)],
+            Self::BoxShadow => &[
+                ("blur", L),
+                ("color", C),
+                ("inset", B),
+                ("offset_x", L),
+                ("offset_y", L),
+                ("spread", L),
+            ],
+            _ if matches!(self.domain(), PropertyDomain::Insets) => {
+                &[("bottom", L), ("end", L), ("start", L), ("top", L)]
+            }
+            _ => return None,
+        })
+    }
+
+    /// Source fields include aliases normalized before the fixed layout is emitted.
+    pub fn field_type(self, key: &str) -> Option<u16> {
+        use crate::{TY_LENGTH_ID as L, TY_RATIO_ID as R};
+        match (self, key) {
+            (_, "x" | "y" | "left" | "right") if self.domain() == PropertyDomain::Insets => Some(L),
+            (Self::TextShadow, "offset_x" | "offset_y") => Some(L),
+            (Self::SplitScope, "min_ratio" | "max_ratio") => Some(R),
+            (Self::SplitScope, "min" | "max" | "tolerance" | "tab_min_width") => Some(L),
+            _ => self
+                .record_fields()?
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, ty)| *ty),
+        }
+    }
+
     /// Whether this property can depend on scroll queries without changing layout.
     pub const fn allows_scroll_progress(self) -> bool {
         let caps = self.mod_caps();
@@ -2917,6 +3085,19 @@ pub fn valid_motion_curve(slots: &[(u16, Option<u64>)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_domains_reject_incompatible_wire_values() {
+        use crate::*;
+        assert!(!BuiltinProp::Min.accepts_abi("row", TY_LENGTH_ID));
+        assert!(BuiltinProp::Min.accepts_abi("slider", TY_INT_ID));
+        assert!(!BuiltinProp::Max.accepts_abi("slider", TY_LENGTH_ID));
+        assert!(BuiltinProp::Text.accepts_abi("rich_text", TY_RICH_TEXT_ID));
+        assert!(!BuiltinProp::Text.accepts_abi("rich_text", TY_BOOL_ID));
+        assert!(!BuiltinProp::Gap.accepts_abi("row", TY_NULL_LITERAL));
+        assert!(!BuiltinProp::ZIndex.accepts_abi("row", TY_BOOL_ID));
+        assert!(BuiltinProp::Color.accepts_abi("row", TY_NULL_LITERAL));
+    }
 
     #[test]
     fn builtin_props_roundtrip_uniquely() {

@@ -480,7 +480,7 @@ macro_rules! style_columns {
                 if store_cold!(self, id, grid, (!grid.is_empty()).then_some(grid)) {
                     flags |= STYLE_LAYOUT;
                 }
-                if self.store_calcs(id, style.calcs) { flags |= STYLE_LAYOUT; }
+                flags |= self.store_calcs(id, style.calcs);
                 if self.set_authored_cursor(id, style.cursor) { flags |= Dirty::HIT; }
                 flags
             }
@@ -1571,7 +1571,7 @@ impl StyleColumns {
         self.sizing.rust_lengths(id)
     }
 
-    fn store_calcs(&mut self, id: NodeId, mut calcs: CalcLengths) -> bool {
+    fn store_calcs(&mut self, id: NodeId, mut calcs: CalcLengths) -> Dirty {
         if !calcs.is_empty() {
             let mut used = smallvec::SmallVec::<[CalcId; 8]>::new();
             let mut add = |length| {
@@ -1640,7 +1640,14 @@ impl StyleColumns {
             }
             calcs.retain(&used);
         }
-        store_cold!(self, id, calcs, (!calcs.is_empty()).then_some(calcs))
+        let same_layout = calcs.same_layout(self.calcs.get(id));
+        if !store_cold!(self, id, calcs, (!calcs.is_empty()).then_some(calcs)) {
+            Dirty::empty()
+        } else if same_layout {
+            Dirty::PAINT
+        } else {
+            STYLE_LAYOUT
+        }
     }
 }
 

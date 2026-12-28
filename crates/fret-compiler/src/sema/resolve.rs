@@ -899,11 +899,22 @@ impl<'a> HirResolver<'a> {
                     })
                     .ok_or(TypeError::Unknown)?;
                 let inner = self.resolve_hir_type(owner, body, inner_id, subst)?;
-                Ok(if nullable {
-                    self.types.option(inner)
-                } else {
-                    inner
-                })
+                Ok(
+                    if nullable && self.types.as_primitive(inner) == Some(PrimitiveType::UpperBound)
+                    {
+                        self.error_at(
+                            owner,
+                            ty_id,
+                            "E205",
+                            "UpperBound? cannot distinguish null from .unbounded; use UpperBound",
+                        );
+                        TypeId::ERROR
+                    } else if nullable {
+                        self.types.option(inner)
+                    } else {
+                        inner
+                    },
+                )
             }
             HirType::Tuple(block, nullable) => {
                 let mut items = Vec::new();
@@ -964,11 +975,23 @@ impl<'a> HirResolver<'a> {
                     }
                     self.resolve_named_type(owner.file, &name, &resolved_args, subst)?
                 };
-                Ok(if nullable {
-                    self.types.option(resolved)
-                } else {
-                    resolved
-                })
+                Ok(
+                    if nullable
+                        && self.types.as_primitive(resolved) == Some(PrimitiveType::UpperBound)
+                    {
+                        self.error_at(
+                            owner,
+                            ty_id,
+                            "E205",
+                            "UpperBound? cannot distinguish null from .unbounded; use UpperBound",
+                        );
+                        TypeId::ERROR
+                    } else if nullable {
+                        self.types.option(resolved)
+                    } else {
+                        resolved
+                    },
+                )
             }
         }
     }

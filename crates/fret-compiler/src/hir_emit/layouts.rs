@@ -56,50 +56,20 @@ impl Image {
         self.types.list(t).map_err(|_| CAP)
     }
     pub(super) fn record_layout(&mut self, key: &str, mut fields: Vec<(&str, u16)>) -> Result<u16> {
-        let nullable = |t| t | NULLABLE_TYPE_BIT;
-        let l = TY_LENGTH_ID;
-        let color = TY_COLOR_ID;
-        match key {
-            // Sparse dynamic records must use the same ordinals as TextStyle tokens.
-            "text_style" => self.types.text_style().map_err(|_| CAP),
-            "border" | "border_start" | "border_end" | "border_top" | "border_bottom" => self
-                .structure(&[
-                    ("color", nullable(color)),
-                    ("style", nullable(TY_U64_ID)),
-                    ("width", nullable(l)),
-                ]),
-            name if fret_loader::schema::BuiltinProp::from_name(name)
-                .is_some_and(|p| p.domain() == fret_loader::schema::PropertyDomain::Insets) =>
-            {
-                self.structure(&[("bottom", l), ("end", l), ("start", l), ("top", l)])
-            }
-            "split_scope" => self.structure(&[
-                ("leaf_min", l),
-                ("max_split", l),
-                ("min_field", l),
-                ("min_split", l),
-                ("ratio", TY_RATIO_ID),
-            ]),
-            "text_shadow" | "drop_shadow" => {
-                self.structure(&[("blur", l), ("color", color), ("x", l), ("y", l)])
-            }
-            _ => {
-                fields.sort_unstable();
-                let raw = self.structure(&fields)?;
-                if key == "shadow" || key == "box_shadow" {
-                    self.structure(&[
-                        ("blur", l),
-                        ("color", color),
-                        ("inset", TY_BOOL_ID),
-                        ("offset_x", l),
-                        ("offset_y", l),
-                        ("spread", l),
-                    ])
-                } else {
-                    Ok(raw)
-                }
-            }
+        use fret_loader::schema::BuiltinProp;
+        let prop = if key == "shadow" {
+            Some(BuiltinProp::BoxShadow)
+        } else {
+            BuiltinProp::from_name(key)
+        };
+        if prop == Some(BuiltinProp::TextStyle) {
+            return self.types.text_style().map_err(|_| CAP);
         }
+        if let Some(layout) = prop.and_then(BuiltinProp::record_fields) {
+            return self.structure(layout);
+        }
+        fields.sort_unstable();
+        self.structure(&fields)
     }
     fn named_layout(
         &mut self,
@@ -312,56 +282,31 @@ impl Image {
                 }
                 HirExpr::Record(args) => {
                     let args = args.get(b.args()).ok_or(INVALID)?;
-                    if matches!(
-                        key,
-                        "pad"
-                            | "padding"
-                            | "margin"
-                            | "inset"
-                            | "hit_slop"
-                            | "split_scope"
-                            | "text_shadow"
-                            | "drop_shadow"
-                            | "border"
-                            | "border_start"
-                            | "border_end"
-                            | "border_top"
-                            | "border_bottom"
-                            | "text_style"
-                    ) {
+                    if fret_loader::schema::BuiltinProp::from_name(key).is_some_and(|p| {
+                        p == fret_loader::schema::BuiltinProp::TextStyle
+                            || p.record_fields().is_some()
+                    }) {
                         let ty = self.record_layout(key, Vec::new())?;
                         self.layouts.insert((origin, id), ty);
                         known.insert(id, ty);
                         continue;
                     }
-                    if let Some(fields) = label(id)
-                        .and_then(|s| s.strip_prefix('{'))
-                        .and_then(|s| s.strip_suffix('}'))
-                        && !matches!(
-                            key,
-                            "args"
-                                | "inline"
-                                | "border"
-                                | "border_bottom"
-                                | "border_top"
-                                | "border_start"
-                                | "border_end"
-                                | "shadow"
-                                | "box_shadow"
-                                | "transform"
-                                | "outline"
-                                | "text_outline"
-                                | "scroll_bounce"
-                                | "text_shadow"
-                                | "drop_shadow"
-                                | "pad"
-                                | "padding"
-                                | "margin"
-                                | "hit_slop"
-                                | "inset"
-                                | "bg_image"
-                                | "slice"
-                        )
+                    let dynamic = matches!(
+                        key,
+                        "args"
+                            | "inline"
+                            | "shadow"
+                            | "transform"
+                            | "outline"
+                            | "text_outline"
+                            | "scroll_bounce"
+                            | "bg_image"
+                            | "slice"
+                    );
+                    if !dynamic
+                        && let Some(fields) = label(id)
+                            .and_then(|s| s.strip_prefix('{'))
+                            .and_then(|s| s.strip_suffix('}'))
                     {
                         let mut members = Vec::new();
                         for field in fields.split(", ") {
@@ -380,33 +325,7 @@ impl Image {
                             continue;
                         }
                     }
-                    if !matches!(
-                        key,
-                        "border"
-                            | "border_start"
-                            | "border_end"
-                            | "border_top"
-                            | "border_bottom"
-                            | "text_shadow"
-                            | "drop_shadow"
-                            | "shadow"
-                            | "box_shadow"
-                            | "pad"
-                            | "padding"
-                            | "margin"
-                            | "inset"
-                            | "hit_slop"
-                            | "transform"
-                            | "outline"
-                            | "text_outline"
-                            | "args"
-                            | "inline"
-                            | "scroll_bounce"
-                            | "file_picker"
-                            | "bg_image"
-                            | "slice"
-                            | "params"
-                    ) {
+                    if !dynamic && !matches!(key, "params" | "file_picker") {
                         continue;
                     }
                     let mut fields = Vec::new();

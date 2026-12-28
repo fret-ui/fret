@@ -60,6 +60,8 @@ pub enum BindingTarget {
 pub struct TypedBody {
     /// Per-expression resolved type label indexed by `ExprId::index()`.
     pub expr_type_labels: Vec<Option<String>>,
+    /// Concrete scalar operands before any widening at the use site.
+    pub(crate) operand_types: Vec<Option<PrimitiveType>>,
     /// Per-expression taint level indexed by `ExprId::index()`.
     pub expr_taints: Vec<Taint>,
     /// Resolved identifier/call binding targets keyed by `ExprId::index()`.
@@ -454,6 +456,11 @@ impl<'a> ExprChecker<'a> {
                     .find(|d| d.severity == crate::Severity::Error)
                     .cloned()
                     .map(Box::new),
+                operand_types: self
+                    .expr_types
+                    .iter()
+                    .map(|ty| ty.and_then(|t| self.resolver.types.as_primitive(t)))
+                    .collect(),
                 expr_type_labels,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
@@ -3403,6 +3410,19 @@ impl<'a> ExprChecker<'a> {
             HirExpr::Block(block) => self.check_expr_block(block, env, expected),
             HirExpr::Lambda { body: body_e, .. } => self.check_expr(body_e, env, want),
         };
+        if self.resolver.types.is_option(ty)
+            && self
+                .resolver
+                .types
+                .as_primitive(self.resolver.types.strip_option(ty))
+                == Some(PrimitiveType::UpperBound)
+        {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E205",
+                "UpperBound? cannot distinguish null from .unbounded",
+            );
+        }
         let ty = if self.resolver.diagnostics[before..]
             .iter()
             .any(|d| d.severity == crate::Severity::Error)
@@ -4047,6 +4067,18 @@ impl<'a> ExprChecker<'a> {
         if [left_ty, right_ty].contains(&TypeId::ERROR) {
             return TypeId::ERROR;
         }
+        if self.resolver.types.as_primitive(left_inner) == Some(PrimitiveType::UpperBound)
+            && (op == Op::Coalesce || self.resolver.types.is_null(right_ty))
+            || self.resolver.types.as_primitive(right_ty) == Some(PrimitiveType::UpperBound)
+                && self.resolver.types.is_null(left_ty)
+        {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E205",
+                "UpperBound cannot be tested for null",
+            );
+            return TypeId::ERROR;
+        }
         if op == Op::Coalesce {
             if !TaintFirewall::check_sink(
                 &self.resolver.types,
@@ -4349,8 +4381,7 @@ impl<'a> ExprChecker<'a> {
         }
         for seg in member.split('.') {
             let inner = self.resolver.types.secret_inner(recv_ty).unwrap_or(recv_ty);
-            if matches!(self.resolver.types.get(inner), TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle")
-            {
+            if self.resolver.types.opaque_style(recv_ty) {
                 self.push_error(
                     self.expr_span(expr_id),
                     "E205",
@@ -4450,10 +4481,12 @@ impl<'a> ExprChecker<'a> {
     ) -> TypeId {
         let expected = want.and_then(|w| self.resolver.types.list_elem(w));
         let mut elem = expected;
+        let mut poisoned = false;
         for arg in args.get(self.body.args()).unwrap_or_default() {
             let (site, ty) = match *arg {
                 HirArg::Spread(e) => {
                     let st = self.check_expr(e, env, want);
+                    poisoned |= st == TypeId::ERROR;
                     if !TaintFirewall::check_sink(
                         &self.resolver.types,
                         st,
@@ -4499,7 +4532,7 @@ impl<'a> ExprChecker<'a> {
                 }
                 HirArg::Value(e) => {
                     if let Some(target) = expected {
-                        self.check_expr_assigned(e, env, target);
+                        poisoned |= self.check_expr_assigned(e, env, target) == TypeId::ERROR;
                         continue;
                     }
                     (e, self.check_expr(e, env, None))
@@ -4507,6 +4540,9 @@ impl<'a> ExprChecker<'a> {
                 _ => continue,
             };
             elem = Some(elem.map_or(ty, |prev| self.join_values(site, prev, ty)));
+        }
+        if poisoned || elem == Some(TypeId::ERROR) {
+            return TypeId::ERROR;
         }
         if (args.get(self.body.args()).is_some_and(|a| a.is_empty()) && elem.is_none())
             || elem.is_some_and(|ty| self.resolver.types.is_null(ty))
@@ -4605,6 +4641,14 @@ impl<'a> ExprChecker<'a> {
                     );
                     let types = &self.resolver.types;
                     let base = types.strip_option(types.secret_inner(st).unwrap_or(st));
+                    if types.opaque_style(st) {
+                        self.push_error(
+                            self.expr_span(e),
+                            "E205",
+                            "TextStyle is opaque and cannot be spread",
+                        );
+                        continue;
+                    }
                     let mut insert = |name: &String, ty| {
                         spread_sources.insert(name.clone(), e);
                         fields.insert(name.clone(), ty);
@@ -5212,43 +5256,40 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
         want: Option<TypeId>,
     ) -> TypeId {
-        // A size clamp can carry a preferred layout policy. Its bounds are
-        // scalar lengths, apart from the legacy shrinkable fit ceiling.
-        let size = want == Some(self.prim(PrimitiveType::Size));
-        let scalar = want.is_some_and(|ty| {
-            matches!(
-                self.resolver.types.as_primitive(ty),
-                Some(PrimitiveType::Length | PrimitiveType::UpperBound | PrimitiveType::Size)
-            )
-        });
+        use PrimitiveType as P;
+        let size = want == Some(self.prim(P::Size));
+        let desired = want.and_then(|ty| self.resolver.types.as_primitive(ty));
+        let length_hint = match desired {
+            Some(P::NonPercentLength) => want,
+            Some(P::Length | P::UpperBound | P::Size) => Some(self.prim(P::Length)),
+            _ => None,
+        };
+        let signature = match name {
+            "min" | "max" => Some((2, 0..2)),
+            "clamp" => Some((3, 0..3)),
+            "lerp" => Some((3, 0..2)),
+            "remap" => Some((5, 3..5)),
+            _ => None,
+        };
         let mut val_tys = Vec::new();
         for (i, arg) in args.iter().enumerate() {
             if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
                 let hint = match (name, i) {
-                    ("clamp", 1) | ("min" | "max", _) if size => want,
-                    ("clamp", 2) if scalar => Some(self.prim(PrimitiveType::UpperBound)),
-                    ("min" | "max" | "clamp", _) if scalar => {
-                        Some(self.prim(PrimitiveType::Length))
-                    }
-                    ("min" | "max" | "clamp", _)
-                        if want == Some(self.prim(PrimitiveType::NonPercentLength)) =>
+                    ("clamp", 1) if size => want,
+                    ("clamp", 2)
+                        if length_hint.is_some() && desired != Some(P::NonPercentLength) =>
                     {
-                        want
+                        Some(self.prim(P::UpperBound))
                     }
+                    _ if signature.as_ref().is_some_and(|(_, r)| r.contains(&i)) => length_hint,
                     _ => None,
                 };
                 val_tys.push(self.check_expr(e, env, hint));
             }
         }
-        if val_tys.contains(&TypeId::ERROR) {
-            return TypeId::ERROR;
-        }
-        if matches!(name, "clamp" | "max" | "min") {
-            let arity = if name == "clamp" { 3 } else { 2 };
-            if args.len() != arity
-                || val_tys.len() != arity
-                || !args.iter().all(|a| matches!(a, HirArg::Value(_)))
-            {
+        let mut result_length = None;
+        if let Some((arity, outputs)) = signature {
+            if args.len() != arity || !args.iter().all(|a| matches!(a, HirArg::Value(_))) {
                 self.push_error(
                     self.expr_span(expr_id),
                     "E205",
@@ -5256,48 +5297,102 @@ impl<'a> ExprChecker<'a> {
                 );
                 return TypeId::ERROR;
             }
-            let length_math = val_tys.iter().any(|&t| {
+            let primitive = |ty| self.resolver.types.as_primitive(ty);
+            let dimensional = |ty| {
                 matches!(
-                    self.resolver.types.as_primitive(t),
-                    Some(PrimitiveType::Length | PrimitiveType::Size | PrimitiveType::UpperBound)
+                    primitive(ty),
+                    Some(P::Length | P::NonPercentLength | P::Size | P::UpperBound)
                 )
-            });
-            if length_math {
-                use PrimitiveType as P;
-                let fit = matches!(args.get(1),Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
-                for (i, (&ty, arg)) in val_tys.iter().zip(args).enumerate() {
-                    let HirArg::Value(e) = *arg else {
-                        continue;
-                    };
-                    let valid = match self.resolver.types.as_primitive(ty) {
+            };
+            let output_length =
+                length_hint.is_some() || val_tys[outputs.clone()].iter().copied().any(dimensional);
+            let input_length = name == "remap" && val_tys[..3].iter().copied().any(dimensional);
+            let mut non_percent = true;
+            let mut invalid = Vec::new();
+            let fit = matches!(args.get(1), Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
+            for (i, (&ty, arg)) in val_tys.iter().zip(args).enumerate() {
+                let HirArg::Value(e) = *arg else { continue };
+                if self.resolver.types.is_unknown(ty)
+                    || self.resolver.types.taint(ty) != Taint::Public
+                {
+                    continue;
+                }
+                let p = primitive(ty);
+                let output = outputs.contains(&i);
+                if output
+                    && p != Some(P::NonPercentLength)
+                    && dot_member_name(self.body, unwrap_group(self.body, e)) != Some("unbounded")
+                {
+                    non_percent = false;
+                }
+                let valid = if (output && output_length) || (!output && input_length) {
+                    match p {
                         Some(P::Length | P::NonPercentLength) => true,
                         Some(P::UpperBound) => name == "clamp" && i == 2,
-                        Some(P::Size) if size => {
-                            name != "clamp"
-                                || i == 1
-                                || (i == 2
-                                    && fit
-                                    && matches!(domains::number(self.body, e), Some((_, "fr"))))
-                        }
-                        _ => {
-                            self.resolver.types.is_unknown(ty)
-                                || self.resolver.types.taint(ty) != Taint::Public
-                        }
-                    };
-                    if valid {
-                        continue;
+                        Some(P::Size) if size && name == "clamp" => match i {
+                            1 => !provenance::any(self.body, e, env, |_, x| match x {
+                                HirExpr::DotMember { name, .. } => {
+                                    matches!(self.body.text(name), Some("auto" | "split_lead"))
+                                }
+                                HirExpr::Call { callee, .. } => {
+                                    body_path_string(self.body, callee).as_deref()
+                                        == Some("flex_fit")
+                                }
+                                _ => false,
+                            }),
+                            2 => fit && matches!(domains::number(self.body, e), Some((1.0, "fr"))),
+                            _ => false,
+                        },
+                        _ => false,
                     }
-                    self.push_error(
-                        self.expr_span(e),
-                        "E205",
-                        format!(
-                            "invalid {name} operand, expected {}",
-                            if i == 2 { "UpperBound" } else { "Length" }
-                        ),
-                    );
-                    return TypeId::ERROR;
+                } else if name == "lerp" && i == 2 {
+                    matches!(p, Some(P::Number | P::Int | P::Ratio))
+                } else {
+                    true
+                };
+                if !valid {
+                    invalid.push((e, i));
                 }
             }
+            if output_length {
+                result_length = Some(if size && name == "clamp" {
+                    P::Size
+                } else if non_percent {
+                    P::NonPercentLength
+                } else {
+                    P::Length
+                });
+            }
+            for (e, i) in invalid {
+                let expected = match (name, i) {
+                    ("clamp", 2) => "UpperBound",
+                    ("lerp", 2) => "Number",
+                    _ => "Length",
+                };
+                self.push_error(
+                    self.expr_span(e),
+                    "E205",
+                    format!("invalid {name} operand, expected {expected}"),
+                );
+            }
+            if name == "clamp"
+                && let [HirArg::Value(lo), _, HirArg::Value(hi)] = args
+                && let (Some((a, u)), Some((b, v))) = (
+                    domains::number(self.body, *lo),
+                    domains::number(self.body, *hi),
+                )
+                && u == v
+                && a > b
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E215",
+                    "clamp minimum exceeds maximum",
+                );
+            }
+        }
+        if val_tys.contains(&TypeId::ERROR) {
+            return TypeId::ERROR;
         }
         let any_tainted = val_tys
             .iter()
@@ -5343,65 +5438,71 @@ impl<'a> ExprChecker<'a> {
             return self.resolver.types.unknown();
         }
 
-        let base_out = match name {
-            "ratio" => self.prim(PrimitiveType::Ratio),
-            "abs" | "min" | "max" => {
-                if inner_first.is_some_and(|ty| {
-                    matches!(
-                        self.resolver.types.as_primitive(ty),
-                        Some(PrimitiveType::Bool | PrimitiveType::String)
-                    )
-                }) {
-                    self.push_error(
-                        self.expr_span(expr_id),
-                        "E205",
-                        "expected a numeric argument",
-                    );
-                }
-                inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
-            }
-            "round" | "floor" | "ceil" | "sin" | "cos" | "inverse_lerp" => {
-                self.prim(PrimitiveType::Number)
-            }
-            "atan2" => self.prim(PrimitiveType::Angle),
-            "lerp" | "remap" => inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number)),
-            "clamp" => {
-                if want == Some(self.prim(PrimitiveType::Size)) {
-                    self.prim(PrimitiveType::Size)
-                } else {
+        let base_out = if let Some(p) = result_length {
+            self.prim(p)
+        } else {
+            match name {
+                "ratio" => self.prim(PrimitiveType::Ratio),
+                "abs" | "min" | "max" => {
+                    if inner_first.is_some_and(|ty| {
+                        matches!(
+                            self.resolver.types.as_primitive(ty),
+                            Some(PrimitiveType::Bool | PrimitiveType::String)
+                        )
+                    }) {
+                        self.push_error(
+                            self.expr_span(expr_id),
+                            "E205",
+                            "expected a numeric argument",
+                        );
+                    }
                     inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
                 }
-            }
-            "fr" => {
-                if want == Some(self.prim(PrimitiveType::TrackSize)) {
-                    self.prim(PrimitiveType::TrackSize)
-                } else {
-                    self.prim(PrimitiveType::Size)
+                "round" | "floor" | "ceil" | "sin" | "cos" | "inverse_lerp" => {
+                    self.prim(PrimitiveType::Number)
                 }
+                "atan2" => self.prim(PrimitiveType::Angle),
+                "lerp" => inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number)),
+                "remap" => val_tys[3],
+                "clamp" => {
+                    if want == Some(self.prim(PrimitiveType::Size)) {
+                        self.prim(PrimitiveType::Size)
+                    } else {
+                        inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
+                    }
+                }
+                "fr" => {
+                    if want == Some(self.prim(PrimitiveType::TrackSize)) {
+                        self.prim(PrimitiveType::TrackSize)
+                    } else {
+                        self.prim(PrimitiveType::Size)
+                    }
+                }
+                "flex_fit" => self.prim(PrimitiveType::Size),
+                "pct" => self.prim(PrimitiveType::Length),
+                "fit_content" | "minmax" | "repeat" => self.prim(PrimitiveType::TrackSize),
+                "linear_rgba" | "srgba" | "oklch" | "with_alpha" | "mix_color" => {
+                    self.prim(PrimitiveType::Color)
+                }
+                "linear_gradient" | "radial_gradient" | "conic_gradient" => {
+                    self.prim(PrimitiveType::Gradient)
+                }
+                "key_chord_caption" | "key_chord_aria" | "key_chord_spoken" => {
+                    let string = self.prim(PrimitiveType::String);
+                    self.resolver.types.option(string)
+                }
+                "len" => {
+                    let int_ty = self.prim(PrimitiveType::Int);
+                    return if first
+                        .is_some_and(|t| self.resolver.types.taint(t) == Taint::OuterSecret)
+                    {
+                        self.resolver.types.secret(int_ty).unwrap_or(int_ty)
+                    } else {
+                        int_ty
+                    };
+                }
+                _ => return self.resolver.types.unknown(),
             }
-            "flex_fit" => self.prim(PrimitiveType::Size),
-            "pct" => self.prim(PrimitiveType::Length),
-            "fit_content" | "minmax" | "repeat" => self.prim(PrimitiveType::TrackSize),
-            "linear_rgba" | "srgba" | "oklch" | "with_alpha" | "mix_color" => {
-                self.prim(PrimitiveType::Color)
-            }
-            "linear_gradient" | "radial_gradient" | "conic_gradient" => {
-                self.prim(PrimitiveType::Gradient)
-            }
-            "key_chord_caption" | "key_chord_aria" | "key_chord_spoken" => {
-                let string = self.prim(PrimitiveType::String);
-                self.resolver.types.option(string)
-            }
-            "len" => {
-                let int_ty = self.prim(PrimitiveType::Int);
-                return if first.is_some_and(|t| self.resolver.types.taint(t) == Taint::OuterSecret)
-                {
-                    self.resolver.types.secret(int_ty).unwrap_or(int_ty)
-                } else {
-                    int_ty
-                };
-            }
-            _ => return self.resolver.types.unknown(),
         };
         if any_tainted {
             self.resolver
@@ -5772,7 +5873,11 @@ impl<'a> ExprChecker<'a> {
     }
 
     fn check_property(&mut self, prop: &str, e: ExprId, env: &LocalEnv) -> TypeId {
-        let hint = self.property_hint(prop);
+        let hint = if matches!(prop, "radial_fill" | "visible_ratio") {
+            Some(self.prim(PrimitiveType::Ratio))
+        } else {
+            self.property_hint(prop)
+        };
 
         if let Some(expected) = hint
             && matches!(

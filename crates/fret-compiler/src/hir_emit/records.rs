@@ -958,16 +958,13 @@ impl Owner<'_, '_> {
                 }
             } else if key.is_none() && label == "len" {
                 Some(TY_SIZE_SPEC_ID)
-            } else if (label == "src" || (key.is_none() && label == "image"))
-                && node.as_ref().is_some_and(|(tag, _, _, _)| *tag == "image")
-            {
-                Some(TY_ASSET_IMAGE_ID)
-            } else if label == "icon"
-                || (label == "src" && node.as_ref().is_some_and(|(tag, _, _, _)| *tag == "icon"))
-            {
-                Some(TY_ASSET_ICON_ID)
             } else {
-                property_type(label)
+                let host = node.as_ref().map_or("", |(tag, _, _, _)| *tag);
+                if let Some(prop) = fret_loader::schema::BuiltinProp::from_name(label) {
+                    prop.for_host(host).abi_type()
+                } else {
+                    property_type(label)
+                }
             }
         });
         // Direction keywords share spelling with state predicates.
@@ -1241,6 +1238,13 @@ impl Owner<'_, '_> {
                 self.bind_ex(other, second, expr, None, Some(second.into()))?;
                 return Ok(());
             }
+        }
+        if !is_param
+            && label == "text_style"
+            && matches!(expr.kind, E::Branch { .. })
+            && let Some(selection) = metrics::style_selection(&expr)
+        {
+            expr = selection;
         }
         let style_prop = (!is_param && key.is_some()).then(|| label.to_owned());
         let dag = if label == "transform" && !is_param {
@@ -2324,7 +2328,14 @@ impl Owner<'_, '_> {
                         v
                     }
                 } else {
-                    self.expr(e, property_type(field))?
+                    self.expr(
+                        e,
+                        if key == "bounded" && field == "max" {
+                            Some(TY_INT_ID)
+                        } else {
+                            property_type(field)
+                        },
+                    )?
                 };
                 if key == "input_seat"
                     && matches!(field, "" | "seat")
