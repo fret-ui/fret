@@ -400,3 +400,75 @@ export component Orrery() {
         f64::from(rail.y + rail.height),
     );
 }
+
+#[test]
+fn slider_track_respects_border_and_padding_for_placement_and_drag() {
+    let source = r#"
+@fret(1)
+export component Orrery() {
+    slider &beam(
+        key: "beam",
+        default_value: 100,
+        min: 0,
+        max: 100,
+        step: 1,
+        w: 220px,
+        h: 36px,
+    ) {
+        stack &groove(
+            key: "groove",
+            w: 220px,
+            h: 36px,
+            border: { width: 2px, color: #223344 },
+            pad_x: 8px,
+            pad_y: 4px,
+        ) @wire(headless::Slider::Track) as export part track {
+            frame &band(key: "band", h: 6px, offset_y: 9px, hit: .none) @wire(headless::Slider::Fill) as export part fill
+            frame(key: "peg", w: 20px, h: 16px) @wire(headless::Slider::Thumb) as export part thumb
+        }
+    }
+}
+"#;
+    let mut ui = Surface::new(source, &[]);
+    let content = ui.tree.layout_box_model(ui.node("groove")).unwrap().content;
+    let peg = ui.tree.bounds(ui.node("peg")).unwrap();
+    let band = ui.tree.bounds(ui.node("band")).unwrap();
+
+    // At 100%, thumb and fill stay strictly inside track's content box (border 2px + pad_x 8px).
+    near(f64::from(content.width), 200.0);
+    near(f64::from(content.height), 24.0);
+    near(f64::from(peg.x), f64::from(content.x + 180.0));
+    near(f64::from(peg.x + peg.width), f64::from(content.x + 200.0));
+    near(f64::from(peg.y), f64::from(content.y + 4.0));
+    near(f64::from(band.x), f64::from(content.x));
+    near(
+        f64::from(band.x + band.width),
+        f64::from(peg.x + peg.width * 0.5),
+    );
+    near(f64::from(band.height), 6.0);
+
+    // Clicking the left half-thumb of content-box sets value to 0, and center sets value to 50.
+    let y = content.y + content.height * 0.5;
+    let start_x = content.x + peg.width * 0.5;
+    let mid_x = content.x + content.width * 0.5;
+    let mouse_down = |point: [f32; 2]| InputEvent::PointerDown {
+        id: PointerId::Mouse,
+        point,
+        button: PointerButton::Primary,
+    };
+    let mouse_up = |point: [f32; 2]| InputEvent::PointerUp {
+        id: PointerId::Mouse,
+        point,
+        button: PointerButton::Primary,
+    };
+
+    ui.dispatch(mouse_down([mid_x, y]));
+    ui.dispatch(mouse_up([mid_x, y]));
+    near(ui.state("beam").accepted_value().as_f64().unwrap(), 50.0);
+
+    ui.dispatch(mouse_down([start_x, y]));
+    ui.dispatch(mouse_up([start_x, y]));
+    near(ui.state("beam").accepted_value().as_f64().unwrap(), 0.0);
+    let peg_zero = ui.tree.bounds(ui.node("peg")).unwrap();
+    near(f64::from(peg_zero.x), f64::from(content.x));
+}

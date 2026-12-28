@@ -1163,7 +1163,7 @@ impl Range {
                 };
                 let values = slider.values(control.displayed_value());
                 let reversed = self.reversed(tree, track);
-                let bounds = tree.bounds(track);
+                let bounds = track_content_bounds(tree, track);
                 let visual_fraction = |value| {
                     let fraction = slider.domain.fraction(value);
                     if reversed { 1.0 - fraction } else { fraction }
@@ -1466,19 +1466,26 @@ impl Range {
             let bar = track.or(thumb);
             bar.and_then(|bar| self.viewport_track(tree, control, viewport, bar, axis))
         } else {
-            track.and_then(|track| tree.bounds(track))
+            track.and_then(|track| track_content_bounds(tree, track))
         };
         if let Some(rect) = bounds {
             if let Some(track) = track.filter(|_| viewport.is_some() && visible) {
                 set_bounds(tree, track, rect);
             }
             if let Some(thumb) = thumb.filter(|_| visible) {
+                let thumb_track = if viewport.is_some() {
+                    track
+                        .and_then(|track| track_content_bounds(tree, track))
+                        .unwrap_or(rect)
+                } else {
+                    rect
+                };
                 let fraction = scroll.domain(self.step).fraction(scroll.offset);
                 let _ = place_thumb(
                     tree,
                     thumb,
                     axis,
-                    rect,
+                    thumb_track,
                     fraction,
                     Some((scroll.visible(), self.min_thumb)),
                 );
@@ -1631,7 +1638,7 @@ impl Range {
                     self.viewport_track(tree, control, control.part(VIEWPORT)?, node, target.axis)?;
                 thumb_travel(tree, target, track)?
             }
-            _ => thumb_travel(tree, target, tree.bounds(node)?)?,
+            _ => thumb_travel(tree, target, track_content_bounds(tree, node)?)?,
         };
         (travel > 0.0).then_some(TrackGeometry {
             node,
@@ -2069,6 +2076,12 @@ fn authored_axis_length(style: &fret_core::NodeStyle, axis: Orientation) -> Leng
         Some(_) => Length::Auto,
         None => length,
     }
+}
+
+fn track_content_bounds(tree: &UiTree, track: NodeId) -> Option<Rect> {
+    tree.layout_box_model(track)
+        .map(|model| model.content)
+        .or_else(|| tree.bounds(track))
 }
 
 fn place_fill(

@@ -390,7 +390,7 @@ pub fn editor_engine(input: &[u8]) -> Option<EditorEngineReport> {
                     clamp_cursor_boundary(doc.rope(), (b2 * 41) % (len + 1))
                 };
                 let (from, to) = (p1.min(p2), p1.max(p2));
-                let insert = if op % 8 == 0 {
+                let insert = if op.is_multiple_of(8) {
                     FRAGMENTS[b3 % FRAGMENTS.len()]
                 } else {
                     ""
