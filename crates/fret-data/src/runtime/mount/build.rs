@@ -1568,6 +1568,34 @@ impl<'a> Build<'a> {
             }
         }
         if part.is_some() || handle.is_some() {
+            // A single native fallback exporting the slot's visual part supplies
+            // its base skin to a replacement of the same primitive. Keep the
+            // skin's lexical bindings but evaluate pseudo states on the fill.
+            let base_skin = part.as_deref().and_then(|name| {
+                let (body, _) = owner.children(index).find(|(_, r)| r.tag == rom::BODY)?;
+                let mut children = owner.children(body);
+                let (root, record) = children.next()?;
+                if children.next().is_some()
+                    || record.tag != rom::NODE
+                    || record.flags & rom::NODE_COMPONENT != 0
+                    || !owner.children(root).any(|(_, r)| {
+                        r.tag == rom::PART
+                            && r.flags == 1
+                            && self.mount.bundle.string(r.symbol) == Some(name)
+                    })
+                {
+                    return None;
+                }
+                let tag = self.mount.bundle.string(record.symbol)?;
+                let skin = actual_records(owner, root)
+                    .filter(|(_, r)| r.tag == rom::ACTUAL)
+                    .flat_map(|(_, r)| owner.refs(r))
+                    .find(|binding| {
+                        binding.key
+                            == style::PropKey::Builtin(fret_loader::schema::BuiltinProp::Skin)
+                    })?;
+                Some((SmolStr::new(tag), skin))
+            });
             for index in first..self.mount.nodes.len() {
                 let node = &mut self.mount.nodes[index];
                 if node.parent != site.parent {
@@ -1575,6 +1603,20 @@ impl<'a> Build<'a> {
                 }
                 if let Some(part) = &part {
                     node.part_name = Some(part.clone());
+                }
+                if let Some((tag, binding)) = &base_skin
+                    && node.instance != site.instance
+                    && node.tag == *tag
+                {
+                    node.props.insert(
+                        0,
+                        super::Property {
+                            binding: *binding,
+                            instance: site.instance,
+                            guards: SmallVec::new(),
+                            directive: None,
+                        },
+                    );
                 }
                 self.mount.bind_attachments()?;
                 if let Some(handle) = &handle

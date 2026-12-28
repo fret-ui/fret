@@ -102,8 +102,8 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
     state inspector_label_fraction: Number = 0.38
     col &studio_gallery(
         key: "studio_gallery",
-        w: 100%,
-        h: 1fr,
+        w: clamp(0dp, 100%, 100vw),
+        h: clamp(0dp, 1fr, 100vh),
         gap: $studio::StudioTokens.space.sm,
         bg: $studio::StudioTokens.surface.base,
         color: $studio::StudioTokens.text.primary,
@@ -239,7 +239,18 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     focusable: false,
                     a11y_label: "Inspector properties",
                 ) {
+                    if studio_tab == 2u64 {
+                        let touch_tracks = $env.pointer_coarse || $studio::StudioDensityTokens.density.input >= 40dp
+                        let track_height = max(touch_tracks ? 48dp : 24dp, 1.25rem)
+                        studio::TimelineEditor(
+                            playhead: 2.0,
+                            h: max(64dp, track_height) + max(touch_tracks ? 144dp : 100dp, 4rem),
+                            track_width: touch_tracks ? 156dp + 4.5rem : max(112dp, 32dp + 4.5rem),
+                            rows: [{ id: "exposure", label: "Exposure", top: 0dp, height: track_height }],
+                        )
+                    }
                     studio::InspectorSection &scene_details(
+                        display: studio_tab == 2u64 ? .none : .auto,
                         label: "Inspector",
                         h: .fit,
                         expanded <=> inspector_section_open,
@@ -345,13 +356,6 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                             }
                         }
                     }
-                    if studio_tab == 2u64 {
-                        studio::TimelineEditor(
-                            playhead: 2.0,
-                            h: 124dp,
-                            rows: [{ id: "exposure", label: "Exposure", top: 0dp, height: 26dp }],
-                        )
-                    }
                 }
                 row &preview_card(
                     key: "workspace-preview",
@@ -400,7 +404,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
             count: log_count ?? "003",
             rows: log_entries ?? [],
             compact: true,
-            view_height: max(24dp, 1.4rem) * 3,
+            view_height: max(24dp, 1.4rem) * (short_view && studio_tab == 2u64 ? 2 : 3),
             filters: false,
         ) as part console = console {
             on clear => emit fret_ui_studio_console_clear()

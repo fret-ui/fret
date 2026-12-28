@@ -1068,6 +1068,33 @@ impl UiTree {
         if self.kind(id).is_none() || self.control_semantics.get(id) == next.as_ref() {
             return;
         }
+        self.publish_control_semantics(id, next);
+    }
+
+    /// Replaces the managed targets with zero or one node, reusing retained
+    /// relationship storage even when the numeric value changes.
+    pub fn set_control_semantics_with_target(
+        &mut self,
+        id: NodeId,
+        mut next: ControlSemantics,
+        target: Option<NodeId>,
+    ) {
+        if self.kind(id).is_none() {
+            return;
+        }
+        if let Some(previous) = self.control_semantics.get_mut(id) {
+            if previous.matches_with_controls(&next, target.as_slice()) {
+                return;
+            }
+            next.controls = std::mem::take(&mut previous.controls);
+        }
+        next.controls.clear();
+        next.controls.extend(target);
+        self.publish_control_semantics(id, Some(next));
+    }
+
+    // Both setters compare before entering here, including target-only changes.
+    fn publish_control_semantics(&mut self, id: NodeId, next: Option<ControlSemantics>) {
         let role = |control| R::effective(self.authored_semantics(id), control);
         let old = role(self.control_semantics.get(id));
         let new = role(next.as_ref());

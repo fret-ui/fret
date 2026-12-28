@@ -823,3 +823,21 @@ fn large_origin_keeps_minimum_slider_spacing() {
         assert!(b - a >= 0.02, "{mode}: {a} {b}");
     }
 }
+
+#[test]
+fn continuous_slider_drag_updates_numeric_semantics_without_allocations() {
+    assert_active_drag(
+        r#"@fret(1)
+export component Orrery() {
+    slider(key: "slider", min: 0, max: 100, default_value: 20, step: 1, w: 280px, h: 30px) {
+        row(w: 280px, h: 30px) @wire(headless::Slider::Track) {
+            row(key: "peg", w: 20px, h: 20px) @wire(headless::Slider::Thumb)
+        }
+    }
+}"#,
+        "peg",
+        "slider",
+        [6., 0.],
+        None,
+    );
+}

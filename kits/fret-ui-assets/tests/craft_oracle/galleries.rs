@@ -1,3 +1,5 @@
+use super::*;
+
 fn app_gallery_source(theme: &str) -> String {
     format!(
         r#"@fret(1)
@@ -53,19 +55,13 @@ export component Scene() {{
             let track_label = required_text(&ui, "Tracks");
             let ruler = ui.tree.parent(track_label).unwrap();
             let [_, ruler_track]: [_; 2] = ui.tree.children(ruler).try_into().unwrap();
-            let sheet = ui.tree.parent(ruler).unwrap();
-            let [_, body]: [_; 2] = ui.tree.children(sheet).try_into().unwrap();
-            let tracks = ui.tree.children(body)[0];
-            let pane_clip =
-                std::iter::successors(ui.tree.parent(sheet), |&node| ui.tree.parent(node))
-                    .find(|&node| ui.tree.clip_axes(node)[1]);
             let asset_grid = only(&ui, Finder::Key("grid"));
             assert_layout_with_clip_exceptions(
                 &mut ui,
                 viewport,
                 scale,
                 label,
-                |tree, node, container, [left, top, right, bottom]| {
+                |tree, node, container, [_, top, _, bottom]| {
                     // Ruler ticks may extend horizontally beyond the track at either end.
                     if container == ruler_track
                         && tree.parent(node) == Some(ruler_track)
@@ -76,25 +72,6 @@ export component Scene() {{
                     }
                     if viewport != [672, 560] || scale != 2.0 {
                         return false;
-                    }
-                    // The fixed dope sheet can extend below the split pane at this size.
-                    if Some(container) == pane_clip
-                        && std::iter::successors(Some(node), |&node| tree.parent(node))
-                            .any(|node| node == sheet)
-                        && left == 0.0
-                        && top == 0.0
-                        && right == 0.0
-                    {
-                        return true;
-                    }
-                    // The fixed track rows center their text even when its line box is taller.
-                    if container == tracks
-                        && tree.parent(node).and_then(|row| tree.parent(row)) == Some(tracks)
-                        && tree.text_content(node).is_some()
-                        && left == 0.0
-                        && right == 0.0
-                    {
-                        return true;
                     }
                     // The tile previews clip the thumbnail icon and kind label within the tile.
                     tree.parent(container) == Some(asset_grid)
@@ -234,12 +211,23 @@ fn app_gallery_craft_defaults_and_layout_hold_across_themes_directions_and_scale
                 .try_into()
                 .expect("Apply settings button");
             let submit_bounds = ui.tree.bounds(submit).unwrap();
-            let [publish]: [_; 1] = Finder::Label("Publish preview").and(Finder::Role(SemanticsRole::Button)).find(&ui.snapshot()).try_into().unwrap();
+            let [publish]: [_; 1] = Finder::Label("Publish preview")
+                .and(Finder::Role(SemanticsRole::Button))
+                .find(&ui.snapshot())
+                .try_into()
+                .unwrap();
             let parent = ui.tree.parent(submit).unwrap();
-            assert!(std::iter::successors(ui.tree.parent(publish), |&n| ui.tree.parent(n)).any(|n| n == parent), "{label}");
+            assert!(
+                std::iter::successors(ui.tree.parent(publish), |&n| ui.tree.parent(n))
+                    .any(|n| n == parent),
+                "{label}"
+            );
             let publish_bounds = ui.tree.bounds(publish).unwrap();
             let row = ui.tree.bounds(ui.tree.parent(submit).unwrap()).unwrap();
-            assert!(submit_bounds.intersection(publish_bounds).is_none(), "{label}");
+            assert!(
+                submit_bounds.intersection(publish_bounds).is_none(),
+                "{label}"
+            );
             if row.width >= submit_bounds.width + publish_bounds.width + 8. {
                 assert!((submit_bounds.y - publish_bounds.y).abs() < 1., "{label}");
                 let gap = (submit_bounds.x - publish_bounds.x - publish_bounds.width)
@@ -487,7 +475,12 @@ fn top_pinned_single_line_text_is_centered_in_app_and_studio_components() {
         );
     }
 
-    assert!(app_ui.tree.find_by_key(app_ui.root(), "pagination_page").is_none());
+    assert!(
+        app_ui
+            .tree
+            .find_by_key(app_ui.root(), "pagination_page")
+            .is_none()
+    );
     let [next_btn] = Finder::Label("Next")
         .and(Finder::Role(SemanticsRole::Button))
         .find(&app_ui.snapshot())
@@ -660,7 +653,10 @@ export component Scene() {{ Gallery(w: 100vw, h: 100vh, palette: .{palette}, {de
             let button = |label| required_bounds(&ui, only(&ui, Finder::Label(label)));
             let group = button("Mute Telescope");
             let child = button("Mute Rotation");
-            assert!(group.y + group.height <= child.y, "{name}: {group:?} {child:?}");
+            assert!(
+                group.y + group.height <= child.y,
+                "{name}: {group:?} {child:?}"
+            );
             let sheet = required_bounds(&ui, keyed(&ui, "timeline-dope-sheet"));
             assert!(child.y + child.height <= sheet.y + sheet.height + 0.5);
             let lock = button("Lock Rotation");
@@ -670,5 +666,148 @@ export component Scene() {{ Gallery(w: 100vw, h: 100vh, palette: .{palette}, {de
             assert!(row.width > group.width + lock.width + 60. * scale);
         }
         capture_fixture(&mut ui, &format!("gallery-{name}.png"));
+    }
+}
+
+#[track_caller]
+pub(super) fn visible_studio_target(ui: &FretTester, node: NodeId) -> fret_render::Rect {
+    let bounds = ui.tree.visual_bounds(node).unwrap();
+    let visible = fret_test::effective_visible_rect(&ui.tree, node, ui.viewport().size)
+        .unwrap_or_else(|| panic!("invisible {node:?} at {bounds:?}"));
+    assert!(
+        visible.width + 0.5 >= bounds.width && visible.height + 0.5 >= bounds.height,
+        "clipped {node:?}: {visible:?} vs {bounds:?}"
+    );
+    visible
+}
+
+#[track_caller]
+pub(super) fn click_studio_target(ui: &mut FretTester, node: NodeId) {
+    visible_studio_target(ui, node);
+    ui.click(&Finder::Id(node), true).unwrap();
+    ui.pump(Duration::ZERO).unwrap();
+}
+
+#[test]
+fn studio_gallery_narrow_double_scale_scene_tools_and_viewport_are_clickable() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { Gallery } from "@fret_ui/studio/gallery"
+export component Scene() { Gallery(w: $view.w, h: $view.h, density: .Standard) }
+"#,
+        [672, 560],
+    )
+    .font_scale(2.)
+    .mount();
+    for name in ["Move", "Rotate", "Select"] {
+        let tool = only(&ui, Finder::Label(name));
+        click_studio_target(&mut ui, tool);
+        assert_eq!(
+            ui.tree.semantic_node(tool).unwrap().pressed,
+            Some(true),
+            "{name}"
+        );
+    }
+    let scene = only(&ui, Finder::Label("Scene viewport"));
+    let bounds = visible_studio_target(&ui, scene);
+    assert!(bounds.width >= 200. && bounds.height >= 88., "{bounds:?}");
+    click_studio_target(&mut ui, scene);
+    assert_eq!(ui.tree.focused(), Some(scene));
+    let sheet = keyed(&ui, "timeline-dope-sheet");
+    assert!(ui.tree.scroll_into_view(ui.root(), sheet));
+    ui.pump(Duration::ZERO).unwrap();
+    click_studio_target(&mut ui, sheet);
+}
+
+#[test]
+fn studio_timeline_touch_double_scale_reserves_ruler_and_canvas_in_narrow_panes() {
+    let source = r#"@fret(1)
+import { TimelineEditor, touch } from "@fret_ui/studio"
+action seek() = "seek"
+export component Scene() {
+    TimelineEditor(w: 100vw, h: 100vh, track_width: 156dp + 4.5rem,
+        rows: [{ id: "1", label: "Exposure", top: 0dp, height: 48dp }]) @theme(apply: touch) {
+        on seek(time) => emit seek()
+    }
+}"#;
+    for width in [240, 260, 300] {
+        let mut ui = SceneBuilder::new(source, [width, 260])
+            .font_scale(2.)
+            .pointer_coarse()
+            .mount();
+        let ruler = keyed(&ui, "timeline_ruler");
+        let sheet = keyed(&ui, "timeline-dope-sheet");
+        let top = visible_studio_target(&ui, ruler);
+        let bottom = visible_studio_target(&ui, sheet);
+        assert!(
+            top.width >= 88. && bottom.width >= 88. && top.height >= 40. && bottom.height >= 48.,
+            "{width}: {top:?} {bottom:?}"
+        );
+        assert!((top.x - bottom.x).abs() < 1., "{top:?} {bottom:?}");
+        click_studio_target(&mut ui, ruler);
+        assert_action(&mut ui, "seek", None);
+        click_studio_target(&mut ui, sheet);
+        assert_eq!(ui.tree.focused(), Some(sheet));
+    }
+}
+
+#[test]
+fn studio_timeline_coarse_pointer_exposes_track_actions_before_hover() {
+    let source = r#"@fret(1)
+import { TimelineEditor, DENSITY } from "@fret_ui/studio"
+action mute() = "mute"
+action lock() = "lock"
+export component Scene() {
+    TimelineEditor(w: 100%, h: 100%, track_width: 220dp,
+        rows: [{ id: "1", label: "Exposure", top: 0dp, height: 48dp }]) @theme(apply: DENSITY) {
+        on track_mute(id, muted) => emit mute()
+        on track_lock(id, locked) => emit lock()
+    }
+}"#;
+    for density in ["studio_standard", "compact"] {
+        for (label, action) in [("Mute Exposure", "mute"), ("Lock Exposure", "lock")] {
+            let mut ui = SceneBuilder::new(&source.replace("DENSITY", density), [420, 240])
+                .pointer_coarse()
+                .mount();
+            let button = only(&ui, Finder::Label(label));
+            let bounds = visible_studio_target(&ui, button);
+            assert!(
+                bounds.width >= 44. && bounds.height >= 44.,
+                "{density}: {bounds:?}"
+            );
+            assert!(fret_test::effective_node_opacity(&ui.tree, button) > 0.99);
+            click_studio_target(&mut ui, button);
+            assert_action(&mut ui, action, None);
+        }
+    }
+}
+
+#[test]
+fn studio_resident_outliner_projection_pumps_without_allocations_at_any_window_size() {
+    let source = r#"@fret(1)
+import { TreeOutliner } from "@fret_ui/studio"
+export component Scene() {
+    TreeOutliner(w: 320dp, view_height: 1200dp, row_capacity: 64)
+}"#;
+    for count in [5u64, 9, 32, 48] {
+        let mut ui = SceneBuilder::new(source, [320, 1280]).mount();
+        let control = ui.base.control(keyed(&ui, "outline")).unwrap();
+        let rows = (1..=count).map(|index| TreeRow::new_typed(index, format!("Object {index}")));
+        ui.with_mount(|tree, store, base, _| {
+            base.set_tree_view_rows_by_key(tree, store, control, rows)
+        })
+        .unwrap()
+        .unwrap();
+        ui.pump_until_settled().unwrap();
+        let view = ui.base.tree_view(control).unwrap();
+        for index in 1..=count {
+            let row = view.row_node_by_key(&RowKey::Uint(index)).unwrap();
+            assert!(ui.tree.is_painted(row));
+        }
+        assert_eq!(
+            fret_test::measure_warmed_pump_allocations(&mut ui, 4, 8).unwrap(),
+            0,
+            "{count} resident rows"
+        );
     }
 }

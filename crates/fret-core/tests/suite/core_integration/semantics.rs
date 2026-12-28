@@ -74,6 +74,59 @@ fn authored_metadata_survives_resolution_and_changes_the_semantic_fingerprint() 
 }
 
 #[test]
+fn single_target_semantics_reuses_storage_and_notifies_only_real_changes() {
+    let mut tree = UiTree::new();
+    let [handle, first, second] = [(); 3].map(|_| tree.spawn(NodeKind::Box, NodeStyle::default()));
+    let projection = |value| ControlSemantics {
+        role: R::Splitter,
+        numeric: Some(fret_core::semantics::SemanticsNumeric {
+            min: 0.,
+            max: 100.,
+            step: 1.,
+            value,
+        }),
+        ..Default::default()
+    };
+    let mut cursor = tree.subscribe_a11y();
+    // Warm the opt-in accessibility history through a full rotation, including
+    // its initial allocation and growth, before measuring steady-state updates.
+    for frame in 0..=4096 {
+        tree.set_control_semantics_with_target(
+            handle,
+            projection(f64::from(frame % 2)),
+            Some(first),
+        );
+        assert!(
+            cursor
+                .changes(&tree)
+                .unwrap()
+                .eq([(handle, A11yChange::Full)])
+        );
+    }
+    for (value, target) in [
+        (1., Some(first)),
+        (1., Some(second)),
+        (1., None),
+        (2., Some(first)),
+    ] {
+        let stats =
+            measure(|| tree.set_control_semantics_with_target(handle, projection(value), target));
+        assert_eq!(stats.bytes_total, 0);
+        let actual = tree.control_semantics(handle).unwrap();
+        assert_eq!(actual.controls.as_slice(), target.as_slice());
+        assert_eq!(actual.numeric.unwrap().value, value);
+        assert!(
+            cursor
+                .changes(&tree)
+                .unwrap()
+                .eq([(handle, A11yChange::Full)])
+        );
+        tree.set_control_semantics_with_target(handle, projection(value), target);
+        assert!(cursor.changes(&tree).unwrap().next().is_none());
+    }
+}
+
+#[test]
 fn descriptions_compose_and_retire_independently_of_primary_semantics() {
     let mut tree = UiTree::new();
     let root = tree.spawn(NodeKind::Box, NodeStyle::default());

@@ -31,10 +31,6 @@ pub(in crate::runtime) struct TreeViewPoolReload {
 
 pub(in crate::runtime) type TreeViewPoolReloads = SmallVec<[TreeViewPoolReload; 2]>;
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "Boxing the inline resident slot plans would allocate on every projection flush"
-)]
 enum ResidentPoolUpdate {
     Source {
         prepared: PreparedRowPoolReload,

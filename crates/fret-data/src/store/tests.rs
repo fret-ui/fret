@@ -1,5 +1,79 @@
 use super::*;
 
+#[cfg(feature = "source")]
+#[test]
+fn rejected_resident_plans_leave_rows_pending_for_the_next_publication() {
+    use crate::{VirtualRowPool, VirtualRowPoolError};
+    use fret_core::NodeStyle;
+
+    let module = crate::parse_blueprint(
+        r#"@fret(1)
+component Row() {
+    state name: String = ""
+    text(name)
+}"#,
+    )
+    .unwrap()
+    .compile(&[])
+    .unwrap();
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut pool = VirtualRowPool::new(module.clone(), "Row", 9, ["name"]);
+    let mut other = VirtualRowPool::<usize>::new(module, "Row", 9, ["name"]);
+    let fields = [UiValue::from("old")];
+    pool.reconcile(
+        &mut tree,
+        &mut store,
+        root,
+        (0..9).map(|key| (key, fields.as_slice())),
+    )
+    .unwrap();
+    let rows = tree.children(root).to_vec();
+    for key in 0..9 {
+        assert!(store.set(pool.row_path(&key, "name").unwrap(), "new".into()));
+    }
+    for attempt in 0..4 {
+        let mut batch = store.begin_publication().unwrap();
+        let plan = pool
+            .prepare_resident_flush(&mut tree, &mut batch)
+            .unwrap()
+            .unwrap();
+        match attempt {
+            0 => drop(plan),
+            1 => assert!(matches!(
+                pool.try_publish_module_reload(&mut tree, &mut batch, plan),
+                Err(VirtualRowPoolError::PublicationStage)
+            )),
+            2 => {
+                batch.start_projection(plan.closing_layers());
+                assert!(matches!(
+                    other.try_publish_module_reload(&mut tree, &mut batch, plan),
+                    Err(VirtualRowPoolError::ForeignOwner)
+                ));
+            }
+            _ => {
+                batch.start_projection(plan.closing_layers());
+                pool.try_publish_module_reload(&mut tree, &mut batch, plan)
+                    .unwrap();
+                batch.commit_publication_inputs();
+                batch.finish_publication(&mut tree);
+            }
+        }
+        if attempt < 3 {
+            batch.reject_publication(&mut tree);
+        }
+        assert_eq!(tree.children(root), rows);
+        for &row in &rows {
+            let label = tree.children(row)[0];
+            assert_eq!(
+                tree.text_content(label).unwrap().as_str(),
+                if attempt < 3 { "old" } else { "new" }
+            );
+        }
+    }
+}
+
 #[test]
 fn deep_row_projection_pushdown_writeback_and_rollback_fit_a_debug_thread() {
     std::thread::Builder::new()

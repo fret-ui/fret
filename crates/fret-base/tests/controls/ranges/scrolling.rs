@@ -534,3 +534,31 @@ fn scrollbar_lease_follows_the_dispatch_seat_and_device() {
     ui.tree.retire_input_seat(b);
     assert!(!ui.tree.write_leased_scroll(lease, 50.0));
 }
+
+#[test]
+fn continuous_wheel_and_thumb_drag_publish_new_offsets_without_allocations() {
+    let mut ui = Surface::new(SCROLL, &[]);
+    let viewport = ui.node("shelf");
+    let thumb = ui.node("latitude-grip");
+    for frame in 0..16 {
+        let before = ui.tree.scroll_offset(viewport)[1];
+        let stats = allocation_counter::measure(|| {
+            assert!(ui.dispatch(InputEvent::Wheel {
+                id: PointerId::Mouse,
+                point: [40.0, 45.0],
+                delta: [0.0, 3.0],
+                modifiers: Modifiers::default(),
+            }));
+        });
+        let after = ui.tree.scroll_offset(viewport)[1];
+        assert!(after > before);
+        let projection = ui.tree.control_semantics(thumb).unwrap();
+        assert_eq!(projection.controls, [viewport]);
+        near(projection.numeric.unwrap().value, after.into());
+        if frame >= 2 {
+            assert_eq!(stats.bytes_total, 0, "wheel frame {frame}: {stats:?}");
+        }
+    }
+    assert_active_drag(SCROLL, "latitude-grip", "porthole", [0., 2.], Some("shelf"));
+    assert_active_drag(SCROLL, "carriage", "strip", [2., 0.], None);
+}

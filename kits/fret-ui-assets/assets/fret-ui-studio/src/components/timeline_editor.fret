@@ -423,7 +423,8 @@ export component TimelineEditor(
                 ),
             ) as export part range_bar = trigger: Skin<Paint> {
                 on activate => emit self::range_change(bar.domain_start, bar.domain_end)
-                row(w: 1fr, h: 1fr, pad_start: track_width, hit: .passthrough) {
+                row(w: 1fr, h: 1fr, hit: .passthrough) {
+                    frame(w: clamp(0dp, track_width, 60%), hit: .none, a11y: .decorative)
                     row(w: 1fr, h: 1fr, direction: .ltr, hit: .passthrough) {
                         if bar.start_fraction > 0.0 {
                             frame(

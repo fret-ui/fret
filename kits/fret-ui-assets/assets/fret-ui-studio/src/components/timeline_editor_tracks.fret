@@ -63,7 +63,7 @@ export(package) component TimelineRuler(
     ) {
         text(
             label,
-            w: track_width,
+            w: clamp(0dp, track_width, 60%),
             pad_start: $StudioTokens.space.lg,
             font_weight: 600,
             truncate: true,
@@ -302,7 +302,7 @@ export component DopeSheet(
         }
         row(w: 1fr, h: show_ruler ? clamp(64dp, 1fr, .unbounded) : 1fr) {
             stack(
-                w: track_width,
+                w: clamp(0dp, track_width, 60%),
                 h: 1fr,
                 overflow: .clip,
                 border_end_width: $StudioTokens.border.divider_width,
@@ -314,7 +314,7 @@ export component DopeSheet(
                     let muted_suffix = track.muted ? f", {muted_label}" : ""
                     let locked_suffix = track.locked ? f", {locked_label}" : ""
                     let collapsed_suffix = track.collapsed ? f", {collapsed_label}" : ""
-                    let show_actions = track.muted || track.locked || $StudioDensityTokens.density.input >= 30dp
+                    let show_actions = $env.pointer_coarse || track.muted || track.locked || $StudioDensityTokens.density.input >= 30dp
                     let row_bg = track.selected ? $StudioTokens.accent.subtle : track.group ? $StudioTokens.surface.section : $StudioTokens.surface.panel
                     let start_pad = track.child ? $StudioTokens.space.lg * 2.0 : $StudioTokens.space.lg
                     stack &track_row(
@@ -466,7 +466,7 @@ export component CurveEditor(
         }
         row(w: 1fr, h: show_ruler ? clamp(64dp, 1fr, .unbounded) : 1fr) {
             col(
-                w: track_width,
+                w: clamp(0dp, track_width, 60%),
                 h: 1fr,
                 pad_start: $StudioTokens.space.lg,
                 border_end_width: $StudioTokens.border.divider_width,

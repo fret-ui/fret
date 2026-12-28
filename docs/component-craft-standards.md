@@ -255,6 +255,11 @@ reporting explicit `ProofStatus::Unknown` outcomes alongside configurable
 diagnostics) and manifest `[lints]`, paired with mounted `fret preview --check`
 and GPU craft oracles. [Component craft skill](../.agents/skills/fret-component-craft/SKILL.md) | [Arena-IR ADR](adr/0028-arena-ir-compiler-and-query-engine.md) | [DSL & wire ADR](adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 
+### Studio viewport and timeline coverage
+
+- Tab into both the default scroll viewport and a replacement with a focusable child. Inspect the viewport outline with the child focused alone and with another keyboard seat still on the viewport. A descendant focus projection cannot identify the seat that owns direct focus. The scroll feedback oracle checks the rendered edge as well as the focus targets.
+- At 672 × 560 and 2× text, hit-test all three scene tools, the scene and the workspace Timeline tab. Measure the visible track row against every clipping ancestor. At 240, 260 and 300 dp, reserve canvas space beside the track header and verify that the ruler and sheet share an origin. Check coarse-pointer track actions before any hover in both Standard and Compact density.
+
 ### Selection and close target preview coverage
 
 - Implemented in `tabs_render_exactly_one_selection_treatment`. At 300 dp and 1×, mount a selected, dirty, closable App tab in each default palette. A segmented pill with a painted underline fails the check. Keep the controller part mounted with zero opacity in segmented mode. Underline mode requires a transparent strip and tab with a 2 dp marker.

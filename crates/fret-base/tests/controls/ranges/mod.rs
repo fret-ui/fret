@@ -208,6 +208,69 @@ fn near(actual: f64, expected: f64) {
     );
 }
 
+fn assert_active_drag(
+    source: &str,
+    handle: &str,
+    owner: &str,
+    step: [f32; 2],
+    target: Option<&str>,
+) {
+    let mut ui = Surface::new(source, &[]);
+    let node = ui.node(handle);
+    let target = target.map(|key| ui.node(key));
+    let mut point = ui.center(handle);
+    assert!(ui.pointer(PointerButton::Primary, point, true));
+    // A leased viewport commits every move. Other ranges expose the live draft
+    // visually and publish the accepted semantic value on release.
+    let scalar = |value: &UiValue| match value {
+        UiValue::I64(number) => *number as f64,
+        _ => value.as_f64().unwrap(),
+    };
+    let current = |ui: &Surface| {
+        if let Some(viewport) = target.filter(|_| step[1] != 0.) {
+            f64::from(ui.tree.scroll_offset(viewport)[1])
+        } else {
+            scalar(ui.state(owner).displayed_value())
+        }
+    };
+    let numeric = |ui: &Surface| {
+        ui.tree
+            .control_semantics(node)
+            .unwrap()
+            .numeric
+            .unwrap()
+            .value
+    };
+    // Cross the drag threshold before sampling continuous movement.
+    let start = [point[0] + step[0] * 4., point[1] + step[1] * 4.];
+    assert!(ui.motion(point, start));
+    point = start;
+    let mut previous = current(&ui);
+    for frame in 0..16 {
+        let next = [point[0] + step[0], point[1] + step[1]];
+        let stats = allocation_counter::measure(|| assert!(ui.motion(point, next)));
+        let projection = ui.tree.control_semantics(node).unwrap();
+        assert_eq!(projection.controls.as_slice(), target.as_slice());
+        let value = current(&ui);
+        assert!(
+            value > previous,
+            "{handle} frame {frame}: {previous} -> {value}"
+        );
+        if step[1] != 0. {
+            near(numeric(&ui), value);
+        } else {
+            near(numeric(&ui), scalar(ui.state(owner).accepted_value()));
+        }
+        if frame >= 2 {
+            assert_eq!(stats.bytes_total, 0, "{handle} frame {frame}: {stats:?}");
+        }
+        point = next;
+        previous = value;
+    }
+    assert!(ui.pointer(PointerButton::Primary, point, false));
+    near(numeric(&ui), previous);
+}
+
 mod number;
 mod scrolling;
 mod slider;

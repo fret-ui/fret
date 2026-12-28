@@ -3,7 +3,7 @@ import { Icons, NamedIcon } from "@fret_ui/icons"
 
 import { StudioTokens } from "../themes/dark.fret"
 
-import { StudioScrollArea, StudioScrollViewportSkin } from "./scroll_area.fret"
+import { StudioScrollArea } from "./scroll_area.fret"
 
 import { StudioDensityTokens, stream_height } from "../themes/density.fret"
 
@@ -298,7 +298,7 @@ export component LogConsole(
             height: view_height,
         ) {
             fill list(view_size) {
-                StudioScrollArea(w: 1fr, h: view_size, label: label, native_focus: true) {
+                StudioScrollArea(w: 1fr, h: view_size, label: label) {
                     fill empty {
                         col(w: 100%, h: .fit) @wire(headless::ScrollArea::Empty) {
                             text(empty_label, role: .status, a11y_live: .polite, selectable: false)
@@ -306,7 +306,6 @@ export component LogConsole(
                     }
                     fill viewport(bounce: bounce) {
                         scroll_view(
-                            skin: StudioScrollViewportSkin,
                             scroll_bounce: bounce,
                             w: 1fr,
                             h: 100%,

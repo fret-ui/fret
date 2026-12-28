@@ -617,6 +617,49 @@ export component Main() {
 }
 
 #[test]
+fn exported_slot_skin_follows_the_native_fill_and_respects_its_overrides() {
+    let program = bundle(
+        r#"@fret(1)
+skin Edge { opacity: 0.75 }
+component Panel() {
+    col {
+        slot body(part: surface) {
+            row(skin: Edge) as export part surface: Skin<Paint>
+        }
+    }
+}
+export component Main() {
+    col {
+        Panel &default_panel()
+        Panel &matching() { fill body { row { frame } } }
+        Panel &overridden() { fill body { row(opacity: 0.5) } }
+        Panel &different() { fill body { frame } }
+    }
+}"#,
+    );
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let mount = program
+        .mount("Main", &mut tree, &mut store, Default::default())
+        .unwrap();
+    let child = |name| tree.children(mount.named_node(name).unwrap())[0];
+    for (name, opacity) in [
+        ("default_panel", 0.75),
+        ("matching", 0.75),
+        ("overridden", 0.5),
+        ("different", 1.),
+    ] {
+        assert_eq!(tree.style(child(name)).unwrap().opacity, opacity, "{name}");
+    }
+    assert_eq!(
+        tree.style(tree.children(child("matching"))[0])
+            .unwrap()
+            .opacity,
+        1.
+    );
+}
+
+#[test]
 fn anchored_slot_requires_one_root_and_keeps_the_callers_handler() {
     let source = r#"@fret(1)
 action activate()

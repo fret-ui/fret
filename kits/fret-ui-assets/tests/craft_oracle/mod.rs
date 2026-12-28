@@ -51,7 +51,7 @@ include!("layout.rs");
 include!("app.rs");
 include!("studio.rs");
 include!("hud.rs");
-include!("galleries.rs");
+mod galleries;
 include!("studio_narrow_panes.rs");
 
 mod app_interaction;

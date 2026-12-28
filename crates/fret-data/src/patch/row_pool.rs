@@ -3,7 +3,7 @@ use std::{
     fmt,
     hash::{BuildHasher, Hash},
     iter::successors,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use fret_core::{
@@ -516,6 +516,7 @@ pub struct VirtualRowPool<K> {
     window_changes: WindowChanges<K>,
     validations: std::sync::atomic::AtomicUsize,
     flush_plans: Vec<(usize, PreparedPoolSlot)>,
+    resident_scratch: Arc<Mutex<ResidentScratch>>,
 }
 
 #[derive(Debug)]
@@ -602,6 +603,47 @@ impl<K> PreparedRowPoolMount<K> {
     }
 }
 
+#[derive(Debug, Default)]
+struct ResidentScratch {
+    dirty: Vec<usize>,
+    slots: Vec<Option<PreparedPoolSlot>>,
+}
+
+// A plan crosses the immutable Phase A / mutable Phase B boundary. Lease only
+// the buffers, never a lock or a borrow of the pool. Dropping a rejected batch
+// discards every staged candidate before making the storage reusable.
+struct ResidentPlans {
+    owner: Option<Arc<Mutex<ResidentScratch>>>,
+    scratch: ResidentScratch,
+}
+
+impl ResidentPlans {
+    fn take(owner: &Arc<Mutex<ResidentScratch>>) -> Self {
+        let mut scratch = owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self {
+            owner: Some(Arc::clone(owner)),
+            scratch: std::mem::take(&mut *scratch),
+        }
+    }
+}
+
+impl Drop for ResidentPlans {
+    fn drop(&mut self) {
+        if let Some(owner) = &self.owner {
+            self.scratch.dirty.clear();
+            self.scratch.slots.clear();
+            let mut scratch = owner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.scratch.slots.capacity() >= scratch.slots.capacity() {
+                std::mem::swap(&mut self.scratch, &mut *scratch);
+            }
+        }
+    }
+}
+
 /// Resident row candidates staged for one parent publication batch.
 #[doc(hidden)]
 pub struct PreparedRowPoolReload {
@@ -611,7 +653,7 @@ pub struct PreparedRowPoolReload {
     module: Arc<CompiledModule>,
     contract: PoolMountContract,
     themes: ThemeStack,
-    slots: SmallVec<[Option<PreparedPoolSlot>; 4]>,
+    plans: ResidentPlans,
 }
 
 impl fmt::Debug for PreparedRowPoolReload {
@@ -619,14 +661,16 @@ impl fmt::Debug for PreparedRowPoolReload {
         f.debug_struct("PreparedRowPoolReload")
             .field("batch", &self.batch)
             .field("pool", &self.pool)
-            .field("slots", &self.slots.len())
+            .field("slots", &self.plans.scratch.slots.len())
             .finish_non_exhaustive()
     }
 }
 
 impl PreparedRowPoolReload {
     pub fn closing_layers(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.slots
+        self.plans
+            .scratch
+            .slots
             .iter()
             .flatten()
             .flat_map(PreparedPoolSlot::closing_layers)
@@ -705,6 +749,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             window_changes: WindowChanges::default(),
             validations: Default::default(),
             flush_plans: Vec::new(),
+            resident_scratch: Arc::default(),
         }
     }
 
@@ -1839,7 +1884,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let contract = self.contract.tightened(&module)?;
         let slots = if Arc::ptr_eq(&module, &self.module) {
             if self.has_theme_overrides(store, &themes) {
-                SmallVec::new()
+                Vec::new()
             } else {
                 self.slots
                     .iter()
@@ -1891,7 +1936,13 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             module,
             contract,
             themes,
-            slots,
+            plans: ResidentPlans {
+                owner: None,
+                scratch: ResidentScratch {
+                    slots,
+                    ..Default::default()
+                },
+            },
         }))
     }
 
@@ -1905,23 +1956,21 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let Some((batch, PublicationStage::PhaseAStaging)) = store.publication_stage() else {
             return Err(VirtualRowPoolError::PublicationStage);
         };
-        let dirty: SmallVec<[usize; 8]> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| {
-                (slot.current_key.is_some() && slot.mount.pool_has_pending_projection(tree, store))
-                    .then_some(index)
-            })
-            .collect();
+        // Snapshot membership before any candidate stages journal writes.
+        let mut plans = ResidentPlans::take(&self.resident_scratch);
+        let ResidentScratch { dirty, slots } = &mut plans.scratch;
+        dirty.extend(self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            (slot.current_key.is_some() && slot.mount.pool_has_pending_projection(tree, store))
+                .then_some(index)
+        }));
         if dirty.is_empty() {
             return Ok(None);
         }
         if let Some(owner) = self.owner {
             self.check_owner(tree, store, owner)?;
         }
-        let mut slots: SmallVec<[_; 4]> = (0..self.slots.len()).map(|_| None).collect();
-        for index in dirty {
+        slots.resize_with(self.slots.len(), || None);
+        for &index in dirty.iter() {
             slots[index] = Some(self.slots[index].mount.prepare_pool_update(
                 tree,
                 store,
@@ -1938,7 +1987,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
             module: Arc::clone(&self.module),
             contract: self.contract.clone(),
             themes: self.themes.clone(),
-            slots,
+            plans,
         }))
     }
 
@@ -1961,7 +2010,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         &mut self,
         tree: &mut UiTree,
         store: &mut DataStore,
-        prepared: PreparedRowPoolReload,
+        mut prepared: PreparedRowPoolReload,
     ) -> Result<(), VirtualRowPoolError> {
         if store.publication_stage()
             != Some((prepared.batch, PublicationStage::PhaseBAtomicPublish))
@@ -1974,7 +2023,11 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         if let Some(owner) = self.owner {
             self.check_owner(tree, store, owner)?;
         }
-        for (slot, plan) in self.slots.iter_mut().zip(prepared.slots) {
+        for (slot, plan) in self
+            .slots
+            .iter_mut()
+            .zip(prepared.plans.scratch.slots.drain(..))
+        {
             slot.mount.publish_pool_themes(
                 tree,
                 store,

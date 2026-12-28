@@ -1412,3 +1412,48 @@ fn game_curtain_requires_a_painted_monotonic_fade() {
     assert!(!valid_curtain_fade([start, (true, false, 1.0), end]));
     assert!(!valid_curtain_fade([start, mid, (true, false, 0.3), end]));
 }
+
+#[test]
+fn studio_workspace_timeline_tab_fits_at_double_scale() {
+    let provider = BuiltinAssetProvider::new();
+    let catalog = StoryCatalog::discover(provider.story_sources()).unwrap();
+    let story = catalog.get("studio.workspace").unwrap();
+    let mut ui = mount_story_mode(compile_themed_story(story), story, SweepMode::TextScale2x);
+    assert_eq!(ui.viewport().size, [672., 560.]);
+    let tab = super::only(
+        &ui,
+        fret_test::Finder::Label("Timeline").and(fret_test::Finder::Role(SemanticsRole::Tab)),
+    );
+    super::galleries::click_studio_target(&mut ui, tab);
+    ui.pump_until_settled().unwrap();
+    let select = super::only(&ui, fret_test::Finder::Label("Select Exposure"));
+    let row = ui.tree.parent(select).unwrap();
+    let track = ui
+        .tree
+        .children(row)
+        .iter()
+        .copied()
+        .find(|&node| {
+            ui.tree
+                .text_content(node)
+                .is_some_and(|text| text.as_str() == "Exposure")
+        })
+        .unwrap();
+    let outline = super::keyed(&ui, "outline");
+    let tree = super::galleries::visible_studio_target(&ui, outline);
+    let inspector = super::required_bounds(&ui, super::keyed(&ui, "inspector-scroll"));
+    assert!(tree.x + tree.width <= inspector.x, "{tree:?} {inspector:?}");
+    let bounds = super::galleries::visible_studio_target(&ui, row);
+    assert!(bounds.height >= 40., "{bounds:?}");
+    super::galleries::visible_studio_target(&ui, track);
+    craft_harness::capture_fixture(&mut ui, "studio-workspace-timeline-2x.png");
+    for key in ["timeline_ruler", "timeline-dope-sheet"] {
+        let target = super::keyed(&ui, key);
+        super::galleries::click_studio_target(&mut ui, target);
+    }
+    super::galleries::click_studio_target(&mut ui, select);
+    for label in ["Loop", "Snap"] {
+        let toggle = super::only(&ui, fret_test::Finder::Label(label));
+        super::galleries::click_studio_target(&mut ui, toggle);
+    }
+}

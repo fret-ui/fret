@@ -328,15 +328,9 @@ impl ControlProjector {
         projection.semantics.owned = rule.pseudo_states;
         projection.semantics.state = projection.pseudo;
         let orientation = projection.semantics.orientation;
-        let unchanged = single_control.is_some_and(|target| {
-            tree.control_semantics(node).is_some_and(|existing| {
-                existing.matches_with_controls(&projection.semantics, target.as_slice())
-            })
-        });
-        if !unchanged {
-            if let Some(Some(target)) = single_control {
-                projection.semantics.controls.push(target);
-            }
+        if let Some(target) = single_control {
+            tree.set_control_semantics_with_target(node, projection.semantics, target);
+        } else {
             tree.set_control_semantics(node, Some(projection.semantics));
         }
         let state = tree.pseudo_state(node);

@@ -199,34 +199,71 @@ export component Scene() {
 
 #[test]
 fn studio_scroll_area_ring_follows_the_viewport_only() {
-    let mut ui = SceneBuilder::new(
-        r#"@fret(1)
+    const SOURCE: &str = r#"@fret(1)
 import { StudioScrollArea } from "@fret_ui/studio"
 export component Scene() {
     StudioScrollArea(w: 200dp, h: 100dp) {
-        button(key: "child", h: 32dp, w: 120dp, a11y_label: "Select")
-        frame(h: 200dp)
+        CONTENT
     }
-}"#,
-        [220, 120],
-    )
-    .mount();
-    let ring = keyed(&ui, "studio_scroll_area_focus");
-    let viewport = part(&ui, "viewport");
-    let child = keyed(&ui, "child");
-    for target in [viewport, child] {
+}"#;
+    let content = r#"button(key: "child", h: 32dp, w: 120dp, a11y_label: "Select") {
+            when .focus_visible { outline: { width: 2dp, offset: -2dp, color: #3388ff } }
+        }
+        frame(h: 200dp)"#;
+    let custom = format!(
+        r#"fill viewport {{
+        scroll_view(size: 100%, axis: .y) @wire(headless::ScrollArea::Viewport) {{
+            col(w: 100%, h: .fit) {{ {content} }}
+        }}
+    }}"#
+    );
+    for body in [content, custom.as_str()] {
+        let mut ui = SceneBuilder::new(&SOURCE.replace("CONTENT", body), [220, 120]).mount();
+        let viewport = part(&ui, "viewport");
+        assert!(ui.tree.scroll_limit(viewport)[1] > 0., "{body}");
+        let child = keyed(&ui, "child");
+        let has_ring = |ui: &FretTester, node| {
+            ui.tree
+                .style(node)
+                .unwrap()
+                .decoration
+                .is_some_and(|d| d.ring_width > 0.)
+        };
+        let mut renderer = CpuGoldenRenderer::default();
+        let before = renderer.capture(&ui).unwrap().image;
         super::key_down(&mut ui, fret_core::KeyCode::Tab);
+        assert_eq!(ui.tree.focused(), Some(viewport));
         assert!(
             ui.tree
-                .pseudo_state(target)
+                .pseudo_state(viewport)
                 .contains(PseudoState::FOCUS_VISIBLE)
         );
-        assert_eq!(ui.tree.focused(), Some(target));
-        let style = ui.tree.style(ring).unwrap();
-        assert_eq!(
-            style.decoration.is_some_and(|d| d.ring_width > 0.),
-            target == viewport
+        assert!(has_ring(&ui, viewport) && !has_ring(&ui, child), "{body}");
+        let direct = renderer.capture(&ui).unwrap().image;
+        assert_ne!(direct.pixel(150, 0), before.pixel(150, 0));
+
+        let second = fret_core::SeatId(1);
+        ui.tree
+            .record_active_input_device(second, fret_core::ActiveInputDevice::Keyboard);
+        assert!(ui.tree.navigate_focus_for_seat(ui.root(), second, child));
+        ui.pump(Duration::ZERO).unwrap();
+        assert_eq!(ui.tree.focused(), Some(viewport));
+        assert_eq!(ui.tree.focused_for_seat(second), Some(child));
+        assert!(has_ring(&ui, viewport) && has_ring(&ui, child));
+        let both = renderer.capture(&ui).unwrap().image;
+        assert_eq!(both.pixel(150, 0), direct.pixel(150, 0));
+
+        ui.tree.clear_focus_for_seat(second);
+        super::key_down(&mut ui, fret_core::KeyCode::Tab);
+        assert_eq!(ui.tree.focused(), Some(child));
+        assert!(
+            ui.tree
+                .pseudo_state(child)
+                .contains(PseudoState::FOCUS_VISIBLE)
         );
+        assert!(!has_ring(&ui, viewport) && has_ring(&ui, child));
+        let inner = renderer.capture(&ui).unwrap().image;
+        assert_eq!(inner.pixel(150, 0), before.pixel(150, 0));
     }
 }
 
@@ -267,8 +304,15 @@ export component Scene() {
         );
         super::key_down(&mut ui, fret_core::KeyCode::Tab);
         assert_eq!(ui.tree.focused(), Some(viewport));
-        let focus = keyed(&ui, "studio_scroll_area_focus");
-        assert!(ui.tree.style(focus).unwrap().decoration.unwrap().ring_width >= 2.0);
+        assert!(
+            ui.tree
+                .style(viewport)
+                .unwrap()
+                .decoration
+                .unwrap()
+                .ring_width
+                >= 2.0
+        );
     }
 }
 
@@ -718,7 +762,7 @@ export component Scene() {
         ),
         (
             "studio_scroll_area_viewport",
-            "studio_scroll_area_focus",
+            "studio_scroll_area_viewport",
             "StudioScrollArea(size: 240dp, visibility: .Always) { frame(h: 600dp) }",
         ),
         (

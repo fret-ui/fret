@@ -113,10 +113,9 @@ export component TreeOutlinerRoot(
                 }
             }
         } else {
-            StudioScrollArea(w: 1fr, h: view_height, label: label, native_focus: true) {
+            StudioScrollArea(w: 1fr, h: view_height, label: label) {
                 fill viewport(bounce: bounce) {
                     scroll_view(
-                        skin: StudioScrollViewportSkin,
                         scroll_bounce: bounce,
                         w: 1fr,
                         h: 100%,

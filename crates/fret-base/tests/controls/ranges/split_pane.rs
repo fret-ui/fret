@@ -624,3 +624,8 @@ fn resizable_panel_group_collapses_and_resets_whole_vertical_layout() {
         &resizable_sizes([("left", 100.0), ("middle", 100.0), ("right", 100.0),])
     );
 }
+
+#[test]
+fn continuous_split_drag_updates_the_controlled_pane_without_allocations() {
+    assert_active_drag(SPLIT, "spindle", "hinge", [3., 0.], Some("bay-west"));
+}
