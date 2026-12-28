@@ -5,7 +5,7 @@ import "../themes/accent.fret" as brand
 
 import { InstantPressMotionSkin, inverted_surface } from "./overlay_motion.fret"
 
-import { ActivationMode } from "./tabs.fret"
+import { ActivationMode, pill_pressed, tray_hover } from "./tabs.fret"
 
 import { AppTokens } from "../themes/light.fret"
 
@@ -77,9 +77,12 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
     )
     border: { width: 1px, color: #00000000 }
     cursor: .default
-    when .hover && !.checked && !.disabled {
+    when (.hover || .pressed) && !.checked && !.disabled {
         color: $AppTokens.text.primary
-        when .high_contrast && !.pressed { bg: $AppTokens.surface.hover }
+        when !.pressed {
+            bg: tray_hover()
+            when .high_contrast { bg: $AppTokens.surface.hover }
+        }
     }
     when .checked && !.disabled {
         bg: $AppTokens.surface.tab_tray
@@ -94,7 +97,8 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
                 { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
             ]
-            when .hover {
+            when .pressed { bg: pill_pressed() }
+            else when .hover {
                 bg: mix_color($AppTokens.surface.tab_active, $AppTokens.surface.pressed, 0.20)
             }
         }
@@ -103,7 +107,11 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
             color: brand::solid_ink()
             when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.strong }
             box_shadow: null
-            when .hover { bg: brand::solid_hover() }
+            when .pressed {
+                bg: $AppTokens.accent.selection_subtle
+                color: $AppTokens.text.primary
+            }
+            else when .hover { bg: brand::solid_hover() }
         }
     }
     when .pressed && !.disabled && !.checked { transform: { y: 1px } }
@@ -149,7 +157,8 @@ skin SegmentItemIndicatorSkin(invalid: Bool) {
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
                 { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
             ]
-            when .hover {
+            when .pressed { bg: pill_pressed() }
+            else when .hover {
                 bg: mix_color($AppTokens.surface.tab_active, $AppTokens.surface.pressed, 0.20)
             }
             when invalid || .invalid || .focus_visible {

@@ -43,6 +43,9 @@ export component SearchInput(
         aria_invalid: aria_invalid,
     )
         as export part frame: Skin<Paint>
+        // Resolve the editor and its optional trailing actions as a group at mount.
+        // First focus after a clear must not replay the host value over the live draft.
+        @item_group
         @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
         Icon(glyph: $Icons.search, color: $AppTokens.text.muted, hit: .none, a11y: .decorative)
             @visual_from(&editor, .disabled) {

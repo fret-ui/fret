@@ -8,7 +8,11 @@ use fret_data::{
     asset::{AssetBytes, AssetProvider, AssetStatus},
     patch::{CompiledModule, CustomTagSpec},
 };
-use fret_tooling::project::{EmbeddedPackages, package_import};
+use fret_tooling::{
+    ByteSpan, DocumentIndex,
+    project::{EmbeddedPackages, package_import},
+    semantic::SymbolKind,
+};
 
 use crate::{
     FretTester, TestError,
@@ -101,6 +105,21 @@ pub fn load_fixture(
     })
 }
 
+fn has_module_state_or_computed(files: &[(&str, &str)]) -> bool {
+    files.iter().any(|(path, source)| {
+        if !path.ends_with(".fret") || path.starts_with('@') {
+            return false;
+        }
+        let module_scope = ByteSpan {
+            start: 0,
+            end: source.len(),
+        };
+        DocumentIndex::new(*path, source).symbols().iter().any(|s| {
+            matches!(s.kind, SymbolKind::State | SymbolKind::Computed) && s.scope == module_scope
+        })
+    })
+}
+
 /// Compile an executable fixture with the default package policy. Source inspection,
 /// lint overrides, rejection tests and reloads must use [load_fixture] instead.
 pub fn compile_fixture(
@@ -114,18 +133,27 @@ pub fn compile_fixture(
         if let Some(hit) = cache_path.as_deref().and_then(cache::ram_get) {
             return Ok(hit);
         }
-        let entry = cache_path.and_then(cache::Entry::open);
+        // Binary `.fretb` disk reloads strip source-module provenance needed by
+        // `MountedBlueprint::state_path(None, ...)` for module-level state/computed items.
+        // Keep those fixtures on the source-backed RAM cache instead of degrading on disk hit.
+        let disk_cache = !has_module_state_or_computed(files);
+        let entry = disk_cache
+            .then(|| cache_path.clone().and_then(cache::Entry::open))
+            .flatten();
         if let Some(module) = entry.as_ref().and_then(|entry| entry.read(tags)) {
             return Ok(module);
         }
         let (blueprint, clean) =
             MemoryFixtureAssets::new(files).load_project(packages, "src/main.fret", &[])?;
-        let Some(entry) = entry.filter(|_| clean) else {
-            return Ok(blueprint.compile(tags).map_err(TestError::from)?);
-        };
         let module = blueprint.clone().compile(tags).map_err(TestError::from)?;
-        entry.publish(&blueprint, &module);
-        cache::ram_put(entry.path().to_owned(), Arc::clone(&module));
+        if clean {
+            if let Some(entry) = entry {
+                entry.publish(&blueprint, &module);
+            }
+            if let Some(path) = cache_path {
+                cache::ram_put(path, Arc::clone(&module));
+            }
+        }
         Ok(module)
     })
 }

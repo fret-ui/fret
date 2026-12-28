@@ -21,7 +21,11 @@ DIRECT_DEPS = (
     "fret-base", "fret-core", "fret-data", "fret-dockspace", "fret-grid", "fret-host",
     "fret-render", "fret-table", "fret-test", "fret-tooling", "fret-ui-assets",
 )
-DIRECT_FEATURES = {"fret-host": ["hot-reload"], "fret-test": ["surface-audit"]}
+DIRECT_FEATURES = {
+    "fret-host": ["hot-reload"],
+    "fret-test": ["surface-audit"],
+    "fret-ui-assets": ["embedded-fonts"],
+}
 LIBRARY_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 ACTIONS = {
     "app": {
@@ -131,7 +135,7 @@ def smoke(root: Path, mode: str, packages: list[dict]) -> None:
         if features:
             isolated = ("check", "-p", name, *targets, "--no-default-features")
             cargo(*isolated)
-            for feature in ("backend-cpu", "backend-wgpu", "system-fonts", "hot-reload",
+            for feature in ("backend-cpu", "backend-wgpu", "system-fonts", "embedded-fonts", "hot-reload",
                             "surface-audit", "cpu-golden", "stateful", "vello", "serde"):
                 if feature in features:
                     cargo(*isolated, "--features", feature)

@@ -1,6 +1,9 @@
 @fret(1)
 import { AppTokens } from "./light.fret"
 
+// Shared by the high-contrast theme and hosts that disable backdrop transparency.
+export(package) const contrast_modal_scrim: Color = #000000B3
+
 export theme high_contrast for AppTokens @high_contrast {
     motion {
         instant = 0ms
@@ -125,7 +128,7 @@ export theme high_contrast for AppTokens @high_contrast {
         rim_solid = #00000000
     }
     scrim {
-        modal = #000000B3
+        modal = contrast_modal_scrim
     }
     overlay {
         blur = 0px

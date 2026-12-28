@@ -789,9 +789,18 @@ extern picked: RowKey?
         ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, at));
         frame(&mut ui);
         let pressed = ui.tree.style(third).unwrap().background;
-        assert_ne!(pressed, hover);
-        assert_ne!(pressed, selected);
-        assert!(contrast(pressed, ui.tree.style(third).unwrap().text_color) >= 4.5);
+        // Unselected items expose the tray as they move down on press.
+        let backdrop = premultiply_rgba(backdrop);
+        let surface = |fill| composite_premul(premultiply_rgba(fill), backdrop);
+        assert_ne!(surface(pressed), surface(hover));
+        assert_ne!(surface(pressed), surface(selected));
+        assert!(
+            wcag_contrast_premul(
+                premultiply_rgba(ui.tree.style(third).unwrap().text_color),
+                premultiply_rgba(pressed),
+                backdrop,
+            ) >= 4.5
+        );
         #[cfg(feature = "golden")]
         sheet.push(&mut ui);
         let mut ui = scene();

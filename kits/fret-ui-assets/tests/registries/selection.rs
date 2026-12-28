@@ -19,12 +19,15 @@ use crate::{
 const SELECT: &str = r#"@fret(1)
 
 import { Select, ChoiceItem } from "@fret_ui/app/core"
-import { AppTokens } from "@fret_ui/app/themes"
+import { AppDensityTokens, AppTokens } from "@fret_ui/app/themes"
 
-theme select_density for AppTokens {
+theme select_density for AppDensityTokens {
+    control { pad_x = 13px }
+}
+
+theme select_spacing for AppTokens {
     space {
         xs = 5px
-        sm = 13px
         lg = 21px
     }
 }
@@ -34,7 +37,7 @@ extern chosen: RowKey?
 extern readonly presets: List<ChoiceItem>
 
 export component Main() {
-    col(w: 200px) @theme(apply: select_density) {
+    col(w: 200px) @theme(apply: [select_spacing, select_density]) {
         frame(key: "active_option_bg", w: 0px, h: 0px, bg: $AppTokens.accent.subtle)
         Select(label: "Quality", options: presets, value <=> chosen, max_popup_height: 112)
         button &after(key: "after", w: 80px, h: 24px, a11y_label: "After")
@@ -226,6 +229,10 @@ fn select_keeps_option_padding_with_custom_density_and_skips_unavailable_options
         let row_text = ui.tree.children(balanced)[0];
         assert!(
             ((start(balanced) - start(row_text)).abs() - 13.0).abs() <= 0.5,
+            "{direction:?}: option padding must honor control.pad_x"
+        );
+        assert!(
+            (start(caption) - start(row_text)).abs() <= 0.5,
             "{direction:?}: trigger label at {}, option label at {}",
             start(caption),
             start(row_text)

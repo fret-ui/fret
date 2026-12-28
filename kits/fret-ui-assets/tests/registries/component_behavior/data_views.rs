@@ -254,7 +254,8 @@ fn hosted_table_rows_match_text_scale_and_reveal_the_last_row() {
             "light",
             "data_table_viewport",
             "DataTable(viewport_height: 120)",
-            [32.0, 47.2],
+            // The 30dp DataTable default exceeds the regular 28dp row minimum.
+            [30.0, 47.2],
         ),
         (
             "studio",

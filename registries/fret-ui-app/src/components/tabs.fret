@@ -34,6 +34,19 @@ export enum TabKeepLifecycle { Keep, Release, Destroy }
 
 export enum TabsVariant { Segmented, Underline }
 
+// In light themes the default hover surface can match the tray itself.
+export(package) fn tray_hover() -> Color = mix_color(
+    $AppTokens.surface.hover,
+    $AppTokens.surface.pressed,
+    0.25,
+)
+
+export(package) fn pill_pressed() -> Color = mix_color(
+    $AppTokens.surface.tab_active,
+    $AppTokens.surface.pressed,
+    0.35,
+)
+
 skin TabSkin(coarse: Bool, variant: TabsVariant) {
     ...InstantPressMotionSkin
     h: clamp(
@@ -50,9 +63,10 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     font_weight: 500
     color: mix_color($AppTokens.text.secondary, $AppTokens.text.primary, 0.25)
     cursor: .default
-    when .high_contrast {
-        color: $AppTokens.text.primary
-        when .hover && !.pressed && !.selected && !.disabled { bg: $AppTokens.surface.hover }
+    when .high_contrast { color: $AppTokens.text.primary }
+    when .hover && !.pressed && !.selected && !.disabled {
+        bg: tray_hover()
+        when .high_contrast { bg: $AppTokens.surface.hover }
     }
     when (.hover || .active || .pressed || .selected) && !.disabled {
         color: $AppTokens.text.primary
@@ -64,9 +78,11 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                 border_color: $AppTokens.border.default
             }
             when !.disabled {
+                bg: $AppTokens.surface.tab_tray
                 when !.reduced_motion && !.high_contrast { z_index: -1 }
                 when .reduced_motion {
                     bg: $AppTokens.surface.tab_active
+                    when .pressed { bg: pill_pressed() }
                     border_color: $AppTokens.border.tab_active
                     box_shadow: [
                         { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -83,6 +99,11 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                     color: brand::solid_ink()
                     border_color: $AppTokens.border.strong
                     box_shadow: null
+                    when .pressed {
+                        bg: $AppTokens.surface.pressed
+                        color: $AppTokens.text.primary
+                    }
+                    else when .hover { bg: brand::solid_hover() }
                 }
             }
         }
@@ -116,6 +137,7 @@ skin TabSelectionSkin {
         display: .auto
         when !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
+            when .pressed { bg: pill_pressed() }
             border_color: $AppTokens.border.tab_active
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },

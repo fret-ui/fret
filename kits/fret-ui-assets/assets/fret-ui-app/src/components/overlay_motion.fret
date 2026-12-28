@@ -1,6 +1,8 @@
 @fret(1)
 import "../themes/radius.fret" as radii
 
+import { contrast_modal_scrim } from "../themes/high_contrast.fret"
+
 import { motion_instant, AppTokens } from "../themes/light.fret"
 
 export enum OverlayElevation { Popup, Modal }
@@ -16,7 +18,7 @@ export(package) struct ModalScrim {
 }
 
 export(package) fn modal_scrim(high: Bool, reduced: Bool) -> ModalScrim = {
-    color: high || reduced || $AppTokens.contrast.high ? #000000B3 : $AppTokens.scrim.modal,
+    color: (high || reduced) && !$AppTokens.contrast.high ? contrast_modal_scrim : $AppTokens.scrim.modal,
     blur: high || reduced || $AppTokens.contrast.high ? 0px : $AppTokens.overlay.blur,
 }
 

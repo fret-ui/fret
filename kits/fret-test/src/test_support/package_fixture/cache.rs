@@ -65,7 +65,7 @@ fn build_cache_path(
     let mount_tags = host_tag_names(tags);
     write!(
         inputs,
-        "fixture-v4/{kind}/{exe:?}/{}/{stamp:?}/{compiler_tags:?}/{mount_tags:?}/{discriminator}",
+        "fixture-v5/{kind}/{exe:?}/{}/{stamp:?}/{compiler_tags:?}/{mount_tags:?}/{discriminator}",
         meta.len()
     )
     .ok()?;
@@ -473,5 +473,25 @@ export component Row() { text &label("Public row") }
             .resolve_entry_template(left, "Row")
             .expect("cached binary mount must resolve internal row_template");
         assert!(!cached.is_entry_template(resolved));
+    }
+
+    #[test]
+    fn module_level_state_and_computed_bypass_binary_disk_cache() {
+        let component_only = "@fret(1)\nexport component Main() {\n    state local: Int = 1\n    text(f\"{local}\")\n}\n";
+        let module_state =
+            "@fret(1)\nstate shared: Int = 1\nexport component Main() { text(f\"{shared}\") }\n";
+        let module_computed = "@fret(1)\ncomputed derived: Int = 2\nexport component Main() { text(f\"{derived}\") }\n";
+        assert!(!super::super::has_module_state_or_computed(&[(
+            "src/main.fret",
+            component_only
+        )]));
+        assert!(super::super::has_module_state_or_computed(&[(
+            "src/main.fret",
+            module_state
+        )]));
+        assert!(super::super::has_module_state_or_computed(&[(
+            "src/main.fret",
+            module_computed
+        )]));
     }
 }

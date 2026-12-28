@@ -490,7 +490,7 @@ Input(read_only: true, value: "Read only")
             Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
         );
         assert_eq!(ui.tree.style(button).unwrap().corners, Corners::all(5.0));
-        assert_eq!(ui.tree.style(outer).unwrap().corners, Corners::all(8.0));
+        assert_eq!(ui.tree.style(outer).unwrap().corners, Corners::all(10.0));
     }
     for (label, frame) in [
         ("Workspace", "input_group"),

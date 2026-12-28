@@ -102,7 +102,7 @@ fn dark_and_light_switch_in_one_window_without_density_or_focus_bleed() {
             tester.tree.style(studio).unwrap().background,
             color(studio_rgb)
         );
-        assert_eq!(tester.tree.bounds(frame).unwrap().height, 36.0);
+        assert_eq!(tester.tree.bounds(frame).unwrap().height, 32.0);
         assert_eq!(
             tester.tree.bounds(studio_row).unwrap().height,
             studio_row_height

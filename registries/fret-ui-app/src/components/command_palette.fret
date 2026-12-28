@@ -64,6 +64,16 @@ context command_palette_ctx: CommandPaletteContext = {}
 // The fixed-window adapter uses the same scalable baseline as its authored row.
 const command_row_extent: Length = 4.25rem
 
+// The panel border counts toward the inset of both the search field and results.
+const command_border: Length = 1px
+
+fn command_padding() -> Length = max(0dp, $AppTokens.space.xs - command_border)
+
+fn command_inset_radius() -> Length = max(
+    0dp,
+    radii::radius_xl() - command_border - command_padding(),
+)
+
 skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
     ...InstantPressMotionSkin
     ...FocusSkin
@@ -71,7 +81,7 @@ skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
     pad_x: $AppTokens.space.sm
     pad_y: $AppTokens.space.xs
     gap: $AppTokens.space.sm
-    radius: modal ? radii::radius_lg() : radii::radius_sm()
+    radius: modal ? command_inset_radius() : radii::radius_sm()
     color: $AppTokens.text.primary
     when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
     when .high_contrast {
@@ -84,12 +94,12 @@ skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
 
 skin CommandSearchRowSkin(coarse: Bool) {
     h: clamp(app_target(coarse, $AppDensityTokens.control.height), .fit, .unbounded)
-    margin: $AppTokens.space.xs
+    margin: command_padding()
     margin_bottom: 0dp
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     gap: $AppTokens.space.sm
     align_y: .center
-    radius: radii::radius_lg()
+    radius: command_inset_radius()
     bg: $AppTokens.surface.elevated
     when .high_contrast {
         box_shadow: { inset: true, spread: 1px, color: $AppTokens.border.strong }
@@ -402,7 +412,7 @@ export component CommandList(
         key: "command_list",
         w: 100%,
         h: clamp(0dp, .fit, 480dp),
-        pad: $AppTokens.space.xs,
+        pad: command_padding(),
         gap: 0dp,
         axis: .y,
         overscroll: .contain,
@@ -817,7 +827,7 @@ skin CommandPalettePanelSkin {
     pad: 0dp
     gap: 0dp
     radius: radii::radius_xl()
-    border: { width: 1px, color: $AppTokens.border.default }
+    border: { width: command_border, color: $AppTokens.border.default }
     overflow: .clip
 }
 
@@ -979,7 +989,7 @@ export component CommandPalette(
             scroll_view(
                 w: 100%,
                 h: clamp(0dp, .fit, 480dp),
-                pad: $AppTokens.space.xs,
+                pad: command_padding(),
                 gap: 0dp,
                 axis: .y,
                 overscroll: .contain,
