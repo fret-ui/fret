@@ -1082,9 +1082,8 @@ impl UiTree {
         pub fn key(&self, id: NodeId) -> Option<&str> = self.keys.get(id).map(|key| key.name.as_str());
         /// Copies an authored style value from the retained columns.
         pub fn style(&self, id: NodeId) -> Option<NodeStyle> = {
-            let mut style = self.styles.snapshot(id)?;
-            if let Some(&display) = self.control_display.get(id) { style.display = display; }
-            Some(style)
+            let style = self.styles.snapshot(id)?;
+            Some(self.restore_control_display(id, style))
         };
         /// Returns the default layout direction inherited by presenting roots.
         pub fn root_direction(&self) -> Direction = self.root_direction;
@@ -1226,7 +1225,7 @@ impl UiTree {
         };
         /// Applies a style edit with the same invalidation as [`Self::set_style`].
         pub(crate) fn style_mut(&mut self, id: NodeId, edit: impl FnOnce(&mut NodeStyle)) -> Result<(), TreeError> = {
-            let mut style = self.styles.style_for_edit(id).ok_or(TreeError::MissingNode)?;
+            let mut style = self.authored_style_for_edit(id).ok_or(TreeError::MissingNode)?;
             let authored_focus = style.focus_mode;
             let previous_focus = self.focus_mode(id);
             style.focus_mode = previous_focus;
@@ -2158,12 +2157,24 @@ impl UiTree {
         Ok(())
     }
 
+    fn restore_control_display(&self, id: NodeId, mut style: NodeStyle) -> NodeStyle {
+        if let Some(&display) = self.control_display.get(id) {
+            style.display = display;
+        }
+        style
+    }
+
+    fn authored_style_for_edit(&mut self, id: NodeId) -> Option<NodeStyle> {
+        let style = self.styles.style_for_edit(id)?;
+        Some(self.restore_control_display(id, style))
+    }
+
     /// Suspends a controller-owned subtree while retaining its authored display and retained state.
     pub fn set_control_hidden(&mut self, id: NodeId, hidden: bool) {
         if hidden == self.control_display.contains_key(id) {
             return;
         }
-        let Some(style) = self.style(id) else {
+        let Some(style) = self.authored_style_for_edit(id) else {
             return;
         };
         if hidden {

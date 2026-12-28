@@ -1368,3 +1368,39 @@ fn retained_style_size_budget() {
         size_of::<crate::NodeStyle>()
     );
 }
+
+#[cfg(test)]
+#[test]
+fn editing_style_while_control_hidden_preserves_authored_display() {
+    use super::Display;
+
+    let mut tree = crate::UiTree::new();
+    let root = tree.spawn(crate::NodeKind::Box, crate::NodeStyle::default());
+    let initial = crate::NodeStyle {
+        display: Display::Flex,
+        ..Default::default()
+    };
+    let node = tree
+        .spawn_child(root, crate::NodeKind::Box, initial)
+        .unwrap();
+
+    tree.set_control_hidden(node, true);
+    assert!(!tree.is_available(node));
+    assert_eq!(tree.style(node).unwrap().display, Display::Flex);
+    assert_eq!(tree.effective_layout_display(node), Some(Display::None));
+
+    tree.node_mut(node)
+        .unwrap()
+        .edit_style(|style| {
+            style.width = Length::Percent(100.0);
+        })
+        .unwrap();
+    assert!(!tree.is_available(node));
+    assert_eq!(tree.style(node).unwrap().display, Display::Flex);
+    assert_eq!(tree.effective_layout_display(node), Some(Display::None));
+
+    tree.set_control_hidden(node, false);
+    assert!(tree.is_available(node));
+    assert_eq!(tree.style(node).unwrap().display, Display::Flex);
+    assert_eq!(tree.effective_layout_display(node), Some(Display::Flex));
+}
