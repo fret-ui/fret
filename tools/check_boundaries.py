@@ -157,6 +157,7 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-derive": set(),
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-dopesheet": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
+    "fret-editor-core": set(),
     "fret-editor": {"fret-core", "fret-render"},
     "fret-fluent": {"fret-core", "fret-data"},
     "fret-game": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
@@ -194,7 +195,7 @@ HOSTLESS_RUNTIME = {
     "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-dopesheet", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
-    "fret-editor", "fret-grid", "fret-table", "fret-timeline",
+    "fret-editor-core", "fret-editor", "fret-grid", "fret-table", "fret-timeline",
 }
 HOSTLESS = HOSTLESS_RUNTIME | {"fret-tooling", "fret-ui-assets", "fret-lsp"}
 RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
@@ -229,6 +230,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dockspace": {"dockspace", "dockspace_chrome", "dockspace_host", "serde", "thiserror"},
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
+    "fret-editor-core": {"unicode-segmentation"},
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
@@ -290,7 +292,11 @@ RUST_TOKEN = re.compile(
     r"|(?:r\#)?(?:[^\W\d]|_)\w*|::|\S"
 )
 BLOCK_COMMENT = re.compile(r"/\*|\*/")
-RUNTIME_API = re.compile(r"\b(?:Instant|SystemTime|fs)\b")
+AMBIENT_METHODS = {
+    "elapsed", "exists", "is_file", "is_dir", "metadata", "symlink_metadata",
+    "canonicalize", "read_dir", "try_exists",
+}
+RUNTIME_API = re.compile(r"\b(?:Instant|SystemTime|fs|" + "|".join(sorted(AMBIENT_METHODS)) + r")\b")
 
 
 def source_tokens(source: str, pattern: re.Pattern[str], position: int = 0) -> Iterator[tuple[str, int]]:
@@ -731,8 +737,16 @@ RustSourceRule = Callable[[Path, list[str], dict[int, int], int], str | None]
 def ambient_runtime_api(_path: Path, tokens: list[str], groups: dict[int, int], index: int) -> str | None:
     token = tokens[index]
     suffix = tokens[index + 1:index + 3]
-    if token in {"Instant", "SystemTime"} and suffix == ["::", "now"]:
+    if suffix == ["::", "now"] and (token in {"Instant", "SystemTime"} or any(
+        tokens[i] in {"Instant", "SystemTime"} and tokens[i + 1:i + 3] == ["as", token]
+        for i in range(len(tokens))
+    )):
         return f"{token}::now"
+    # These standard methods take only the receiver. Keep injected calls
+    # such as clock.elapsed(sample) and roots.canonicalize(uri) legal.
+    if token in AMBIENT_METHODS and index and suffix[:1] == ["("]:
+        if tokens[index - 1] == "::" or (tokens[index - 1] == "." and suffix == ["(", ")"]):
+            return token
     if token in {"std", "tokio"} and suffix == ["::", "fs"]:
         return f"{token}::fs"
     if token in {"std", "tokio"} and suffix == ["::", "{"]:
@@ -1619,6 +1633,19 @@ def dependency_requirements(
     return requirements
 
 
+def segmentation_locks_match() -> bool:
+    # Editor text navigation needs the newer UAX tables. The root runtime also
+    # supports older 1.x releases, but every checked-in build must agree exactly.
+    versions = []
+    for lock in ("Cargo.lock", "kits/Cargo.lock", "fuzz/Cargo.lock"):
+        with (ROOT / lock).open("rb") as stream:
+            packages = tomllib.load(stream)["package"]
+        versions.append([p["version"] for p in packages if p["name"] == "unicode-segmentation"])
+    return (len(versions[0]) == 1 and versions[0] == versions[1] == versions[2]
+            and re.fullmatch(r"1\.(\d+)\.\d+", versions[0][0]) is not None
+            and int(versions[0][0].split(".")[1]) >= 14)
+
+
 def check_dependency_versions(workspaces: list[dict[str, dict[str, str]]], errors: list[str]) -> None:
     for name in sorted(set().union(*workspaces)):
         declarations = [deps[name] for deps in workspaces if name in deps]
@@ -1626,6 +1653,18 @@ def check_dependency_versions(workspaces: list[dict[str, dict[str, str]]], error
             if len(versions) > 1:
                 details = ", ".join(f"{path} = {version!r}" for version, path in versions.items())
                 errors.append(f"{name}: inconsistent intra-workspace version requirements: {details}")
+        if name == "unicode-segmentation":
+            if not segmentation_locks_match():
+                errors.append(f"{name}: root, kits and fuzz must lock the same version >=1.14, <2")
+            for versions in declarations:
+                for version, path in versions.items():
+                    if path.startswith("kits/") and version != "1.14":
+                        errors.append(f"{name}: {path} must declare the approved 1.14 minimum")
+            if declarations == [
+                {"1": "Cargo.toml [workspace.dependencies]"},
+                {"1.14": "kits/Cargo.toml [workspace.dependencies]"},
+            ]:
+                continue
         if len(declarations) < 2 or len(set().union(*declarations)) == 1:
             continue
         details = ", ".join(f"{path} = {version!r}" for deps in declarations for version, path in deps.items())
@@ -4375,6 +4414,16 @@ def first_dependency_chain(
 
 
 def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[str], errors: list[str]) -> None:
+    if "fret-editor-core" in packages:
+        tree = cargo.output(
+            "tree", "--locked", "--all-features", "--manifest-path", manifest,
+            "--package", "fret-editor-core", "--edges", "normal,build", "--target", "all",
+            "--prefix", "depth", "--format", " {p}",
+        )
+        for line in tree.splitlines():
+            depth, name, _ = line.split(maxsplit=2)
+            if int(depth) and name != "unicode-segmentation":
+                errors.append(f"fret-editor-core: forbidden normal/build dependency in closure: {name}")
     for label, roots, forbidden, families in (
         ("minimal embedding", MINIMAL_ROOTS, MINIMAL_FORBIDDEN, MINIMAL_FORBIDDEN_FAMILIES),
         ("datetime civil-only", {"fret-datetime"}, {"jiff-tzdb", "jiff-static", "jiff-tzdb-platform"}, set()),
@@ -6039,6 +6088,7 @@ def main() -> int:
                     "fret-cpu",
                     "fret-data",
                     "fret-editor",
+                    "fret-editor-core",
                     "fret-loader",
                     "fret-render",
                     "fret-syntax",

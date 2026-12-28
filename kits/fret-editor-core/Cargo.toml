@@ -1,0 +1,20 @@
+[package]
+name = "fret-editor-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Headless multi-view text editor kernel for Fret"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[dependencies]
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+allocation-counter.workspace = true
+
+[lints]
+workspace = true

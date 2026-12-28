@@ -131,6 +131,7 @@ fret-compiler = { path = "../crates/fret-compiler" }
 fret-core = { path = "../crates/fret-core" }
 fret-cpu = { path = "../crates/fret-cpu" }
 fret-data = { path = "../crates/fret-data", default-features = false, features = ["hot-reload"] }
+fret-editor-core = { path = "../kits/fret-editor-core" }
 fret-editor = { path = "../kits/fret-editor" }
 fret-loader = { path = "../crates/fret-loader" }
 fret-render = { path = "../crates/fret-render" }
@@ -257,6 +258,14 @@ bench = false
 [[bin]]
 name = "editor_engine"
 path = "fuzz_targets/editor_engine.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "editor_core"
+path = "fuzz_targets/editor_core.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

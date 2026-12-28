@@ -397,6 +397,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-editor-core"
+version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "fret-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -409,6 +416,7 @@ dependencies = [
  "fret-datetime",
  "fret-dockspace",
  "fret-editor",
+ "fret-editor-core",
  "fret-game",
  "fret-graph",
  "fret-grid",

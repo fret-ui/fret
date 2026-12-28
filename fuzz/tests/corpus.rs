@@ -877,3 +877,28 @@ fn editor_engine_corpus_and_differential_sweep() {
         );
     }
 }
+
+#[test]
+fn editor_core_multileaf_differential_replay() {
+    use fret_fuzz::editor_core;
+    assert!(editor_core(&[]).is_none());
+    assert!(editor_core(&vec![0; MAX_INPUT_BYTES + 1]).is_none());
+    for seed in [
+        include_bytes!("../corpus/editor_core/mixed_endings.bin"),
+        include_bytes!("../corpus/editor_core/nested_views.bin"),
+        include_bytes!("../corpus/editor_core/unicode_search.bin"),
+    ] {
+        let r = editor_core(seed).unwrap();
+        assert!(r.leaves >= 3 && r.edits == 24 && r.yields > 1, "{r:?}");
+    }
+    let mut state = 0x184c25a3u64;
+    for i in 0..27 {
+        let mut data: [u8; 48] = std::array::from_fn(|_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 56) as u8
+        });
+        data[0] = i;
+        let r = editor_core(&data).unwrap();
+        assert!(r.leaves >= 3 && r.edits > 0 && r.yields > 0);
+    }
+}

@@ -1,0 +1,2479 @@
+//! Unified language provider and streaming line grammars.
+use crate::{
+    ChangeDesc, FoldRange, Rope, StyleClass,
+    selection::{is_word_char, snap_grapheme_ceil_rope, snap_grapheme_floor_rope},
+};
+use std::{
+    fmt,
+    future::Future,
+    ops::Range,
+    pin::Pin,
+    sync::{Arc, OnceLock, atomic::Ordering::Relaxed},
+    task::{Context, Poll, Waker},
+};
+#[path = "syntax_stream.rs"]
+mod stream;
+use stream::{Bytes, Meter, complete};
+/// Semantic classes available to a host palette.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HighlightTokenKind {
+    /// Language keyword.
+    Keyword,
+    /// At-prefixed directive.
+    Directive,
+    /// Type or component name.
+    Type,
+    /// Token schema path.
+    TokenRef,
+    /// Literal or formatted string.
+    String,
+    /// Number, dimension or hex color.
+    Number,
+    /// Line or block comment.
+    Comment,
+    /// Operator.
+    Operator,
+    /// Delimiter.
+    Punctuation,
+    /// Ordinary name.
+    #[default]
+    Identifier,
+    /// Error annotation.
+    DiagnosticError,
+    /// Warning annotation.
+    DiagnosticWarning,
+}
+
+use HighlightTokenKind as Kind;
+
+/// A single syntax-highlighted byte span within one logical line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HighlightSpan {
+    /// Inclusive line-relative UTF-8 byte start.
+    pub start: usize,
+    /// Exclusive line-relative UTF-8 byte end.
+    pub end: usize,
+    /// Semantic token class.
+    pub kind: HighlightTokenKind,
+    /// Whether styling changes glyph metrics.
+    pub style: StyleClass,
+}
+
+impl HighlightSpan {
+    /// Constructs a line-relative syntax highlight span.
+    #[inline]
+    #[must_use]
+    pub const fn new(start: usize, end: usize, kind: HighlightTokenKind) -> Self {
+        Self {
+            start,
+            end,
+            kind,
+            style: StyleClass::PaintOnly,
+        }
+    }
+
+    /// Returns the half-open line-relative byte range `self.start..self.end`.
+    #[inline]
+    #[must_use]
+    pub const fn range(self) -> Range<usize> {
+        self.start..self.end
+    }
+
+    /// Returns whether this span covers zero bytes.
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.start >= self.end
+    }
+}
+
+/// Semantic category of a structurally extracted fold region.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FoldKind {
+    /// Generic braced block (`{ ... }`).
+    #[default]
+    Block,
+    /// Function, component, skin, struct, enum, trait, or impl definition.
+    Function,
+    /// Contiguous run of import/use statements.
+    Imports,
+    /// Multi-line block comment or consecutive line-comment run.
+    Comment,
+    /// Multi-line bracketed array/list (`[ ... ]`).
+    Array,
+}
+
+/// A structural fold range paired with its semantic [`FoldKind`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StructuralFold {
+    /// Inclusive document line interval (`start_line` remains visible, `start_line+1..=end_line` hide).
+    pub range: FoldRange,
+    /// Semantic kind of this fold region.
+    pub kind: FoldKind,
+}
+
+impl StructuralFold {
+    /// Creates a structural fold descriptor.
+    #[inline]
+    #[must_use]
+    pub const fn new(start_line: usize, end_line: usize, kind: FoldKind) -> Self {
+        Self {
+            range: FoldRange::new(start_line, end_line),
+            kind,
+        }
+    }
+}
+
+/// Built-in zero-dependency languages bundled directly with `fret-editor-core`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum BuiltInLanguage {
+    /// `@fret(1)` declarative UI DSL (default WASM-lean backend).
+    #[default]
+    Fret,
+    /// Rust source code.
+    Rust,
+    /// JSON structured data.
+    Json,
+    /// WGSL shader language.
+    Wgsl,
+    /// Plain unhighlighted text.
+    PlainText,
+}
+
+impl BuiltInLanguage {
+    /// Canonical lowercase identifier for this built-in language.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Fret => "fret",
+            Self::Rust => "rust",
+            Self::Json => "json",
+            Self::Wgsl => "wgsl",
+            Self::PlainText => "plaintext",
+        }
+    }
+
+    /// Human-readable display label for status bars and language pickers.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Fret => "Fret",
+            Self::Rust => "Rust",
+            Self::Json => "JSON",
+            Self::Wgsl => "WGSL",
+            Self::PlainText => "Plain Text",
+        }
+    }
+
+    /// Parses a language identifier or common file extension (case-insensitive).
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        let trimmed = id.trim().trim_start_matches('.');
+        if trimmed.eq_ignore_ascii_case("fret") {
+            Some(Self::Fret)
+        } else if trimmed.eq_ignore_ascii_case("rust") || trimmed.eq_ignore_ascii_case("rs") {
+            Some(Self::Rust)
+        } else if trimmed.eq_ignore_ascii_case("json") || trimmed.eq_ignore_ascii_case("jsonc") {
+            Some(Self::Json)
+        } else if trimmed.eq_ignore_ascii_case("wgsl") || trimmed.eq_ignore_ascii_case("wesl") {
+            Some(Self::Wgsl)
+        } else if trimmed.eq_ignore_ascii_case("plaintext")
+            || trimmed.eq_ignore_ascii_case("plain")
+            || trimmed.eq_ignore_ascii_case("text")
+            || trimmed.eq_ignore_ascii_case("txt")
+        {
+            Some(Self::PlainText)
+        } else {
+            None
+        }
+    }
+
+    /// Instantiates a boxed [`SyntaxProvider`] for this built-in language.
+    #[must_use]
+    pub fn into_grammar(self) -> Box<dyn SyntaxProvider> {
+        match self {
+            Self::Fret => Box::new(FretGrammar),
+            Self::Rust => Box::new(RustGrammar),
+            Self::Json => Box::new(JsonGrammar),
+            Self::Wgsl => Box::new(WgslGrammar),
+            Self::PlainText => Box::new(PlainTextGrammar),
+        }
+    }
+}
+
+/// Resolves a built-in [`SyntaxProvider`] by language ID or extension, falling back to
+/// [`PlainTextGrammar`] for unrecognized identifiers.
+#[must_use]
+pub fn grammar_for_language(id: &str) -> Box<dyn SyntaxProvider> {
+    BuiltInLanguage::from_id(id)
+        .unwrap_or(BuiltInLanguage::PlainText)
+        .into_grammar()
+}
+
+/// Pluggable syntax, structural folding, bracket matching, and selection-expansion grammar seam.
+///
+/// State `0` always represents the initial lexer state at line `0`. Two equal outgoing `u64`
+/// state fingerprints must imply identical future tokenization so incremental re-highlighting
+/// can halt immediately upon state convergence.
+pub trait SyntaxProvider: fmt::Debug + Send + Sync {
+    /// Stable lowercase identifier (e.g. `"fret"`, `"rust"`, `"json"`, `"wgsl"`, `"plaintext"`).
+    fn id(&self) -> &'static str;
+
+    /// Display name suitable for UI status bars and pickers.
+    fn name(&self) -> &'static str;
+
+    /// Optional single-line comment prefix used by toggle-comment commands.
+    fn line_comment(&self) -> Option<&'static str> {
+        Some("//")
+    }
+
+    /// Optional block comment delimiters `(open, close)`.
+    fn block_comment(&self) -> Option<(&'static str, &'static str)> {
+        Some(("/*", "*/"))
+    }
+
+    /// Structural delimiter pairs participating in bracket matching and selection expansion.
+    fn bracket_pairs(&self) -> &'static [(char, char)] {
+        &[('(', ')'), ('[', ']'), ('{', '}')]
+    }
+
+    /// Returns `true` when [`Self::tokenize_line`] never carries state across line breaks (always
+    /// returning `0`), allowing large-document checkpointing to run in `O(1)`.
+    fn is_stateless(&self) -> bool {
+        false
+    }
+
+    /// Selects a built-in streaming lexer. Custom providers can instead implement
+    /// `tokenize_line` for bounded fragments and carry their own lexical state.
+    fn streaming_language(&self) -> Option<BuiltInLanguage> {
+        None
+    }
+
+    /// Creates independent fold state for both direct extraction and sliced passes.
+    fn fold_scanner(&self) -> Box<dyn FoldScanner> {
+        Box::<LineGrammar>::default()
+    }
+
+    /// Tokenizes one logical line (without trailing line break), emitting line-relative
+    /// [`HighlightSpan`]s and returning the outgoing incremental state fingerprint.
+    fn tokenize_line(&self, line: &str, state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64;
+
+    /// Lexes a bounded UTF-8 fragment for custom providers. The offset is relative
+    /// to the current logical line. Use `last` to distinguish a fragment edge
+    /// from the end of the line. Emitted spans are fragment-relative.
+    fn tokenize_fragment(
+        &self,
+        fragment: &str,
+        _offset: usize,
+        _last: bool,
+        state: u64,
+        emit: &mut dyn FnMut(HighlightSpan),
+    ) -> u64 {
+        self.tokenize_line(fragment, state, emit)
+    }
+
+    /// Finds the matching delimiter for the bracket at `byte` within `radius` bytes, ignoring
+    /// delimiters inside comments and string literals produced by [`Self::tokenize_line`].
+    fn matching_bracket(&self, rope: &Rope, byte: usize, radius: usize) -> Option<usize> {
+        let mut scratch_text = String::new();
+        let mut scratch_stack = Vec::new();
+        grammar_matching_bracket(
+            self,
+            rope,
+            BracketMatchQuery {
+                byte,
+                radius,
+                allow_generic_angles: false,
+                initial_state: 0,
+            },
+            &mut scratch_text,
+            &mut scratch_stack,
+        )
+    }
+
+    /// Expands `range` by one syntax-aware step (caret -> word/token -> inner string ->
+    /// full string -> enclosing delimiter inner -> enclosing delimiter outer -> document).
+    fn expand_selection(&self, rope: &Rope, range: Range<usize>) -> Range<usize> {
+        default_expand_selection(self, rope, range, 0, 0)
+    }
+
+    /// Expands `range` by one syntax-aware step using trusted incoming lexical states for the
+    /// selection's starting line and enclosing delimiter scan window.
+    fn expand_selection_with_state(
+        &self,
+        rope: &Rope,
+        range: Range<usize>,
+        line_initial_state: u64,
+        window_initial_state: u64,
+    ) -> Range<usize> {
+        if line_initial_state == 0 && window_initial_state == 0 {
+            self.expand_selection(rope, range)
+        } else {
+            default_expand_selection(self, rope, range, line_initial_state, window_initial_state)
+        }
+    }
+}
+
+/// Query parameters for reusable zero-allocation bracket matching.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BracketMatchQuery {
+    pub(crate) byte: usize,
+    pub(crate) radius: usize,
+    pub(crate) allow_generic_angles: bool,
+    pub(crate) initial_state: u64,
+}
+
+/// Reusable, zero-allocation-when-warmed bracket matcher usable on hot cursor-move paths.
+pub(crate) fn grammar_matching_bracket<G: SyntaxProvider + ?Sized>(
+    grammar: &G,
+    rope: &Rope,
+    query: BracketMatchQuery,
+    scratch_text: &mut String,
+    scratch_stack: &mut Vec<(char, usize)>,
+) -> Option<usize> {
+    let BracketMatchQuery {
+        byte,
+        radius,
+        allow_generic_angles,
+        initial_state,
+    } = query;
+    let ch = rope.char_at(byte)?;
+    let pairs = grammar.bracket_pairs();
+    let is_angle = allow_generic_angles && matches!(ch, '<' | '>');
+    let is_known_pair = pairs.iter().any(|&(o, c)| ch == o || ch == c);
+    if !is_known_pair && !is_angle {
+        return None;
+    }
+
+    let raw_start = rope.snap_boundary_ceil(byte.saturating_sub(radius));
+    // Snap window start back to its logical line start when nearby so strings/comments don't desync.
+    let start_line = rope.byte_to_line(raw_start);
+    let line_start = rope.line_start_byte(start_line).unwrap_or(raw_start);
+    let start = if raw_start.saturating_sub(line_start) <= 4_096 {
+        line_start
+    } else {
+        raw_start
+    };
+    let end = rope.snap_boundary_floor(
+        byte.saturating_add(radius)
+            .saturating_add(ch.len_utf8())
+            .min(rope.len_bytes()),
+    );
+    if start >= end {
+        return None;
+    }
+    scratch_text.clear();
+    if let Ok(slice) = rope.slice(start..end) {
+        slice.append_to(scratch_text);
+    } else {
+        return None;
+    }
+    scratch_stack.clear();
+
+    let mut state = initial_state;
+    let mut offset = start;
+    for line in scratch_text.split_inclusive(['\r', '\n']) {
+        let mut found = None;
+        state = grammar.tokenize_line(line, state, &mut |span| {
+            if found.is_some()
+                || !matches!(span.kind, Kind::Punctuation | Kind::Operator)
+                || span.is_empty()
+            {
+                return;
+            }
+            let Some(token_slice) = line.get(span.range()) else {
+                return;
+            };
+            for (rel, c) in token_slice.char_indices() {
+                let pos = offset + span.start + rel;
+                let angle_char = matches!(c, '<' | '>');
+                if angle_char != is_angle {
+                    continue;
+                }
+                if is_angle {
+                    let abs_local = span.start + rel;
+                    if c == '<' && !crate::syntax::is_generic_angle_open(line, abs_local) {
+                        continue;
+                    }
+                    if line.as_bytes().get(abs_local + 1) == Some(&b'=')
+                        || (c == '>' && line[..abs_local].ends_with(['-', '=']))
+                    {
+                        continue;
+                    }
+                    if c == '<' {
+                        scratch_stack.push(('>', pos));
+                    } else if let Some((expected, open)) = scratch_stack.pop() {
+                        if expected != '>' {
+                            scratch_stack.clear();
+                        } else if pos == byte {
+                            found = Some(open);
+                            return;
+                        } else if open == byte {
+                            found = Some(pos);
+                            return;
+                        }
+                    }
+                    continue;
+                }
+
+                if let Some(&(_, close)) = pairs.iter().find(|&&(open, _)| open == c) {
+                    scratch_stack.push((close, pos));
+                } else if pairs.iter().any(|&(_, close)| close == c)
+                    && let Some((expected, open)) = scratch_stack.pop()
+                {
+                    if c != expected {
+                        scratch_stack.clear();
+                    } else if pos == byte {
+                        found = Some(open);
+                        return;
+                    } else if open == byte {
+                        found = Some(pos);
+                        return;
+                    }
+                }
+            }
+        });
+        if found.is_some() {
+            return found;
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Direct extraction always drives the same provider-owned scanner as `SyntaxStepper`.
+/// Implement `SyntaxProvider::fold_scanner` to customize both paths.
+pub trait SyntaxFolds: SyntaxProvider {
+    /// Extracts structural folds with semantic [`FoldKind`]s over the half-open line interval
+    /// `lines` starting from an explicit incoming lexical `initial_state`, without flattening
+    /// `rope`.
+    fn extract_structural_folds_with_state(
+        &self,
+        rope: &Rope,
+        lines: Range<usize>,
+        initial_state: u64,
+    ) -> Vec<StructuralFold> {
+        default_extract_structural_folds(self, rope, lines, initial_state)
+    }
+
+    /// Extracts structural folds with semantic [`FoldKind`]s over the half-open line interval
+    /// `lines` without flattening the backing [`Rope`].
+    fn extract_structural_folds_in_lines(
+        &self,
+        rope: &Rope,
+        lines: Range<usize>,
+    ) -> Vec<StructuralFold> {
+        self.extract_structural_folds_with_state(rope, lines, 0)
+    }
+
+    /// Extracts all structural [`FoldRange`]s across the document without flattening `rope`.
+    fn extract_folds(&self, rope: &Rope) -> Vec<FoldRange> {
+        self.extract_structural_folds_with_state(rope, 0..rope.line_count(), 0)
+            .into_iter()
+            .map(|fold| fold.range)
+            .collect()
+    }
+}
+impl<T: SyntaxProvider + ?Sized> SyntaxFolds for T {}
+
+/// Streams logical lines without flattening `rope` to extract braced blocks, array blocks,
+/// multi-line comments, and contiguous import/use runs without emitting crossing folds.
+fn default_extract_structural_folds<G: SyntaxProvider + ?Sized>(
+    grammar: &G,
+    rope: &Rope,
+    lines: Range<usize>,
+    initial_state: u64,
+) -> Vec<StructuralFold> {
+    let meter = Meter::default();
+    meter.reset(StepBudget::UNLIMITED);
+    complete(scan_pass(
+        rope,
+        grammar,
+        lines,
+        initial_state,
+        &meter,
+        false,
+    ))
+    .folds
+}
+#[path = "syntax_folds.rs"]
+mod folds;
+pub use folds::*;
+#[path = "syntax_spans.rs"]
+mod spans;
+use spans::Tokens;
+fn classify_block_header(trimmed: &str) -> FoldKind {
+    for kw in [
+        "fn ",
+        "pub fn ",
+        "pub(crate) fn ",
+        "async fn ",
+        "pub async fn ",
+        "component ",
+        "skin ",
+        "theme ",
+        "tokens ",
+        "struct ",
+        "pub struct ",
+        "enum ",
+        "pub enum ",
+        "impl ",
+        "impl<",
+        "trait ",
+        "pub trait ",
+        "mod ",
+        "pub mod ",
+        "keyframes ",
+        "choreography ",
+    ] {
+        if trimmed.starts_with(kw) {
+            return FoldKind::Function;
+        }
+    }
+    FoldKind::Block
+}
+
+/// Syntax-aware incremental selection expansion (`caret -> token -> string inner -> string ->
+/// enclosing delimiter inner/outer -> line -> document`) bounded around `range`.
+pub(crate) fn default_expand_selection<G: SyntaxProvider + ?Sized>(
+    grammar: &G,
+    rope: &Rope,
+    range: Range<usize>,
+    line_initial_state: u64,
+    window_initial_state: u64,
+) -> Range<usize> {
+    let doc_len = rope.len_bytes();
+    if doc_len == 0 {
+        return 0..0;
+    }
+    let from = snap_grapheme_floor_rope(rope, range.start.min(doc_len));
+    let to = snap_grapheme_ceil_rope(rope, range.end.min(doc_len)).max(from);
+    let current = from..to;
+    if current == (0..doc_len) {
+        return current;
+    }
+
+    let mut candidates: Vec<Range<usize>> = Vec::new();
+    let mut push_strict_superset = |cand: Range<usize>| {
+        let cand =
+            snap_grapheme_floor_rope(rope, cand.start)..snap_grapheme_ceil_rope(rope, cand.end);
+        if cand.start <= current.start
+            && cand.end >= current.end
+            && (cand.start < current.start || cand.end > current.end)
+            && cand.start < cand.end
+        {
+            candidates.push(cand);
+        }
+    };
+
+    // 1. Token / word / string candidates on the line containing `current.start`.
+    let start_line = rope.byte_to_line(current.start);
+    let end_line = rope.byte_to_line(current.end.saturating_sub(usize::from(!current.is_empty())));
+    if start_line == end_line
+        && let Some(line_range) = rope.line_content_range(start_line)
+        && let Some(line_text) = rope.line_text(start_line)
+    {
+        let mut saw_token = false;
+        grammar.tokenize_line(&line_text, line_initial_state, &mut |span| {
+            let Some(slice) = line_text.get(span.range()) else {
+                return;
+            };
+            let abs_start = line_range.start + span.start;
+            let abs_end = line_range.start + span.end;
+            if abs_start <= current.start && current.end <= abs_end {
+                saw_token = true;
+                if span.kind == Kind::String
+                    && span.end.saturating_sub(span.start) >= 2
+                    && ((slice.starts_with('"') && slice.ends_with('"'))
+                        || (slice.starts_with('\'') && slice.ends_with('\'')))
+                    && line_text.is_char_boundary(span.start + 1)
+                    && line_text.is_char_boundary(span.end - 1)
+                {
+                    push_strict_superset((abs_start + 1)..(abs_end - 1));
+                }
+                push_strict_superset(abs_start..abs_end);
+            }
+        });
+
+        // Word fallback (essential for PlainTextGrammar and prose inside comments/strings).
+        if !saw_token || current.is_empty() {
+            let rel = current.start.saturating_sub(line_range.start);
+            if let Some(word) = word_range_around(&line_text, rel) {
+                push_strict_superset(
+                    (line_range.start + word.start)..(line_range.start + word.end),
+                );
+            }
+        }
+
+        // Trimmed line content and full line content.
+        let trimmed_start = line_text.len() - line_text.trim_start_matches([' ', '\t']).len();
+        let trimmed_end = line_text.trim_end_matches([' ', '\t']).len();
+        if trimmed_start < trimmed_end {
+            push_strict_superset(
+                (line_range.start + trimmed_start)..(line_range.start + trimmed_end),
+            );
+        }
+        push_strict_superset(line_range);
+    }
+
+    // 2. Enclosing balanced delimiter pairs `( )`, `[ ]`, `{ }` within a 64 KiB window.
+    let pairs = grammar.bracket_pairs();
+    if !pairs.is_empty() {
+        const WINDOW_RADIUS: usize = 32 * 1024;
+        let raw_win_start = rope.snap_boundary_ceil(current.start.saturating_sub(WINDOW_RADIUS));
+        let win_start_line = rope.byte_to_line(raw_win_start);
+        let win_line_start = rope
+            .line_start_byte(win_start_line)
+            .unwrap_or(raw_win_start);
+        let win_start = if raw_win_start.saturating_sub(win_line_start) <= 4_096 {
+            win_line_start
+        } else {
+            raw_win_start
+        };
+        let win_end =
+            rope.snap_boundary_floor(current.end.saturating_add(WINDOW_RADIUS).min(doc_len));
+        if let Ok(slice) = rope.slice(win_start..win_end) {
+            let mut text = String::new();
+            slice.append_to(&mut text);
+            let mut stack: Vec<(char, usize, usize)> = Vec::new();
+            let mut state = if win_start_line == start_line {
+                line_initial_state
+            } else {
+                window_initial_state
+            };
+            let mut offset = win_start;
+            for line in text.split_inclusive(['\r', '\n']) {
+                state = grammar.tokenize_line(line, state, &mut |span| {
+                    if !matches!(span.kind, Kind::Punctuation | Kind::Operator) {
+                        return;
+                    }
+                    let Some(tok) = line.get(span.range()) else {
+                        return;
+                    };
+                    for (rel, ch) in tok.char_indices() {
+                        let pos = offset + span.start + rel;
+                        if let Some(&(_, close)) = pairs.iter().find(|&&(o, _)| o == ch) {
+                            stack.push((close, pos, pos + ch.len_utf8()));
+                        } else if pairs.iter().any(|&(_, c)| c == ch)
+                            && let Some((expected, open_pos, inner_start)) = stack.pop()
+                        {
+                            if expected != ch {
+                                stack.clear();
+                                continue;
+                            }
+                            let inner_end = pos;
+                            let outer_end = pos + ch.len_utf8();
+                            if inner_start <= inner_end {
+                                push_strict_superset(inner_start..inner_end);
+                            }
+                            push_strict_superset(open_pos..outer_end);
+                        }
+                    }
+                });
+                offset += line.len();
+            }
+        }
+    }
+
+    // 3. Full document fallback.
+    push_strict_superset(0..doc_len);
+
+    // Choose the tightest strict superset (smallest span length, tie-breaking by innermost start).
+    candidates
+        .into_iter()
+        .min_by_key(|r| (r.end - r.start, usize::MAX - r.start))
+        .unwrap_or(0..doc_len)
+}
+
+fn word_range_around(line: &str, rel_byte: usize) -> Option<Range<usize>> {
+    if line.is_empty() {
+        return None;
+    }
+    let pos = rel_byte.min(line.len());
+    let probe = if let Some(ch) = line.get(pos..).and_then(|s| s.chars().next())
+        && is_word_char(ch)
+    {
+        pos
+    } else if let Some((idx, ch)) = line.get(..pos).and_then(|s| s.char_indices().next_back())
+        && is_word_char(ch)
+    {
+        idx
+    } else {
+        return None;
+    };
+    let start = line[..probe]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_word_char(c))
+        .last()
+        .map_or(probe, |(i, _)| i);
+    let end = probe
+        + line[probe..]
+            .char_indices()
+            .take_while(|&(_, c)| is_word_char(c))
+            .last()
+            .map_or(0, |(i, c)| i + c.len_utf8());
+    (start < end).then_some(start..end)
+}
+
+// ============================================================================
+// 1. FretGrammar — Default zero-dependency @fret(1) grammar
+// ============================================================================
+
+/// Default zero-dependency `@fret(1)` language grammar using the built-in lexer.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FretGrammar;
+
+impl SyntaxProvider for FretGrammar {
+    fn streaming_language(&self) -> Option<BuiltInLanguage> {
+        Some(BuiltInLanguage::Fret)
+    }
+
+    fn id(&self) -> &'static str {
+        "fret"
+    }
+
+    fn name(&self) -> &'static str {
+        "Fret"
+    }
+
+    fn tokenize_line(&self, line: &str, state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
+        tokenize_fret(line, state, &mut |range, kind| {
+            emit(HighlightSpan::new(range.start, range.end, kind));
+        })
+    }
+
+    fn matching_bracket(&self, rope: &Rope, byte: usize, radius: usize) -> Option<usize> {
+        let mut scratch_text = String::new();
+        let mut scratch_stack = Vec::new();
+        grammar_matching_bracket(
+            self,
+            rope,
+            BracketMatchQuery {
+                byte,
+                radius,
+                allow_generic_angles: true,
+                initial_state: 0,
+            },
+            &mut scratch_text,
+            &mut scratch_stack,
+        )
+    }
+}
+
+// ============================================================================
+// 2. RustGrammar — Built-in zero-dependency streaming Rust lexer
+// ============================================================================
+
+const RUST_RAW_STRING: u64 = 1 << 63;
+const RUST_MULTILINE_STRING: u64 = 1 << 62;
+
+/// Built-in zero-dependency streaming grammar for Rust source files.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RustGrammar;
+
+impl SyntaxProvider for RustGrammar {
+    fn streaming_language(&self) -> Option<BuiltInLanguage> {
+        Some(BuiltInLanguage::Rust)
+    }
+
+    fn id(&self) -> &'static str {
+        "rust"
+    }
+
+    fn name(&self) -> &'static str {
+        "Rust"
+    }
+
+    fn tokenize_line(&self, line: &str, state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
+        complete(lex_rust(Bytes::flat(line), state, emit))
+    }
+}
+async fn lex_rust(b: Bytes<'_>, mut state: u64, mut emit: impl FnMut(HighlightSpan)) -> u64 {
+    let mut i = 0usize;
+    while i < b.len() {
+        b.visit(i).await;
+        let start = i;
+        let rest = b.tail(i);
+
+        // Active multi-line raw string `r#*"..."#*`
+        if state >= RUST_RAW_STRING {
+            let hashes = (state - RUST_RAW_STRING) as usize;
+            while i < b.len() {
+                b.visit(i).await;
+                i += 1;
+                if b[i - 1] == b'"' && hashes <= b.len() - i && b.tail(i).hashes(hashes).await {
+                    i += hashes;
+                    state = 0;
+                    break;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::String));
+            continue;
+        }
+
+        // Active multi-line normal string `"..."`
+        if state == RUST_MULTILINE_STRING {
+            while i < b.len() {
+                b.visit(i).await;
+                let ch = b[i];
+                i += 1;
+                if ch == b'\\' && i < b.len() {
+                    i += 1;
+                } else if ch == b'"' {
+                    state = 0;
+                    break;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::String));
+            continue;
+        }
+
+        // Active nested block comment `/* ... */`
+        if state > 0 {
+            while i < b.len() {
+                b.visit(i).await;
+                if b.tail(i).starts_with(b"/*") {
+                    state += 1;
+                    i += 2;
+                } else if b.tail(i).starts_with(b"*/") {
+                    state -= 1;
+                    i += 2;
+                    if state == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::Comment));
+            continue;
+        }
+
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+
+        // Comments
+        if rest.starts_with(b"//") {
+            i = b.len();
+            emit(HighlightSpan::new(start, i, Kind::Comment));
+            continue;
+        }
+        if rest.starts_with(b"/*") {
+            state = 1;
+            i += 2;
+            while i < b.len() {
+                b.visit(i).await;
+                if b.tail(i).starts_with(b"/*") {
+                    state += 1;
+                    i += 2;
+                } else if b.tail(i).starts_with(b"*/") {
+                    state -= 1;
+                    i += 2;
+                    if state == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::Comment));
+            continue;
+        }
+
+        // Attributes `#[...]` / `#![...]`
+        if c == b'#' && (rest.starts_with(b"#[") || rest.starts_with(b"#![")) {
+            i += if rest.starts_with(b"#![") { 3 } else { 2 };
+            let mut depth = 1usize;
+            while i < b.len() && depth > 0 {
+                b.visit(i).await;
+                match b[i] {
+                    b'[' => depth += 1,
+                    b']' => depth -= 1,
+                    b'"' => {
+                        i += 1;
+                        while i < b.len() {
+                            b.visit(i).await;
+                            if b[i] == b'\\' && i + 1 < b.len() {
+                                i += 2;
+                            } else if b[i] == b'"' {
+                                break;
+                            } else {
+                                i += 1;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            emit(HighlightSpan::new(start, i.min(b.len()), Kind::Directive));
+            continue;
+        }
+
+        // Raw strings: `r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`
+        if let Some((prefix_len, hashes)) = rust_raw_string_prefix(rest).await {
+            i += prefix_len;
+            state = RUST_RAW_STRING + hashes as u64;
+            while i < b.len() {
+                b.visit(i).await;
+                i += 1;
+                if b[i - 1] == b'"' && hashes <= b.len() - i && b.tail(i).hashes(hashes).await {
+                    i += hashes;
+                    state = 0;
+                    break;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::String));
+            continue;
+        }
+
+        // Byte/C/normal strings: `"..."`, `b"..."`, `c"..."`
+        if c == b'"' || ((c == b'b' || c == b'c') && b.get(i + 1) == Some(&b'"')) {
+            i += if c == b'"' { 1 } else { 2 };
+            let mut closed = false;
+            while i < b.len() {
+                b.visit(i).await;
+                let ch = b[i];
+                i += 1;
+                if ch == b'\\' && i < b.len() {
+                    i += 1;
+                } else if ch == b'"' {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                state = RUST_MULTILINE_STRING;
+            }
+            emit(HighlightSpan::new(start, i, Kind::String));
+            continue;
+        }
+
+        // Byte char literal `b'x'` (advance full UTF-8 scalars; never split multi-byte chars!).
+        if c == b'b' && b.get(i + 1) == Some(&b'\'') {
+            i += 2;
+            let mut valid_byte_char = true;
+            if i < b.len() && b[i] == b'\\' {
+                i += 1;
+                while i < b.len() && b[i] != b'\'' {
+                    b.visit(i).await;
+                    let ch_len = b.char_at(i).map_or(1, char::len_utf8);
+                    if ch_len > 1 {
+                        valid_byte_char = false;
+                    }
+                    i += ch_len;
+                }
+            } else if let Some(ch) = b.char_at(i) {
+                if !ch.is_ascii() || ch == '\'' {
+                    valid_byte_char = false;
+                }
+                i += ch.len_utf8();
+            } else {
+                valid_byte_char = false;
+            }
+            if i < b.len() && b[i] == b'\'' {
+                i += 1;
+            } else {
+                valid_byte_char = false;
+            }
+            let kind = if valid_byte_char {
+                Kind::String
+            } else {
+                Kind::DiagnosticError
+            };
+            emit(HighlightSpan::new(start, i, kind));
+            continue;
+        }
+
+        // Char literal vs lifetime (`'a`, `'static`)
+        if c == b'\'' {
+            if let Some(end) = rust_char_literal_end(b, i).await {
+                i = end;
+                emit(HighlightSpan::new(start, i, Kind::String));
+            } else if b
+                .get(i + 1)
+                .is_some_and(|&x| x.is_ascii_alphabetic() || x == b'_')
+            {
+                i += 2;
+                while i < b.len() && is_ascii_ident(b[i]) {
+                    b.visit(i).await;
+                    i += 1;
+                }
+                emit(HighlightSpan::new(start, i, Kind::Directive));
+            } else {
+                i += 1;
+                emit(HighlightSpan::new(start, i, Kind::Punctuation));
+            }
+            continue;
+        }
+
+        // Numbers
+        if c.is_ascii_digit() {
+            scan_rust_number(b, &mut i).await;
+            emit(HighlightSpan::new(start, i, Kind::Number));
+            continue;
+        }
+
+        // Identifiers, keywords, built-in types, macros
+        if is_ascii_ident_start(c) {
+            i += 1;
+            while i < b.len() && is_ascii_ident(b[i]) {
+                b.visit(i).await;
+                i += 1;
+            }
+            let word = &*b.word(start..i);
+            let kind = if b.get(i) == Some(&b'!') && b.get(i + 1) != Some(&b'=') {
+                i += 1;
+                Kind::Directive
+            } else if is_rust_keyword(word) {
+                Kind::Keyword
+            } else if is_rust_builtin_type(word) || c.is_ascii_uppercase() {
+                Kind::Type
+            } else {
+                Kind::Identifier
+            };
+            emit(HighlightSpan::new(start, i, kind));
+            continue;
+        }
+
+        // Punctuation / operators / non-ASCII
+        i += 1;
+        while !b.is_char_boundary(i) {
+            b.visit(i).await;
+            i += 1;
+        }
+        let kind = if b"{}[](),.:;".contains(&c) {
+            Kind::Punctuation
+        } else {
+            Kind::Operator
+        };
+        emit(HighlightSpan::new(start, i, kind));
+    }
+    state
+}
+
+async fn rust_raw_string_prefix(rest: Bytes<'_>) -> Option<(usize, usize)> {
+    let lead = if rest.starts_with(b"br") || rest.starts_with(b"cr") {
+        2
+    } else if rest.starts_with(b"r") {
+        1
+    } else {
+        return None;
+    };
+    let mut i = lead;
+    while i - lead < 256 && rest.get(i) == Some(&b'#') {
+        rest.visit(i).await;
+        i += 1;
+    }
+    (i - lead <= 255 && rest.get(i) == Some(&b'"')).then_some((i + 1, i - lead))
+}
+async fn rust_char_literal_end(b: Bytes<'_>, start: usize) -> Option<usize> {
+    let ch = b.char_at(start + 1)?;
+    let mut i = start + 1 + ch.len_utf8();
+    if ch == '\\' {
+        let escape = b.char_at(i)?;
+        i += escape.len_utf8();
+        while let Some(&c) = b.get(i) {
+            b.visit(i).await;
+            if c == b'\'' {
+                return Some(i + 1);
+            }
+            if (escape == 'u' && c.is_ascii_whitespace()) || (escape != 'u' && i - start > 5) {
+                return None;
+            }
+            i += 1;
+        }
+        None
+    } else {
+        (ch != '\'' && b.get(i) == Some(&b'\'')).then_some(i + 1)
+    }
+}
+
+async fn scan_rust_number(b: Bytes<'_>, i: &mut usize) {
+    if b.tail(*i).starts_with(b"0x")
+        || b.tail(*i).starts_with(b"0X")
+        || b.tail(*i).starts_with(b"0b")
+        || b.tail(*i).starts_with(b"0B")
+        || b.tail(*i).starts_with(b"0o")
+        || b.tail(*i).starts_with(b"0O")
+    {
+        *i += 2;
+        while *i < b.len() && (b[*i].is_ascii_hexdigit() || b[*i] == b'_') {
+            b.visit(*i).await;
+            *i += 1;
+        }
+    } else {
+        while *i < b.len() && (b[*i].is_ascii_digit() || b[*i] == b'_') {
+            b.visit(*i).await;
+            *i += 1;
+        }
+        if b.get(*i) == Some(&b'.') && b.get(*i + 1).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
+            while *i < b.len() && (b[*i].is_ascii_digit() || b[*i] == b'_') {
+                b.visit(*i).await;
+                *i += 1;
+            }
+        }
+        if matches!(b.get(*i), Some(b'e' | b'E')) {
+            let mut j = *i + 1;
+            if matches!(b.get(j), Some(b'+' | b'-')) {
+                j += 1;
+            }
+            if b.get(j).is_some_and(u8::is_ascii_digit) {
+                *i = j;
+                while *i < b.len() && (b[*i].is_ascii_digit() || b[*i] == b'_') {
+                    b.visit(*i).await;
+                    *i += 1;
+                }
+            }
+        }
+    }
+    while *i < b.len() && is_ascii_ident(b[*i]) {
+        b.visit(*i).await;
+        *i += 1;
+    }
+}
+
+fn is_rust_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "as" | "async"
+            | "await"
+            | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "union"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+    )
+}
+
+fn is_rust_builtin_type(s: &str) -> bool {
+    matches!(
+        s,
+        "Self"
+            | "bool"
+            | "char"
+            | "str"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "f32"
+            | "f64"
+    )
+}
+
+// ============================================================================
+// 3. JsonGrammar — Built-in zero-dependency streaming JSON lexer
+// ============================================================================
+
+/// Built-in zero-dependency streaming grammar for JSON documents.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JsonGrammar;
+
+impl SyntaxProvider for JsonGrammar {
+    fn streaming_language(&self) -> Option<BuiltInLanguage> {
+        Some(BuiltInLanguage::Json)
+    }
+
+    fn id(&self) -> &'static str {
+        "json"
+    }
+
+    fn name(&self) -> &'static str {
+        "JSON"
+    }
+
+    fn line_comment(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn block_comment(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    fn bracket_pairs(&self) -> &'static [(char, char)] {
+        &[('[', ']'), ('{', '}')]
+    }
+
+    fn is_stateless(&self) -> bool {
+        true
+    }
+
+    fn tokenize_line(&self, line: &str, state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
+        complete(lex_json(Bytes::flat(line), state, emit))
+    }
+}
+async fn lex_json(b: Bytes<'_>, _state: u64, mut emit: impl FnMut(HighlightSpan)) -> u64 {
+    let mut i = 0usize;
+    while i < b.len() {
+        b.visit(i).await;
+        let start = i;
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < b.len() {
+                b.visit(i).await;
+                let ch = b[i];
+                i += 1;
+                if ch == b'\\' && i < b.len() {
+                    i += 1;
+                } else if ch == b'"' {
+                    closed = true;
+                    break;
+                }
+            }
+            let mut look = i;
+            while look < b.len() && b[look].is_ascii_whitespace() {
+                b.visit(look).await;
+                look += 1;
+            }
+            let kind = if !closed {
+                Kind::DiagnosticError
+            } else if b.get(look) == Some(&b':') {
+                Kind::TokenRef
+            } else {
+                Kind::String
+            };
+            emit(HighlightSpan::new(start, i, kind));
+            continue;
+        }
+        if c == b'-' || c.is_ascii_digit() {
+            if c == b'-' {
+                i += 1;
+            }
+            let digits_start = i;
+            while i < b.len() && b[i].is_ascii_digit() {
+                b.visit(i).await;
+                i += 1;
+            }
+            if i == digits_start {
+                emit(HighlightSpan::new(start, i, Kind::DiagnosticError));
+                continue;
+            }
+            if b.get(i) == Some(&b'.') {
+                i += 1;
+                while i < b.len() && b[i].is_ascii_digit() {
+                    b.visit(i).await;
+                    i += 1;
+                }
+            }
+            if matches!(b.get(i), Some(b'e' | b'E')) {
+                i += 1;
+                if matches!(b.get(i), Some(b'+' | b'-')) {
+                    i += 1;
+                }
+                while i < b.len() && b[i].is_ascii_digit() {
+                    b.visit(i).await;
+                    i += 1;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::Number));
+            continue;
+        }
+        if c.is_ascii_alphabetic() {
+            i += 1;
+            while i < b.len() && b[i].is_ascii_alphabetic() {
+                b.visit(i).await;
+                i += 1;
+            }
+            let kind = match &*b.word(start..i) {
+                "true" | "false" | "null" => Kind::Keyword,
+                _ => Kind::DiagnosticError,
+            };
+            emit(HighlightSpan::new(start, i, kind));
+            continue;
+        }
+        if b"{}[]:,".contains(&c) {
+            i += 1;
+            emit(HighlightSpan::new(start, i, Kind::Punctuation));
+            continue;
+        }
+        i += 1;
+        while !b.is_char_boundary(i) {
+            b.visit(i).await;
+            i += 1;
+        }
+        emit(HighlightSpan::new(start, i, Kind::DiagnosticError));
+    }
+    0
+}
+
+// ============================================================================
+// 4. WgslGrammar — Built-in zero-dependency streaming WGSL shader lexer
+// ============================================================================
+
+/// Built-in zero-dependency streaming grammar for WGSL shader modules.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WgslGrammar;
+
+impl SyntaxProvider for WgslGrammar {
+    fn streaming_language(&self) -> Option<BuiltInLanguage> {
+        Some(BuiltInLanguage::Wgsl)
+    }
+
+    fn id(&self) -> &'static str {
+        "wgsl"
+    }
+
+    fn name(&self) -> &'static str {
+        "WGSL"
+    }
+
+    fn tokenize_line(&self, line: &str, state: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
+        complete(lex_wgsl(Bytes::flat(line), state, emit))
+    }
+}
+async fn lex_wgsl(b: Bytes<'_>, mut state: u64, mut emit: impl FnMut(HighlightSpan)) -> u64 {
+    let mut i = 0usize;
+    while i < b.len() {
+        b.visit(i).await;
+        let start = i;
+        let rest = b.tail(i);
+
+        if state > 0 {
+            while i < b.len() {
+                b.visit(i).await;
+                if b.tail(i).starts_with(b"/*") {
+                    state += 1;
+                    i += 2;
+                } else if b.tail(i).starts_with(b"*/") {
+                    state -= 1;
+                    i += 2;
+                    if state == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::Comment));
+            continue;
+        }
+
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if rest.starts_with(b"//") {
+            i = b.len();
+            emit(HighlightSpan::new(start, i, Kind::Comment));
+            continue;
+        }
+        if rest.starts_with(b"/*") {
+            state = 1;
+            i += 2;
+            while i < b.len() {
+                b.visit(i).await;
+                if b.tail(i).starts_with(b"/*") {
+                    state += 1;
+                    i += 2;
+                } else if b.tail(i).starts_with(b"*/") {
+                    state -= 1;
+                    i += 2;
+                    if state == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            emit(HighlightSpan::new(start, i, Kind::Comment));
+            continue;
+        }
+        if c == b'@' {
+            i += 1;
+            while i < b.len() && is_ascii_ident(b[i]) {
+                b.visit(i).await;
+                i += 1;
+            }
+            emit(HighlightSpan::new(start, i, Kind::Directive));
+            continue;
+        }
+        if c.is_ascii_digit() {
+            scan_rust_number(b, &mut i).await;
+            emit(HighlightSpan::new(start, i, Kind::Number));
+            continue;
+        }
+        if is_ascii_ident_start(c) {
+            i += 1;
+            while i < b.len() && is_ascii_ident(b[i]) {
+                b.visit(i).await;
+                i += 1;
+            }
+            let word = &*b.word(start..i);
+            let kind = if is_wgsl_keyword(word) {
+                Kind::Keyword
+            } else if is_wgsl_type(word) || c.is_ascii_uppercase() {
+                Kind::Type
+            } else {
+                Kind::Identifier
+            };
+            emit(HighlightSpan::new(start, i, kind));
+            continue;
+        }
+        i += 1;
+        while !b.is_char_boundary(i) {
+            b.visit(i).await;
+            i += 1;
+        }
+        let kind = if b"{}[](),.:;".contains(&c) {
+            Kind::Punctuation
+        } else {
+            Kind::Operator
+        };
+        emit(HighlightSpan::new(start, i, kind));
+    }
+    state
+}
+
+fn is_wgsl_keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "alias"
+            | "break"
+            | "case"
+            | "const"
+            | "const_assert"
+            | "continue"
+            | "continuing"
+            | "default"
+            | "diagnostic"
+            | "discard"
+            | "else"
+            | "enable"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "let"
+            | "loop"
+            | "override"
+            | "requires"
+            | "return"
+            | "struct"
+            | "switch"
+            | "true"
+            | "var"
+            | "while"
+    )
+}
+
+fn is_wgsl_type(s: &str) -> bool {
+    matches!(
+        s,
+        "bool"
+            | "f16"
+            | "f32"
+            | "i32"
+            | "u32"
+            | "vec2"
+            | "vec3"
+            | "vec4"
+            | "vec2f"
+            | "vec3f"
+            | "vec4f"
+            | "vec2h"
+            | "vec3h"
+            | "vec4h"
+            | "vec2i"
+            | "vec3i"
+            | "vec4i"
+            | "vec2u"
+            | "vec3u"
+            | "vec4u"
+            | "mat2x2"
+            | "mat2x3"
+            | "mat2x4"
+            | "mat3x2"
+            | "mat3x3"
+            | "mat3x4"
+            | "mat4x2"
+            | "mat4x3"
+            | "mat4x4"
+            | "mat2x2f"
+            | "mat3x3f"
+            | "mat4x4f"
+            | "array"
+            | "atomic"
+            | "ptr"
+            | "sampler"
+            | "sampler_comparison"
+            | "texture_1d"
+            | "texture_2d"
+            | "texture_2d_array"
+            | "texture_3d"
+            | "texture_cube"
+            | "texture_cube_array"
+            | "texture_multisampled_2d"
+            | "texture_depth_2d"
+            | "texture_depth_2d_array"
+            | "texture_depth_cube"
+            | "texture_depth_cube_array"
+            | "texture_depth_multisampled_2d"
+            | "texture_storage_1d"
+            | "texture_storage_2d"
+            | "texture_storage_2d_array"
+            | "texture_storage_3d"
+            | "texture_external"
+            | "uniform"
+            | "storage"
+            | "workgroup"
+            | "private"
+            | "function"
+            | "read"
+            | "write"
+            | "read_write"
+    )
+}
+
+// ============================================================================
+// 5. PlainTextGrammar — Zero-overhead plain text pass-through
+// ============================================================================
+
+/// Plain-text grammar that emits zero syntax tokens and performs word/line/document selection.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PlainTextGrammar;
+
+impl SyntaxProvider for PlainTextGrammar {
+    fn streaming_language(&self) -> Option<BuiltInLanguage> {
+        Some(BuiltInLanguage::PlainText)
+    }
+
+    fn id(&self) -> &'static str {
+        "plaintext"
+    }
+
+    fn name(&self) -> &'static str {
+        "Plain Text"
+    }
+
+    fn line_comment(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn block_comment(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    fn bracket_pairs(&self) -> &'static [(char, char)] {
+        &[]
+    }
+
+    fn is_stateless(&self) -> bool {
+        true
+    }
+
+    fn tokenize_line(&self, _line: &str, _state: u64, _emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
+        0
+    }
+}
+
+#[inline]
+fn is_ascii_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+#[inline]
+fn is_ascii_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+const RAW: u64 = 1 << 63;
+
+fn name(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "true"
+            | "false"
+            | "null"
+            | "let"
+            | "if"
+            | "else"
+            | "match"
+            | "for"
+            | "in"
+            | "when"
+            | "as"
+            | "part"
+            | "export"
+            | "override"
+            | "slot"
+            | "fill"
+            | "on"
+            | "set"
+            | "emit"
+            | "provide"
+            | "consume"
+            | "command_context"
+            | "import"
+            | "from"
+            | "enum"
+            | "struct"
+            | "type"
+            | "const"
+            | "context"
+            | "fn"
+            | "tokens"
+            | "theme"
+            | "extern"
+            | "action"
+            | "bus"
+            | "state"
+            | "state_scope"
+            | "computed"
+            | "skin"
+            | "component"
+            | "keyframes"
+            | "choreography"
+            | "wraps"
+            | "key"
+            | "using"
+            | "write_intent"
+            | "event"
+            | "inout"
+            | "out"
+            | "readonly"
+            | "at"
+            | "cue"
+            | "extends"
+            | "handoff"
+            | "keymap"
+            | "mask"
+            | "package"
+            | "play"
+            | "secret"
+            | "to"
+            | "transition"
+    )
+}
+
+fn pseudo_state(s: &str) -> bool {
+    matches!(
+        s,
+        "hover"
+            | "pressed"
+            | "focused"
+            | "focus_visible"
+            | "disabled"
+            | "readonly"
+            | "rtl"
+            | "selected"
+            | "checked"
+            | "indeterminate"
+            | "open"
+            | "active"
+            | "dragging"
+            | "drop_target"
+            | "invalid"
+            | "high_contrast"
+            | "reduced_motion"
+            | "first_item"
+            | "last_item"
+    )
+}
+
+// A format literal is one token. A bit per delimiter distinguishes interpolation
+// from nested groups. A zero frame over an expression resumes format text.
+const FORMAT: u64 = 1 << 62;
+const STACK_MASK: u64 = (1 << 44) - 1;
+const COOKED: u64 = 1;
+const COMMENT: u64 = 2;
+const FENCE: u64 = 3;
+
+async fn format_string(b: Bytes<'_>, i: &mut usize, state: &mut u64) -> Kind {
+    let (mut stack, mut mode, mut depth) = if *state == 0 {
+        *i += 2;
+        (1, 0, 0)
+    } else {
+        (
+            *state & STACK_MASK,
+            (*state >> 44) & 3,
+            (*state >> 46) & 0xffff,
+        )
+    };
+    while *i < b.len() {
+        b.visit(*i).await;
+        let tail = b.tail(*i);
+        let c = tail[0];
+        *i += 1;
+        match mode {
+            COOKED => match c {
+                b'\\' => *i += usize::from(*i < b.len()),
+                b'"' => mode = 0,
+                _ => {}
+            },
+            FENCE => {
+                if c == b'"' && tail.tail(1).hashes(depth as usize).await {
+                    *i += depth as usize;
+                    mode = 0;
+                    depth = 0;
+                }
+            }
+            COMMENT => {
+                if tail.starts_with(b"/*") {
+                    depth += 1;
+                    *i += 1;
+                } else if tail.starts_with(b"*/") {
+                    depth -= 1;
+                    *i += 1;
+                    if depth == 0 {
+                        mode = 0;
+                    }
+                }
+            }
+            _ if stack == 1 || stack & 1 == 0 => match c {
+                b'\\' => *i += usize::from(*i < b.len()),
+                b'{' | b'}' if tail.get(1) == Some(&c) => *i += 1,
+                b'{' => stack = (stack << 1) | 1,
+                b'"' => {
+                    stack >>= 1;
+                    if stack == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            },
+            _ if tail.starts_with(b"//") => *i = b.len(),
+            _ if tail.starts_with(b"/*") => {
+                mode = COMMENT;
+                depth = 1;
+                *i += 1;
+            }
+            _ if tail.starts_with(b"f\"") => {
+                stack <<= 1;
+                *i += 1;
+            }
+            _ if c == b'r' && raw_fence(tail).await.is_some() => {
+                mode = FENCE;
+                depth = raw_fence(tail).await.unwrap_or_default() as u64;
+                *i += depth as usize + 1;
+            }
+            _ => match c {
+                b'"' => mode = COOKED,
+                b'(' | b'[' | b'{' => stack = (stack << 1) | 1,
+                b')' | b']' | b'}' => stack >>= 1,
+                _ if name(c) => {
+                    while b.get(*i).is_some_and(|&c| name(c)) {
+                        b.visit(*i).await;
+                        *i += 1;
+                    }
+                }
+                _ => {}
+            },
+        }
+        if stack > STACK_MASK || depth > 0xffff {
+            *state = 0;
+            *i = b.len();
+            return Kind::DiagnosticError;
+        }
+    }
+    *state = if stack == 0 {
+        0
+    } else {
+        FORMAT | stack | (mode << 44) | (depth << 46)
+    };
+    Kind::String
+}
+
+async fn raw_fence(tail: Bytes<'_>) -> Option<usize> {
+    if tail.get(0) != Some(&b'r') {
+        return None;
+    }
+    let mut i = 1;
+    while tail.get(i) == Some(&b'#') {
+        tail.visit(i).await;
+        i += 1;
+    }
+    (tail.get(i) == Some(&b'"')).then_some(i - 1)
+}
+
+async fn number(b: Bytes<'_>, i: &mut usize) -> Kind {
+    let mut decimal = false;
+    loop {
+        *i += 1;
+        while b.get(*i).is_some_and(u8::is_ascii_digit)
+            || b.get(*i) == Some(&b'_') && b.get(*i + 1).is_some_and(u8::is_ascii_digit)
+        {
+            b.visit(*i).await;
+            *i += 1;
+        }
+        if decimal || b.get(*i) != Some(&b'.') || !b.get(*i + 1).is_some_and(u8::is_ascii_digit) {
+            break;
+        }
+        decimal = true;
+        *i += 1;
+    }
+    if b.get(*i) == Some(&b'%') {
+        *i += 1;
+        return Kind::Number;
+    }
+    let suffix = *i;
+    while b.get(*i).is_some_and(|&c| name(c)) {
+        b.visit(*i).await;
+        *i += 1;
+    }
+    match &*b.word(suffix..*i) {
+        "" | "px" | "dp" | "rem" | "vw" | "vh" | "vmin" | "vmax" | "fr" | "x" | "ms" | "s"
+        | "deg" | "rad" | "turn" => Kind::Number,
+        "u64" if !decimal => Kind::Number,
+        _ => Kind::DiagnosticError,
+    }
+}
+
+async fn token_path(b: Bytes<'_>, i: &mut usize) -> Kind {
+    *i += 1;
+    if !b
+        .get(*i)
+        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
+        return Kind::DiagnosticError;
+    }
+    while b.get(*i).is_some_and(|&c| name(c)) {
+        b.visit(*i).await;
+        *i += 1;
+    }
+    while b.tail(*i).starts_with(b"::")
+        && b.get(*i + 2)
+            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+    {
+        *i += 2;
+        while b.get(*i).is_some_and(|&c| name(c)) {
+            b.visit(*i).await;
+            *i += 1;
+        }
+    }
+    loop {
+        if b.get(*i) == Some(&b'.')
+            && b.get(*i + 1)
+                .is_some_and(|c| c.is_ascii_lowercase() || *c == b'_')
+        {
+            *i += 1;
+            while b.get(*i).is_some_and(|&c| name(c)) {
+                b.visit(*i).await;
+                *i += 1;
+            }
+        } else if b.tail(*i).starts_with(b"[\"") {
+            let mut end = *i + 2;
+            while end < b.len() && b[end] != b'"' {
+                b.visit(end).await;
+                end += 1 + usize::from(b[end] == b'\\');
+            }
+            if end >= b.len() || !b.tail(end).starts_with(b"\"]") {
+                break;
+            }
+            *i = end + 2;
+        } else {
+            break;
+        }
+    }
+    Kind::TokenRef
+}
+
+/// Returns whether `<` at `open_byte` in `line` starts a generic type list or a
+/// `...root<Capability>` slice rather than a less-than comparison operator.
+pub(crate) fn is_generic_angle_open(line: &str, open_byte: usize) -> bool {
+    if line.as_bytes().get(open_byte) != Some(&b'<')
+        || line.as_bytes().get(open_byte + 1) == Some(&b'=')
+    {
+        return false;
+    }
+    let mut before: Vec<(&str, Kind)> = Vec::new();
+    let mut next_after: Option<(&str, Kind)> = None;
+    tokenize_fret(line, 0, &mut |r, k| {
+        if k == Kind::Comment {
+            return;
+        }
+        if r.end <= open_byte {
+            before.push((&line[r], k));
+        } else if r.start > open_byte && next_after.is_none() {
+            next_after = Some((&line[r], k));
+        }
+    });
+    let Some(&(prev_text, prev_kind)) = before.last() else {
+        return false;
+    };
+    if prev_kind == Kind::Type {
+        return true;
+    }
+    // `...root /* trivia */ <Layout - pad>` inside node actuals `(` or `,`
+    // (never list spread `[...root<lo || root>hi ? xs : ys]`).
+    if prev_text == "root"
+        && before.len() >= 2
+        && before[before.len() - 2].0 == "..."
+        && before
+            .get(before.len().wrapping_sub(3))
+            .is_none_or(|&(tok, _)| tok != "[")
+        && next_after.is_some_and(|(_, k)| k == Kind::Type)
+    {
+        return true;
+    }
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScopeStage {
+    None,
+    ScopeHead,
+    ScopeSep,
+    StateReceiver,
+    StateDot,
+}
+
+fn tokenize_fret(line: &str, state: u64, emit: &mut dyn FnMut(Range<usize>, Kind)) -> u64 {
+    complete(lex_fret(Bytes::flat(line), state, emit))
+}
+async fn lex_fret(b: Bytes<'_>, mut state: u64, mut emit: impl FnMut(Range<usize>, Kind)) -> u64 {
+    let mut i = 0;
+    let mut prev_ends_value = false;
+    let mut scope_stage = ScopeStage::None;
+    while i < b.len() {
+        b.visit(i).await;
+        let start = i;
+        let c = b[i];
+        let rest = b.tail(i);
+        let fence = raw_fence(rest).await;
+        let mut next_ends_value = false;
+        let mut next_scope = ScopeStage::None;
+        let kind = if (FORMAT..RAW).contains(&state) || state == 0 && rest.starts_with(b"f\"") {
+            next_ends_value = true;
+            format_string(b, &mut i, &mut state).await
+        } else if state >= RAW || state == 0 && fence.is_some() {
+            let fence = fence.unwrap_or_default();
+            if state == 0 {
+                state = RAW + fence as u64;
+                i += fence + 2;
+            }
+            let n = (state - RAW) as usize;
+            while i < b.len() {
+                b.visit(i).await;
+                i += 1;
+                if b[i - 1] == b'"' && n <= b.len() - i && b.tail(i).hashes(n).await {
+                    i += n;
+                    state = 0;
+                    break;
+                }
+            }
+            next_ends_value = true;
+            Kind::String
+        } else if state > 0 || rest.starts_with(b"/*") {
+            while i < b.len() {
+                b.visit(i).await;
+                if b.tail(i).starts_with(b"/*") {
+                    state += 1;
+                    i += 2;
+                } else if b.tail(i).starts_with(b"*/") {
+                    state -= 1;
+                    i += 2;
+                    if state == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            emit(start..i, Kind::Comment);
+            continue;
+        } else if rest.starts_with(b"//") {
+            i = b.len();
+            emit(start..i, Kind::Comment);
+            continue;
+        } else if c == b'"' || c == b'\'' {
+            let quote = b[i];
+            i += 1;
+            while i < b.len() {
+                b.visit(i).await;
+                let ch = b[i];
+                i += 1;
+                if ch == quote {
+                    break;
+                }
+                if ch == b'\\' && i < b.len() {
+                    i += 1;
+                }
+            }
+            next_ends_value = true;
+            Kind::String
+        } else if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        } else if c == b'#' {
+            i += 1;
+            while i < b.len() && name(b[i]) {
+                b.visit(i).await;
+                i += 1;
+            }
+            let hex = b.word(start + 1..i);
+            next_ends_value = true;
+            if matches!(hex.len(), 3 | 4 | 6 | 8)
+                && hex.as_bytes().iter().all(u8::is_ascii_hexdigit)
+            {
+                Kind::Number
+            } else {
+                Kind::DiagnosticError
+            }
+        } else if c.is_ascii_digit() {
+            next_ends_value = true;
+            number(b, &mut i).await
+        } else if c == b'$' {
+            next_ends_value = true;
+            token_path(b, &mut i).await
+        } else if rest.starts_with(b"&&") || rest.starts_with(b"||") || rest.starts_with(b"??") {
+            i += 2;
+            Kind::Operator
+        } else if rest.starts_with(b"?.") {
+            i += 2;
+            next_ends_value = true;
+            Kind::Operator
+        } else if c == b'&'
+            && b.get(i + 1)
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
+        {
+            i += 2;
+            while i < b.len() && name(b[i]) {
+                b.visit(i).await;
+                i += 1;
+            }
+            next_ends_value = true;
+            next_scope = ScopeStage::StateReceiver;
+            Kind::TokenRef
+        } else if c == b'.' {
+            if rest.starts_with(b"...") {
+                i += 3;
+                Kind::Operator
+            } else if rest.starts_with(b"..") {
+                i += 2;
+                Kind::Operator
+            } else if !prev_ends_value
+                && b.get(i + 1)
+                    .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
+            {
+                let upper = b[i + 1].is_ascii_uppercase();
+                i += 2;
+                while i < b.len() && name(b[i]) {
+                    b.visit(i).await;
+                    i += 1;
+                }
+                next_ends_value = true;
+                if upper { Kind::Type } else { Kind::TokenRef }
+            } else {
+                i += 1;
+                next_scope = match scope_stage {
+                    ScopeStage::StateReceiver => ScopeStage::StateDot,
+                    _ => ScopeStage::None,
+                };
+                Kind::Punctuation
+            }
+        } else if rest.starts_with(b"::") {
+            i += 2;
+            if scope_stage == ScopeStage::ScopeHead {
+                next_scope = ScopeStage::ScopeSep;
+            }
+            Kind::Punctuation
+        } else if c == b'@' || name(c) {
+            i += 1;
+            while i < b.len() && name(b[i]) {
+                b.visit(i).await;
+                i += 1;
+            }
+            if c == b'@' {
+                Kind::Directive
+            } else {
+                let word = &*b.word(start..i);
+                if word == "inout"
+                    && ((b.get(i) == Some(&b'?') && !matches!(b.get(i + 1), Some(b'?' | b'.')))
+                        || (b.get(i) == Some(&b'!') && b.get(i + 1) != Some(&b'=')))
+                {
+                    i += 1;
+                    Kind::Keyword
+                } else if scope_stage == ScopeStage::StateDot && pseudo_state(word) {
+                    next_ends_value = true;
+                    Kind::Keyword
+                } else if scope_stage == ScopeStage::ScopeSep {
+                    next_ends_value = true;
+                    next_scope = ScopeStage::StateReceiver;
+                    if c.is_ascii_uppercase() {
+                        Kind::Type
+                    } else {
+                        Kind::Identifier
+                    }
+                } else if word == "scope" && b.tail(i).starts_with(b"::") {
+                    next_ends_value = true;
+                    next_scope = ScopeStage::ScopeHead;
+                    Kind::Keyword
+                } else if c.is_ascii_uppercase() {
+                    next_ends_value = true;
+                    Kind::Type
+                } else if keyword(word) {
+                    next_ends_value = matches!(word, "true" | "false" | "null");
+                    Kind::Keyword
+                } else {
+                    next_ends_value = true;
+                    Kind::Identifier
+                }
+            }
+        } else {
+            i += 1;
+            while !b.is_char_boundary(i) {
+                b.visit(i).await;
+                i += 1;
+            }
+            next_ends_value = matches!(c, b')' | b']' | b'}');
+            if b"{}[](),.:;".contains(&c) {
+                Kind::Punctuation
+            } else {
+                Kind::Operator
+            }
+        };
+        prev_ends_value = next_ends_value;
+        scope_stage = next_scope;
+        emit(start..i, kind);
+    }
+    state
+}
+
+/// Cooperative work limits. A zero limit yields immediately. A regex dispatch
+/// includes its bounded class lookup. The global safety cap also charges each
+/// comparison. Syntax charges byte visits including their token and stack
+/// updates, revisited lookahead, empty lines and individual output folds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StepBudget {
+    /// Maximum logical lines.
+    pub max_lines: usize,
+    /// Maximum input bytes per slice.
+    pub max_bytes: usize,
+    /// Maximum VM dispatches, literal bytes or scanner steps.
+    pub max_steps: usize,
+}
+impl Default for StepBudget {
+    fn default() -> Self {
+        Self::UNLIMITED
+    }
+}
+impl StepBudget {
+    /// No cooperative pauses. Independent search safety limits still apply.
+    pub const UNLIMITED: Self = Self::new(usize::MAX, usize::MAX, usize::MAX);
+    /// Sets the three independent limits.
+    pub const fn new(max_lines: usize, max_bytes: usize, max_steps: usize) -> Self {
+        Self {
+            max_lines,
+            max_bytes,
+            max_steps,
+        }
+    }
+    pub(crate) fn paused(self) -> bool {
+        self.max_lines == 0 || self.max_bytes == 0 || self.max_steps == 0
+    }
+}
+/// Cooperative progress or terminal result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepResult<T> {
+    /// Retained continuation, ready for another call.
+    Yielded {
+        /// Completed logical lines.
+        processed_lines: usize,
+        /// Total logical lines.
+        total_lines: usize,
+        /// Input high-water mark in bytes.
+        scanned_bytes: usize,
+    },
+    /// Final output.
+    Done(T),
+}
+/// Output in absolute document coordinates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxPassResult {
+    pub(crate) snapshot: Rope,
+    spans: Tokens,
+    folds: Vec<StructuralFold>,
+}
+impl SyntaxPassResult {
+    /// Absolute token intervals. The first contiguous read after remapping
+    /// materializes a slice. Use `iter_spans` for allocation-free iteration.
+    pub fn spans(&self) -> &[HighlightSpan] {
+        self.spans.flat()
+    }
+    /// Visits tokens without materializing a contiguous copy.
+    pub fn iter_spans(&self) -> impl Iterator<Item = HighlightSpan> + '_ {
+        self.spans.iter()
+    }
+    /// Structural line ranges.
+    pub fn folds(&self) -> &[StructuralFold] {
+        &self.folds
+    }
+    pub(crate) fn map(&mut self, rope: &Rope, desc: &ChangeDesc) {
+        self.spans = self.spans.map(desc);
+        crate::fold::remap_folds(&mut self.folds, &self.snapshot, rope, desc, |f| {
+            &mut f.range
+        });
+        self.snapshot = rope.clone();
+    }
+}
+async fn scan_pass<G: SyntaxProvider + ?Sized>(
+    rope: &Rope,
+    provider: &G,
+    lines: Range<usize>,
+    mut state: u64,
+    meter: &Meter,
+    keep_tokens: bool,
+) -> SyntaxPassResult {
+    let mut scanner = provider.fold_scanner();
+    let mut spans = Tokens::default();
+    for line in lines.start..lines.end.min(rope.line_count()) {
+        meter.begin_line().await;
+        let range = rope.line_content_range(line).unwrap();
+        let bytes = Bytes::tree(rope, range.clone(), meter);
+        let mut header = 0;
+        while matches!(bytes.get(header), Some(b' ' | b'\t')) {
+            bytes.visit(header).await;
+            header += 1;
+        }
+        let mut limit = (header + 64).min(bytes.len());
+        while !bytes.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        scanner.begin(
+            line,
+            state,
+            &bytes.text(header..limit),
+            provider.line_comment(),
+            !provider.bracket_pairs().is_empty(),
+        );
+        let mut last = 0;
+        let mut emit = |mut span: HighlightSpan| {
+            if span.start < last
+                || span.is_empty()
+                || span.end > bytes.len()
+                || !bytes.is_char_boundary(span.start)
+                || !bytes.is_char_boundary(span.end)
+            {
+                return;
+            }
+            last = span.end;
+            scanner.token(line, span, bytes.char_at(span.start).unwrap());
+            if keep_tokens {
+                span.start += range.start;
+                span.end += range.start;
+                spans.push(span);
+            }
+        };
+        use BuiltInLanguage::*;
+        state = match provider.streaming_language() {
+            Some(Rust) => lex_rust(bytes, state, &mut emit).await,
+            Some(Json) => lex_json(bytes, state, &mut emit).await,
+            Some(Wgsl) => lex_wgsl(bytes, state, &mut emit).await,
+            Some(Fret) => {
+                lex_fret(bytes, state, |r, k| {
+                    emit(HighlightSpan::new(r.start, r.end, k))
+                })
+                .await
+            }
+            Some(PlainText) => 0,
+            None => {
+                let mut start = 0;
+                loop {
+                    let mut end = (start + 64).min(bytes.len());
+                    while !bytes.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    if range.start + end <= meter.offset.load(Relaxed) && end > start {
+                        meter.work().await;
+                    } else {
+                        meter.through(range.start + end).await;
+                    }
+                    state = provider.tokenize_fragment(
+                        &bytes.text(start..end),
+                        start,
+                        end == bytes.len(),
+                        state,
+                        &mut |mut span| {
+                            if span.end <= end - start && span.start < span.end {
+                                span.start += start;
+                                span.end += start;
+                                emit(span);
+                            }
+                        },
+                    );
+                    if end == bytes.len() {
+                        break;
+                    }
+                    start = end;
+                }
+                state
+            }
+        };
+        let end = rope.line_range(line).unwrap().end;
+        meter.through(end).await;
+        if end == range.start {
+            meter.work().await;
+        }
+        scanner.end(line, state);
+        meter.processed.store(line + 1, Relaxed);
+    }
+    let ordered = scanner.finish();
+    let mut folds = Vec::with_capacity(ordered.0.len());
+    for fold in ordered.0.into_values() {
+        meter.work().await;
+        folds.push(fold);
+    }
+    SyntaxPassResult {
+        snapshot: rope.clone(),
+        spans,
+        folds,
+    }
+}
+/// A persistent lexical continuation, polled only by the host. No executor is required.
+pub struct SyntaxStepper<'a> {
+    task: Pin<Box<dyn Future<Output = SyntaxPassResult> + Send + 'a>>,
+    meter: Arc<Meter>,
+    total_lines: usize,
+    used: StepBudget,
+}
+impl fmt::Debug for SyntaxStepper<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyntaxStepper")
+            .field("total_lines", &self.total_lines)
+            .finish_non_exhaustive()
+    }
+}
+impl<'a> SyntaxStepper<'a> {
+    /// Binds to one immutable rope and language.
+    pub fn new(rope: &Rope, provider: &'a dyn SyntaxProvider) -> Self {
+        let meter = Arc::new(Meter::default());
+        let work = meter.clone();
+        let total_lines = rope.line_count();
+        let snapshot = rope.clone();
+        let task = Box::pin(async move {
+            scan_pass(&snapshot, provider, 0..total_lines, 0, &work, true).await
+        });
+        Self {
+            task,
+            meter,
+            total_lines,
+            used: StepBudget::new(0, 0, 0),
+        }
+    }
+    /// Lines entered, bytes consumed and scanner work charged in the previous slice.
+    pub fn last_work(&self) -> StepBudget {
+        self.used
+    }
+    /// Advances a pass. Consume the result once on completion.
+    pub fn step(&mut self, budget: StepBudget) -> StepResult<SyntaxPassResult> {
+        self.meter.reset(budget);
+        let poll = if budget.paused() {
+            Poll::Pending
+        } else {
+            self.task
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+        };
+        self.used = self.meter.used(budget);
+        match poll {
+            Poll::Pending => StepResult::Yielded {
+                processed_lines: self.meter.processed.load(Relaxed),
+                total_lines: self.total_lines,
+                scanned_bytes: self.meter.offset.load(Relaxed),
+            },
+            Poll::Ready(output) => StepResult::Done(output),
+        }
+    }
+}
+/// Last published syntax pass and rescheduling state.
+#[derive(Debug, Default)]
+pub struct SyntaxDocumentState {
+    pub(crate) result: Option<SyntaxPassResult>,
+    // Remapping changes the snapshot, but never advances the lexer's actual input revision.
+    pub(crate) source_revision: u64,
+    pub(crate) needs_reschedule: bool,
+}
+impl SyntaxDocumentState {
+    /// Most recent usable output.
+    pub fn result(&self) -> Option<&SyntaxPassResult> {
+        self.result.as_ref()
+    }
+    /// The host should schedule another pass against the current revision.
+    pub fn needs_reschedule(&self) -> bool {
+        self.needs_reschedule
+    }
+    pub(crate) fn remap(&mut self, new: &Rope, desc: &ChangeDesc) {
+        if let Some(result) = &mut self.result {
+            result.map(new, desc);
+        }
+        self.needs_reschedule = true;
+    }
+}
+/// Publication decision for an asynchronous pass.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum AsyncApplyOutcome {
+    /// Exact snapshot installed.
+    Applied,
+    /// Surviving spans mapped to current coordinates.
+    Rebased,
+    /// A more recent pass already supplies the published spans.
+    Superseded,
+    /// Stale output discarded and a new pass requested.
+    EvictedNeedsReschedule {
+        /// Revision to schedule.
+        latest_rev: u64,
+    },
+    /// Future, invalid or otherwise unrelated result.
+    InvalidRevision,
+}

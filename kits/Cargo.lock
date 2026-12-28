@@ -774,6 +774,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-editor-core"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "fret-fluent"
 version = "0.1.0"
 dependencies = [

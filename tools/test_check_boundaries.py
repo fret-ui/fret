@@ -1595,6 +1595,37 @@ def facade_package():
 
 
 class DependencyRequirementTests(unittest.TestCase):
+    def test_editor_segmentation_requires_identical_locks_and_approved_floor(self):
+        for floor, aligned, valid in (("1.14", True, True), ("1.14", False, False), ("2", True, False)):
+            with patch.object(check_boundaries, "segmentation_locks_match", return_value=aligned):
+                errors = []
+                check_boundaries.check_dependency_versions([
+                    {"unicode-segmentation": {"1": "Cargo.toml [workspace.dependencies]"}},
+                    {"unicode-segmentation": {floor: "kits/Cargo.toml [workspace.dependencies]"}},
+                ], errors)
+                self.assertEqual(not errors, valid)
+
+    def test_identical_segmentation_declarations_still_check_floor_and_locks(self):
+        for floor, aligned in [("1.14", False), ("1", True), ("1", False)]:
+            with patch.object(check_boundaries, "segmentation_locks_match", return_value=aligned) as locks:
+                errors = []
+                check_boundaries.check_dependency_versions([
+                    {"unicode-segmentation": {floor: prefix + "Cargo.toml [workspace.dependencies]"}}
+                    for prefix in ("", "kits/")
+                ], errors)
+                locks.assert_called_once()
+                self.assertTrue(errors)
+
+    def test_editor_segmentation_checks_resolved_versions_in_all_three_locks(self):
+        with TemporaryDirectory() as directory, patch.object(check_boundaries, "ROOT", Path(directory)):
+            for versions, valid in [(("1.14.0",) * 3, True), (("1.13.1",) * 3, False),
+                                    (("1.14.0", "1.14.0", "1.15.0"), False)]:
+                for name, version in zip(("Cargo.lock", "kits/Cargo.lock", "fuzz/Cargo.lock"), versions):
+                    lock = Path(directory) / name
+                    lock.parent.mkdir(exist_ok=True)
+                    lock.write_text(f'[[package]]\nname = "unicode-segmentation"\nversion = "{version}"\n')
+                self.assertEqual(check_boundaries.segmentation_locks_match(), valid)
+
     def test_versionless_git_dependencies_must_inherit_by_package_name(self):
         source = {"git": "https://example.com/serde.git", "rev": "abc123"}
         for alias, spec in [("serde", source), ("my_serde", {**source, "package": "serde"})]:
@@ -1869,6 +1900,52 @@ class BoundaryReportTests(unittest.TestCase):
         )
         self.assertIn("disallowed internal dependencies ['fret-base']", stderr)
         self.assertIn("forbidden external dependencies ['winit']", stderr)
+
+    def test_editor_kernel_only_admits_unicode_segmentation(self):
+        root = "fret-editor-core"
+        for dep in ("fret-core", "wgpu", "tree-sitter", "arbitrary-new-dep"):
+            with self.subTest(dep=dep):
+                status, _, stderr, _ = self.report(dependencies={root: [{"name": dep}]})
+                self.assertEqual(status, 1)
+                self.assertIn(dep, stderr)
+        tree = f"0 {root} v1\n1 unicode-segmentation v1\n2 parley v1\n"
+        status, _, stderr, _ = self.report(trees={(root, "all", "normal,build"): tree})
+        self.assertEqual(status, 1)
+        self.assertIn("forbidden normal/build dependency in closure: parley", stderr)
+        self.assertIn(root, check_boundaries.RUNTIME_SOURCE_CRATES)
+        errors = []
+        check_boundaries.check_runtime_sources({
+            check_boundaries.ROOT / "kits/fret-editor-core/src/lib.rs":
+                'fn f() { Instant::now(); SystemTime::now(); std::fs::read("x"); }',
+        }, errors)
+        self.assertEqual(len(errors), 3)
+
+    def test_editor_rejects_build_only_transitive_leaks_but_allows_dev_tools(self):
+        root = "fret-editor-core"
+        normal = f"0 {root} v1\n1 unicode-segmentation v1\n"
+        status, _, stderr, _ = self.report(trees={
+            (root, "all", "normal"): normal,
+            (root, "all", "normal,build"): normal + "2 wgpu v1\n",
+        })
+        self.assertEqual(status, 1)
+        self.assertIn("forbidden normal/build dependency in closure: wgpu", stderr)
+        status, _, stderr, _ = self.report(dependencies={root: [{"name": "allocation-counter", "kind": "dev"}]})
+        self.assertEqual(status, 0, stderr)
+
+    def test_editor_hostless_calls(self):
+        path = check_boundaries.ROOT / "kits/fret-editor-core/src/lib.rs"
+        for snippet in ["use std::time::Instant as Clock; Clock::now()",
+                        "use std::time::SystemTime as Date; Date::now()", "stamp.elapsed()",
+                        "std::path::Path::exists(p)", *[f'p.{name}()' for name in (
+                            "exists", "is_file", "is_dir", "metadata", "symlink_metadata",
+                            "canonicalize", "read_dir", "try_exists")]]:
+            errors = []
+            check_boundaries.check_runtime_sources({path: f"fn f() {{ {snippet}; }}"}, errors)
+            self.assertEqual(len(errors), 1, snippet)
+        errors = []
+        check_boundaries.check_runtime_sources({path:
+            'fn tick(now: std::time::Instant, p: &std::path::Path) { p.join("a").extension(); clock.elapsed(now); roots.canonicalize(uri); }'}, errors)
+        self.assertFalse(errors)
 
     def test_editor_geometry_only_uses_core_and_render(self):
         edges = [{"name": name} for name in ("fret-core", "fret-render")]
@@ -2296,7 +2373,7 @@ class BoundaryReportTests(unittest.TestCase):
         ):
             self.assertIn(f"{manifest}: compiler leakage in default normal dependencies for {target}: {chain}", stderr)
         normal = [command for command in commands if "--edges" in command
-                  and command[command.index("--edges") + 1] == "normal"]
+                  and command[command.index("--edges") + 1] == "normal" and "fret-editor-core" not in command]
         self.assertTrue(all("--all-features" not in command and "--no-default-features" not in command
                             for command in normal))
         self.assertEqual({
@@ -2508,7 +2585,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(
                     {command[command.index("--package") + 1] for command in commands
                      if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
-                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling"},
+                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core"},
                 )
 
     def test_closures_do_not_join_mutually_exclusive_target_edges(self):
