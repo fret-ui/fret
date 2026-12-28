@@ -176,7 +176,7 @@ jobs:
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
           cargo check --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --all-targets
           cargo build --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib
-          cargo build --release --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
+          cargo build --release --locked --target wasm32-unknown-unknown --config 'profile.release.opt-level="z"' --config 'profile.release.lto=true' --config 'profile.release.codegen-units=1' --config 'profile.release.panic="abort"' -p fret-wgpu --example embedded_3d_sandbox
           cargo build --release --locked --manifest-path site/wasm-demos/Cargo.toml --target wasm32-unknown-unknown --lib --bins
 
       - name: Prune transient test/example executables before saving cache

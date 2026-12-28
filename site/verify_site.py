@@ -135,7 +135,7 @@ REQUIRED_FILES = (
 # Sandbox, Playground and the game demos include the source compiler. Playground
 # also serves the Gallery.
 WASM_BUNDLES = {
-    "demos/sandbox/pkg/embedded_3d_sandbox": 7_650_000,
+    "demos/sandbox/pkg/embedded_3d_sandbox": 4_800_000,
     "demos/playground/pkg/fret_web_player": 6_200_000,
     "demos/phantom-hud/pkg/phantom_hud_web": 5_450_000,
     "demos/three-kingdoms/pkg/three_kingdoms_web": 5_500_000,

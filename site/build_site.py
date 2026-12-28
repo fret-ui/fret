@@ -259,7 +259,13 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
     release = target_dir / WASM_TARGET / "release"
     cargo = ["cargo", "build", "--locked", "--release", "--target", WASM_TARGET]
     for args in (
-        ("-p", "fret-wgpu", "--example", "embedded_3d_sandbox"),
+        (
+            "--config", 'profile.release.opt-level="z"',
+            "--config", "profile.release.lto=true",
+            "--config", "profile.release.codegen-units=1",
+            "--config", 'profile.release.panic="abort"',
+            "-p", "fret-wgpu", "--example", "embedded_3d_sandbox",
+        ),
         ("--manifest-path", "site/wasm-demos/Cargo.toml", "--lib", "--bins"),
     ):
         subprocess.run([*cargo, *args], cwd=ROOT, env=env, check=True)
@@ -280,7 +286,7 @@ def build_wasm(out_dir: Path, target_dir: Path) -> None:
             "-Oz",
             # Keep single-caller helpers together by name for better gzip compression.
             *(["--one-caller-inline-max-function-size=0", "--reorder-functions-by-name"]
-              if name == "fret_web_player" else []),
+              if name in {"fret_web_player", "embedded_3d_sandbox"} else []),
             "--enable-bulk-memory",
             "--enable-nontrapping-float-to-int",
             "--enable-sign-ext",
