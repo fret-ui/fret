@@ -385,8 +385,10 @@ fn search_boundaries_are_independent_of_scan_origin() {
     let r = Rope::from("e\u{301}x");
     let word = SearchOptions::new(false, true);
     for at in [0, 3] {
-        assert!(word.find_all_in_range(&r, "x", at..4).is_empty());
-        assert_eq!(word.find_next(&r, "x", at), None);
+        // The adjacent scalar is the combining accent, not the base letter.
+        let expected = SearchMatch::new(3, 4);
+        assert_eq!(word.find_all_in_range(&r, "x", at..4), [expected]);
+        assert_eq!(word.find_next(&r, "x", at), Some(expected));
     }
     for (cluster, end) in [
         (format!("👩{}\u{200d}💻", "\u{301}".repeat(40)), "💻"),

@@ -920,17 +920,41 @@ pub(crate) fn build_kmp_table<T: Eq>(needle: &[T]) -> Vec<usize> {
 
 /// Compact, balanced B-tree UTF-8 rope with strict LF/CR/CRLF line-break tracking and
 /// `Arc` structural sharing.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Rope {
+    id: RopeId,
     root: Option<Arc<Node>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RopeId(u64);
+
+impl RopeId {
+    fn fresh() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .expect("rope snapshot identifiers exhausted"),
+        )
+    }
+}
+
+impl Default for Rope {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Rope {
     /// Creates an empty rope with zero heap allocations.
     #[inline]
     #[must_use]
-    pub const fn new() -> Self {
-        Self { root: None }
+    pub fn new() -> Self {
+        Self {
+            id: RopeId::fresh(),
+            root: None,
+        }
     }
 
     /// Constructs a balanced rope from UTF-8 `text` in `O(N)` time.
@@ -941,19 +965,22 @@ impl Rope {
         }
         let leaves = leaves_from_str(text);
         Self {
+            id: RopeId::fresh(),
             root: build_tree_from_level(leaves, 0),
         }
     }
 
-    /// Returns whether two ropes share the exact same root allocation (or are both empty).
+    /// Returns whether two ropes are clones of the same immutable snapshot.
     #[inline]
     #[must_use]
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        match (&self.root, &other.root) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        }
+        self.id == other.id
+            && self.len_bytes() == other.len_bytes()
+            && match (&self.root, &other.root) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 
     /// Returns the total metric summary of the rope in `O(1)`.
@@ -1704,7 +1731,16 @@ impl Rope {
             return (Self::new(), Self::new());
         };
         let (left, right) = split_node_at_byte(root, byte);
-        (Self { root: left }, Self { root: right })
+        (
+            Self {
+                id: RopeId::fresh(),
+                root: left,
+            },
+            Self {
+                id: RopeId::fresh(),
+                root: right,
+            },
+        )
     }
 
     /// Fallibly concatenates two ropes in `O(log N)` while maintaining CRLF seam and balance
@@ -1712,6 +1748,7 @@ impl Rope {
     /// [`MAX_ROPE_BYTES`].
     pub fn try_concat(left: Self, right: Self) -> Result<Self, RopeError> {
         Ok(Self {
+            id: RopeId::fresh(),
             root: try_concat_nodes(left.root, right.root)?,
         })
     }

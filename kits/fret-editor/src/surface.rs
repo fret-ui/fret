@@ -696,6 +696,10 @@ pub struct ShapedVisualLine {
     pub visual_index: usize,
     /// Original logical line-relative UTF-8 byte range covered by this visual line.
     pub line_bytes: Range<usize>,
+    /// Half-open UTF-8 bytes of the shaped display slice, including virtual text.
+    pub display_bytes: Range<usize>,
+    // Raw preedit offset when this visual break falls within the splice.
+    preedit_end: Option<usize>,
     /// Exact Parley visual line box in line-local logical pixels (`y = 0` at logical line top).
     pub bounds: Rect,
     /// Exact Parley alphabetic baseline Y in line-local logical pixels.
@@ -740,6 +744,34 @@ enum DisplayKey {
     Preedit(u64),
     Ghost(usize),
 }
+// Coordinates in a joined source omit the hidden selection. The two sides of
+// its splice share a source byte but have different document endpoints.
+struct LineSource {
+    rope: Rope,
+    line: usize,
+    content: Range<usize>,
+    doc_start: usize,
+    cut: Range<usize>,
+}
+
+impl LineSource {
+    fn source_rel(&self, raw: usize) -> usize {
+        raw.min(self.cut.start) + raw.saturating_sub(self.cut.end)
+    }
+
+    fn document_rel(&self, rel: usize, after: bool) -> usize {
+        if rel > self.cut.start || (after && rel == self.cut.start) {
+            rel + self.cut.len()
+        } else {
+            rel
+        }
+    }
+
+    fn document_byte(&self, byte: usize, after: bool) -> usize {
+        self.doc_start + self.document_rel(byte - self.content.start, after)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct InlineSpan {
     display: Range<usize>,
@@ -937,6 +969,7 @@ impl SyntaxCheckpoints {
 
 #[derive(Debug, Clone, Default)]
 struct CachedShapedLine {
+    pinned: bool,
     occupied: bool,
     line_index: usize,
     slice_start: usize,
@@ -1083,6 +1116,7 @@ impl CachedShapedLine {
 #[derive(Debug, Clone)]
 struct ShapedLineCache {
     slots: Vec<CachedShapedLine>,
+    prepared: Vec<usize>,
     /// Open-addressed hash table mapping `line_index` -> `slot_index + 1` (`0` = empty).
     index_table: Vec<u32>,
     mask: usize,
@@ -1094,9 +1128,11 @@ struct ShapedLineCache {
 impl ShapedLineCache {
     fn new(capacity: usize) -> Self {
         let cap = capacity.max(16);
-        let table_len = (cap * 2).next_power_of_two();
+        let table_len = ((cap + 1) * 2).next_power_of_two();
         Self {
-            slots: vec![CachedShapedLine::default(); cap],
+            // One extra slot for geometry queries when the entire LRU is pinned.
+            slots: vec![CachedShapedLine::default(); cap + 1],
+            prepared: Vec::with_capacity(cap),
             index_table: vec![0; table_len],
             mask: table_len - 1,
             tick: 1,
@@ -1106,14 +1142,40 @@ impl ShapedLineCache {
     }
 
     fn capacity(&self) -> usize {
-        self.slots.len()
+        self.slots.len() - 1
+    }
+
+    fn release_frame(&mut self) {
+        for idx in self.prepared.drain(..) {
+            self.slots[idx].pinned = false;
+        }
+        if let Some(scratch) = self.slots.last_mut()
+            && scratch.occupied
+        {
+            scratch.occupied = false;
+            self.rebuild_index();
+        }
+    }
+
+    fn pin(&mut self, idx: usize) {
+        self.slots[idx].pinned = true;
+        self.prepared.push(idx);
+    }
+
+    fn prepared_line(&self, order: usize, line: usize) -> Option<&CachedShapedLine> {
+        let slot = &self.slots[*self.prepared.get(order)?];
+        (slot.occupied && slot.pinned && slot.line_index == line).then_some(slot)
     }
 
     fn occupied_count(&self) -> usize {
-        self.slots.iter().filter(|s| s.occupied).count()
+        self.slots[..self.capacity()]
+            .iter()
+            .filter(|s| s.occupied)
+            .count()
     }
 
     fn clear(&mut self) {
+        self.release_frame();
         for slot in &mut self.slots {
             slot.occupied = false;
         }
@@ -1146,24 +1208,13 @@ impl ShapedLineCache {
         }
     }
 
-    fn invalidate_line(&mut self, line_index: usize) {
-        let mut idx = Self::hash_line(line_index) & self.mask;
-        let mut changed = false;
-        loop {
-            let raw = self.index_table[idx];
-            if raw == 0 {
-                break;
+    fn invalidate_lines(&mut self, lines: std::ops::RangeInclusive<usize>) {
+        for slot in &mut self.slots {
+            if lines.contains(&slot.line_index) {
+                slot.occupied = false;
             }
-            let slot_idx = (raw - 1) as usize;
-            if self.slots[slot_idx].occupied && self.slots[slot_idx].line_index == line_index {
-                self.slots[slot_idx].occupied = false;
-                changed = true;
-            }
-            idx = (idx + 1) & self.mask;
         }
-        if changed {
-            self.rebuild_index();
-        }
+        self.rebuild_index();
     }
 
     fn lookup(
@@ -1206,10 +1257,11 @@ impl ShapedLineCache {
         display_key: DisplayKey,
     ) -> Option<usize> {
         let mut idx = Self::hash_line(line_index) & self.mask;
+        let mut latest = None;
         loop {
             let raw = self.index_table[idx];
             if raw == 0 {
-                return None;
+                return latest;
             }
             let slot_idx = (raw - 1) as usize;
             let slot = &self.slots[slot_idx];
@@ -1217,8 +1269,9 @@ impl ShapedLineCache {
                 && slot.line_index == line_index
                 && slot.style_epoch == style_epoch
                 && slot.display_key == display_key
+                && latest.is_none_or(|i: usize| self.slots[i].last_used < slot.last_used)
             {
-                return Some(slot_idx);
+                latest = Some(slot_idx);
             }
             idx = (idx + 1) & self.mask;
         }
@@ -1238,14 +1291,17 @@ impl ShapedLineCache {
         self.misses = self.misses.saturating_add(1);
         self.tick = self.tick.saturating_add(1);
 
-        // Reuse an existing slot for the same `line_index` if present (e.g. horizontal slice shift
-        // or style epoch change), else first free slot, else LRU victim.
+        // A prepared slice cannot be reused until the next frame. If every regular slot
+        // is pinned, the final slot services geometry and accessibility probes.
         let mut target = None;
         let mut free_slot = None;
-        let mut lru_slot = 0usize;
+        let mut lru_slot = self.capacity();
         let mut lru_tick = u64::MAX;
 
-        for (i, slot) in self.slots.iter().enumerate() {
+        for (i, slot) in self.slots[..self.capacity()].iter().enumerate() {
+            if slot.pinned {
+                continue;
+            }
             if slot.occupied
                 && slot.line_index == key.line_index
                 && slot.display_key == key.display_key
@@ -1394,7 +1450,9 @@ pub struct EditorViewportSurface {
     primary_affinity: EditorAffinity,
     ime_preedit: Option<ActivePreedit>,
     ime_preedit_doc_revision: u64,
-    ime_preedit_replace_range: Option<Range<usize>>,
+    ime_joined: Option<Rope>,
+    ime_saved_folds: Option<crate::FoldMap>,
+    composition_generation: u64,
     ime_preedit_epoch: u64,
 
     completion: Option<CompletionSession>,
@@ -1447,7 +1505,7 @@ pub struct EditorViewportSurface {
     scratch_bracket_stack: Vec<(char, usize)>,
     scratch_move_tagged: Vec<(SelectionRange, bool)>,
     scratch_visible_line_runs: Vec<Range<usize>>,
-    cached_bracket_key: (u64, usize),
+    cached_bracket_key: Option<(u64, usize)>,
     cached_bracket_pair: Option<(usize, usize)>,
 
     // Interactive drag & minimap state.
@@ -1560,7 +1618,9 @@ impl EditorViewportSurface {
             primary_affinity: EditorAffinity::Downstream,
             ime_preedit: None,
             ime_preedit_doc_revision: 0,
-            ime_preedit_replace_range: None,
+            ime_joined: None,
+            ime_saved_folds: None,
+            composition_generation: 0,
             ime_preedit_epoch: 0,
             diagnostics: RangeSet::default(),
             overview_markers: Vec::new(),
@@ -1599,7 +1659,7 @@ impl EditorViewportSurface {
             scratch_bracket_stack: Vec::with_capacity(64),
             scratch_move_tagged: Vec::with_capacity(16),
             scratch_visible_line_runs: Vec::with_capacity(32),
-            cached_bracket_key: (0, usize::MAX),
+            cached_bracket_key: None,
             cached_bracket_pair: None,
             drag_mode: DragMode::None,
             last_pointer_pos: None,
@@ -1719,11 +1779,19 @@ impl EditorViewportSurface {
             || self.config.horizontal_slice_threshold_bytes
                 != config.horizontal_slice_threshold_bytes;
         let cache_resized = self.config.max_cached_lines != config.max_cached_lines;
+        self.viewport.set_overscan_lines(config.overscan_lines);
+        if !config.highlight_matching_brackets {
+            self.cached_bracket_pair = None;
+            self.cached_bracket_key = None;
+        }
         self.config = config;
         if cache_resized {
             self.shaped_cache = ShapedLineCache::new(self.config.max_cached_lines);
         }
         if typography_changed {
+            self.viewport.set_default_line_height(
+                self.config.effective_font_size() * self.config.effective_line_height_mult(),
+            );
             self.style_epoch = self.style_epoch.saturating_add(1);
             self.metrics_epoch = 0;
             self.shaped_cache.clear();
@@ -1770,7 +1838,7 @@ impl EditorViewportSurface {
         self.style_epoch = self.style_epoch.saturating_add(1);
         self.shaped_cache.clear();
         self.prepared_overflow.clear();
-        self.cached_bracket_key = (0, usize::MAX);
+        self.cached_bracket_key = None;
     }
 
     /// Installs a [`BeforeInputPolicy`] (evaluated on user text mutations and IME commits, never
@@ -1837,6 +1905,7 @@ impl EditorViewportSurface {
     /// Toggles the fold starting at `header_line`, applying reading-anchor scroll compensation,
     /// restoring cached soft-wrap heights for newly unfolded lines, and clamping scroll bounds.
     pub fn toggle_fold_at(&mut self, header_line: usize) -> bool {
+        self.cancel_preedit();
         let existing = self
             .viewport
             .folds()
@@ -1870,6 +1939,7 @@ impl EditorViewportSurface {
     /// Installs or removes an explicit fold range on the viewport, restoring cached wrapped
     /// heights on unfold and clamping scroll bounds.
     pub fn toggle_fold_range(&mut self, range: FoldRange) {
+        self.cancel_preedit();
         let delta = self
             .viewport
             .update_folds_anchored(|f| f.toggle_fold(range));
@@ -2330,7 +2400,6 @@ impl EditorViewportSurface {
         };
         self.default_underline_offset = (font_size * 0.14).clamp(1.5, 4.0);
         self.viewport
-            .extents_mut()
             .set_default_line_height(self.default_line_height);
 
         // Pre-shape digits '0'..='9' with tabular_nums = true for 0 B line-number painting.
@@ -2442,7 +2511,6 @@ impl EditorViewportSurface {
     fn line_display_key(&self, doc_line: usize) -> DisplayKey {
         if let Some(pre) = &self.ime_preedit
             && self.ime_preedit_doc_revision == self.document.revision()
-            && !pre.text.is_empty()
             && self.document.rope().byte_to_line(pre.anchor_byte) == doc_line
         {
             DisplayKey::Preedit(self.ime_preedit_epoch)
@@ -2490,22 +2558,45 @@ impl EditorViewportSurface {
         }
     }
 
+    fn line_source(&self, doc_line: usize, key: DisplayKey) -> LineSource {
+        let content = self.rope().line_content_range(doc_line).unwrap_or_default();
+        let doc_start = content.start;
+        if matches!(key, DisplayKey::Preedit(_))
+            && let (Some(joined), Some(pre)) = (&self.ime_joined, &self.ime_preedit)
+        {
+            let range = pre.replace_range();
+            return LineSource {
+                rope: joined.clone(),
+                line: 0,
+                content: 0..joined.len_bytes(),
+                doc_start,
+                cut: range.start - doc_start..range.end - doc_start,
+            };
+        }
+        LineSource {
+            rope: self.rope().clone(),
+            line: doc_line,
+            content,
+            doc_start,
+            cut: 0..0,
+        }
+    }
+
     /// Streams `Rope` chunks directly (never materializing an ultra-long 50k+ line into a full
     /// `String`!) to choose a bounded horizontal/wrap slice, exact pre-slice column & visual
     /// `origin_x` (accounting for tabs, CJK, and zero-width marks/ZWJ), and copies ONLY the
     /// bounded slice into `self.scratch_line_buf`.
     fn read_bounded_line_slice(
         &mut self,
-        doc_line: usize,
+        source: &LineSource,
+        display_key: DisplayKey,
         target: SliceTarget,
         code_width: f32,
         text_cache: &mut TextLayoutCache,
     ) -> (Range<usize>, f32, usize, bool, f32, usize) {
-        let rope = self.document.rope();
-        let Some(content_range) = rope.line_content_range(doc_line) else {
-            self.scratch_line_buf.clear();
-            return (0..0, 0.0, 0, false, 0.0, 0);
-        };
+        let rope = &source.rope;
+        let source_line = source.line;
+        let content_range = &source.content;
         let content_len = content_range.end - content_range.start;
         let tab_w = self.config.effective_tab_width();
         let adv = self.mono_advance.max(4.0);
@@ -2517,7 +2608,7 @@ impl EditorViewportSurface {
         };
 
         if content_len <= threshold {
-            let _ = rope.write_line_to(doc_line, false, &mut self.scratch_line_buf);
+            let _ = rope.write_line_to(source_line, false, &mut self.scratch_line_buf);
             let est_w = (content_len as f32) * adv;
             return (0..content_len, 0.0, 0, false, est_w, 0);
         }
@@ -2530,36 +2621,19 @@ impl EditorViewportSurface {
         let margin = self.config.horizontal_slice_margin_px.max(code_width * 0.5);
         let quantum_px = (HORIZONTAL_SLICE_QUANTUM_COLS as f32) * adv;
 
-        let display_key = self.line_display_key(doc_line);
-        let first_hint = self
-            .hints
-            .partition_point(|h| h.anchor < content_range.start);
-        if !self.config.word_wrap
-            && (display_key != DisplayKey::Plain
-                || self
-                    .hints
-                    .get(first_hint)
-                    .is_some_and(|h| h.anchor <= content_range.end))
-        {
-            let prefix = self.measured_prefix(
-                content_range.clone(),
-                target,
-                display_key,
-                code_width,
-                text_cache,
-            );
+        // A committed line and its composition preview must use the same metrics.
+        // A column estimate cannot reproduce shaped tabs and fallback glyph advances.
+        if !self.config.word_wrap {
+            let prefix = self.measured_prefix(source, target, display_key, code_width, text_cache);
             let start = prefix.byte;
             let visible_bytes = (((code_width + margin * 2. + quantum_px) / adv).ceil() as usize)
                 .saturating_mul(4)
                 .max(512)
                 .min(slice_cap);
-            let end = snap_grapheme_ceil_rope(
-                self.rope(),
-                (start + visible_bytes).min(content_range.end),
-            )
-            .min(content_range.end);
+            let end = snap_grapheme_ceil_rope(rope, (start + visible_bytes).min(content_range.end))
+                .min(content_range.end);
             self.scratch_line_buf.clear();
-            if let Ok(slice) = self.document.rope().slice(start..end) {
+            if let Ok(slice) = rope.slice(start..end) {
                 slice.append_to(&mut self.scratch_line_buf);
             }
             let width = prefix
@@ -2711,12 +2785,13 @@ impl EditorViewportSurface {
         let display_key = self.line_display_key(doc_line);
 
         // Fast zero-alloc path: check if an un-sliced cache entry is already warm.
-        let content_range = self
-            .document
-            .rope()
-            .line_content_range(doc_line)
-            .unwrap_or(0..0);
-        let content_len = content_range.end - content_range.start;
+        let source = self.line_source(doc_line, display_key);
+        let replaced = &source.cut;
+        let content_len = source.content.len() + replaced.len();
+        let target = match target {
+            SliceTarget::TargetByte(rel) => SliceTarget::TargetByte(source.source_rel(rel)),
+            other => other,
+        };
         let threshold = if self.config.word_wrap {
             MAX_SHAPED_WRAP_BYTES
         } else {
@@ -2743,8 +2818,13 @@ impl EditorViewportSurface {
             slice_is_partial,
             est_full_w,
             prefix_rows,
-        ) = self.read_bounded_line_slice(doc_line, target, code_width, text_cache);
+        ) = self.read_bounded_line_slice(&source, display_key, target, code_width, text_cache);
 
+        // The scratch string omits the replacement. Cache keys and caret stops stay in
+        // coordinates of the original document, including the suffix of the last line.
+        let source_slice_start = slice_range.start;
+        let slice_range = source.document_rel(slice_range.start, false)
+            ..source.document_rel(slice_range.end, true);
         if let Some(slot_idx) = self.shaped_cache.lookup(
             doc_line,
             slice_range.clone(),
@@ -2772,17 +2852,17 @@ impl EditorViewportSurface {
         let preedit_splice: Option<(usize, Range<usize>)> =
             if matches!(display_key, DisplayKey::Preedit(_))
                 && let Some(pre) = &self.ime_preedit
-                && pre.anchor_byte >= content_range.start + slice_range.start
-                && pre.anchor_byte <= content_range.start + slice_range.end
+                && pre.anchor_byte >= source.doc_start + slice_range.start
+                && pre.anchor_byte <= source.doc_start + slice_range.end
             {
-                let rel_in_slice = pre.anchor_byte - (content_range.start + slice_range.start);
+                let rel_in_slice = pre.anchor_byte - (source.doc_start + slice_range.start);
                 Some((rel_in_slice, pre.cursor_utf8.clone()))
             } else {
                 None
             };
 
-        let abs_start = content_range.start + slice_range.start;
-        let abs_end = content_range.start + slice_range.end;
+        let abs_start = source.doc_start + slice_range.start;
+        let abs_end = source.doc_start + slice_range.end;
         let first_hint = self.hints.partition_point(|h| h.anchor < abs_start);
         let last_hint = self.hints.partition_point(|h| h.anchor <= abs_end);
         let ghost_at = match display_key {
@@ -2797,6 +2877,8 @@ impl EditorViewportSurface {
             slot.visual_lines.push(ShapedVisualLine {
                 visual_index: 0,
                 line_bytes: slice_range.start..slice_range.start,
+                display_bytes: 0..0,
+                preedit_end: None,
                 bounds: Rect::new(0.0, 0.0, 0.0, lh),
                 baseline: bl,
                 caret_top: 0.0,
@@ -2849,17 +2931,45 @@ impl EditorViewportSurface {
             // Include the final boundary for empty lines and trailing hints. Virtual bytes
             // collapse onto one document stop, including expanded tabs and hard breaks.
             for (rel, ch) in self.scratch_line_buf.char_indices().chain([(len, '\0')]) {
-                let anchor = slice_range.start + rel;
-                while hint < last_hint && self.hints[hint].anchor == abs_start + rel {
-                    let start = buf.len();
-                    append_pill(buf, &self.hints[hint]);
-                    map.resize(buf.len(), anchor);
-                    self.scratch_inline.push(InlineSpan {
-                        display: start..buf.len(),
-                        anchor,
-                        hint: Some(hint),
-                    });
+                let anchor = source.document_rel(source_slice_start + rel, true);
+                let abs = source.doc_start + anchor;
+                while hint < last_hint && self.hints[hint].anchor < abs {
                     hint += 1;
+                }
+                // Insertion follows hints at the caret. For a replacement, hints
+                // at the far edge belong to the surviving suffix instead.
+                let mut append_hints = |buf: &mut String, map: &mut Vec<usize>| {
+                    while hint < last_hint && self.hints[hint].anchor == abs {
+                        let start = buf.len();
+                        append_pill(buf, &self.hints[hint]);
+                        map.resize(buf.len(), anchor);
+                        self.scratch_inline.push(InlineSpan {
+                            display: start..buf.len(),
+                            anchor,
+                            hint: Some(hint),
+                        });
+                        hint += 1;
+                    }
+                };
+                if replaced.is_empty() {
+                    append_hints(buf, map);
+                }
+                if rel == pre_anchor_rel_in_slice
+                    && let Some(pre) = &self.ime_preedit
+                {
+                    let start = buf.len();
+                    let visible = pre.display_range(self.document.rope());
+                    for (offset, c) in pre.text[visible.clone()].char_indices() {
+                        let raw = visible.start + offset;
+                        append_display(buf, c, &mut col, tab_w);
+                        self.scratch_pre_disp_to_raw.resize(buf.len() - start, raw);
+                    }
+                    self.scratch_pre_disp_to_raw.push(visible.end);
+                    map.resize(buf.len(), usize::MAX);
+                    pre_disp_range = Some(start..buf.len());
+                }
+                if !replaced.is_empty() {
+                    append_hints(buf, map);
                 }
                 if ghost_at == Some(rel) {
                     let start = buf.len();
@@ -2872,18 +2982,6 @@ impl EditorViewportSurface {
                         anchor,
                         hint: None,
                     });
-                }
-                if rel == pre_anchor_rel_in_slice
-                    && let Some(pre) = &self.ime_preedit
-                {
-                    let start = buf.len();
-                    for (raw, c) in pre.text.char_indices() {
-                        append_display(buf, c, &mut col, tab_w);
-                        self.scratch_pre_disp_to_raw.resize(buf.len() - start, raw);
-                    }
-                    self.scratch_pre_disp_to_raw.push(pre.text.len());
-                    map.resize(buf.len(), usize::MAX);
-                    pre_disp_range = Some(start..buf.len());
                 }
                 self.scratch_line_to_disp[rel] = buf.len();
                 if rel < len {
@@ -2901,10 +2999,10 @@ impl EditorViewportSurface {
         let (tok_state, prefix_in_line_comment, prefix_open_quote) =
             if slice_is_partial && slice_range.start > 0 {
                 recover_line_prefix_lexical_state(
-                    self.document.rope(),
+                    &source.rope,
                     &*self.grammar,
-                    content_range.start,
-                    slice_range.start,
+                    source.content.start,
+                    source_slice_start,
                     syntax_state_in,
                     &mut self.scratch_prefix_buf,
                 )
@@ -3086,6 +3184,8 @@ impl EditorViewportSurface {
                     slot.visual_lines.push(ShapedVisualLine {
                         visual_index: idx,
                         line_bytes: slice_start..slice_start,
+                        display_bytes: disp_byte..disp_byte,
+                        preedit_end: None,
                         bounds: Rect::new(0.0, idx as f32 * default_lh, 0.0, default_lh),
                         baseline: idx as f32 * default_lh + default_bl,
                         caret_top: idx as f32 * default_lh,
@@ -3108,6 +3208,9 @@ impl EditorViewportSurface {
                 if let Some((prev, line, x)) =
                     previous.replace((disp_byte, down_vl, down.caret().x))
                 {
+                    // The preceding downstream caret owns the whole grapheme, even
+                    // for hard breaks where both ending affinities move to the next row.
+                    slot.visual_lines[line].display_bytes.end = disp_byte;
                     while inline
                         .get(inline_idx)
                         .is_some_and(|v| v.display.end <= prev)
@@ -3206,7 +3309,9 @@ impl EditorViewportSurface {
                             anchor_stop.down_x = down.caret().x;
                         }
                     }
-                    return;
+                    if disp_byte != p_range.end || replaced.is_empty() {
+                        return;
+                    }
                 }
 
                 let line_byte = if needs_map {
@@ -3277,6 +3382,18 @@ impl EditorViewportSurface {
             },
         );
 
+        if let Some(pre) = &pre_disp_range {
+            for vl in &mut slot.visual_lines {
+                let end = vl.display_bytes.end;
+                if (pre.start..=pre.end).contains(&end) {
+                    vl.preedit_end = pre_disp_to_raw.get(end - pre.start).copied();
+                    if vl.display_bytes.start >= pre.start && vl.line_bytes.is_empty() {
+                        vl.line_bytes = pre_anchor_line_byte..pre_anchor_line_byte;
+                    }
+                }
+            }
+        }
+
         // A horizontal origin applies to the first visible row only. Text after a hard
         // virtual break starts again at column zero, even when the splice is mid-slice.
         if slice_is_partial
@@ -3325,6 +3442,8 @@ impl EditorViewportSurface {
             slot.visual_lines.push(ShapedVisualLine {
                 visual_index: 0,
                 line_bytes: slice_range.clone(),
+                display_bytes: 0..display_str.len(),
+                preedit_end: None,
                 bounds: Rect::new(0.0, 0.0, 0.0, default_lh),
                 baseline: default_bl,
                 caret_top: 0.0,
@@ -3385,15 +3504,16 @@ impl EditorViewportSurface {
 
     fn update_matching_bracket(&mut self) {
         if !self.config.highlight_matching_brackets {
+            self.cached_bracket_key = None;
             self.cached_bracket_pair = None;
             return;
         }
         let rev = self.document.revision();
         let caret = self.document.selection().primary().head;
-        if self.cached_bracket_key == (rev, caret) {
+        if self.cached_bracket_key == Some((rev, caret)) {
             return;
         }
-        self.cached_bracket_key = (rev, caret);
+        self.cached_bracket_key = Some((rev, caret));
         self.cached_bracket_pair = None;
 
         let allow_angles = self.grammar.id() == "fret";
@@ -3476,6 +3596,7 @@ impl EditorViewportSurface {
     /// [`Self::prepared_overlay`] so host `NodeKind::Text` nodes and this editor surface share a
     /// single [`TextLayoutCache`] and [`FontScope`] with zero font-scope clobbering.
     pub fn prepare_frame(&mut self, bounds: Rect, text_cache: &mut TextLayoutCache) {
+        self.shaped_cache.release_frame();
         self.surface_bounds = bounds;
         if bounds.width <= 0.0 || bounds.height <= 0.0 {
             self.prepared_overflow.clear();
@@ -3495,13 +3616,17 @@ impl EditorViewportSurface {
             let doc_line = self.viewport.slots().nth(i).map_or(0, |s| s.line_index());
             let vis_row = self.viewport.folds().doc_line_to_visible(doc_line);
             let before_h = self.viewport.extents().line_height(vis_row);
-            let _ = self.ensure_line_shaped(doc_line, SliceTarget::ViewportScroll, text_cache);
+            let idx = self.ensure_line_shaped(doc_line, SliceTarget::ViewportScroll, text_cache);
+            if vis_count <= self.shaped_cache.capacity() {
+                self.shaped_cache.pin(idx);
+            }
             let after_h = self.viewport.extents().line_height(vis_row);
             if (after_h - before_h).abs() > 0.25 {
                 any_height_changed = true;
             }
         }
         if any_height_changed {
+            self.shaped_cache.release_frame();
             self.project_visible_window(regions.code_rect.height);
         }
 
@@ -3514,14 +3639,21 @@ impl EditorViewportSurface {
         //    When `vis_count <= capacity`, `prepared_overflow` stays empty (`0 B` steady-state!).
         self.prepared_overflow.clear();
         let final_vis_count = self.viewport.slots().len();
-        if final_vis_count > self.shaped_cache.capacity() {
-            self.prepared_overflow.reserve(final_vis_count);
+        if self.shaped_cache.prepared.len() != final_vis_count {
+            let overflow = final_vis_count > self.shaped_cache.capacity();
+            if overflow {
+                self.prepared_overflow.reserve(final_vis_count);
+            }
             for i in 0..final_vis_count {
                 let doc_line = self.viewport.slots().nth(i).map_or(0, |s| s.line_index());
                 let idx =
                     self.ensure_line_shaped(doc_line, SliceTarget::ViewportScroll, text_cache);
-                self.prepared_overflow
-                    .push(self.shaped_cache.slots[idx].clone());
+                if overflow {
+                    self.prepared_overflow
+                        .push(self.shaped_cache.slots[idx].clone());
+                } else {
+                    self.shaped_cache.pin(idx);
+                }
             }
         }
 
@@ -3584,10 +3716,11 @@ impl EditorViewportSurface {
         let effective_scroll_y = self.viewport.effective_scroll_y();
         let scroll_x = self.scroll_x as f32;
         let code_origin_x = regions.code_rect.x + self.config.code_padding_left - scroll_x;
-        let primary_line = self
-            .document
-            .rope()
-            .byte_to_line(self.document.selection().primary().head);
+        let primary_line = self.document.rope().byte_to_line(
+            self.ime_preedit
+                .as_ref()
+                .map_or(self.document.selection().primary().head, |p| p.anchor_byte),
+        );
         let use_overflow = self.prepared_overflow.len() == self.viewport.slots().len()
             && !self.prepared_overflow.is_empty();
 
@@ -3642,11 +3775,7 @@ impl EditorViewportSurface {
                 let shaped = if use_overflow {
                     self.prepared_overflow.get(slot_ord)
                 } else {
-                    self.shaped_cache.lookup_any_slice(
-                        doc_line,
-                        self.style_epoch,
-                        self.line_display_key(doc_line),
-                    )
+                    self.shaped_cache.prepared_line(slot_ord, doc_line)
                 };
                 let Some(shaped) = shaped else {
                     continue;
@@ -4023,11 +4152,7 @@ impl EditorViewportSurface {
                 let shaped = if use_overflow {
                     self.prepared_overflow.get(slot_ord)
                 } else {
-                    self.shaped_cache.lookup_any_slice(
-                        doc_line,
-                        self.style_epoch,
-                        self.line_display_key(doc_line),
-                    )
+                    self.shaped_cache.prepared_line(slot_ord, doc_line)
                 };
                 let Some(shaped) = shaped else {
                     continue;
@@ -4205,10 +4330,11 @@ impl EditorViewportSurface {
         opacity: f32,
         out: &mut DrawList,
     ) -> MinimapMetrics {
-        let primary_line = self
-            .document
-            .rope()
-            .byte_to_line(self.document.selection().primary().head);
+        let primary_line = self.document.rope().byte_to_line(
+            self.ime_preedit
+                .as_ref()
+                .map_or(self.document.selection().primary().head, |p| p.anchor_byte),
+        );
         let total_vis = self
             .viewport
             .folds()
@@ -4239,6 +4365,13 @@ impl EditorViewportSurface {
     }
 
     fn project_visible_window(&mut self, viewport_height: f32) {
+        let composing = self
+            .ime_preedit
+            .as_ref()
+            .map(|p| SelectionSet::caret(p.anchor_byte));
+        let selection = composing
+            .as_ref()
+            .unwrap_or_else(|| self.document.selection());
         if self.document.decorations().is_empty() && !self.diagnostics.is_empty() {
             let layers = std::slice::from_ref(&self.diagnostics);
             self.viewport.project_with_doc_id(
@@ -4248,13 +4381,17 @@ impl EditorViewportSurface {
                 self.scroll_y,
                 f64::from(viewport_height),
                 layers,
-                self.document.selection(),
+                selection,
             );
         } else if self.diagnostics.is_empty() {
-            self.document.project_viewport(
-                &mut self.viewport,
+            self.viewport.project_with_doc_id(
+                self.document.doc_id(),
+                self.document.rope(),
+                self.document.revision(),
                 self.scroll_y,
                 f64::from(viewport_height),
+                self.document.decorations(),
+                selection,
             );
         } else {
             // Stack-allocated slice when there is 1 document layer + 1 diagnostics layer (0 B).
@@ -4268,7 +4405,7 @@ impl EditorViewportSurface {
                     self.scroll_y,
                     f64::from(viewport_height),
                     &pair,
-                    self.document.selection(),
+                    selection,
                 );
             } else {
                 let mut combined = Vec::with_capacity(doc_layers.len() + 1);
@@ -4281,13 +4418,18 @@ impl EditorViewportSurface {
                     self.scroll_y,
                     f64::from(viewport_height),
                     &combined,
-                    self.document.selection(),
+                    selection,
                 );
             }
         }
     }
 
     fn is_collapsed_fold_header(&self, doc_line: usize) -> bool {
+        if self.ime_saved_folds.is_some()
+            && matches!(self.line_display_key(doc_line), DisplayKey::Preedit(_))
+        {
+            return false;
+        }
         self.viewport
             .folds()
             .ranges()
@@ -4372,7 +4514,18 @@ impl EditorViewportSurface {
             doc_line
         };
         let line_start = self.document.rope().line_start_byte(visible_doc_line)?;
-        let rel = if visible_doc_line == doc_line {
+        let rel = if self.ime_saved_folds.is_some()
+            && matches!(
+                self.line_display_key(visible_doc_line),
+                DisplayKey::Preedit(_)
+            ) {
+            let range = self.ime_preedit.as_ref()?.replace_range();
+            if range.contains(&clamped) {
+                range.start - line_start
+            } else {
+                clamped - line_start
+            }
+        } else if visible_doc_line == doc_line {
             clamped.saturating_sub(line_start)
         } else {
             0
@@ -4415,7 +4568,6 @@ impl EditorViewportSurface {
         self.ensure_font_metrics(text_cache);
         if let Some(pre) = &self.ime_preedit
             && self.ime_preedit_doc_revision == self.document.revision()
-            && !pre.text.is_empty()
         {
             let anchor = pre.anchor_byte.min(self.document.rope().len_bytes());
             let doc_line = self.document.rope().byte_to_line(anchor);
@@ -4529,8 +4681,9 @@ impl EditorViewportSurface {
         else {
             return None;
         };
-        let content_range = self.document.rope().line_content_range(doc_line)?;
-        let rel = byte.saturating_sub(content_range.start);
+        let key = self.line_display_key(doc_line);
+        let source = self.line_source(doc_line, key);
+        let rel = source.source_rel(byte.saturating_sub(source.doc_start));
         let state_in = self.incoming_syntax_state(doc_line);
         let regions = self.layout_regions();
         let code_w = (regions.code_rect.width
@@ -4538,7 +4691,8 @@ impl EditorViewportSurface {
             - self.config.code_padding_right)
             .max(32.0);
         let (slice_range, _, _, slice_is_partial, _, _) = self.read_bounded_line_slice(
-            doc_line,
+            &source,
+            key,
             SliceTarget::TargetByte(rel),
             code_w,
             text_cache,
@@ -4546,9 +4700,9 @@ impl EditorViewportSurface {
         let rel_in_slice = rel.saturating_sub(slice_range.start);
         let tok_state = if slice_is_partial && slice_range.start > 0 {
             let (st, _, _) = recover_line_prefix_lexical_state(
-                self.document.rope(),
+                &source.rope,
                 &*self.grammar,
-                content_range.start,
+                source.content.start,
                 slice_range.start,
                 state_in,
                 &mut self.scratch_prefix_buf,
@@ -4566,8 +4720,18 @@ impl EditorViewportSurface {
             });
         let local_range =
             found_span.or_else(|| word_bounds_in_str(&self.scratch_line_buf, rel_in_slice))?;
-        let doc_range = (content_range.start + slice_range.start + local_range.start)
-            ..(content_range.start + slice_range.start + local_range.end);
+        let start = slice_range.start + local_range.start;
+        let end = slice_range.start + local_range.end;
+        if !source.cut.is_empty() && start < source.cut.start && end > source.cut.start {
+            return None;
+        }
+        let doc_range = (source.doc_start + source.document_rel(start, true))
+            ..(source.doc_start + source.document_rel(end, false));
+        if !self.rope().is_char_boundary(doc_range.start)
+            || !self.rope().is_char_boundary(doc_range.end)
+        {
+            return None;
+        }
         let start_rect = self.byte_rect(doc_range.start, EditorAffinity::Downstream, text_cache)?;
         let end_rect = self.byte_rect(doc_range.end, EditorAffinity::Upstream, text_cache)?;
         let min_x = start_rect.x.min(end_rect.x);
@@ -4714,6 +4878,7 @@ impl EditorViewportSurface {
 
         // Check collapsed fold placeholder pill (`…`) hit first.
         if let Some(vl0) = shaped.visual_lines.first()
+            && self.is_collapsed_fold_header(doc_line)
             && let Some(fold) = self
                 .viewport
                 .folds()
@@ -6121,6 +6286,7 @@ impl EditorViewportSurface {
         if desc.is_empty() {
             return;
         }
+        self.cancel_preedit();
         let delta = self.viewport.apply_change_desc(
             old_rope,
             self.document.rope(),
@@ -6200,7 +6366,7 @@ impl EditorViewportSurface {
             self.structural_folds.clear();
             self.folds_doc_revision = 0;
         }
-        self.cached_bracket_key = (0, usize::MAX);
+        self.cached_bracket_key = None;
         self.caret_blink_visible = true;
         self.clamp_scroll_to_extents();
     }
@@ -6393,70 +6559,115 @@ impl EditorViewportSurface {
     // Windowed IME & AccessKit Projection (O(viewport), strictly <= max_window_bytes)
     // ------------------------------------------------------------------------
 
-    fn cancel_preedit(&mut self) {
-        if let Some(old) = self.ime_preedit.take() {
-            let old_line = self
-                .document
-                .rope()
-                .byte_to_line(old.anchor_byte.min(self.document.rope().len_bytes()));
-            self.shaped_cache.invalidate_line(old_line);
-            self.prepared_overflow.clear();
-            self.ime_preedit_epoch = self.ime_preedit_epoch.saturating_add(1);
-        }
-        self.ime_preedit_replace_range = None;
-        self.ime_preedit_doc_revision = 0;
+    fn invalidate_composition_lines(&mut self, range: Range<usize>) {
+        let start = self
+            .rope()
+            .byte_to_line(range.start.min(self.rope().len_bytes()));
+        let end = self
+            .rope()
+            .byte_to_line(range.end.min(self.rope().len_bytes()));
+        self.shaped_cache.invalidate_lines(start..=end);
+        let row = self.viewport.folds().doc_line_to_visible(start);
+        self.viewport.extents_mut().clear_line_height(row);
+        self.prepared_overflow.clear();
+        self.ime_preedit_epoch = self.ime_preedit_epoch.wrapping_add(1);
     }
 
-    /// Updates or clears the active OS IME preedit composition without mutating the backing
-    /// [`Rope`] or running [`BeforeInputPolicy`]. Spliced preedit text participates directly in
-    /// Parley display shaping so subsequent text shifts visually and carets/underlines/a11y share
-    /// one exact geometry source of truth.
+    fn cancel_preedit(&mut self) {
+        if let Some(old) = self.ime_preedit.take() {
+            self.invalidate_composition_lines(old.replace_range());
+            self.ime_joined = None;
+            if let Some(original) = self.ime_saved_folds.take() {
+                let delta = self
+                    .viewport
+                    .update_folds_anchored(|folds| *folds = original);
+                self.scroll_y = (self.scroll_y + delta).max(0.0);
+                self.restore_cached_unfolded_heights();
+            }
+            self.ime_preedit_doc_revision = 0;
+        }
+    }
+
+    /// Updates the active composition without changing the document or its undo history.
+    /// The original selection remains bound until cancellation or an isolated commit.
     pub fn ime_set_preedit(&mut self, preedit: Option<ActivePreedit>) {
-        let old_line = self.ime_preedit.as_ref().map(|p| {
-            self.document
-                .rope()
-                .byte_to_line(p.anchor_byte.min(self.document.rope().len_bytes()))
-        });
-        let Some(mut pre) = preedit else {
+        let Some(pre) = preedit else {
             self.cancel_preedit();
             return;
         };
-        let rope = self.document.rope();
-        let doc_len = rope.len_bytes();
-        let safe_anchor = snap_grapheme_floor_rope(rope, pre.anchor_byte.min(doc_len));
+        self.ime_begin_or_update(pre);
+    }
+
+    /// Last issued generation. A canceled or committed generation is no longer active.
+    #[must_use]
+    pub const fn composition_generation(&self) -> u64 {
+        self.composition_generation
+    }
+
+    /// Starts or updates a composition, returning the token for its asynchronous commit.
+    /// Empty preedit text keeps the composition live. Use `ime_set_preedit(None)` to cancel.
+    pub fn ime_begin_or_update(&mut self, mut pre: ActivePreedit) -> u64 {
+        let rev = self.document.revision();
+        let range = if pre.explicit_replace_range().is_none()
+            && let Some(old) = &self.ime_preedit
+            && self.ime_preedit_doc_revision == rev
+            && old.anchor_byte == pre.anchor_byte
+        {
+            old.replace_range()
+        } else {
+            pre.snapped_range(self.rope(), self.selection().primary())
+        };
+        pre = pre.with_replace_range(range.clone());
         let cur_s =
             fret_core::text::grapheme_floor(&pre.text, pre.cursor_utf8.start.min(pre.text.len()));
         let cur_e =
             fret_core::text::grapheme_ceil(&pre.text, pre.cursor_utf8.end.min(pre.text.len()))
                 .max(cur_s);
-        pre.anchor_byte = safe_anchor;
         pre.cursor_utf8 = cur_s..cur_e;
 
-        let rev = self.document.revision();
-        let replace_range = if self.ime_preedit_doc_revision == rev
-            && let Some(ref existing) = self.ime_preedit_replace_range
-            && existing.start == safe_anchor
+        if !self
+            .ime_preedit
+            .as_ref()
+            .is_some_and(|old| old.replace_range() == range && self.ime_preedit_doc_revision == rev)
         {
-            existing.clone()
-        } else {
-            let primary = self.document.selection().primary();
-            if primary.from() == safe_anchor {
-                primary.from()..primary.to()
-            } else {
-                safe_anchor..safe_anchor
+            self.cancel_preedit();
+            self.composition_generation = self.composition_generation.wrapping_add(1);
+            let start = self.rope().byte_to_line(range.start);
+            let end = self.rope().byte_to_line(range.end);
+            if !range.is_empty() {
+                // Share the unchanged subtrees. No inverse buffer or copy of swallowed lines.
+                let (left, tail) = self
+                    .rope()
+                    .clone()
+                    .split_at_byte(range.start)
+                    .expect("snapped start");
+                let (_, right) = tail.split_at_byte(range.len()).expect("snapped end");
+                // Keep only the two surviving fragments. Concatenating the full document
+                // could turn separate CR and LF terminators into a new CRLF at the splice.
+                let line_start = self.rope().line_start_byte(start).unwrap();
+                let line_end = self.rope().line_content_range(end).unwrap().end;
+                let (_, prefix) = left.split_at_byte(line_start).unwrap();
+                let (suffix, _) = right.split_at_byte(line_end - range.end).unwrap();
+                self.ime_joined = Some(Rope::concat(prefix, suffix));
             }
-        };
-
-        let new_line = rope.byte_to_line(safe_anchor);
+            if start < end || self.viewport.folds().is_line_hidden(start) {
+                let original = self.viewport.folds().clone();
+                let delta = self.viewport.update_folds_anchored(|folds| {
+                    folds.fold_all(
+                        original
+                            .ranges()
+                            .filter(|r| r.end_line < start || r.start_line > end)
+                            .chain([FoldRange::new(start, end)]),
+                    );
+                });
+                self.ime_saved_folds = Some(original);
+                self.scroll_y = (self.scroll_y + delta).max(0.0);
+            }
+        }
+        self.invalidate_composition_lines(range);
         self.ime_preedit = Some(pre);
         self.ime_preedit_doc_revision = rev;
-        self.ime_preedit_replace_range = Some(replace_range);
-        self.ime_preedit_epoch = self.ime_preedit_epoch.saturating_add(1).max(1);
-        if let Some(ol) = old_line {
-            self.shaped_cache.invalidate_line(ol);
-        }
-        self.shaped_cache.invalidate_line(new_line);
-        self.prepared_overflow.clear();
+        self.composition_generation
     }
 
     /// Borrows the currently active IME preedit composition, if any.
@@ -6466,23 +6677,31 @@ impl EditorViewportSurface {
         self.ime_preedit.as_ref()
     }
 
+    /// Commits only if the named composition is still active. Stale events leave any
+    /// newer composition and the document untouched.
+    pub fn ime_commit_for_generation(
+        &mut self,
+        generation: u64,
+        text: &str,
+        time_ms: u64,
+    ) -> Result<bool, ChangeError> {
+        if self.ime_preedit.is_none() || self.composition_generation != generation {
+            return Ok(false);
+        }
+        self.ime_commit(text, time_ms)
+    }
+
     /// Commits finalized IME text at the verified preedit replacement anchor (never duplicating
     /// across unrelated secondary multi-cursors) through [`BeforeInputPolicy`], clearing active
     /// preedit state.
     pub fn ime_commit(&mut self, text: &str, time_ms: u64) -> Result<bool, ChangeError> {
-        let bound_rev = self.ime_preedit_doc_revision;
-        let bound_range = self.ime_preedit_replace_range.clone();
-        let had_preedit = self.ime_preedit.is_some();
-        self.cancel_preedit();
-
-        let target_range = if had_preedit
-            && bound_rev == self.document.revision()
-            && let Some(range) = bound_range
-            && range.start <= range.end
-            && range.end <= self.document.rope().len_bytes()
-            && self.document.rope().is_valid_cursor_boundary(range.start)
-            && self.document.rope().is_valid_cursor_boundary(range.end)
-        {
+        let target_range = if let Some(pre) = &self.ime_preedit {
+            let valid = self.ime_preedit_doc_revision == self.document.revision();
+            let range = pre.replace_range();
+            self.cancel_preedit();
+            if !valid {
+                return Ok(false);
+            }
             range
         } else {
             self.document.selection().primary().range()
@@ -6611,8 +6830,7 @@ impl EditorViewportSurface {
 
         let win_rope = ime.window_rope_bytes();
         let preedit_win = ime.preedit_window_bytes();
-        let pre_len = preedit_win.as_ref().map_or(0, |r| r.end - r.start);
-        let pre_anchor_rope = preedit_win.as_ref().map(|r| win_rope.start + r.start);
+        let pre_anchor_rope = ime.preedit_replace_rope_bytes().map(|r| r.start);
         let win_text = ime.window_text();
         let regions = self.layout_regions();
         let code_origin_x =
@@ -6624,12 +6842,9 @@ impl EditorViewportSurface {
             let first_line = self.document.rope().byte_to_line(win_rope.start);
             // Use `win_rope.end` (not `end - 1`) so trailing EOF empty lines after `\n` are kept!
             let last_line = self.document.rope().byte_to_line(win_rope.end);
-            let primary_head = self
-                .document
-                .selection()
-                .primary()
-                .head
-                .min(self.document.rope().len_bytes());
+            let primary_head = pre_anchor_rope
+                .unwrap_or(self.document.selection().primary().head)
+                .min(self.rope().len_bytes());
             let caret_line = self
                 .document
                 .rope()
@@ -6651,12 +6866,21 @@ impl EditorViewportSurface {
                 if doc_line < first_line || doc_line > last_line {
                     continue;
                 }
-                let Some(line_full) = self.document.rope().line_range(doc_line) else {
+                let Some(mut line_full) = self.document.rope().line_range(doc_line) else {
                     continue;
                 };
-                let Some(line_content) = self.document.rope().line_content_range(doc_line) else {
+                let Some(mut line_content) = self.document.rope().line_content_range(doc_line)
+                else {
                     continue;
                 };
+                if let Some(pre) = &self.ime_preedit
+                    && pre_anchor_rope == Some(pre.anchor_byte)
+                    && doc_line == caret_line
+                {
+                    let end_line = self.rope().byte_to_line(pre.replace_range().end);
+                    line_full.end = self.rope().line_range(end_line).unwrap().end;
+                    line_content.end = self.rope().line_content_range(end_line).unwrap().end;
+                }
                 let clamped_rope_start = line_full.start.max(win_rope.start);
                 let clamped_rope_end = line_content.end.min(win_rope.end);
                 if clamped_rope_start > clamped_rope_end {
@@ -6675,27 +6899,15 @@ impl EditorViewportSurface {
                     continue;
                 }
 
-                let map_start = |rb: usize| -> usize {
-                    let rel = rb.saturating_sub(win_rope.start);
-                    let shifted = if pre_anchor_rope.is_some_and(|a| rb > a) {
-                        rel.saturating_add(pre_len)
-                    } else {
-                        rel
-                    };
-                    win_text.floor_char_boundary(shifted.min(win_text.len()))
+                let (Some(line_win_start), Some(line_win_end)) = (
+                    ime.run_edge(clamped_rope_start, false),
+                    ime.run_edge(clamped_rope_end, true),
+                ) else {
+                    continue;
                 };
-                let map_end = |rb: usize| -> usize {
-                    let rel = rb.saturating_sub(win_rope.start);
-                    let shifted = if pre_anchor_rope.is_some_and(|a| rb >= a) {
-                        rel.saturating_add(pre_len)
-                    } else {
-                        rel
-                    };
-                    win_text.floor_char_boundary(shifted.min(win_text.len()))
-                };
-
-                let line_win_start = map_start(clamped_rope_start);
-                let line_win_end = map_end(clamped_rope_end).max(line_win_start);
+                if line_win_end < line_win_start {
+                    continue;
+                }
 
                 // Shape the exact slice covering the active caret or projected window slice!
                 let target_rel = if doc_line == caret_line {
@@ -6719,12 +6931,25 @@ impl EditorViewportSurface {
                     let vl_win_start = cursor_win;
                     let vl_win_end = if is_last_vl {
                         line_win_end
+                    } else if let (Some(raw), Some(pre)) = (vl.preedit_end, &preedit_win) {
+                        let visible = raw.saturating_sub(ime.preedit_clip_start()).min(pre.len());
+                        (pre.start + visible).clamp(vl_win_start, line_win_end)
                     } else {
                         let vl_rope_end = (line_full.start + vl.line_bytes.end)
                             .clamp(clamped_rope_start, clamped_rope_end);
-                        map_end(vl_rope_end).clamp(vl_win_start, line_win_end)
+                        let Some(end) = ime.run_edge(vl_rope_end, true) else {
+                            continue;
+                        };
+                        end.clamp(vl_win_start, line_win_end)
                     };
                     cursor_win = vl_win_end;
+                    if vl_win_start == vl_win_end
+                        && !vl.display_bytes.is_empty()
+                        && ime.is_preedit_clipped()
+                        && line_has_preedit
+                    {
+                        continue;
+                    }
 
                     let vl_rope_start = ime
                         .window_byte_to_rope_byte(vl_win_start)
@@ -6734,7 +6959,8 @@ impl EditorViewportSurface {
                         .unwrap_or(clamped_rope_end)
                         .max(vl_rope_start);
                     let run_left = code_origin_x + shaped.slice_origin_x + vl.bounds.x;
-                    let has_hard_break = is_last_vl && line_full.end > line_content.end;
+                    let has_hard_break = (is_last_vl && line_full.end > line_content.end)
+                        || win_text[vl_win_start..vl_win_end].ends_with(['\r', '\n']);
 
                     // Explicit zero-width run for empty lines & trailing EOF empty lines!
                     if vl_win_start == vl_win_end {
@@ -6791,19 +7017,22 @@ impl EditorViewportSurface {
                             let x0 = window_byte_x_in_shaped(
                                 pos,
                                 line_full.start,
-                                &win_rope,
-                                &preedit_win,
+                                &ime,
                                 shaped,
                                 EditorAffinity::Downstream,
                             );
-                            let x1 = window_byte_x_in_shaped(
-                                next,
-                                line_full.start,
-                                &win_rope,
-                                &preedit_win,
-                                shaped,
-                                EditorAffinity::Upstream,
-                            );
+                            // The downstream position after a hard break belongs to another row.
+                            let x1 = if win_text[pos..next].starts_with(['\r', '\n']) {
+                                x0
+                            } else {
+                                window_byte_x_in_shaped(
+                                    next,
+                                    line_full.start,
+                                    &ime,
+                                    shaped,
+                                    EditorAffinity::Upstream,
+                                )
+                            };
                             let screen_x0 = code_origin_x + x0.min(x1);
                             let screen_x1 = code_origin_x + x0.max(x1);
                             let width = (screen_x1 - screen_x0).max(0.0);
@@ -7183,26 +7412,24 @@ fn paint_span_underlines(
 fn window_byte_x_in_shaped(
     win_byte: usize,
     line_start_byte: usize,
-    win_rope: &Range<usize>,
-    preedit_win: &Option<Range<usize>>,
+    ime: &WindowedImeSnapshot,
     shaped: &CachedShapedLine,
     affinity: EditorAffinity,
 ) -> f32 {
-    if let Some(p_range) = preedit_win
+    if let Some(p_range) = ime.preedit_window_bytes()
         && win_byte >= p_range.start
         && win_byte <= p_range.end
     {
         return shaped
-            .preedit_x_and_line(win_byte - p_range.start, affinity)
+            .preedit_x_and_line(
+                ime.preedit_clip_start() + win_byte - p_range.start,
+                affinity,
+            )
             .1;
     }
-    let rope_byte = if let Some(p_range) = preedit_win
-        && win_byte > p_range.end
-    {
-        win_rope.start + (win_byte - (p_range.end - p_range.start))
-    } else {
-        win_rope.start + win_byte
-    };
+    let rope_byte = ime
+        .window_byte_to_rope_byte(win_byte)
+        .unwrap_or(line_start_byte);
     let line_rel = rope_byte.saturating_sub(line_start_byte);
     shaped.caret_x_and_line(line_rel, affinity).1
 }
@@ -7385,7 +7612,7 @@ fn compute_smart_newline_payload(
     let start = rope.line_start_byte(line).unwrap_or_default();
     let prefix = rope
         .slice(start..a)
-        .map_or_else(|_| std::borrow::Cow::Borrowed(""), |s| s.to_cow());
+        .map_or(std::borrow::Cow::Borrowed(""), |s| s.to_cow());
     let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
     let mut text = format!("{eol}{indent}");
     let mut advance = text.len();

@@ -5738,6 +5738,7 @@ def main() -> int:
                     "fret-core",
                     "fret-cpu",
                     "fret-data",
+                    "fret-editor",
                     "fret-loader",
                     "fret-render",
                     "fret-syntax",

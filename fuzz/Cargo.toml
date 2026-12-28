@@ -83,6 +83,10 @@ debug = "line-tables-only"
 opt-level = 1
 debug = "line-tables-only"
 
+[profile.dev.package.fret-editor]
+opt-level = 1
+debug = "line-tables-only"
+
 [profile.dev.package.fret-game]
 opt-level = 1
 debug = "line-tables-only"
@@ -127,6 +131,7 @@ fret-compiler = { path = "../crates/fret-compiler" }
 fret-core = { path = "../crates/fret-core" }
 fret-cpu = { path = "../crates/fret-cpu" }
 fret-data = { path = "../crates/fret-data", default-features = false, features = ["hot-reload"] }
+fret-editor = { path = "../kits/fret-editor" }
 fret-loader = { path = "../crates/fret-loader" }
 fret-render = { path = "../crates/fret-render" }
 fret-syntax = { path = "../crates/fret-syntax" }
@@ -244,6 +249,14 @@ bench = false
 [[bin]]
 name = "navigation_stack"
 path = "fuzz_targets/navigation_stack.rs"
+required-features = ["fuzzing"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "editor_engine"
+path = "fuzz_targets/editor_engine.rs"
 required-features = ["fuzzing"]
 test = false
 doc = false

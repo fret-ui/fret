@@ -1,4 +1,4 @@
-//! Bounded, measured prefix checkpoints for unwrapped lines containing virtual text.
+//! Bounded, measured prefix checkpoints for unwrapped source and composition lines.
 use super::*;
 
 const STRIDE: usize = 128;
@@ -27,12 +27,13 @@ impl EditorViewportSurface {
     /// Only measure missing chunks. The cache never retains their source or glyphs.
     pub(super) fn measured_prefix(
         &mut self,
-        range: Range<usize>,
+        source: &LineSource,
         target: SliceTarget,
         key: DisplayKey,
         width: f32,
         cache: &mut TextLayoutCache,
     ) -> MeasuredPrefix {
+        let range = &source.content;
         let margin = self.config.horizontal_slice_margin_px.max(width * 0.5);
         let (goal_byte, goal_x) = match target {
             SliceTarget::TargetByte(b) => (
@@ -70,35 +71,48 @@ impl EditorViewportSurface {
         let tab = self.config.effective_tab_width();
         let mut buf = std::mem::take(&mut self.scratch_display_buf);
         while prefix.byte + STRIDE <= goal_byte {
-            let end = snap_grapheme_ceil_rope(self.rope(), prefix.byte + STRIDE);
+            let end = snap_grapheme_ceil_rope(&source.rope, prefix.byte + STRIDE);
             if end > goal_byte || end >= range.end {
                 break;
             }
             let mut next = prefix;
             next.byte = end;
             next.through = 0.;
-            let mut hint = self.hints.partition_point(|h| h.anchor < prefix.byte);
+            let mut hint = self
+                .hints
+                .partition_point(|h| h.anchor < source.document_byte(prefix.byte, true));
             let mut at = prefix.byte;
             buf.clear();
-            if let Ok(chunks) = self.rope().chunks_in(at..end) {
+            if let Ok(chunks) = source.rope.chunks_in(at..end) {
                 for ch in chunks.flat_map(str::chars) {
-                    while let Some(h) = self.hints.get(hint)
-                        && h.anchor == at
-                    {
-                        append_pill(&mut buf, h);
+                    let raw = source.document_byte(at, true);
+                    while self.hints.get(hint).is_some_and(|h| h.anchor < raw) {
                         hint += 1;
                     }
-                    let virtual_text = match key {
-                        DisplayKey::Ghost(anchor) if anchor == at => Some(self.ghost.as_str()),
-                        DisplayKey::Preedit(_) => self
-                            .ime_preedit
-                            .as_ref()
-                            .filter(|p| p.anchor_byte == at)
-                            .map(|p| p.text.as_str()),
-                        _ => None,
+                    let mut append_hints = |buf: &mut String| {
+                        while let Some(h) = self.hints.get(hint)
+                            && h.anchor == raw
+                        {
+                            append_pill(buf, h);
+                            hint += 1;
+                        }
                     };
-                    if let Some(text) = virtual_text {
-                        for c in text.chars() {
+                    if source.cut.is_empty() {
+                        append_hints(&mut buf);
+                    }
+                    if matches!(key, DisplayKey::Preedit(_))
+                        && let Some(pre) = &self.ime_preedit
+                        && pre.anchor_byte == source.document_byte(at, false)
+                    {
+                        for c in pre.text[pre.display_range(self.rope())].chars() {
+                            append_display(&mut buf, c, &mut next.column, tab);
+                        }
+                    }
+                    if !source.cut.is_empty() {
+                        append_hints(&mut buf);
+                    }
+                    if matches!(key, DisplayKey::Ghost(anchor) if anchor == at) {
+                        for c in self.ghost.chars() {
                             append_display(&mut buf, c, &mut next.column, tab);
                         }
                     }

@@ -1,8 +1,8 @@
 use fret_data::{SandboxLimit, ValidationKind};
 use fret_fuzz::{
     MAX_FRETB_BYTES, MAX_INPUT_BYTES, a11y_actions, asset_uri, blueprint, cpu_raster, data_patch,
-    decode_fretb, expression, layout_bidi, lsp_incremental, patch_batch, sample_fretb,
-    sample_fretb_layer_mutations, sample_fretpak, stateful_ui, streaming_prefix,
+    decode_fretb, editor_engine, expression, layout_bidi, lsp_incremental, patch_batch,
+    sample_fretb, sample_fretb_layer_mutations, sample_fretpak, stateful_ui, streaming_prefix,
 };
 use fret_loader::LoadError;
 
@@ -810,5 +810,70 @@ fn navigation_stack_corpus_and_byte_sweep() {
             (state >> 56) as u8
         });
         navigation_stack::replay(&stream);
+    }
+}
+
+#[test]
+fn editor_engine_corpus_and_differential_sweep() {
+    let over_limit = vec![0x2au8; MAX_INPUT_BYTES + 1];
+    assert!(editor_engine(&over_limit).is_none());
+    assert!(editor_engine(&[]).is_none());
+
+    let mut total_clipped = 0usize;
+    let mut total_whole_word = 0usize;
+    let mut total_non_empty_replaces = 0usize;
+    let mut total_budget_rejections = 0usize;
+    for seed in [
+        include_bytes!("../corpus/editor_engine/crlf_regex_preedit.bin").as_slice(),
+        include_bytes!("../corpus/editor_engine/undo_redo_and_replace.bin").as_slice(),
+        include_bytes!("../corpus/editor_engine/unicode_and_anchors.bin").as_slice(),
+    ] {
+        let report = editor_engine(seed).expect("editor_engine seed runs");
+        assert!(report.max_leaf_count >= 3, "{report:?}");
+        assert!(
+            report.edits_applied + report.regex_scans + report.preedit_projections >= 3,
+            "{report:?}"
+        );
+        total_clipped += report.clipped_projections;
+        total_whole_word += report.whole_word_checks;
+        total_non_empty_replaces += report.non_empty_replaces;
+        total_budget_rejections += report.budget_rejections;
+    }
+    assert!(
+        total_clipped >= 1,
+        "seeds must exercise clipped projections"
+    );
+    assert!(
+        total_whole_word >= 1,
+        "seeds must exercise whole_word checks"
+    );
+    assert!(
+        total_non_empty_replaces >= 1,
+        "seeds must exercise non-empty replace_all"
+    );
+    assert!(
+        total_budget_rejections >= 1,
+        "seeds must exercise replace_all budget rejection"
+    );
+
+    let mut state = 0xed17_02c0_ffee_9500u64;
+    for _ in 0..32 {
+        let mut buf = Vec::with_capacity(64);
+        for _ in 0..64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            buf.push((state >> 56) as u8);
+        }
+        let report = editor_engine(&buf).expect("prng editor_engine stream runs");
+        assert!(report.max_leaf_count >= 3);
+        assert!(
+            report.edits_applied
+                + report.regex_scans
+                + report.literal_scans
+                + report.preedit_projections
+                + report.replace_alls
+                >= 1
+        );
     }
 }

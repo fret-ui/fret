@@ -10,22 +10,22 @@ use std::ops::Range;
 use crate::{
     ChangeError, ChangeSet, EditorDocument, HistoryGroupKind, MultiCursorEdit, Rope,
     SelectionRange, SelectionSet, TextEdit,
-    regex_nfa::{LinearRegex, RegexError, RegexOptions, RegexScratch},
-    rope::build_kmp_table,
-    selection::{
-        is_word_char, next_grapheme_boundary_rope, prev_grapheme_boundary_rope,
-        snap_grapheme_floor_rope,
+    regex_nfa::{
+        DEFAULT_MAX_STEPS, LinearRegex, RegexError, RegexOptions, RegexScratch, ScanOutcome,
     },
+    rope::build_kmp_table,
+    selection::{is_word_char, snap_grapheme_floor_rope},
 };
 
 /// Default maximum number of document-wide matches indexed for overview rulers and counts.
 pub const DEFAULT_MAX_INDEXED_MATCHES: usize = 100_000;
 /// Default upper bound on matches projected into a single visible viewport window.
 pub const DEFAULT_MAX_WINDOW_MATCHES: usize = 4_096;
-/// Bounded window chunk size for cross-line regex scanning (never flattens a 100k-line `Rope`).
-const MULTILINE_REGEX_CHUNK_BYTES: usize = 32 * 1024;
-/// Overlap retained across adjacent multiline regex chunks so cross-boundary matches are preserved.
-const MULTILINE_REGEX_OVERLAP_BYTES: usize = 4 * 1024;
+
+/// Maximum edits in a default atomic replacement plan.
+pub const DEFAULT_MAX_REPLACE_MATCHES: usize = 100_000;
+/// Maximum cumulative inserted UTF-8 bytes in a default replacement plan (16 MiB).
+pub const DEFAULT_MAX_REPLACE_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Literal or regex search policy. Case-insensitive matching uses Unicode lowercase folding.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,6 +93,7 @@ struct LiteralScratch {
     starts: Vec<Option<usize>>,
     scratch: String,
     lower: String,
+    continuation: Option<(usize, usize, Option<char>)>,
 }
 
 impl LiteralScratch {
@@ -117,28 +118,41 @@ fn scan_literal_precompiled(
     range: Range<usize>,
     state: &mut LiteralScratch,
     mut visit: impl FnMut(SearchMatch) -> bool,
-) {
+) -> ScanOutcome {
     if pat.is_empty() || range.is_empty() || range.start >= rope.len_bytes() {
-        return;
+        return ScanOutcome::Complete;
     }
-    let start = snap_grapheme_floor_rope(rope, range.start);
-    let end = snap_grapheme_floor_rope(rope, range.end.min(rope.len_bytes()));
+    // A logical line start is already a grapheme break, even across rope leaves.
+    let floor = |at| match rope.char_before(at) {
+        Some('\n') => at,
+        Some('\r') if rope.char_at(at) != Some('\n') => at,
+        _ => snap_grapheme_floor_rope(rope, at),
+    };
+    let start = floor(range.start);
+    let end = floor(range.end.min(rope.len_bytes()));
     if end <= start {
-        return;
+        return ScanOutcome::Complete;
     }
-    state.starts.clear();
+    let resume = state.continuation.take();
+    if resume.is_none() {
+        state.starts.clear();
+    }
     state.starts.resize(pat.len(), None);
     state.scratch.clear();
     state.lower.clear();
 
     let (mut index, mut matched, mut pos) = (0, 0, start);
-    let mut before = if options.whole_word && start > 0 {
-        rope.char_at(prev_grapheme_boundary_rope(rope, start))
+    let mut before = if let Some((idx, n, prev)) = resume {
+        index = idx;
+        matched = n;
+        prev
+    } else if options.whole_word && start > 0 {
+        rope.char_before(start)
     } else {
         None
     };
     let Ok(mut chunks) = rope.chunks_in(start..end) else {
-        return;
+        return ScanOutcome::Cancelled;
     };
     while let Some(chunk) = chunks.next() {
         state.scratch.push_str(chunk);
@@ -195,17 +209,21 @@ fn scan_literal_precompiled(
                                 end: to,
                             })
                         {
-                            return;
+                            return ScanOutcome::Stopped;
                         }
                     }
                 }
             }
-            before = cluster.chars().next();
+            before = cluster.chars().next_back();
             used += cluster.len();
             pos += cluster.len();
         }
         state.scratch.clear();
     }
+    if end < rope.len_bytes() {
+        state.continuation = Some((index, matched, before));
+    }
+    ScanOutcome::Complete
 }
 
 impl SearchOptions {
@@ -376,6 +394,88 @@ impl SearchQuery {
     }
 }
 
+/// Failure to build or apply an atomic document replacement.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ReplaceError {
+    /// Enumeration did not finish against the originating snapshot.
+    Incomplete(ScanOutcome),
+    /// The plan exceeded its edit count, expanded byte limit, or allocation capacity.
+    OutputBudgetExceeded,
+    /// The edit failed validation or application.
+    Change(ChangeError),
+}
+
+impl From<ChangeError> for ReplaceError {
+    fn from(error: ChangeError) -> Self {
+        Self::Change(error)
+    }
+}
+
+impl std::fmt::Display for ReplaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Incomplete(reason) => write!(f, "search incomplete ({reason:?})"),
+            Self::OutputBudgetExceeded => f.write_str("replacement output budget exceeded"),
+            Self::Change(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReplaceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Change(error) => Some(error),
+            Self::Incomplete(_) | Self::OutputBudgetExceeded => None,
+        }
+    }
+}
+
+impl From<Range<usize>> for SearchMatch {
+    fn from(r: Range<usize>) -> Self {
+        Self::new(r.start, r.end)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ScanKey {
+    rope: Rope,
+    revision: u64,
+    query_gen: u64,
+    cap: usize,
+}
+
+impl ScanKey {
+    fn new(rope: &Rope, revision: u64, query_gen: u64, cap: usize) -> Self {
+        Self {
+            rope: rope.clone(),
+            revision,
+            query_gen,
+            cap,
+        }
+    }
+    fn matches(&self, other: &Self) -> bool {
+        self.revision == other.revision
+            && self.query_gen == other.query_gen
+            && self.cap == other.cap
+            && self.rope.ptr_eq(&other.rope)
+    }
+}
+
+fn push_match(out: &mut Vec<SearchMatch>, cap: usize, m: SearchMatch) -> bool {
+    if out
+        .last()
+        .is_some_and(|prev| prev.end > m.start || *prev == m)
+    {
+        return true;
+    }
+    if out.len() >= cap {
+        return false;
+    }
+    out.push(m);
+    true
+}
+
 /// Stateful, incremental, bounded-window find & replace session supporting both literal search
 /// and ReDoS-proof linear NFA regex search with capture-group replacement (`$0`, `$1`..`$9`, `$$`).
 ///
@@ -392,7 +492,11 @@ pub struct SearchSession {
     literal_scratch: LiteralScratch,
 
     window_ranges: Vec<Range<usize>>,
-    window_revision: u64,
+    query_gen: u64,
+    step_budget: usize,
+    last_outcome: ScanOutcome,
+    window_key: Option<ScanKey>,
+    window_outcome: ScanOutcome,
     window_matches: Vec<SearchMatch>,
     window_truncated: bool,
 
@@ -402,13 +506,17 @@ pub struct SearchSession {
     indexed_matches: Vec<SearchMatch>,
     max_indexed_matches: usize,
     scan_cursor_line: usize,
-    scan_revision: u64,
+    index_key: Option<ScanKey>,
+    index_outcome: ScanOutcome,
+    index_regex: RegexScratch,
+    index_literal: LiteralScratch,
     scan_complete: bool,
     scan_truncated: bool,
 
-    line_scratch: String,
     regex_scratch: RegexScratch,
     replace_scratch: String,
+    max_replace_matches: usize,
+    max_replace_output_bytes: usize,
 }
 
 impl Default for SearchSession {
@@ -429,7 +537,11 @@ impl SearchSession {
             literal_kmp: Vec::new(),
             literal_scratch: LiteralScratch::default(),
             window_ranges: Vec::new(),
-            window_revision: 0,
+            query_gen: 0,
+            step_budget: DEFAULT_MAX_STEPS,
+            last_outcome: ScanOutcome::Complete,
+            window_key: None,
+            window_outcome: ScanOutcome::Complete,
             window_matches: Vec::new(),
             window_truncated: false,
             active_match: None,
@@ -437,22 +549,22 @@ impl SearchSession {
             indexed_matches: Vec::new(),
             max_indexed_matches: DEFAULT_MAX_INDEXED_MATCHES,
             scan_cursor_line: 0,
-            scan_revision: 0,
+            index_key: None,
+            index_outcome: ScanOutcome::Complete,
+            index_regex: RegexScratch::new(),
+            index_literal: LiteralScratch::default(),
             scan_complete: true,
             scan_truncated: false,
-            line_scratch: String::new(),
             regex_scratch: RegexScratch::new(),
             replace_scratch: String::new(),
+            max_replace_matches: DEFAULT_MAX_REPLACE_MATCHES,
+            max_replace_output_bytes: DEFAULT_MAX_REPLACE_OUTPUT_BYTES,
         }
     }
 
     /// Pre-warms scratch, KMP, regex, and window match capacities so steady-state frame sync
     /// allocates `0 B` even while a search query is active.
     pub fn prewarm(&mut self, line_bytes: usize, window_matches: usize) {
-        if self.line_scratch.capacity() < line_bytes {
-            self.line_scratch
-                .reserve(line_bytes - self.line_scratch.len());
-        }
         if self.window_matches.capacity() < window_matches {
             self.window_matches
                 .reserve(window_matches - self.window_matches.len());
@@ -463,13 +575,41 @@ impl SearchSession {
         self.literal_scratch
             .prewarm(self.literal_kmp.len().max(64), line_bytes.max(2048));
         if let Some(regex) = &self.compiled_regex {
-            self.regex_scratch.prewarm(regex.state_count());
+            self.regex_scratch
+                .prewarm_for_bytes(regex.state_count(), line_bytes);
         }
+    }
+
+    /// Limits the number of edits and cumulative inserted bytes of each [`Self::replace_all`].
+    pub fn set_replace_budget(&mut self, max_matches: usize, max_output_bytes: usize) {
+        self.max_replace_matches = max_matches;
+        self.max_replace_output_bytes = max_output_bytes;
     }
 
     /// Sets the upper bound on document-wide indexed matches stored for overview rulers.
     pub fn set_max_indexed_matches(&mut self, max_matches: usize) {
-        self.max_indexed_matches = max_matches.max(1);
+        if self.max_indexed_matches != max_matches {
+            self.max_indexed_matches = max_matches;
+            self.index_key = None;
+            self.indexed_matches.clear();
+            self.scan_complete = !self.is_active();
+            self.scan_truncated = false;
+        }
+    }
+
+    /// Sets the total regex work budget per scan (shared across all index batches).
+    pub fn set_step_budget(&mut self, steps: usize) {
+        if self.step_budget != steps {
+            self.step_budget = steps;
+            self.invalidate_caches();
+            self.scan_complete = !self.is_active();
+        }
+    }
+
+    /// Outcome of the most recent scan, including cache hits.
+    #[must_use]
+    pub const fn last_scan_outcome(&self) -> ScanOutcome {
+        self.last_outcome
     }
 
     /// Installs a new [`SearchQuery`], precompiling the KMP table or linear NFA immediately.
@@ -539,12 +679,14 @@ impl SearchSession {
 
     fn invalidate_caches(&mut self) {
         self.window_ranges.clear();
-        self.window_revision = 0;
+        self.window_key = None;
+        self.query_gen = self.query_gen.wrapping_add(1);
+        self.last_outcome = ScanOutcome::Complete;
         self.window_matches.clear();
         self.window_truncated = false;
         self.indexed_matches.clear();
         self.scan_cursor_line = 0;
-        self.scan_revision = 0;
+        self.index_key = None;
         self.scan_complete = false;
         self.scan_truncated = false;
     }
@@ -617,9 +759,7 @@ impl SearchSession {
     #[inline]
     pub fn set_active_match(&mut self, active: Option<SearchMatch>) {
         self.active_match = active;
-        if active.is_none() {
-            self.active_rope = None;
-        }
+        self.active_rope = None;
     }
 
     /// Sets the active match explicitly bound to `rope`'s current snapshot.
@@ -643,7 +783,7 @@ impl SearchSession {
         self.indexed_matches.len()
     }
 
-    /// Whether [`Self::scan_document_incremental`] has reached the end of the document.
+    /// Whether indexing has finished or stopped at a limit. See [`Self::is_scan_truncated`].
     #[inline]
     #[must_use]
     pub const fn is_scan_complete(&self) -> bool {
@@ -673,8 +813,8 @@ impl SearchSession {
         self.sync_line_ranges(rope, revision, &slice, DEFAULT_MAX_WINDOW_MATCHES);
     }
 
-    /// Synchronizes [`Self::window_matches`] over disjoint visible logical-line runs (skipping
-    /// collapsed fold bodies completely!) with an explicit per-frame match cap (`0 B` once warmed).
+    /// Synchronizes [`Self::window_matches`] over visible logical-line runs with a per-frame cap.
+    /// Multiline regexes may read outside these runs to resolve crossing matches.
     pub fn sync_line_ranges(
         &mut self,
         rope: &Rope,
@@ -682,176 +822,104 @@ impl SearchSession {
         ranges: &[Range<usize>],
         max_matches: usize,
     ) {
+        self.last_outcome = ScanOutcome::Complete;
         if !self.is_active() {
-            if !self.window_matches.is_empty() {
-                self.window_matches.clear();
-            }
-            self.window_ranges.clear();
-            self.window_revision = revision;
-            self.window_truncated = false;
             return;
         }
-        let total = rope.line_count();
-        let cap = max_matches.max(1);
-
-        // Fast-path identity check (`0 B` when revision and ranges are unchanged).
-        if self.window_revision == revision
-            && self.window_ranges.len() == ranges.len()
-            && self.window_ranges.iter().zip(ranges).all(|(cached, req)| {
-                let s = req.start.min(total);
-                let e = req.end.min(total).max(s);
-                *cached == (s..e)
-            })
+        let stale_index = self
+            .index_key
+            .as_ref()
+            .is_some_and(|key| key.revision != revision || !key.rope.ptr_eq(rope));
+        if stale_index {
+            self.index_key = None;
+            self.indexed_matches.clear();
+            self.scan_complete = false;
+            self.scan_truncated = false;
+            self.scan_cursor_line = 0;
+        }
+        if stale_index
+            || self
+                .active_rope
+                .as_ref()
+                .is_some_and(|bound| !bound.ptr_eq(rope))
         {
+            self.set_active_match(None);
+        }
+        let key = ScanKey::new(rope, revision, self.query_gen, max_matches);
+        if self.window_key.as_ref().is_some_and(|k| k.matches(&key)) && self.window_ranges == ranges
+        {
+            self.last_outcome = self.window_outcome;
             return;
         }
-
+        self.window_key = Some(key);
         self.window_ranges.clear();
-        for req in ranges {
-            let s = req.start.min(total);
-            let e = req.end.min(total).max(s);
-            if s < e {
-                self.window_ranges.push(s..e);
-            }
-        }
-        self.window_revision = revision;
+        self.window_ranges.extend_from_slice(ranges);
         self.window_matches.clear();
-        self.window_truncated = false;
-
-        let is_multiline = self.is_multiline_query();
-        let mut idx = 0usize;
-        while idx < self.window_ranges.len() && !self.window_truncated {
-            let line_run = self.window_ranges[idx].clone();
-            idx += 1;
-            let start_byte = rope.line_start_byte(line_run.start).unwrap_or(0);
-            let end_byte = if line_run.end < total {
-                rope.line_start_byte(line_run.end)
-                    .unwrap_or_else(|| rope.len_bytes())
-            } else {
-                rope.len_bytes()
-            };
-
-            match self.query.as_ref() {
-                Some(SearchQuery::Literal { options, .. }) => {
-                    let opts = *options;
-                    scan_literal_precompiled(
-                        opts,
-                        rope,
-                        self.literal_folded.as_bytes(),
-                        &self.literal_kmp,
-                        start_byte..end_byte,
-                        &mut self.literal_scratch,
-                        |m| {
-                            if self
-                                .window_matches
-                                .last()
-                                .is_none_or(|prev| prev.end <= m.start)
-                            {
-                                if self.window_matches.len() >= cap {
-                                    self.window_truncated = true;
-                                    return false;
-                                }
-                                self.window_matches.push(m);
-                            }
-                            true
-                        },
-                    );
+        let indexed = self.complete_index_for(rope)
+            && self
+                .compiled_regex
+                .as_ref()
+                .is_some_and(LinearRegex::can_match_newline);
+        let mut remaining = self.step_budget;
+        for lines in ranges {
+            self.literal_scratch.continuation = None;
+            if lines.is_empty() || lines.start >= rope.line_count() {
+                continue;
+            }
+            let start = rope.line_start_byte(lines.start).unwrap_or(0);
+            let end = rope.line_start_byte(lines.end).unwrap_or(rope.len_bytes());
+            let mut visit = |m: SearchMatch| {
+                // An empty match at the next line start belongs to that line's window.
+                if m.start == end && lines.end < rope.line_count() {
+                    return true;
                 }
-                Some(SearchQuery::Regex { .. }) => {
-                    if is_multiline {
-                        self.scan_multiline_regex_window(rope, start_byte..end_byte, cap);
-                    } else if let Some(regex) = self.compiled_regex.as_ref() {
-                        for line_idx in line_run {
-                            if self.window_matches.len() >= cap {
-                                self.window_truncated = true;
-                                break;
-                            }
-                            let Some(line_start) = rope.line_start_byte(line_idx) else {
-                                continue;
-                            };
-                            let _ = rope.write_line_to(line_idx, false, &mut self.line_scratch);
-                            let mut hit_cap = false;
-                            regex.find_all_with_scratch(
-                                &self.line_scratch,
-                                &mut self.regex_scratch,
-                                |caps| {
-                                    if self.window_matches.len() >= cap {
-                                        hit_cap = true;
-                                        return false;
-                                    }
-                                    let r = caps.full_match();
-                                    self.window_matches.push(SearchMatch::new(
-                                        line_start + r.start,
-                                        line_start + r.end,
-                                    ));
-                                    true
-                                },
-                            );
-                            if hit_cap {
-                                self.window_truncated = true;
-                                break;
-                            }
-                        }
+                push_match(&mut self.window_matches, max_matches, m)
+            };
+            if indexed {
+                let first = self
+                    .indexed_matches
+                    .partition_point(|m| m.end <= start && m.start < start);
+                for &m in &self.indexed_matches[first..] {
+                    if m.start > end || (m.start == end && lines.end < rope.line_count()) {
+                        break;
+                    }
+                    if !visit(m) {
+                        self.last_outcome = ScanOutcome::Stopped;
+                        break;
                     }
                 }
-                None => {}
+            } else if let Some(regex) = &self.compiled_regex {
+                self.last_outcome = regex.scan_window(
+                    rope,
+                    start..end,
+                    lines.end >= rope.line_count(),
+                    &mut self.regex_scratch,
+                    remaining,
+                    |caps| visit(caps.full_match().into()),
+                );
+                remaining -= self.regex_scratch.last_step_count();
+            } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+                self.last_outcome = scan_literal_precompiled(
+                    *options,
+                    rope,
+                    self.literal_folded.as_bytes(),
+                    &self.literal_kmp,
+                    start..end,
+                    &mut self.literal_scratch,
+                    visit,
+                );
             }
-        }
-    }
-
-    fn scan_multiline_regex_window(&mut self, rope: &Rope, byte_range: Range<usize>, cap: usize) {
-        let Some(regex) = self.compiled_regex.as_ref() else {
-            return;
-        };
-        let mut cursor = snap_grapheme_floor_rope(rope, byte_range.start.min(rope.len_bytes()));
-        let limit = snap_grapheme_floor_rope(rope, byte_range.end.min(rope.len_bytes()));
-        while cursor < limit && !self.window_truncated {
-            let chunk_end = snap_grapheme_floor_rope(
-                rope,
-                cursor
-                    .saturating_add(MULTILINE_REGEX_CHUNK_BYTES)
-                    .min(limit),
-            );
-            let effective_end = if chunk_end <= cursor {
-                next_grapheme_boundary_rope(rope, cursor).min(limit)
-            } else {
-                chunk_end
-            };
-            self.line_scratch.clear();
-            if let Ok(slice) = rope.slice(cursor..effective_end) {
-                slice.append_to(&mut self.line_scratch);
-            }
-            let mut hit_cap = false;
-            regex.find_all_with_scratch(&self.line_scratch, &mut self.regex_scratch, |caps| {
-                let r = caps.full_match();
-                let abs = SearchMatch::new(cursor + r.start, cursor + r.end);
-                if self.window_matches.last().is_none_or(|prev| {
-                    abs.start >= prev.end && (abs.start > prev.start || abs.end > prev.end)
-                }) {
-                    if self.window_matches.len() >= cap {
-                        hit_cap = true;
-                        return false;
-                    }
-                    self.window_matches.push(abs);
-                }
-                true
-            });
-            if hit_cap {
-                self.window_truncated = true;
+            if !self.last_outcome.is_complete() {
                 break;
             }
-            if effective_end >= limit {
-                break;
-            }
-            let advance = effective_end
-                .saturating_sub(MULTILINE_REGEX_OVERLAP_BYTES)
-                .max(cursor + 1);
-            cursor = snap_grapheme_floor_rope(rope, advance);
         }
+        self.window_outcome = self.last_outcome;
+        self.window_truncated = !self.window_outcome.is_complete();
     }
 
-    /// Advances the incremental document-wide match index by at most `line_budget` logical lines,
-    /// preserving cross-batch overlap for multiline queries and returning `true` once complete.
+    /// Advances the document index by up to `line_budget` lines. Returns `true` when no
+    /// more work is pending, including a truncated scan. Check [`Self::last_scan_outcome`]
+    /// for completeness. Window synchronization and navigation use separate scratch.
     pub fn scan_document_incremental(
         &mut self,
         rope: &Rope,
@@ -859,443 +927,182 @@ impl SearchSession {
         line_budget: usize,
     ) -> bool {
         if !self.is_active() {
-            self.scan_complete = true;
+            self.last_outcome = ScanOutcome::Complete;
             return true;
         }
-        if self.scan_revision != revision {
+        let cap = self.max_indexed_matches;
+        let key = ScanKey::new(rope, revision, self.query_gen, cap);
+        if !self.index_key.as_ref().is_some_and(|k| k.matches(&key)) {
+            self.index_key = Some(key);
             self.indexed_matches.clear();
             self.scan_cursor_line = 0;
-            self.scan_revision = revision;
             self.scan_complete = false;
             self.scan_truncated = false;
+            self.index_literal.continuation = None;
+            if let Some(regex) = &self.compiled_regex {
+                regex.begin(&mut self.index_regex, 0..rope.len_bytes(), self.step_budget);
+            }
         }
         if self.scan_complete {
+            self.last_outcome = self.index_outcome;
             return true;
         }
-
-        let total_lines = rope.line_count();
-        let budget = line_budget.max(1);
+        let total = rope.line_count();
         let end_line = self
             .scan_cursor_line
-            .saturating_add(budget)
-            .min(total_lines);
-        let is_multiline = self.is_multiline_query();
-
-        let raw_start_byte = rope.line_start_byte(self.scan_cursor_line).unwrap_or(0);
-        let end_byte = if end_line < total_lines {
-            rope.line_start_byte(end_line)
-                .unwrap_or_else(|| rope.len_bytes())
-        } else {
-            rope.len_bytes()
+            .saturating_add(line_budget.max(1))
+            .min(total);
+        let pause =
+            (end_line < total).then(|| rope.line_start_byte(end_line).unwrap_or(rope.len_bytes()));
+        let mut capped = false;
+        let mut visit = |m| {
+            capped = !push_match(&mut self.indexed_matches, cap, m);
+            !capped
         };
-
-        // For multiline patterns, step back slightly so cross-batch matches are never split.
-        let overlap = if is_multiline && self.scan_cursor_line > 0 {
-            self.literal_folded.len().max(MULTILINE_REGEX_OVERLAP_BYTES)
-        } else {
-            0
-        };
-        let min_unconsumed_start = self
-            .indexed_matches
-            .last()
-            .map_or(0, |m| if m.end > m.start { m.end } else { m.end + 1 });
-        let scan_start_byte = if overlap > 0 {
-            snap_grapheme_floor_rope(
+        let outcome = if let Some(regex) = &self.compiled_regex {
+            regex.resume_rope(rope, &mut self.index_regex, pause, |caps| {
+                visit(caps.full_match().into())
+            })
+        } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+            let start = rope.line_start_byte(self.scan_cursor_line).unwrap_or(0);
+            scan_literal_precompiled(
+                *options,
                 rope,
-                raw_start_byte
-                    .saturating_sub(overlap)
-                    .max(min_unconsumed_start),
+                self.literal_folded.as_bytes(),
+                &self.literal_kmp,
+                start..pause.unwrap_or(rope.len_bytes()),
+                &mut self.index_literal,
+                visit,
             )
         } else {
-            raw_start_byte
+            ScanOutcome::Cancelled
         };
-
-        match self.query.as_ref() {
-            Some(SearchQuery::Literal { options, .. }) => {
-                let opts = *options;
-                scan_literal_precompiled(
-                    opts,
-                    rope,
-                    self.literal_folded.as_bytes(),
-                    &self.literal_kmp,
-                    scan_start_byte..end_byte,
-                    &mut self.literal_scratch,
-                    |m| {
-                        if self
-                            .indexed_matches
-                            .last()
-                            .is_none_or(|prev| prev.end <= m.start)
-                        {
-                            if self.indexed_matches.len() >= self.max_indexed_matches {
-                                self.scan_truncated = true;
-                                return false;
-                            }
-                            self.indexed_matches.push(m);
-                        }
-                        true
-                    },
-                );
-            }
-            Some(SearchQuery::Regex { .. }) => {
-                if is_multiline {
-                    self.scan_multiline_regex_into_index(rope, scan_start_byte..end_byte);
-                } else if let Some(regex) = self.compiled_regex.as_ref() {
-                    for line_idx in self.scan_cursor_line..end_line {
-                        let Some(line_start) = rope.line_start_byte(line_idx) else {
-                            continue;
-                        };
-                        let _ = rope.write_line_to(line_idx, false, &mut self.line_scratch);
-                        let mut capped = false;
-                        regex.find_all_with_scratch(
-                            &self.line_scratch,
-                            &mut self.regex_scratch,
-                            |caps| {
-                                if self.indexed_matches.len() >= self.max_indexed_matches {
-                                    capped = true;
-                                    return false;
-                                }
-                                let r = caps.full_match();
-                                self.indexed_matches.push(SearchMatch::new(
-                                    line_start + r.start,
-                                    line_start + r.end,
-                                ));
-                                true
-                            },
-                        );
-                        if capped {
-                            self.scan_truncated = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            None => {}
-        }
-
         self.scan_cursor_line = end_line;
-        if self.scan_cursor_line >= total_lines || self.scan_truncated {
-            self.scan_complete = true;
+        self.scan_truncated = capped
+            || matches!(
+                outcome,
+                ScanOutcome::BudgetExceeded | ScanOutcome::Cancelled
+            );
+        self.scan_complete = pause.is_none() || self.scan_truncated;
+        if self.scan_complete && !self.scan_truncated && self.window_truncated {
+            self.window_key = None;
         }
+        self.index_outcome = if self.scan_complete {
+            outcome
+        } else {
+            ScanOutcome::Stopped
+        };
+        self.last_outcome = self.index_outcome;
         self.scan_complete
     }
 
-    fn scan_multiline_regex_into_index(&mut self, rope: &Rope, byte_range: Range<usize>) {
-        let Some(regex) = self.compiled_regex.as_ref() else {
-            return;
-        };
-        let mut cursor = snap_grapheme_floor_rope(rope, byte_range.start.min(rope.len_bytes()));
-        let limit = snap_grapheme_floor_rope(rope, byte_range.end.min(rope.len_bytes()));
-        while cursor < limit && !self.scan_truncated {
-            let chunk_end = snap_grapheme_floor_rope(
-                rope,
-                cursor
-                    .saturating_add(MULTILINE_REGEX_CHUNK_BYTES)
-                    .min(limit),
-            );
-            let effective_end = if chunk_end <= cursor {
-                next_grapheme_boundary_rope(rope, cursor).min(limit)
-            } else {
-                chunk_end
-            };
-            self.line_scratch.clear();
-            if let Ok(slice) = rope.slice(cursor..effective_end) {
-                slice.append_to(&mut self.line_scratch);
-            }
-            let mut capped = false;
-            regex.find_all_with_scratch(&self.line_scratch, &mut self.regex_scratch, |caps| {
-                let r = caps.full_match();
-                let abs = SearchMatch::new(cursor + r.start, cursor + r.end);
-                if self.indexed_matches.last().is_none_or(|prev| {
-                    abs.start >= prev.end && (abs.start > prev.start || abs.end > prev.end)
-                }) {
-                    if self.indexed_matches.len() >= self.max_indexed_matches {
-                        capped = true;
-                        return false;
-                    }
-                    self.indexed_matches.push(abs);
-                }
-                true
-            });
-            if capped {
-                self.scan_truncated = true;
-                break;
-            }
-            if effective_end >= limit {
-                break;
-            }
-            let advance = effective_end
-                .saturating_sub(MULTILINE_REGEX_OVERLAP_BYTES)
-                .max(cursor + 1);
-            cursor = snap_grapheme_floor_rope(rope, advance);
-        }
-    }
-
-    /// Finds the next match at or after `from_byte` (wrapping once around EOF) without flattening
-    /// `rope`, advancing past an active zero-width match so repeated calls never stick, and binds
-    /// [`Self::active_match`] to `rope`.
+    /// Finds the next non-overlapping match starting at or after `from_byte`, wrapping once.
     pub fn find_next(&mut self, rope: &Rope, from_byte: usize) -> Option<SearchMatch> {
-        if !self.is_active() {
-            self.active_match = None;
-            self.active_rope = None;
-            return None;
-        }
-        let doc_len = rope.len_bytes();
-        let mut clamped_from = snap_grapheme_floor_rope(rope, from_byte.min(doc_len));
-
-        // Zero-width progression (P2-01): if sitting directly on the previous zero-width active
-        // match on the same rope, advance by one valid cursor boundary (wrapping once at EOF).
-        if let Some(prev) = self.active_match
-            && prev.start == prev.end
-            && prev.start == clamped_from
-            && self.active_rope.as_ref().is_some_and(|r| r.ptr_eq(rope))
-        {
-            if clamped_from < doc_len {
-                clamped_from = next_grapheme_boundary_rope(rope, clamped_from);
-            } else {
-                clamped_from = 0;
-            }
-        }
-
-        let is_multiline = self.is_multiline_query();
-        let found = match self.query.as_ref()? {
-            SearchQuery::Literal { needle, options } => {
-                options.find_next(rope, needle, clamped_from)
-            }
-            SearchQuery::Regex { .. } => {
-                if is_multiline {
-                    self.find_next_multiline_regex(rope, clamped_from)
-                } else {
-                    self.find_next_regex_lines(rope, clamped_from)
-                }
-            }
-        };
-        self.active_match = found;
-        self.active_rope = found.map(|_| rope.clone());
-        found
+        self.navigate(rope, from_byte, false)
     }
 
-    /// Finds the previous match ending at or before `from_byte` (wrapping once around BOF) without
-    /// flattening `rope`, stepping past an active zero-width match, and binds [`Self::active_match`]
-    /// to `rope`.
+    /// Finds the previous non-overlapping match ending at or before `from_byte`, wrapping once.
     pub fn find_prev(&mut self, rope: &Rope, from_byte: usize) -> Option<SearchMatch> {
-        if !self.is_active() {
-            self.active_match = None;
-            self.active_rope = None;
-            return None;
-        }
-        let doc_len = rope.len_bytes();
-        let clamped_from = snap_grapheme_floor_rope(rope, from_byte.min(doc_len));
-        let strict_before = self.active_match.is_some_and(|prev| {
-            prev.start == prev.end
-                && prev.start == clamped_from
-                && self.active_rope.as_ref().is_some_and(|r| r.ptr_eq(rope))
-        });
-
-        let is_multiline = self.is_multiline_query();
-        let found = match self.query.as_ref()? {
-            SearchQuery::Literal { needle, options } => {
-                options.find_prev(rope, needle, clamped_from)
-            }
-            SearchQuery::Regex { .. } => {
-                if is_multiline {
-                    self.find_prev_multiline_regex(rope, clamped_from, strict_before)
-                } else {
-                    self.find_prev_regex_lines(rope, clamped_from, strict_before)
-                }
-            }
-        };
-        self.active_match = found;
-        self.active_rope = found.map(|_| rope.clone());
-        found
+        self.navigate(rope, from_byte, true)
     }
 
-    fn find_next_regex_lines(&mut self, rope: &Rope, from_byte: usize) -> Option<SearchMatch> {
-        let regex = self.compiled_regex.as_ref()?;
-        let total = rope.line_count();
-        if total == 0 {
-            return None;
+    fn complete_index_for(&self, rope: &Rope) -> bool {
+        self.scan_complete
+            && !self.scan_truncated
+            && self.index_outcome.is_complete()
+            && self
+                .index_key
+                .as_ref()
+                .is_some_and(|key| key.rope.ptr_eq(rope) && key.query_gen == self.query_gen)
+    }
+
+    fn navigate(&mut self, rope: &Rope, from: usize, backwards: bool) -> Option<SearchMatch> {
+        let from = from.min(rope.len_bytes());
+        let skip_empty = self.active_match == Some(SearchMatch::new(from, from))
+            && self.active_rope.as_ref().is_some_and(|r| r.ptr_eq(rope));
+        self.navigate_from(rope, from, backwards, skip_empty)
+    }
+
+    fn navigate_from(
+        &mut self,
+        rope: &Rope,
+        from: usize,
+        backwards: bool,
+        skip_empty: bool,
+    ) -> Option<SearchMatch> {
+        self.literal_scratch.continuation = None;
+        if self.complete_index_for(rope) {
+            let hits = &self.indexed_matches;
+            let result = if backwards {
+                let i = hits.partition_point(|m| {
+                    m.end < from || (m.end == from && !(skip_empty && m.start == from))
+                });
+                hits[..i].last().or(hits.last())
+            } else {
+                let i = hits.partition_point(|m| {
+                    m.start < from || (skip_empty && m.start == from && m.end == from)
+                });
+                hits.get(i).or(hits.first())
+            }
+            .copied();
+            self.last_outcome = ScanOutcome::Complete;
+            self.set_active_match_for_rope(rope, result);
+            return result;
         }
-        let start_line = rope.byte_to_line(from_byte);
-        for offset in 0..=total {
-            let line_idx = (start_line + offset) % total;
-            let line_start = rope.line_start_byte(line_idx)?;
-            let _ = rope.write_line_to(line_idx, false, &mut self.line_scratch);
-            let min_local = if offset == 0 {
-                from_byte
-                    .saturating_sub(line_start)
-                    .min(self.line_scratch.len())
-            } else {
-                0
-            };
-            let max_local = if offset == total {
-                from_byte
-                    .saturating_sub(line_start)
-                    .min(self.line_scratch.len())
-            } else {
-                self.line_scratch.len()
-            };
-            let mut hit = None;
-            regex.find_all_with_scratch(&self.line_scratch, &mut self.regex_scratch, |caps| {
-                let r = caps.full_match();
-                if r.start >= min_local && (offset < total || r.start < max_local) {
-                    hit = Some(SearchMatch::new(line_start + r.start, line_start + r.end));
+        let mut wrap = None;
+        let mut found = None;
+        let mut previous_end = 0;
+        let mut visit = |m: SearchMatch| {
+            if m.start < previous_end {
+                return true;
+            }
+            previous_end = m.end;
+            if backwards || wrap.is_none() {
+                wrap = Some(m);
+            }
+            if skip_empty && m.start == from && m.end == from {
+                return true;
+            }
+            if backwards {
+                if m.end <= from {
+                    found = Some(m);
+                } else if found.is_some() {
                     return false;
                 }
-                true
-            });
-            if hit.is_some() {
-                return hit;
+            } else if m.start >= from {
+                found = Some(m);
+                return false;
             }
-        }
-        None
-    }
-
-    fn find_prev_regex_lines(
-        &mut self,
-        rope: &Rope,
-        from_byte: usize,
-        strict_before: bool,
-    ) -> Option<SearchMatch> {
-        let regex = self.compiled_regex.as_ref()?;
-        let total = rope.line_count();
-        if total == 0 {
-            return None;
-        }
-        let start_line = rope.byte_to_line(from_byte);
-        for step in 0..=total {
-            let line_idx = (start_line + total - (step % total)) % total;
-            let line_start = rope.line_start_byte(line_idx)?;
-            let _ = rope.write_line_to(line_idx, false, &mut self.line_scratch);
-            let limit_local = if step == 0 {
-                Some(
-                    from_byte
-                        .saturating_sub(line_start)
-                        .min(self.line_scratch.len()),
-                )
-            } else {
-                None
-            };
-            let mut last_hit = None;
-            regex.find_all_with_scratch(&self.line_scratch, &mut self.regex_scratch, |caps| {
-                let r = caps.full_match();
-                let ok = match limit_local {
-                    Some(limit) if strict_before => {
-                        r.end < limit || (r.end == limit && r.start < limit)
-                    }
-                    Some(limit) => r.end <= limit,
-                    None => true,
-                };
-                if ok {
-                    last_hit = Some(SearchMatch::new(line_start + r.start, line_start + r.end));
-                }
-                true
-            });
-            if last_hit.is_some() {
-                return last_hit;
-            }
-        }
-        None
-    }
-
-    fn find_next_multiline_regex(&mut self, rope: &Rope, from_byte: usize) -> Option<SearchMatch> {
-        let regex = self.compiled_regex.as_ref()?;
-        let doc_len = rope.len_bytes();
-        // Scan `[from_byte..doc_len]` first, then wrap `[0..doc_len]` once.
-        for &(start_min, range_end) in &[(from_byte, doc_len), (0, doc_len)] {
-            if start_min > range_end {
-                continue;
-            }
-            let mut cursor = snap_grapheme_floor_rope(rope, start_min);
-            while cursor <= range_end {
-                let chunk_end = snap_grapheme_floor_rope(
-                    rope,
-                    cursor
-                        .saturating_add(MULTILINE_REGEX_CHUNK_BYTES)
-                        .min(range_end),
-                );
-                self.line_scratch.clear();
-                if let Ok(slice) = rope.slice(cursor..chunk_end) {
-                    slice.append_to(&mut self.line_scratch);
-                }
-                let mut hit = None;
-                regex.find_all_with_scratch(&self.line_scratch, &mut self.regex_scratch, |caps| {
-                    let r = caps.full_match();
-                    let abs_s = cursor + r.start;
-                    let abs_e = cursor + r.end;
-                    if abs_s >= start_min {
-                        hit = Some(SearchMatch::new(abs_s, abs_e));
-                        return false;
-                    }
-                    true
-                });
-                if hit.is_some() {
-                    return hit;
-                }
-                if chunk_end >= range_end {
-                    break;
-                }
-                let next = chunk_end
-                    .saturating_sub(MULTILINE_REGEX_OVERLAP_BYTES)
-                    .max(cursor + 1);
-                cursor = snap_grapheme_floor_rope(rope, next);
-            }
-            if from_byte == 0 {
-                break;
-            }
-        }
-        None
-    }
-
-    fn find_prev_multiline_regex(
-        &mut self,
-        rope: &Rope,
-        from_byte: usize,
-        strict_before: bool,
-    ) -> Option<SearchMatch> {
-        let regex = self.compiled_regex.as_ref()?;
-        let doc_len = rope.len_bytes();
-        // Scan `[0..=from_byte]` first, then wrap across the whole document.
-        for &(limit, enforce_strict) in &[(from_byte, strict_before), (doc_len, false)] {
-            let mut last_hit = None;
-            let mut cursor = 0usize;
-            while cursor <= limit {
-                let chunk_end = snap_grapheme_floor_rope(
-                    rope,
-                    cursor
-                        .saturating_add(MULTILINE_REGEX_CHUNK_BYTES)
-                        .min(doc_len),
-                );
-                self.line_scratch.clear();
-                if let Ok(slice) = rope.slice(cursor..chunk_end) {
-                    slice.append_to(&mut self.line_scratch);
-                }
-                regex.find_all_with_scratch(&self.line_scratch, &mut self.regex_scratch, |caps| {
-                    let r = caps.full_match();
-                    let abs_s = cursor + r.start;
-                    let abs_e = cursor + r.end;
-                    let ok = if enforce_strict {
-                        abs_e < limit || (abs_e == limit && abs_s < limit)
-                    } else {
-                        abs_e <= limit
-                    };
-                    if ok {
-                        last_hit = Some(SearchMatch::new(abs_s, abs_e));
-                    }
-                    true
-                });
-                if chunk_end >= limit || chunk_end >= doc_len {
-                    break;
-                }
-                let next = chunk_end
-                    .saturating_sub(MULTILINE_REGEX_OVERLAP_BYTES)
-                    .max(cursor + 1);
-                cursor = snap_grapheme_floor_rope(rope, next);
-            }
-            if last_hit.is_some() {
-                return last_hit;
-            }
-        }
-        None
+            true
+        };
+        self.last_outcome = if let Some(regex) = &self.compiled_regex {
+            regex.scan_rope(
+                rope,
+                0..rope.len_bytes(),
+                &mut self.regex_scratch,
+                self.step_budget,
+                |caps| visit(caps.full_match().into()),
+            )
+        } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+            scan_literal_precompiled(
+                *options,
+                rope,
+                self.literal_folded.as_bytes(),
+                &self.literal_kmp,
+                0..rope.len_bytes(),
+                &mut self.literal_scratch,
+                visit,
+            )
+        } else {
+            ScanOutcome::Complete
+        };
+        let result = match self.last_outcome {
+            ScanOutcome::Complete => found.or(wrap),
+            ScanOutcome::Stopped => found,
+            _ => None,
+        };
+        self.set_active_match_for_rope(rope, result);
+        result
     }
 
     /// Replaces the currently active match (expanding `$0`, `$1`..`$9`, `${n}`, `$&`, `$$` in regex
@@ -1356,41 +1163,24 @@ impl SearchSession {
                     self.active_rope = None;
                     return Ok(false);
                 };
-                let start_line = doc.rope().byte_to_line(active.start);
-                let end_line = doc.rope().byte_to_line(
-                    active
-                        .end
-                        .saturating_sub(usize::from(active.end > active.start)),
-                );
-                let slice_base = doc.rope().line_start_byte(start_line).unwrap_or(0);
-                let slice_end = doc
-                    .rope()
-                    .line_content_range(end_line)
-                    .map_or(doc.rope().len_bytes(), |r| r.end);
-                self.line_scratch.clear();
-                if let Ok(slice) = doc.rope().slice(slice_base..slice_end) {
-                    slice.append_to(&mut self.line_scratch);
-                }
-                let rel_start = active
-                    .start
-                    .saturating_sub(slice_base)
-                    .min(self.line_scratch.len());
-                let matched_caps = regex.find_at_with_scratch(
-                    &self.line_scratch,
-                    rel_start,
+                let mut matched = None;
+                self.last_outcome = regex.scan_rope(
+                    doc.rope(),
+                    active.start..doc.rope().len_bytes(),
                     &mut self.regex_scratch,
+                    self.step_budget,
+                    |caps| {
+                        if caps.full_match() == active.range() {
+                            matched = Some(caps);
+                        }
+                        false
+                    },
                 );
-                let Some(caps) = matched_caps.filter(|c| {
-                    let r = c.full_match();
-                    slice_base + r.start == active.start && slice_base + r.end == active.end
-                }) else {
-                    // Never write raw `$1` replacement template if capture re-match failed!
-                    self.active_match = None;
-                    self.active_rope = None;
-                    self.invalidate_caches();
+                let Some(caps) = matched else {
+                    self.set_active_match(None);
                     return Ok(false);
                 };
-                caps.expand_replacement(&self.line_scratch, replacement, &mut self.replace_scratch);
+                caps.expand_rope_replacement(doc.rope(), replacement, &mut self.replace_scratch);
                 &self.replace_scratch
             }
             None => return Ok(false),
@@ -1400,9 +1190,13 @@ impl SearchSession {
         let edit = active.build_replace(doc.rope(), text_to_insert)?;
         doc.apply_edit(edit, time_ms)?;
         self.invalidate_caches();
-        self.active_match = None;
-        self.active_rope = None;
-        self.find_next(doc.rope(), active.start.saturating_add(inserted_len));
+        let next = active.start + inserted_len;
+        let empty = active.start == active.end;
+        let found = self.navigate_from(doc.rope(), next, false, empty);
+        // A wrap to the only match would keep inserting at the same boundary forever.
+        if empty && found == Some(SearchMatch::new(next, next)) {
+            self.set_active_match(None);
+        }
         Ok(true)
     }
 
@@ -1413,132 +1207,102 @@ impl SearchSession {
         doc: &mut EditorDocument,
         replacement: &str,
         time_ms: u64,
-    ) -> Result<usize, ChangeError> {
+    ) -> Result<usize, ReplaceError> {
+        self.last_outcome = ScanOutcome::Complete;
         if !self.is_active() {
             return Ok(0);
         }
-        let is_multiline = self.is_multiline_query();
-        match self.query.as_ref() {
-            Some(SearchQuery::Literal { needle, options }) => {
-                let matches =
-                    options.find_all_in_range(doc.rope(), needle, 0..doc.rope().len_bytes());
-                let count = matches.len();
-                if count == 0 {
-                    return Ok(0);
-                }
-                let ranges = matches
-                    .into_iter()
-                    .map(|m| SelectionRange::new(m.start, m.end));
-                let edit = SelectionSet::from_ranges(ranges, 0, doc.rope())
-                    .build_insert_text(doc.rope(), replacement)?;
-                doc.apply_edit(edit, time_ms)?;
-                self.invalidate_caches();
-                self.active_match = None;
-                self.active_rope = None;
-                Ok(count)
-            }
-            Some(SearchQuery::Regex { .. }) => {
-                let Some(regex) = self.compiled_regex.as_ref() else {
-                    return Ok(0);
-                };
-                let rope = doc.rope();
-                let mut spans: Vec<(usize, usize, String)> = Vec::new();
-                if is_multiline {
-                    let doc_len = rope.len_bytes();
-                    let mut cursor = 0usize;
-                    while cursor <= doc_len {
-                        let chunk_end = snap_grapheme_floor_rope(
-                            rope,
-                            cursor
-                                .saturating_add(MULTILINE_REGEX_CHUNK_BYTES)
-                                .min(doc_len),
-                        );
-                        self.line_scratch.clear();
-                        if let Ok(slice) = rope.slice(cursor..chunk_end) {
-                            slice.append_to(&mut self.line_scratch);
-                        }
-                        regex.find_all_with_scratch(
-                            &self.line_scratch,
-                            &mut self.regex_scratch,
-                            |caps| {
-                                let r = caps.full_match();
-                                let abs_s = cursor + r.start;
-                                let abs_e = cursor + r.end;
-                                if spans.last().is_none_or(|&(ps, pe, _)| {
-                                    abs_s >= pe && (abs_s > ps || abs_e > pe)
-                                }) {
-                                    let mut expanded = String::new();
-                                    caps.expand_replacement(
-                                        &self.line_scratch,
-                                        replacement,
-                                        &mut expanded,
-                                    );
-                                    spans.push((abs_s, abs_e, expanded));
-                                }
-                                true
-                            },
-                        );
-                        if chunk_end >= doc_len {
-                            break;
-                        }
-                        let next = chunk_end
-                            .saturating_sub(MULTILINE_REGEX_OVERLAP_BYTES)
-                            .max(cursor + 1);
-                        cursor = snap_grapheme_floor_rope(rope, next);
+        let rope = doc.rope().clone();
+        self.literal_scratch.continuation = None;
+        let revision = doc.revision();
+        let mut spans = Vec::new();
+        let mut inserted = String::new();
+        let limit = self.max_replace_output_bytes.min(crate::MAX_ROPE_BYTES);
+        let max_matches = self.max_replace_matches;
+        if let Some(regex) = &self.compiled_regex {
+            self.last_outcome = regex.scan_rope(
+                &rope,
+                0..rope.len_bytes(),
+                &mut self.regex_scratch,
+                self.step_budget,
+                |caps| {
+                    let start = inserted.len();
+                    if spans.len() >= max_matches {
+                        return false;
                     }
-                } else {
-                    let total_lines = rope.line_count();
-                    for line_idx in 0..total_lines {
-                        let Some(line_start) = rope.line_start_byte(line_idx) else {
-                            continue;
-                        };
-                        let _ = rope.write_line_to(line_idx, false, &mut self.line_scratch);
-                        regex.find_all_with_scratch(
-                            &self.line_scratch,
-                            &mut self.regex_scratch,
-                            |caps| {
-                                let r = caps.full_match();
-                                let mut expanded = String::new();
-                                caps.expand_replacement(
-                                    &self.line_scratch,
-                                    replacement,
-                                    &mut expanded,
-                                );
-                                spans.push((line_start + r.start, line_start + r.end, expanded));
-                                true
-                            },
-                        );
+                    let Some(len) = caps.replacement_len(replacement, limit - start) else {
+                        return false;
+                    };
+                    if spans.try_reserve(1).is_err() || inserted.try_reserve(len).is_err() {
+                        return false;
                     }
-                }
-                let count = spans.len();
-                if count == 0 {
-                    return Ok(0);
-                }
-                let edits: Vec<TextEdit<'_>> = spans
-                    .iter()
-                    .map(|(from, to, text)| TextEdit::replace(*from, *to, text.as_str()))
-                    .collect();
-                let mut carets = Vec::with_capacity(count);
-                let mut removed = 0usize;
-                let mut inserted = 0usize;
-                for (from, to, text) in &spans {
-                    let new_end = from - removed + inserted + text.len();
-                    carets.push(SelectionRange::caret(new_end));
-                    removed += to - from;
-                    inserted += text.len();
-                }
-                let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
-                let mut next_rope = rope.clone();
-                let _ = next_rope.apply_change_set(&changes)?;
-                let selection = SelectionSet::from_ranges(carets, count - 1, &next_rope);
-                doc.apply_change_set(&changes, selection, time_ms, HistoryGroupKind::Isolated)?;
-                self.invalidate_caches();
-                self.active_match = None;
-                self.active_rope = None;
-                Ok(count)
-            }
-            None => Ok(0),
+                    caps.expand_rope_replacement(&rope, replacement, &mut inserted);
+                    spans.push((caps.full_match(), start..inserted.len()));
+                    true
+                },
+            );
+        } else if let Some(SearchQuery::Literal { options, .. }) = &self.query {
+            let mut end = 0;
+            self.last_outcome = scan_literal_precompiled(
+                *options,
+                &rope,
+                self.literal_folded.as_bytes(),
+                &self.literal_kmp,
+                0..rope.len_bytes(),
+                &mut self.literal_scratch,
+                |m| {
+                    if m.start >= end {
+                        if spans.len() >= max_matches
+                            || (spans.len() + 1)
+                                .checked_mul(replacement.len())
+                                .is_none_or(|n| n > limit)
+                            || spans.try_reserve(1).is_err()
+                        {
+                            return false;
+                        }
+                        spans.push((m.range(), 0..replacement.len()));
+                        end = m.end;
+                    }
+                    true
+                },
+            );
         }
+        if self.last_outcome == ScanOutcome::Stopped {
+            return Err(ReplaceError::OutputBudgetExceeded);
+        }
+        if revision != doc.revision() || !rope.ptr_eq(doc.rope()) {
+            self.last_outcome = ScanOutcome::Cancelled;
+        }
+        if !self.last_outcome.is_complete() {
+            return Err(ReplaceError::Incomplete(self.last_outcome));
+        }
+        let count = spans.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let output = if self.compiled_regex.is_some() {
+            inserted.as_str()
+        } else {
+            replacement
+        };
+        let edits = spans
+            .iter()
+            .map(|(range, text)| TextEdit::replace(range.start, range.end, &output[text.clone()]));
+        let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
+        let mut removed = 0;
+        let mut added = 0;
+        let carets = spans.iter().enumerate().map(|(index, (range, text))| {
+            added += text.len();
+            let caret = SelectionRange::caret(range.start - removed + added);
+            removed += range.len();
+            (caret, index + 1 == count)
+        });
+        // EditorDocument snaps these post-edit positions after applying the changes once.
+        let selection = SelectionSet::normalize_tagged_heap(carets.collect());
+        doc.apply_change_set(&changes, selection, time_ms, HistoryGroupKind::Isolated)?;
+        self.invalidate_caches();
+        self.set_active_match(None);
+        Ok(count)
     }
 
     /// Returns the slice of cached window matches intersecting `line_bytes` in `O(log W)` with `0 B`.

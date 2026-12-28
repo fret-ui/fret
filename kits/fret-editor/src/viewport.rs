@@ -1121,6 +1121,19 @@ impl VirtualLineViewport {
         }
     }
 
+    /// Changes the number of extra rows projected above and below the visible window.
+    pub fn set_overscan_lines(&mut self, overscan: usize) {
+        if self.config.overscan_lines != overscan {
+            self.config.overscan_lines = overscan;
+            self.slots_dirty = true;
+        }
+    }
+
+    pub(crate) fn set_default_line_height(&mut self, height: f32) {
+        self.config.default_line_height = height;
+        self.extents_mut().set_default_line_height(height);
+    }
+
     /// Borrows the viewport configuration.
     #[inline]
     #[must_use]

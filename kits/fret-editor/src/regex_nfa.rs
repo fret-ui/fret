@@ -22,6 +22,7 @@
 
 use std::{fmt, ops::Range};
 
+use crate::Rope;
 use crate::selection::is_word_char as is_unicode_word_char;
 
 /// Maximum raw pattern length in UTF-8 bytes accepted by [`LinearRegex::compile`].
@@ -39,10 +40,34 @@ pub const MAX_CAPTURE_GROUPS: usize = 16;
 const MAX_CAPTURE_SLOTS: usize = MAX_CAPTURE_GROUPS * 2;
 const MAX_PARSE_DEPTH: usize = 64;
 const UNSET_SLOT: usize = usize::MAX;
-/// Upper bound on dead-state memoization bitset (~1 MiB) before falling back to step budgeting.
+/// Maximum bitset covering unresolved read-ahead, independent of document length.
 const MAX_DEAD_BITS: usize = 8_000_000;
-/// Default safety step ceiling for unmemoized huge-haystack regex scans.
-const DEFAULT_MAX_STEPS: usize = 16_000_000;
+/// Total work allowance across all resumptions and matches in a single scan.
+pub(crate) const DEFAULT_MAX_STEPS: usize = 16_000_000;
+const MAX_TRIAL_ENTRIES: usize = 1_000_000;
+
+/// Terminal status of a search, or the reason enumeration paused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ScanOutcome {
+    /// The entire requested range was enumerated.
+    #[default]
+    Complete,
+    /// The visitor stopped or an incremental scan reached its batch boundary.
+    Stopped,
+    /// A global safety limit was exhausted. No tentative match was emitted.
+    BudgetExceeded,
+    /// The input range or originating snapshot was invalidated.
+    Cancelled,
+}
+
+impl ScanOutcome {
+    /// Whether the requested range was enumerated in full.
+    #[must_use]
+    pub const fn is_complete(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
 
 /// Compilation options for [`LinearRegex`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -201,6 +226,45 @@ impl RegexCaptures {
     /// Expands a replacement template (`$0`, `$1`..`$9`, `${10}`, `$&`, `$$`) using `haystack`
     /// into `out`.
     pub fn expand_replacement(&self, haystack: &str, template: &str, out: &mut String) {
+        self.visit_replacement(template, |piece| {
+            match piece {
+                ReplacementPiece::Text(text) => out.push_str(text),
+                ReplacementPiece::Capture(r) => out.push_str(haystack.get(r).unwrap_or_default()),
+            }
+            Some(())
+        });
+    }
+
+    /// Expands a template from absolute capture offsets in the original rope snapshot.
+    pub fn expand_rope_replacement(&self, rope: &Rope, template: &str, out: &mut String) {
+        self.visit_replacement(template, |piece| {
+            match piece {
+                ReplacementPiece::Text(text) => out.push_str(text),
+                ReplacementPiece::Capture(r) => {
+                    let _ = rope.write_range_to(r, out);
+                }
+            }
+            Some(())
+        });
+    }
+
+    pub(crate) fn replacement_len(&self, template: &str, limit: usize) -> Option<usize> {
+        let mut len = 0usize;
+        self.visit_replacement(template, |piece| {
+            len = len.checked_add(match piece {
+                ReplacementPiece::Text(text) => text.len(),
+                ReplacementPiece::Capture(r) => r.len(),
+            })?;
+            (len <= limit).then_some(())
+        })?;
+        Some(len)
+    }
+
+    fn visit_replacement(
+        &self,
+        template: &str,
+        mut append: impl FnMut(ReplacementPiece<'_>) -> Option<()>,
+    ) -> Option<()> {
         let bytes = template.as_bytes();
         let mut i = 0usize;
         while i < bytes.len() {
@@ -209,32 +273,28 @@ impl RegexCaptures {
                 while i < bytes.len() && bytes[i] != b'$' {
                     i += 1;
                 }
-                out.push_str(&template[start..i]);
+                append(ReplacementPiece::Text(&template[start..i]))?;
                 continue;
             }
             if i + 1 >= bytes.len() {
-                out.push('$');
+                append(ReplacementPiece::Text("$"))?;
                 break;
             }
             match bytes[i + 1] {
                 b'$' => {
-                    out.push('$');
+                    append(ReplacementPiece::Text("$"))?;
                     i += 2;
                 }
                 b'&' => {
-                    if let Some(r) = self.get(0)
-                        && let Some(s) = haystack.get(r)
-                    {
-                        out.push_str(s);
+                    if let Some(r) = self.get(0) {
+                        append(ReplacementPiece::Capture(r))?;
                     }
                     i += 2;
                 }
                 d @ b'0'..=b'9' => {
                     let group = (d - b'0') as usize;
-                    if let Some(r) = self.get(group)
-                        && let Some(s) = haystack.get(r)
-                    {
-                        out.push_str(s);
+                    if let Some(r) = self.get(group) {
+                        append(ReplacementPiece::Capture(r))?;
                     }
                     i += 2;
                 }
@@ -247,23 +307,28 @@ impl RegexCaptures {
                     if j > digits_start && bytes.get(j) == Some(&b'}') {
                         if let Ok(group) = template[digits_start..j].parse::<usize>()
                             && let Some(r) = self.get(group)
-                            && let Some(s) = haystack.get(r)
                         {
-                            out.push_str(s);
+                            append(ReplacementPiece::Capture(r))?;
                         }
                         i = j + 1;
                     } else {
-                        out.push('$');
+                        append(ReplacementPiece::Text("$"))?;
                         i += 1;
                     }
                 }
                 _ => {
-                    out.push('$');
+                    append(ReplacementPiece::Text("$"))?;
                     i += 1;
                 }
             }
         }
+        Some(())
     }
+}
+
+enum ReplacementPiece<'a> {
+    Text(&'a str),
+    Capture(Range<usize>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -334,26 +399,28 @@ impl CharClass {
         self.ranges.len().saturating_add(self.shorthands.len())
     }
 
-    fn matches(&self, ch: char, case_sensitive: bool) -> bool {
-        let mut hit = self.shorthands.iter().any(|s| s.matches(ch));
-        if !hit {
-            if case_sensitive {
-                hit = self.ranges.iter().any(|&(lo, hi)| ch >= lo && ch <= hi);
-            } else {
-                let lower = fold_char(ch);
-                let upper = ch.to_uppercase().next().unwrap_or(ch);
-                hit = self.ranges.iter().any(|&(lo, hi)| {
-                    (ch >= lo && ch <= hi)
-                        || (lower >= lo && lower <= hi)
-                        || (upper >= lo && upper <= hi)
-                });
-            }
-        }
-        if self.negated { !hit } else { hit }
+    fn matches(&self, ch: char, case_sensitive: bool, comparisons: &mut usize) -> bool {
+        let shorthand = self.shorthands.iter().any(|s| {
+            *comparisons += 1;
+            s.matches(ch)
+        });
+        let mut contains = |c: char| {
+            self.ranges
+                .binary_search_by(|&(lo, hi)| {
+                    *comparisons += 1;
+                    c.clamp(lo, hi).cmp(&c)
+                })
+                .is_ok()
+        };
+        let hit = shorthand
+            || contains(ch)
+            || (!case_sensitive
+                && (contains(fold_char(ch)) || contains(ch.to_uppercase().next().unwrap_or(ch))));
+        hit != self.negated
     }
 
     fn can_match_newline(&self) -> bool {
-        self.matches('\n', true) || self.matches('\r', true)
+        self.matches('\n', true, &mut 0) || self.matches('\r', true, &mut 0)
     }
 }
 
@@ -402,6 +469,19 @@ enum Ast {
     },
 }
 
+impl Ast {
+    fn nullable(&self) -> bool {
+        match self {
+            Self::Empty | Self::Assert(_) => true,
+            Self::Concat(items) => items.iter().all(Self::nullable),
+            Self::Alt(items) => items.iter().any(Self::nullable),
+            Self::Repeat { inner, min, .. } => *min == 0 || inner.nullable(),
+            Self::Group { inner, .. } => inner.nullable(),
+            Self::Char(_) | Self::Any | Self::Class(_) | Self::Shorthand(_) => false,
+        }
+    }
+}
+
 /// Reusable scratch buffers for [`LinearRegex`] matching (`0 B` steady-state allocations across
 /// lines once warmed).
 #[derive(Debug, Default, Clone)]
@@ -410,11 +490,17 @@ pub struct RegexScratch {
     next: Vec<Thread>,
     visited: Vec<u32>,
     generation: u32,
-    dfs_stack: Vec<(usize, [usize; MAX_CAPTURE_SLOTS])>,
+    dfs_stack: Vec<Thread>,
     dead_bits: Vec<u64>,
-    dead_cols: usize,
-    dead_active: bool,
-    trial_entries: Vec<(usize, usize)>,
+    range: Range<usize>,
+    seed_limit: usize,
+    pos: usize,
+    remaining: usize,
+    best: Option<[usize; MAX_CAPTURE_SLOTS]>,
+    outcome: ScanOutcome,
+    dead_base: usize,
+    dead_through: usize,
+    trial_entries: Vec<u32>,
     last_steps: usize,
 }
 
@@ -433,6 +519,7 @@ impl RegexScratch {
 
     /// Pre-warms scratch vector capacities for steady-state `0 B` regex searches.
     pub fn prewarm(&mut self, max_states: usize) {
+        let max_states = max_states.saturating_add(1);
         if self.curr.capacity() < max_states {
             self.curr.reserve(max_states - self.curr.len());
         }
@@ -447,54 +534,93 @@ impl RegexScratch {
         }
     }
 
-    /// Number of Pike VM thread steps executed during the most recent `find_at` or `find_all` call.
+    /// Reserves read-ahead and failure memoization space for a scan of `bytes` bytes.
+    pub fn prewarm_for_bytes(&mut self, states: usize, bytes: usize) {
+        self.prewarm(states);
+        let cells = bytes.saturating_add(1).saturating_mul(states);
+        self.trial_entries.reserve(
+            cells
+                .min(MAX_TRIAL_ENTRIES)
+                .saturating_sub(self.trial_entries.len()),
+        );
+        self.dead_bits.reserve(
+            cells
+                .min(MAX_DEAD_BITS)
+                .div_ceil(64)
+                .saturating_sub(self.dead_bits.len()),
+        );
+    }
+
+    /// Work charged for bytes, epsilon closure, transitions and memoization in the last scan.
     #[inline]
     #[must_use]
     pub const fn last_step_count(&self) -> usize {
         self.last_steps
     }
 
-    fn init_dead_table(&mut self, text_len: usize, prog_len: usize) {
-        self.dead_cols = prog_len;
-        let total_bits = text_len.saturating_add(1).saturating_mul(prog_len);
-        if total_bits > 0 && total_bits <= MAX_DEAD_BITS {
-            let words = total_bits.div_ceil(64);
-            if self.dead_bits.len() < words {
-                self.dead_bits.resize(words, 0);
+    // Only a fallback to an earlier winner can revisit dead states. Once a winner
+    // passes the furthest such position, reuse the storage for a fresh interval.
+    fn reset_memo(&mut self) {
+        self.dead_bits.clear();
+        self.dead_base = self.pos;
+        self.dead_through = self.pos;
+    }
+
+    fn memoized_failure(&mut self, pc: usize, columns: usize) -> Result<bool, ()> {
+        if self.best.is_none() && self.pos > self.dead_through {
+            return Ok(false);
+        }
+        let bit = (self.pos - self.dead_base)
+            .saturating_mul(columns)
+            .saturating_add(pc);
+        if self
+            .dead_bits
+            .get(bit >> 6)
+            .is_some_and(|word| word & (1 << (bit & 63)) != 0)
+        {
+            return Ok(true);
+        }
+        if self.best.is_some() {
+            // Only paths above an existing winner can become memoized failures.
+            self.charge(1)?;
+            if bit >= MAX_DEAD_BITS || self.trial_entries.len() >= MAX_TRIAL_ENTRIES {
+                return Err(());
             }
-            self.dead_bits[..words].fill(0);
-            self.dead_active = true;
-        } else {
-            self.dead_active = false;
+            self.trial_entries.push(bit as u32);
         }
+        Ok(false)
+    }
+
+    /// Completion status of the most recent scan using this scratch space.
+    #[must_use]
+    pub const fn last_scan_outcome(&self) -> ScanOutcome {
+        self.outcome
     }
 
     #[inline]
-    fn is_dead(&self, pos: usize, pc: usize) -> bool {
-        if !self.dead_active {
-            return false;
-        }
-        let bit = pos.saturating_mul(self.dead_cols).saturating_add(pc);
-        let word = bit >> 6;
-        let mask = 1u64 << (bit & 63);
-        self.dead_bits.get(word).is_some_and(|&w| (w & mask) != 0)
+    fn charge(&mut self, amount: usize) -> Result<(), ()> {
+        self.remaining = self.remaining.checked_sub(amount).ok_or(())?;
+        self.last_steps += amount;
+        Ok(())
     }
 
-    #[inline]
-    fn commit_trial_dead(&mut self) {
-        if !self.dead_active {
+    fn commit_trial_dead(&mut self) -> Result<(), ()> {
+        self.charge(self.trial_entries.len())?;
+        for index in 0..self.trial_entries.len() {
+            let bit = self.trial_entries[index];
+            let word = bit as usize >> 6;
+            if word >= self.dead_bits.len() {
+                let extra = word + 1 - self.dead_bits.len();
+                self.charge(extra)?;
+                self.dead_bits.resize(word + 1, 0);
+            }
+            self.dead_bits[word] |= 1u64 << (bit & 63);
+        }
+        if !self.trial_entries.is_empty() {
+            self.dead_through = self.dead_through.max(self.pos);
             self.trial_entries.clear();
-            return;
         }
-        let cols = self.dead_cols;
-        for &(pos, pc) in &self.trial_entries {
-            let bit = pos.saturating_mul(cols).saturating_add(pc);
-            let word = bit >> 6;
-            if let Some(slot) = self.dead_bits.get_mut(word) {
-                *slot |= 1u64 << (bit & 63);
-            }
-        }
-        self.trial_entries.clear();
+        Ok(())
     }
 }
 
@@ -584,6 +710,8 @@ impl LinearRegex {
     }
 
     /// Finds the leftmost-first match starting at or after `start_byte` in `text`.
+    /// Returns `None` on invalid input or budget exhaustion. Use [`Self::find_at_with_scratch`]
+    /// to inspect the outcome when the distinction matters.
     #[must_use]
     pub fn find_at(&self, text: &str, start_byte: usize) -> Option<RegexCaptures> {
         let mut scratch = RegexScratch::new();
@@ -591,6 +719,7 @@ impl LinearRegex {
     }
 
     /// Finds the leftmost-first match starting at or after `start_byte` reusing `scratch`.
+    /// Inspect [`RegexScratch::last_scan_outcome`] to distinguish exhaustion from no match.
     #[must_use]
     pub fn find_at_with_scratch(
         &self,
@@ -598,348 +727,329 @@ impl LinearRegex {
         start_byte: usize,
         scratch: &mut RegexScratch,
     ) -> Option<RegexCaptures> {
-        scratch.dead_active = false;
-        scratch.last_steps = 0;
-        let mut budget = DEFAULT_MAX_STEPS;
-        self.find_at_internal(text, start_byte, scratch, &mut budget)
-    }
-
-    fn find_at_internal(
-        &self,
-        text: &str,
-        start_byte: usize,
-        scratch: &mut RegexScratch,
-        step_budget: &mut usize,
-    ) -> Option<RegexCaptures> {
-        if start_byte > text.len() || !text.is_char_boundary(start_byte) {
+        let mut found = None;
+        if !text.is_char_boundary(start_byte) {
+            scratch.last_steps = 0;
+            scratch.outcome = ScanOutcome::Cancelled;
             return None;
         }
-        let prog_len = self.program.len();
-        if scratch.visited.len() < prog_len {
-            scratch.visited.resize(prog_len, 0);
-        }
-        scratch.curr.clear();
-        scratch.next.clear();
-        scratch.trial_entries.clear();
-
-        let mut best: Option<[usize; MAX_CAPTURE_SLOTS]> = None;
-        let mut prev_char = text[..start_byte].chars().next_back();
-        let mut char_iter = text[start_byte..].char_indices();
-        let mut exhausted_budget = false;
-
-        loop {
-            let next_item = char_iter.next();
-            let (pos, next_char) = match next_item {
-                Some((rel, ch)) => (start_byte + rel, Some(ch)),
-                None => (text.len(), None),
-            };
-
-            if best.is_none() {
-                let stamp = bump_gen(&mut scratch.generation, &mut scratch.visited);
-                for t in &scratch.curr {
-                    scratch.visited[t.pc] = stamp;
-                }
-                self.add_thread(
-                    0,
-                    [UNSET_SLOT; MAX_CAPTURE_SLOTS],
-                    StepCtx {
-                        pos,
-                        prev_char,
-                        next_char,
-                        stamp,
-                        record_trial: scratch.dead_active,
-                    },
-                    true,
-                    scratch,
-                );
-            }
-
-            if scratch.curr.is_empty() {
-                if next_char.is_none() || best.is_some() {
-                    break;
-                }
-                prev_char = next_char;
-                continue;
-            }
-
-            let next_stamp = bump_gen(&mut scratch.generation, &mut scratch.visited);
-            scratch.next.clear();
-
-            for i in 0..scratch.curr.len() {
-                if *step_budget == 0 {
-                    exhausted_budget = true;
-                    break;
-                }
-                *step_budget -= 1;
-                scratch.last_steps = scratch.last_steps.saturating_add(1);
-
-                let thread = scratch.curr[i];
-                if scratch.dead_active && best.is_some() {
-                    scratch.trial_entries.push((pos, thread.pc));
-                }
-                match self.program[thread.pc] {
-                    Inst::Match => {
-                        best = Some(thread.slots);
-                        // Any trial states before this winning match might not be dead; clear and
-                        // only record surviving higher-priority threads from here onward.
-                        scratch.trial_entries.clear();
-                        break;
-                    }
-                    Inst::Char { ch, case_sensitive } => {
-                        if let Some(c) = next_char
-                            && char_matches(c, ch, case_sensitive)
-                        {
-                            let after_pos = pos + c.len_utf8();
-                            let after_char = text.get(after_pos..).and_then(|s| s.chars().next());
-                            self.add_thread(
-                                thread.pc + 1,
-                                thread.slots,
-                                StepCtx {
-                                    pos: after_pos,
-                                    prev_char: Some(c),
-                                    next_char: after_char,
-                                    stamp: next_stamp,
-                                    record_trial: scratch.dead_active,
-                                },
-                                false,
-                                scratch,
-                            );
-                        }
-                    }
-                    Inst::Any => {
-                        if let Some(c) = next_char
-                            && c != '\n'
-                            && c != '\r'
-                        {
-                            let after_pos = pos + c.len_utf8();
-                            let after_char = text.get(after_pos..).and_then(|s| s.chars().next());
-                            self.add_thread(
-                                thread.pc + 1,
-                                thread.slots,
-                                StepCtx {
-                                    pos: after_pos,
-                                    prev_char: Some(c),
-                                    next_char: after_char,
-                                    stamp: next_stamp,
-                                    record_trial: scratch.dead_active,
-                                },
-                                false,
-                                scratch,
-                            );
-                        }
-                    }
-                    Inst::Shorthand(sh) => {
-                        if let Some(c) = next_char
-                            && sh.matches(c)
-                        {
-                            let after_pos = pos + c.len_utf8();
-                            let after_char = text.get(after_pos..).and_then(|s| s.chars().next());
-                            self.add_thread(
-                                thread.pc + 1,
-                                thread.slots,
-                                StepCtx {
-                                    pos: after_pos,
-                                    prev_char: Some(c),
-                                    next_char: after_char,
-                                    stamp: next_stamp,
-                                    record_trial: scratch.dead_active,
-                                },
-                                false,
-                                scratch,
-                            );
-                        }
-                    }
-                    Inst::Class { id, case_sensitive } => {
-                        if let Some(c) = next_char
-                            && self.classes[id].matches(c, case_sensitive)
-                        {
-                            let after_pos = pos + c.len_utf8();
-                            let after_char = text.get(after_pos..).and_then(|s| s.chars().next());
-                            self.add_thread(
-                                thread.pc + 1,
-                                thread.slots,
-                                StepCtx {
-                                    pos: after_pos,
-                                    prev_char: Some(c),
-                                    next_char: after_char,
-                                    stamp: next_stamp,
-                                    record_trial: scratch.dead_active,
-                                },
-                                false,
-                                scratch,
-                            );
-                        }
-                    }
-                    Inst::Assert(_) | Inst::Split { .. } | Inst::Jump(_) | Inst::Save(_) => {}
-                }
-            }
-
-            if exhausted_budget {
-                scratch.trial_entries.clear();
-                break;
-            }
-
-            std::mem::swap(&mut scratch.curr, &mut scratch.next);
-            if next_char.is_none() || (best.is_some() && scratch.curr.is_empty()) {
-                break;
-            }
-            prev_char = next_char;
-        }
-
-        // Only commit dead-state memoization when higher-priority threads ran cleanly to death.
-        if !exhausted_budget {
-            scratch.commit_trial_dead();
-        }
-
-        best.map(|slots| RegexCaptures {
-            slots,
-            group_count: self.group_count,
-        })
+        self.begin(scratch, start_byte..text.len(), DEFAULT_MAX_STEPS);
+        self.resume(Input::Text(text), scratch, None, |caps| {
+            found = Some(caps);
+            false
+        });
+        found
     }
 
-    /// Visits all non-overlapping matches in `text` using `scratch`, stopping early if `visit`
-    /// returns `false`.
-    ///
-    /// Uses sound dead-state memoization across successive restarts so ambiguous alternations
-    /// (e.g. `a.*b|a` across 50,000 `'a'`s) run in strictly linear `O(N * M)` time.
+    /// Visits non-overlapping matches in `text`. A visitor returning `false` stops the scan.
     pub fn find_all_with_scratch(
         &self,
         text: &str,
         scratch: &mut RegexScratch,
         visit: impl FnMut(RegexCaptures) -> bool,
-    ) {
-        self.find_all_bounded_with_scratch(text, scratch, DEFAULT_MAX_STEPS, visit);
+    ) -> ScanOutcome {
+        self.find_all_bounded_with_scratch(text, scratch, DEFAULT_MAX_STEPS, visit)
     }
 
-    /// Like [`Self::find_all_with_scratch`] with an explicit Pike VM step budget.
+    /// Like [`Self::find_all_with_scratch`] with a global work budget across all matches.
     pub fn find_all_bounded_with_scratch(
         &self,
         text: &str,
         scratch: &mut RegexScratch,
-        mut step_budget: usize,
-        mut visit: impl FnMut(RegexCaptures) -> bool,
-    ) {
-        scratch.last_steps = 0;
-        scratch.init_dead_table(text.len(), self.program.len());
-        let mut cursor = 0usize;
-        while cursor <= text.len() && step_budget > 0 {
-            let Some(caps) = self.find_at_internal(text, cursor, scratch, &mut step_budget) else {
-                break;
-            };
-            let range = caps.full_match();
-            let keep_going = visit(caps);
-            if !keep_going {
-                break;
-            }
-            if range.end > range.start {
-                cursor = range.end;
-            } else if let Some(ch) = text.get(range.end..).and_then(|s| s.chars().next()) {
-                // Advance past `\r\n` atomically on zero-width match so we never split CRLF.
-                if ch == '\r' && text.as_bytes().get(range.end + 1) == Some(&b'\n') {
-                    cursor = range.end + 2;
-                } else {
-                    cursor = range.end + ch.len_utf8();
-                }
-            } else {
-                break;
-            }
-        }
-        scratch.dead_active = false;
+        step_budget: usize,
+        visit: impl FnMut(RegexCaptures) -> bool,
+    ) -> ScanOutcome {
+        self.begin(scratch, 0..text.len(), step_budget);
+        self.resume(Input::Text(text), scratch, None, visit)
     }
 
-    /// Convenience helper returning all non-overlapping matches in `text`.
+    /// Streams a bounded byte range with absolute capture offsets and document assertion context.
+    /// Invalid range boundaries cancel the scan. Only finalized matches reach the visitor.
+    pub fn scan_rope(
+        &self,
+        rope: &Rope,
+        range: Range<usize>,
+        scratch: &mut RegexScratch,
+        step_budget: usize,
+        visit: impl FnMut(RegexCaptures) -> bool,
+    ) -> ScanOutcome {
+        if range.start > range.end
+            || range.end > rope.len_bytes()
+            || !rope.is_valid_cursor_boundary(range.start)
+            || !rope.is_valid_cursor_boundary(range.end)
+        {
+            scratch.last_steps = 0;
+            scratch.outcome = ScanOutcome::Cancelled;
+            return scratch.outcome;
+        }
+        self.begin(scratch, range, step_budget);
+        self.resume(Input::Rope(rope), scratch, None, visit)
+    }
+
+    /// Convenience helper returning finalized matches within the default work budget.
+    /// Use [`Self::find_all_with_scratch`] for an explicit completeness check before edits.
     #[must_use]
     pub fn find_all(&self, text: &str) -> Vec<RegexCaptures> {
-        let mut scratch = RegexScratch::new();
         let mut out = Vec::new();
-        self.find_all_with_scratch(text, &mut scratch, |caps| {
+        self.find_all_with_scratch(text, &mut RegexScratch::new(), |caps| {
             out.push(caps);
             true
         });
         out
     }
 
-    fn add_thread(
-        &self,
-        start_pc: usize,
-        start_slots: [usize; MAX_CAPTURE_SLOTS],
-        ctx: StepCtx,
-        into_curr: bool,
-        scratch: &mut RegexScratch,
-    ) {
-        if scratch.is_dead(ctx.pos, start_pc) {
-            return;
-        }
-        let dead_active = scratch.dead_active;
-        let dead_cols = scratch.dead_cols;
-        let dead_bits = &scratch.dead_bits;
-        let list = if into_curr {
-            &mut scratch.curr
-        } else {
-            &mut scratch.next
-        };
-        let visited = &mut scratch.visited;
-        let dfs_stack = &mut scratch.dfs_stack;
-        let trial_entries = &mut scratch.trial_entries;
+    pub(crate) fn begin(&self, s: &mut RegexScratch, range: Range<usize>, budget: usize) {
+        s.curr.clear();
+        s.next.clear();
+        s.trial_entries.clear();
+        s.best = None;
+        s.pos = range.start;
+        s.last_steps = 0;
+        s.remaining = budget;
+        s.visited.resize(self.program.len(), 0);
+        s.reset_memo();
+        s.seed_limit = usize::MAX;
+        s.range = range;
+        s.outcome = ScanOutcome::Stopped;
+    }
 
-        dfs_stack.clear();
-        dfs_stack.push((start_pc, start_slots));
-        while let Some((pc, mut slots)) = dfs_stack.pop() {
-            if visited[pc] == ctx.stamp {
-                continue;
-            }
-            if dead_active {
-                let bit = ctx.pos.saturating_mul(dead_cols).saturating_add(pc);
-                if dead_bits
-                    .get(bit >> 6)
-                    .is_some_and(|&w| (w & (1u64 << (bit & 63))) != 0)
+    // Resolve matches crossing either edge from the document's actual frontier.
+    // Beyond the window only pending paths may consume the remaining step budget.
+    pub(crate) fn scan_window(
+        &self,
+        rope: &Rope,
+        window: Range<usize>,
+        include_eof: bool,
+        scratch: &mut RegexScratch,
+        budget: usize,
+        mut visit: impl FnMut(RegexCaptures) -> bool,
+    ) -> ScanOutcome {
+        if !self.can_match_newline {
+            return self.scan_rope(rope, window, scratch, budget, visit);
+        }
+        self.begin(scratch, 0..rope.len_bytes(), budget);
+        if !include_eof {
+            scratch.seed_limit = window.end;
+        }
+        self.resume_rope(rope, scratch, None, |caps| {
+            let m = caps.full_match();
+            (m.start < window.start && m.end <= window.start) || visit(caps)
+        })
+    }
+
+    pub(crate) fn resume_rope(
+        &self,
+        rope: &Rope,
+        s: &mut RegexScratch,
+        pause_at: Option<usize>,
+        visit: impl FnMut(RegexCaptures) -> bool,
+    ) -> ScanOutcome {
+        self.resume(Input::Rope(rope), s, pause_at, visit)
+    }
+
+    fn resume(
+        &self,
+        input: Input<'_>,
+        s: &mut RegexScratch,
+        pause_at: Option<usize>,
+        mut visit: impl FnMut(RegexCaptures) -> bool,
+    ) -> ScanOutcome {
+        s.outcome = self
+            .run(input, s, pause_at, &mut visit)
+            .unwrap_or(ScanOutcome::BudgetExceeded);
+        s.outcome
+    }
+
+    // Seeds are deferred until the next scalar is available. A line-budget pause therefore
+    // preserves the complete frontier, including priority, captures and tentative acceptance.
+    fn run(
+        &self,
+        input: Input<'_>,
+        s: &mut RegexScratch,
+        pause_at: Option<usize>,
+        visit: &mut impl FnMut(RegexCaptures) -> bool,
+    ) -> Result<ScanOutcome, ()> {
+        'restart: loop {
+            let mut prev = input.before(s.pos);
+            let mut chars = input.chars(s.pos..s.range.end).peekable();
+            loop {
+                if s.pos >= s.seed_limit && s.curr.is_empty() && s.best.is_none() {
+                    return Ok(ScanOutcome::Complete);
+                }
+                if pause_at.is_some_and(|limit| s.pos >= limit) {
+                    return Ok(ScanOutcome::Stopped);
+                }
+                let consume = chars.peek().copied();
+                let next = consume.or_else(|| input.at(s.range.end));
+                s.charge(consume.map_or(1, char::len_utf8))?;
+                self.step(s, prev, next, consume)?;
+                if s.curr.is_empty()
+                    && let Some(slots) = s.best.take()
                 {
-                    continue;
-                }
-            }
-            visited[pc] = ctx.stamp;
-            if ctx.record_trial {
-                trial_entries.push((ctx.pos, pc));
-            }
-            match self.program[pc] {
-                Inst::Jump(target) => {
-                    dfs_stack.push((target, slots));
-                }
-                Inst::Split { primary, secondary } => {
-                    // Push secondary first so primary pops first (strict leftmost-first priority).
-                    dfs_stack.push((secondary, slots));
-                    dfs_stack.push((primary, slots));
-                }
-                Inst::Save(slot) => {
-                    if slot < MAX_CAPTURE_SLOTS {
-                        slots[slot] = ctx.pos;
+                    s.commit_trial_dead()?;
+                    let caps = RegexCaptures {
+                        slots,
+                        group_count: self.group_count,
+                    };
+                    let matched = caps.full_match();
+                    if !visit(caps) {
+                        return Ok(ScanOutcome::Stopped);
                     }
-                    dfs_stack.push((pc + 1, slots));
-                }
-                Inst::Assert(kind) => {
-                    if eval_assert(kind, ctx.prev_char, ctx.next_char) {
-                        dfs_stack.push((pc + 1, slots));
+                    if matched.end < s.pos {
+                        // Higher priority paths read ahead and died. Reopen at the winning end,
+                        // never at the beginning of the containing grapheme or leaf.
+                        s.pos = matched.end;
+                        if matched.is_empty() {
+                            s.pos = input.advance(s.pos);
+                        }
+                        continue 'restart;
+                    }
+                    if !matched.is_empty() {
+                        continue;
+                    }
+                    if consume == Some('\r') {
+                        chars.next();
+                        s.pos += 1;
+                        prev = Some('\r');
+                        if chars.peek() == Some(&'\n') {
+                            s.charge(1)?;
+                            chars.next();
+                            s.pos += 1;
+                            prev = Some('\n');
+                        }
+                        continue;
                     }
                 }
-                Inst::Char { .. }
-                | Inst::Any
-                | Inst::Shorthand(_)
-                | Inst::Class { .. }
-                | Inst::Match => {
-                    list.push(Thread { pc, slots });
-                }
+                let Some(ch) = chars.next() else {
+                    return Ok(ScanOutcome::Complete);
+                };
+                s.pos += ch.len_utf8();
+                prev = Some(ch);
             }
         }
     }
+
+    fn step(
+        &self,
+        s: &mut RegexScratch,
+        prev: Option<char>,
+        next: Option<char>,
+        consume: Option<char>,
+    ) -> Result<(), ()> {
+        let stamp = bump_gen(&mut s.generation, &mut s.visited);
+        let interior = prev == Some('\r') && next == Some('\n');
+        if s.best.is_none() && !interior && s.pos < s.seed_limit {
+            s.curr.push(Thread {
+                pc: 0,
+                slots: [UNSET_SLOT; MAX_CAPTURE_SLOTS],
+            });
+        }
+        s.next.clear();
+        'seeds: for i in 0..s.curr.len() {
+            s.dfs_stack.clear();
+            s.dfs_stack.push(s.curr[i]);
+            while let Some(Thread { pc, mut slots }) = s.dfs_stack.pop() {
+                s.charge(1)?;
+                if s.visited[pc] == stamp {
+                    continue;
+                }
+                s.visited[pc] = stamp;
+                if s.memoized_failure(pc, self.program.len())? {
+                    continue;
+                }
+                match self.program[pc] {
+                    Inst::Jump(target) => s.dfs_stack.push(Thread { pc: target, slots }),
+                    Inst::Split { primary, secondary } => {
+                        s.dfs_stack.push(Thread {
+                            pc: secondary,
+                            slots,
+                        });
+                        s.dfs_stack.push(Thread { pc: primary, slots });
+                    }
+                    Inst::Save(slot) => {
+                        slots[slot] = s.pos;
+                        s.dfs_stack.push(Thread { pc: pc + 1, slots });
+                    }
+                    Inst::Assert(kind) => {
+                        if eval_assert(kind, prev, next) {
+                            s.dfs_stack.push(Thread { pc: pc + 1, slots });
+                        }
+                    }
+                    Inst::Match => {
+                        if !interior {
+                            s.best = Some(slots);
+                            s.trial_entries.clear();
+                            if s.pos > s.dead_through {
+                                s.reset_memo();
+                            }
+                            // Only the already-enqueued, higher priority continuations survive.
+                            break 'seeds;
+                        }
+                    }
+                    inst => {
+                        s.charge(1)?;
+                        let mut comparisons = 0;
+                        let matched = consume.is_some_and(|c| match inst {
+                            Inst::Char { ch, case_sensitive } => {
+                                char_matches(c, ch, case_sensitive)
+                            }
+                            Inst::Any => !matches!(c, '\r' | '\n'),
+                            Inst::Shorthand(sh) => sh.matches(c),
+                            Inst::Class { id, case_sensitive } => {
+                                self.classes[id].matches(c, case_sensitive, &mut comparisons)
+                            }
+                            _ => unreachable!(),
+                        });
+                        s.charge(comparisons)?;
+                        if matched {
+                            s.next.push(Thread { pc: pc + 1, slots });
+                        }
+                    }
+                }
+            }
+        }
+        std::mem::swap(&mut s.curr, &mut s.next);
+        Ok(())
+    }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct StepCtx {
-    pos: usize,
-    prev_char: Option<char>,
-    next_char: Option<char>,
-    stamp: u32,
-    record_trial: bool,
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Text(&'a str),
+    Rope(&'a Rope),
+}
+
+impl<'a> Input<'a> {
+    fn chars(self, range: Range<usize>) -> impl Iterator<Item = char> + 'a {
+        let (text, chunks) = match self {
+            Self::Text(text) => (&text[range], None),
+            Self::Rope(rope) => (
+                "",
+                Some(rope.chunks_in(range).expect("validated scan boundaries")),
+            ),
+        };
+        text.chars()
+            .chain(chunks.into_iter().flatten().flat_map(str::chars))
+    }
+    fn before(self, pos: usize) -> Option<char> {
+        match self {
+            Self::Text(text) => text[..pos].chars().next_back(),
+            Self::Rope(rope) => rope.char_before(pos),
+        }
+    }
+    fn at(self, pos: usize) -> Option<char> {
+        match self {
+            Self::Text(text) => text[pos..].chars().next(),
+            Self::Rope(rope) => rope.char_at(pos),
+        }
+    }
+    fn advance(self, pos: usize) -> usize {
+        match self.at(pos) {
+            Some('\r') if self.at(pos + 1) == Some('\n') => pos + 2,
+            Some(c) => pos + c.len_utf8(),
+            None => pos,
+        }
+    }
 }
 
 #[inline]
@@ -1544,6 +1654,7 @@ impl Compiler {
                 }
                 match max {
                     Some(max_n) => {
+                        // Each bounded copy already has its own entry split.
                         let optional = max_n.saturating_sub(*min);
                         for _ in 0..optional {
                             let split_pc = self.emit(Inst::Split {
@@ -1573,7 +1684,11 @@ impl Compiler {
                         })?;
                         let body_pc = self.program.len();
                         self.compile_ast(inner)?;
-                        self.emit(Inst::Jump(split_pc))?;
+                        // A nullable body's first empty path must reach an unvisited
+                        // exit before lower-priority consuming alternatives. Compile
+                        // x* as (x+)? with distinct entry and loop decisions.
+                        let nullable_star = *min == 0 && inner.nullable();
+                        let back = self.emit(Inst::Jump(split_pc))?;
                         let after_pc = self.program.len();
                         self.program[split_pc] = if *greedy {
                             Inst::Split {
@@ -1586,6 +1701,9 @@ impl Compiler {
                                 secondary: body_pc,
                             }
                         };
+                        if nullable_star {
+                            self.program[back] = self.program[split_pc];
+                        }
                     }
                 }
                 Ok(())

@@ -64,14 +64,15 @@ pub use range_set::{CHUNK_SIZE, RangeEntry, RangeSet, RangeSetBuilder, RangeSetI
 pub use regex_nfa::{
     LinearRegex, MAX_AST_NODES, MAX_CAPTURE_GROUPS, MAX_COMPILE_VISITS, MAX_COMPILED_STATES,
     MAX_PATTERN_BYTES, MAX_TOTAL_CLASS_ENTRIES, RegexCaptures, RegexError, RegexOptions,
-    RegexScratch,
+    RegexScratch, ScanOutcome,
 };
 pub use rope::{
     LineCol, LineEnding, MAX_ROPE_BYTES, Rope, RopeChunks, RopeError, RopeSlice, TextSummary,
 };
 pub use search::{
-    DEFAULT_MAX_INDEXED_MATCHES, DEFAULT_MAX_WINDOW_MATCHES, SearchMatch, SearchOptions,
-    SearchQuery, SearchSession,
+    DEFAULT_MAX_INDEXED_MATCHES, DEFAULT_MAX_REPLACE_MATCHES, DEFAULT_MAX_REPLACE_OUTPUT_BYTES,
+    DEFAULT_MAX_WINDOW_MATCHES, ReplaceError, SearchMatch, SearchOptions, SearchQuery,
+    SearchSession,
 };
 pub use selection::{MultiCursorEdit, SelectionRange, SelectionSet};
 use std::{cmp::Ordering, fmt};
