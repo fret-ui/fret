@@ -1,6 +1,6 @@
 # Plan 96 — Compiler Session Caching, Single-Source Intrinsic Schema, Arena Worklists, and PSO-Cache ABI Hardening
 
-**Status:** In Progress (`96-W1` Session `QueryDb`/`CompiledLibrary` reuse merged to `main`; `96-W2` Single-Source Intrinsic Schema + Modified-C Sema Closure + `hir_emit` Firewall in audit-fix; `96-W3` & `96-W4` queued next; disjoint from [Plan 94](./94-studio-dcc-polish-and-universal-ux-test-infra.md) and [Plan 95](./95-editor-ecosystem-fearless-refactor.md))  
+**Status:** In Progress (`96-W1` Session `QueryDb`/`CompiledLibrary` reuse merged to `main`; `96-W2` Single-Source Intrinsic Schema + Modified-C Sema Closure + `hir_emit` Firewall merged to `main`; `96-W3` Heap-Backed Arena HIR Worklists & `96-W4A` PSO-Cache `.fretb` `abi_fingerprint` in parallel; `96-W4B` Keyed Table 64-bit bucket mask queued next; disjoint from [Plan 95](./95-editor-ecosystem-fearless-refactor.md) and [Plan 98](./98-editor-ide-ecosystem-and-ai-primitives.md))  
 **Specs:** [ADR-0032](../adr/0032-intrinsic-schema-emit-firewall-and-pso-cache-abi.md), [ADR-0028](../adr/0028-arena-ir-compiler-and-query-engine.md), [ADR-0029](../adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md), [ADR-0003](../adr/0003-fret-source-model.md), [Language Spec](../fret-language-spec.md), [Package & Binary ABI Spec](../fret-pkg-abi-spec.md)
 
 ## Goal
