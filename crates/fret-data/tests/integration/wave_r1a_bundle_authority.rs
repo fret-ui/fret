@@ -521,8 +521,7 @@ export component MissingCheck() wraps headless::Checkbox {
 }
 "#,
     )
-    .err()
-    .expect("invalid checkbox wiring must fail during compilation");
+    .expect_err("invalid checkbox wiring must fail during compilation");
     assert!(
         missing
             .to_string()
@@ -538,8 +537,7 @@ export component DupCheck() wraps headless::Checkbox {
 }
 "#,
     )
-    .err()
-    .expect("invalid checkbox wiring must fail during compilation");
+    .expect_err("invalid checkbox wiring must fail during compilation");
     assert!(
         duplicate
             .to_string()

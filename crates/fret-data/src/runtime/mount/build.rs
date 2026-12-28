@@ -1101,8 +1101,7 @@ impl<'a> Build<'a> {
             } else if let Some((parent, _)) = caller
                 && let Some(actual) = actuals.iter().find(|actual| {
                     bundle.string(actual.value.name) == Some(name)
-                        && (self.has_actual(parent, **actual)
-                            || self.write_channel(parent, **actual).is_some())
+                        && self.has_actual(parent, **actual)
                 })
             {
                 let channel = self.write_channel(parent, *actual);
@@ -2070,8 +2069,7 @@ impl<'a> Build<'a> {
         let mut props = Vec::new();
         let actuals = self.projected_actuals(owner, index, site.instance);
         for (instance, actual) in actuals {
-            if !self.has_actual(instance, actual) && self.write_channel(instance, actual).is_none()
-            {
+            if !self.has_actual(instance, actual) {
                 continue;
             }
             if let Some(name) = bundle.string(actual.value.name) {
@@ -2731,7 +2729,10 @@ impl<'a> Build<'a> {
             && let Some((OP_LOAD_PARAM | OP_LOAD_CONTEXT, slot, _)) =
                 self.actual_source(instance, actual.value)
         {
-            return self.mount.provided(instance, slot);
+            // An omitted state-backed port is uncontrolled at its declaration,
+            // but its local channel is a live target for downstream bindings.
+            return self.mount.provided(instance, slot)
+                || self.mount.channel(instance, slot).is_some();
         }
         true
     }

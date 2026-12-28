@@ -434,7 +434,7 @@ impl MountedBundle {
                             _ => false,
                         }
                     });
-                if writebacks_changed || editor_config_changed {
+                if old.wire != node.wire || writebacks_changed || editor_config_changed {
                     reset_sessions.insert(old.node);
                 }
                 if resets_portal(old, node, reset || reset_sessions.contains(&old.node))

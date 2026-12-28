@@ -482,8 +482,8 @@ impl MountedBundle {
     ) -> bool {
         let left = self.attachments.sites.get(&old);
         let right = next.attachments.sites.get(&new);
-        // Adding or removing a role rebinds the surviving visual node. Changing
-        // between two live endpoints still requires a fresh occupant.
+        // A role added or removed can reuse the visual node. The reload plan
+        // retires its session before rebinding. Distinct endpoints cannot share a node.
         if self.nodes[old].wire.is_present()
             && next.nodes[new].wire.is_present()
             && self.nodes[old].wire != next.nodes[new].wire

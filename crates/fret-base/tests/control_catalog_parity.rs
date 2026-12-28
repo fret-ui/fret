@@ -836,6 +836,21 @@ fn controller_schema_matches_runtime() {
         assert_eq!(spec.tag, CONTROL_TAGS[i].tag);
         assert_eq!(spec.tag, runtime.tag);
         assert_eq!(spec.roles.len(), runtime.parts.len());
+        assert_eq!(
+            CONTROL_TAGS[i].projections(),
+            runtime.projections,
+            "{}",
+            spec.tag
+        );
+        for projection in runtime.projections {
+            if let Some(id) = projection.part {
+                assert!(
+                    runtime.parts.iter().any(|part| part.id() == id),
+                    "{}: {id:?}",
+                    spec.tag
+                );
+            }
+        }
         let constraints = CONTROL_TAGS[i].parts();
         assert_eq!(constraints.len(), spec.roles.len());
         for (j, (role, part)) in spec.roles.iter().zip(runtime.parts).enumerate() {
@@ -894,7 +909,7 @@ fn controller_schema_matches_runtime() {
     for spec in CONTROL_SPECS.iter() {
         bytes.extend_from_slice(format!("{:?}", spec.projections).as_bytes());
     }
-    assert_eq!(fret_compiler::blake3_64(&bytes), 398783785443375029);
+    assert_eq!(fret_compiler::blake3_64(&bytes), 17768667220986118875);
     for (c, r) in [(0, 0), (1, 0), (0, 1), (30, 1), (255, 1), (26, 7)] {
         assert!(WireRole::from_ids(c, r).is_none());
     }

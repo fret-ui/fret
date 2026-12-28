@@ -1,7 +1,10 @@
 //! Exercise the production compiler and loader with nominal wire rows.
 use fret_base::{BaseRuntime, CONTROL_TAGS, MountedParts};
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package_with_host_tags};
-use fret_core::UiTree;
+use fret_core::{
+    InputEvent, PointerButton, PointerId, UiTree,
+    input::{CaptureRequest, PointerCapture},
+};
 use fret_data::{
     DataStore, WireAttachment,
     patch::{CompiledModule, MountOptions},
@@ -179,4 +182,114 @@ fn nested_same_kind_wires_ignore_visual_parts_and_keep_distinct_owners() {
     assert_ne!(mount.wire_owner(page), Some(outer));
     assert_eq!(mount.part(visual), Some("panel"));
     assert_eq!(mount.controller_part(visual), None);
+}
+
+fn editors(trigger: Option<&str>) -> FretBundle {
+    let wire = |name| {
+        if trigger == Some(name) {
+            "@wire(headless::Button::Trigger)"
+        } else {
+            ""
+        }
+    };
+    FretBundle::compile_single_module(&format!(
+        r#"@fret(1)
+export component Main() {{
+    state a: String = "First"
+    state b: String = "Second"
+    state c: String = "Other"
+    base_button &owner {{
+        text_input &first(value <=> a using .enter) {}
+        text_input &second(value <=> b using .enter) {}
+        text_input &other(value <=> c using .enter)
+    }}
+}}"#,
+        wire("first"),
+        wire("second")
+    ))
+    .unwrap()
+}
+
+#[test]
+fn wire_reload_retires_only_editors_whose_role_changes() {
+    let first = Some("first");
+    let second = Some("second");
+    for (before, after, active) in [
+        (None, first, "first"),
+        (first, None, "first"),
+        (first, second, "first"),
+        (first, second, "second"),
+        (second, first, "other"),
+        (first, first, "first"),
+    ] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let options = BundleMountOptions::default().with_tags(CONTROL_TAGS);
+        let mut mount = editors(before)
+            .mount("Main", &mut tree, &mut store, options)
+            .unwrap();
+        mount.take_delta();
+        let nodes = ["first", "second", "other"].map(|name| {
+            let node = mount.named_node(name).unwrap();
+            assert_eq!(mount.wire_attachment(node).is_some(), before == Some(name));
+            (name, node, tree.occupant_id(node).unwrap())
+        });
+        let target = mount.named_node(active).unwrap();
+        assert!(tree.set_focus_in(mount.root(), target));
+        for event in [
+            InputEvent::TextCommit("Draft".into()),
+            InputEvent::ImePreedit {
+                text: "入力".into(),
+                selection_utf16: None,
+            },
+        ] {
+            assert!(
+                tree.dispatch(mount.root(), event, Default::default())
+                    .consumed
+            );
+        }
+        let draft = tree.text_edit(target).unwrap().draft().to_owned();
+        assert!(draft.contains("Draft"));
+        let mark = tree.marked_range_utf16(target).unwrap();
+        let capture = PointerCapture {
+            id: PointerId::Touch(7),
+            button: PointerButton::Primary,
+            target,
+            pointer_lock: false,
+            cancel_on_escape: true,
+        };
+        assert!(tree.capture_pointer(CaptureRequest::pointer(capture)));
+        mount
+            .reload(&editors(after), "Main", &mut tree, &mut store, options)
+            .unwrap();
+        let delta = mount.take_delta();
+        let changed = |name| (before == Some(name)) != (after == Some(name));
+        for (name, node, occupant) in nodes {
+            assert_eq!(mount.named_node(name), Some(node));
+            assert_eq!(mount.wire_attachment(node).is_some(), after == Some(name));
+            assert_eq!(
+                tree.occupant_id(node).unwrap() != occupant,
+                changed(name),
+                "{name}"
+            );
+            assert_eq!(
+                delta.sessions_reset.contains(&node),
+                changed(name),
+                "{name}"
+            );
+        }
+        if !changed(active) {
+            assert_eq!(tree.focused(), Some(target));
+            assert_eq!(tree.text_edit(target).unwrap().draft(), draft);
+            assert_eq!(tree.marked_range_utf16(target), Some(mark));
+            assert_eq!(tree.pointer_capture(capture.id), Some(capture));
+        } else {
+            assert_ne!(tree.focused(), Some(target));
+            assert_eq!(
+                tree.text_edit(target).unwrap().draft(),
+                if active == "first" { "First" } else { "Second" }
+            );
+            assert_eq!(tree.marked_range_utf16(target), None);
+            assert_eq!(tree.pointer_capture(capture.id), None);
+        }
+    }
 }

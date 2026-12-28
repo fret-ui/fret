@@ -315,6 +315,143 @@ export component Main(){Editor &editor()}
     );
     assert_eq!(tree.text_content(preview).unwrap().as_str(), "Edited");
 }
+
+#[test]
+fn optional_provider_shares_omitted_local_backing_across_relays() {
+    let src = r#"@fret(1)
+context editor_value: String = "Absent"
+context forwarded: String = "Missing"
+component Editor() {
+    consume inout editor_value as value
+    col {
+        text_input(key: "child", value <=>? value)
+        text(value, key: "preview")
+        text(is_provided(value) ? "yes" : "no", key: "present")
+    }
+}
+component Relay() {
+    consume inout forwarded as incoming
+    provide editor_value <=>? incoming
+    Editor()
+}
+component Parent(inout draft: String = state("Initial")) {
+    provide CHANNEL <=>? draft
+    col {
+        text_input(key: "parent", value <=>? draft)
+        text(draft, key: "original")
+        text(is_provided(draft) ? "yes" : "no", key: "controlled")
+        CHILD()
+    }
+}
+export component Main() { Parent() }
+"#;
+    for (channel, child) in [("editor_value", "Editor"), ("forwarded", "Relay")] {
+        let source = src.replace("CHANNEL", channel).replace("CHILD", child);
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = image(&source)
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let [parent, child, original, preview, controlled, present] = [
+            "parent",
+            "child",
+            "original",
+            "preview",
+            "controlled",
+            "present",
+        ]
+        .map(|key| tree.find_by_key(mount.root(), key).unwrap());
+        assert_eq!(tree.text_content(controlled).unwrap().as_str(), "no");
+        assert_eq!(tree.text_content(present).unwrap().as_str(), "yes");
+        assert_eq!(tree.text_content(preview).unwrap().as_str(), "Initial");
+        let [local, relayed] =
+            [parent, child].map(|node| mount.node_write_binding(node, "value").unwrap().path);
+        assert_eq!(local, relayed);
+        for (path, value) in [(relayed, "Child edit"), (local, "Parent edit")] {
+            assert!(store.set(path, value.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            for node in [original, preview] {
+                assert_eq!(tree.text_content(node).unwrap().as_str(), value);
+            }
+        }
+    }
+}
+
+#[test]
+fn optional_provider_distinguishes_supplied_null_readonly_terminal_and_absence() {
+    let src = r#"@fret(1)
+context editor_value: String? = "Absent"
+component Editor() {
+    consume inout editor_value as value
+    col {
+        text_input(key: "child", value <=>? value)
+        text(value ?? "Null", key: "preview")
+        text(is_provided(value) ? "yes" : "no", key: "present")
+    }
+}
+component Parent(inout draft: String? = state("Initial")) {
+    provide editor_value <=>? draft
+    Editor()
+}
+component Forward(inout? input: String?) {
+    Parent(draft <=>? input ?? "Readonly")
+}
+export component Main(inout? relay: String?) {
+    state source: String? = null
+    col {
+        text_input &original(value <=> source)
+        CASE
+    }
+}
+"#;
+    for (body, expected, supplied, writable) in [
+        ("Parent(draft <=> source)", "Null", "yes", true),
+        ("Forward(input <=> source)", "Null", "yes", true),
+        ("Forward()", "Readonly", "yes", false),
+        (
+            r#"provide editor_value <=>? "Terminal"; Editor()"#,
+            "Terminal",
+            "yes",
+            false,
+        ),
+        (
+            "provide editor_value <=>? relay; Editor()",
+            "Absent",
+            "no",
+            false,
+        ),
+    ] {
+        let source = src.replace("CASE", body);
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = image(&source)
+            .mount("Main", &mut tree, &mut store, Default::default())
+            .unwrap();
+        let [child, preview, present] =
+            ["child", "preview", "present"].map(|key| tree.find_by_key(mount.root(), key).unwrap());
+        assert_eq!(
+            tree.text_content(present).unwrap().as_str(),
+            supplied,
+            "{body}"
+        );
+        assert_eq!(tree.text_content(preview).unwrap().as_str(), expected);
+        let binding = mount.node_write_binding(child, "value");
+        if writable {
+            let path = binding.unwrap().path;
+            assert_eq!(
+                path,
+                mount
+                    .node_write_binding(mount.named_node("original").unwrap(), "value")
+                    .unwrap()
+                    .path
+            );
+            assert!(store.set(path, "Edited".into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.text_content(preview).unwrap().as_str(), "Edited");
+        } else {
+            assert!(binding.is_none());
+        }
+    }
+}
+
 #[test]
 fn partitioned_props() {
     let bundle = image(

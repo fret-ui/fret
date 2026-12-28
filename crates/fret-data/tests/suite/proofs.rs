@@ -225,7 +225,7 @@ fn wire_role_name(mounted: &MountedBundle, node: NodeId) -> Option<&'static str>
     }
 }
 
-fn node_part_or_wire<'a>(mounted: &'a MountedBundle, node: NodeId) -> Option<&'a str> {
+fn node_part_or_wire(mounted: &MountedBundle, node: NodeId) -> Option<&str> {
     mounted.part(node).or_else(|| wire_role_name(mounted, node))
 }
 
