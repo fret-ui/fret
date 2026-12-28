@@ -3622,27 +3622,47 @@ impl Owner<'_, '_> {
     fn wire_key_type(&self, nodes: &[NodeId]) -> Option<u16> {
         nodes.iter().find_map(|&id| {
             let node = self.body.nodes().get(id)?;
-            sema::component::structure::event_keys(self.body, node)
-                .into_iter()
-                .flatten()
-                .find_map(|e| self.infer_key_expr_ty(e))
+            let [primary, fallback] = sema::component::structure::event_keys(self.body, node);
+            if let Some(expr) = primary {
+                let ty = self.checked_key_expr_ty(expr)?;
+                if ty != TY_NULL_LITERAL {
+                    return Some(ty & !NULLABLE_TYPE_BIT);
+                }
+            }
+            fallback
+                .and_then(|expr| self.checked_key_expr_ty(expr))
+                .filter(|&ty| ty != TY_NULL_LITERAL)
+                .map(|ty| ty & !NULLABLE_TYPE_BIT)
         })
     }
 
-    fn infer_key_expr_ty(&self, e: ExprId) -> Option<u16> {
+    fn checked_key_expr_ty(&self, e: ExprId) -> Option<u16> {
         let e = sema::unwrap_group(self.body, e);
-        match *self.body.exprs().get(e)? {
-            HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) | HirExpr::FmtString(_) => {
-                Some(TY_STRING_ID)
-            }
-            HirExpr::Literal(Literal::Int(_)) => Some(TY_INT_ID),
-            HirExpr::Literal(Literal::U64(_)) => Some(TY_U64_ID),
-            HirExpr::Ident(k) => self
-                .locals
-                .get(self.body.text(k)?)
-                .map(|v| v.ty & !NULLABLE_TYPE_BIT),
-            _ => None,
+        let label = self
+            .image
+            .typed
+            .get(&self.origin)?
+            .expr_type_labels
+            .get(e.index())?
+            .as_deref()?;
+        if label == "null" {
+            return Some(TY_NULL_LITERAL);
         }
+        let nullable = label.ends_with('?');
+        let base_label = label.trim_end_matches('?');
+        let base_ty = expression::ty(base_label).ok().or_else(|| {
+            let subst_id = self
+                .image
+                .substitutions
+                .get(&self.origin)?
+                .get(base_label)?;
+            self.image.projected.get(subst_id).copied()
+        })?;
+        Some(if nullable {
+            base_ty | NULLABLE_TYPE_BIT
+        } else {
+            base_ty
+        })
     }
 
     /// Resolve native controller event signature.

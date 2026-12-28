@@ -406,8 +406,6 @@ component ChoiceEmpty(
         text_align: .center,
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_sm,
-        role: .status,
-        a11y_live: .polite,
         selectable: false,
         ...root,
     ) as export part empty: Skin<Paint, Typography>
@@ -417,7 +415,8 @@ export component ComboboxEmpty(
     label: String = t("fret-ui-app-no-matching-options"),
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Combobox::Empty {
-    ChoiceEmpty(label: label, ...root) as export part empty = empty
+    ChoiceEmpty(label: label, role: .status, a11y_live: .polite, ...root)
+        as export part empty = empty
 }
 
 export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Motion, A11y>) wraps headless::Combobox::CreateOption {
@@ -589,14 +588,11 @@ export component Combobox(
                                 }
                             }
                         }
-                        col(w: 100%, h: .fit) @wire(headless::Combobox::Loading) {
+                        col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                            @wire(headless::Combobox::Loading) {
                             slot loading {
-                                text(
-                                    loading_label,
-                                    role: .status,
-                                    a11y_live: .polite,
-                                    selectable: false,
-                                ) as export part loading: Skin<Paint, Typography>
+                                text(loading_label, selectable: false)
+                                    as export part loading: Skin<Paint, Typography>
                             }
                         }
                         if load_error != "" {
@@ -624,7 +620,8 @@ export component Combobox(
                                 }
                             }
                         }
-                        col(w: 100%, h: .fit) @wire(headless::Combobox::Empty) {
+                        col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                            @wire(headless::Combobox::Empty) {
                             slot empty {
                                 ChoiceEmpty(label: empty_label) as export part empty = empty
                             }
@@ -723,7 +720,7 @@ export component TagInput(
             }
             fill loading(relay: true) {
                 slot loading {
-                    text(loading_label, role: .status, a11y_live: .polite, selectable: false)
+                    text(loading_label, selectable: false)
                         as export part loading: Skin<Paint, Typography>
                 }
             }
@@ -1084,7 +1081,8 @@ component TagEditor(
                         export part { option, option_label }
                     }
                 }
-                col(w: 100%, h: .fit) @wire(headless::Combobox::Loading) {
+                col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                    @wire(headless::Combobox::Loading) {
                     slot loading
                 }
                 if load_error != "" {
@@ -1094,7 +1092,8 @@ component TagEditor(
                         slot retry
                     }
                 }
-                col(w: 100%, h: .fit) @wire(headless::Combobox::Empty) {
+                col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
+                    @wire(headless::Combobox::Empty) {
                     slot empty
                 }
             }
@@ -1279,7 +1278,7 @@ export component Autocomplete<T>(
                         selectable: true,
                     ) as export part failure: Skin<Paint, Typography>
                 }
-                ChoiceEmpty(label: empty_label)
+                ChoiceEmpty(label: empty_label, role: .status, a11y_live: .polite)
                     @wire(headless::Autocomplete::Empty)
                     as export part empty = empty
             }

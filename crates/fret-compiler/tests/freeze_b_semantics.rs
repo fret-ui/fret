@@ -955,3 +955,54 @@ export component App() {
         .expect("RaisedGuardMatrix state table");
     assert_eq!(table.tiers, vec![1, 0, 0, 0, 1, 2, 3, 3, 3, 3, 0]);
 }
+
+#[test]
+fn wire_key_type_preserves_item_key_over_presentation_key() {
+    let src = r#"
+struct RowItem { id: RowKey; label: String }
+struct Move { from: RowKey; to: RowKey }
+extern items: List<RowItem>?
+extern source_key: RowKey
+action picked(RowKey)
+action moved(Move)
+
+export component OptionRow(item_key: RowKey, label: String, key: String = "") wraps headless::CommandPalette::Option {
+    row(item_key: item_key, key: key) { text(label) }
+}
+
+export component PaletteAndTransfer() {
+    col() {
+        command_palette() {
+            on select(key: next) => {
+                if let k = next { emit picked(k) }
+            }
+            col() @wire(headless::CommandPalette::Content) {
+                text_input(a11y_label: "Search") @wire(headless::CommandPalette::Input)
+                if let list = items {
+                    for item, idx in list key item.id {
+                        OptionRow(item_key: item.id, label: item.label, key: f"row-{idx}")
+                    }
+                }
+            }
+        }
+        slot_transfer() {
+            on transfer(from: src, to: dst) => emit moved({ from: src, to: dst })
+            row() {
+                frame(key: "source", item_key: source_key) @wire(headless::SlotTransfer::Slot)
+                frame(key: "target", item_key: 2u64) @wire(headless::SlotTransfer::Slot)
+            }
+        }
+    }
+}
+"#;
+    let (mut db, p, f) = project(src);
+    let sema = db.module_semantics(f).unwrap();
+    let errors: Vec<_> = sema
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let encoded = db.emit_package_rom(p).expect("encode ABI v1 bundle");
+    assert!(!encoded.is_empty());
+}

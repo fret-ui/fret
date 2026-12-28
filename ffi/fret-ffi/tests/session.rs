@@ -44,8 +44,8 @@ component Scrub(inout value: Number?) wraps headless::DragNumber {
         step: 1,
         drag_speed: 1,
     ) {
-        row(w: 120px, h: 25px, bg: #dae5f2) as part handle
-        text_input(w: 120px, h: 25px) as part input
+        row(w: 120px, h: 25px, bg: #dae5f2) @wire(headless::DragNumber::Handle) as part handle
+        text_input(w: 120px, h: 25px) @wire(headless::DragNumber::Input) as part input
     }
 }
 
@@ -374,7 +374,7 @@ action density(Number)
 export component Main() {
     col(w: 100vw, h: 100vh, hit: .opaque) {
         hold_button(hold_duration: 50ms) {
-            row &probe(w: $view.w - 20px, h: 20dp) as export part trigger {
+            row &probe(w: $view.w - 20px, h: 20dp) @wire(headless::HoldButton::Trigger) as export part trigger {
                 on press => {
                     emit width($view.w)
                     emit density($view.hud_scale)
@@ -435,7 +435,7 @@ export component Main() {
     state rows: List<Int> = [1]
     col {
         switch(value <=> checked) {
-            row &toggle(w: 80px, h: 25px) as export part trigger {
+            row &toggle(w: 80px, h: 25px) @wire(headless::Switch::Trigger) as export part trigger {
                 on click => {
                     set rows = [1, 2, 3]
                     emit changed(checked)

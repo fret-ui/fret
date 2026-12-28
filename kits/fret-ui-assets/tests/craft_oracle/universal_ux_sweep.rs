@@ -581,16 +581,6 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
         reason: "App CommandDialog modal_enter animates opacity 0.0 -> 1.0",
     },
     LegacyDefectTicket {
-        story_id: "app.compound-wave-e2",
-        modes: &[SweepMode::Rtl, SweepMode::TextScale2x],
-        kind: TicketKind::DualFocus,
-        triggers: &["keyboard-tab-2"],
-        target: "domain_clear + input_group",
-        expected_count: Some(2),
-        owner: "Plan 92",
-        reason: "InputGroup paints 3dp focus_visible_within halo simultaneously with focused inner domain_clear button ring",
-    },
-    LegacyDefectTicket {
         story_id: "app.controls",
         modes: &[
             SweepMode::Light,

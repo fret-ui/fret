@@ -744,3 +744,85 @@ fn grid_lanes_and_balanced_wrap_validate_closed_domains() {
         assert!(compile(node).is_err(), "{node}");
     }
 }
+
+#[test]
+fn clamp_length_with_unbounded_max_preserves_min_height_in_scroll_view_and_length_clamp() {
+    use fret_core::layout::{AxisSizing, Display, Length};
+
+    let source = parse_blueprint(
+        r#"@fret(1)
+extern readonly tint: Color = "tint"
+export component Main() {
+    scroll_view(w: 100vw, h: 100vh, axis: .y) {
+        col &story(w: 100%, h: clamp(820dp, 100vh, .unbounded), pad: clamp(8dp, 2vw, 24dp), gap: clamp(4dp, 1vw, 12dp)) {
+            frame &workspace(w: 100%, h: 1fr, bg: tint)
+            frame &mixed_hidden(w: 100% - 12px, h: 20px, bg: tint)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let mut store = DataStore::new();
+    let tint = store.path("tint");
+    assert!(store.set(
+        tint,
+        fret_render::Color::from_linear(0.1, 0.2, 0.3, 1.0).into()
+    ));
+    let mut tree = UiTree::new();
+    let mut mount = mount_blueprint(&mut tree, &mut store, source, "Main", None).unwrap();
+    store.set_surface_environment(
+        &tree,
+        mount.root(),
+        fret_data::SurfaceEnvironment::new(ViewportMetrics::new([1000.0, 600.0]), 96.0, 1.0),
+    );
+    mount.flush(&mut tree, &mut store).unwrap();
+
+    let story = mount.named_node("story").unwrap();
+    let workspace = mount.named_node("workspace").unwrap();
+    let mixed_hidden = mount.named_node("mixed_hidden").unwrap();
+
+    assert_eq!(
+        tree.style(story).unwrap().h,
+        Some(AxisSizing::Clamp {
+            min: Length::Px(820.0),
+            value: Length::Vh(100.0),
+            max: Length::Auto,
+        })
+    );
+
+    // Viewport shorter than 820dp: min bound 820dp must hold inside scroll_view.
+    tree.layout(LayoutPass::new(ViewportMetrics::new([1000.0, 600.0])));
+    assert_eq!(tree.bounds(story).unwrap().height, 820.0);
+    // pad = clamp(8, 20, 24) = 20, gap = clamp(4, 10, 12) = 10, mixed_hidden = 20 -> workspace = 820 - 40 - 10 - 20 = 750.
+    assert_eq!(tree.bounds(workspace).unwrap().height, 750.0);
+
+    // Viewport taller than 820dp: preferred 100vh must grow past 820dp (unbounded max).
+    store.set_surface_environment(
+        &tree,
+        mount.root(),
+        fret_data::SurfaceEnvironment::new(ViewportMetrics::new([1400.0, 1000.0]), 96.0, 1.0),
+    );
+    mount.flush(&mut tree, &mut store).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([1400.0, 1000.0])));
+    assert_eq!(tree.bounds(story).unwrap().height, 1000.0);
+    // pad = clamp(8, 28, 24) = 24, gap = clamp(4, 14, 12) = 12, mixed_hidden = 20 -> workspace = 1000 - 48 - 12 - 20 = 920.
+    assert_eq!(tree.bounds(workspace).unwrap().height, 920.0);
+
+    // Controller-owned Display::None must survive re-publish on a node with mixed-unit calc(...).
+    let mut hidden_style = tree.style(mixed_hidden).unwrap();
+    hidden_style.display = Display::None;
+    tree.node_mut(mixed_hidden)
+        .unwrap()
+        .set_style(hidden_style)
+        .unwrap();
+    assert!(store.set(
+        tint,
+        fret_render::Color::from_linear(0.4, 0.5, 0.6, 1.0).into()
+    ));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.style(mixed_hidden).unwrap().display,
+        Display::None,
+        "mixed-unit calc style publish must preserve controller Display::None"
+    );
+}

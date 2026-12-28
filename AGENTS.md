@@ -28,6 +28,7 @@ python3 tools/check_docs.py
 - Keep layout-engine internals (`taffy`) encapsulated inside `fret-core` with zero public API leakage (expose `fret_core::Direction`).
 - Keep datetime libraries out of `crates/` and `chrono` out of all Fret workspaces (`crates/`, `kits/`, `fuzz/`); reserve `jiff` (`default-features = false`) for civil dates in `kits/fret-datetime`.
 - Treat `repo-ref/` as read-only reference material outside the Cargo dependency graph.
+- Keep internal planning labels (`Plan NN`, `Wave X`, `S1`/`S2`/`G1`/`G2`) out of user-facing surfaces: UI copy, story IDs/titles/filenames, registry exports, examples, and production identifiers must use product-domain names (keep planning references confined to `docs/plans/` and historical regression test modules).
 
 ## Read for the Change
 

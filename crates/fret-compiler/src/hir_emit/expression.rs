@@ -2310,9 +2310,8 @@ impl Owner<'_, '_> {
                 "fit_content" => Some(TY_LENGTH_ID),
                 "repeat" if idx == 0 => Some(TY_INT_ID),
                 "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
-                "clamp" if matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
-                    Some(TY_SIZE_SPEC_ID)
-                }
+                "clamp" if want == Some(TY_SIZE_SPEC_ID) => Some(TY_SIZE_SPEC_ID),
+                "clamp" if want == Some(TY_LENGTH_ID) => Some(TY_LENGTH_ID),
                 "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => Some(TY_NUMBER_ID),
                 "oklch" if idx < 2 => Some(TY_NUMBER_ID),
                 "mix_color" | "with_alpha" => Some(if idx + 1 == arity {

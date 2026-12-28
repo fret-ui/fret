@@ -925,7 +925,7 @@ fn p87_audit_regressions_masks_radio_layout_embedded_dialog_and_confirm_scroll()
         crate::package_fixtures::load_fixture(
             &format!(
                 r#"@fret(1)
-import {{ AppTokens, Collapsible, CollapsibleContent, CollapsibleRoot, Combobox, Dialog, DialogClose, DialogContent, DialogRoot, light }} from "@fret_ui/app"
+import {{ AppTokens, Collapsible, CollapsibleContent, CollapsibleRoot, CollapsibleTrigger, Combobox, Dialog, DialogClose, DialogContent, DialogRoot, light }} from "@fret_ui/app"
 export component Scene() {{
     state open: Bool = true
     col(w: 400dp, h: 300dp) @theme(apply: light) {{
@@ -945,7 +945,7 @@ export component Scene() {{
         "Collapsible.content must reject Typography (exact Skin<Paint> mask)"
     );
     assert!(
-        mod_check(r#"CollapsibleRoot(open <=> open) { CollapsibleContent() { override part content { font_weight: 600 }; text("Body") } }"#).is_ok(),
+        mod_check(r#"CollapsibleRoot(open <=> open) { CollapsibleTrigger(); CollapsibleContent() { override part content { font_weight: 600 }; text("Body") } }"#).is_ok(),
         "CollapsibleContent.content must preserve Skin<Paint, Typography>"
     );
     assert!(

@@ -192,14 +192,14 @@ impl ComputedLengths {
         node: &mut fret_core::NodeMut<'_>,
         cache: &mut ComputedStyles,
     ) -> Result<(), BundleError> {
+        if previous_display == Some(style.display_mode)
+            && style.display_mode != DisplayMode::None
+            && current_display == Some(fret_core::layout::Display::None)
+        {
+            style.display = fret_core::layout::Display::None;
+        }
         if self == Self::default() {
             cache.remove(&node.id());
-            if previous_display == Some(style.display_mode)
-                && style.display_mode != DisplayMode::None
-                && current_display == Some(fret_core::layout::Display::None)
-            {
-                style.display = fret_core::layout::Display::None;
-            }
             return node.set_style(style).map_err(tree_error);
         }
         if let Some(old) = cache.get_mut(&node.id())
@@ -331,10 +331,13 @@ fn sizing(
                     min,
                     max: length(max),
                 }),
-                _ => Some(A::ClampLength {
+                _ => Some(A::Clamp {
                     min,
-                    pref: length(preferred)?,
-                    max: length(max)?,
+                    value: length(preferred)?,
+                    max: match max {
+                        S::Unbounded => Length::Auto,
+                        other => length(other)?,
+                    },
                 }),
             }
         }

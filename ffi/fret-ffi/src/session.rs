@@ -1526,10 +1526,10 @@ export component Main() {
         extern a: Bool = "a"
         extern b: Bool = "b"
         export component Main(){ menu {
-            frame &trigger(w:100px,h:32px) as export part trigger
-            col as export part content {
-                menu_item_radio &first(value <=> a,h:24px) as export part entry
-                menu_item_radio &second(value <=> b,h:24px) as export part entry
+            frame &trigger(w:100px,h:32px) @wire(headless::Menu::Trigger) as export part trigger
+            col @wire(headless::Menu::Content) as export part content {
+                menu_item_radio &first(value <=> a,h:24px) @wire(headless::Menu::Entry) as export part entry
+                menu_item_radio &second(value <=> b,h:24px) @wire(headless::Menu::Entry) as export part entry
             }
         } }
         "#,

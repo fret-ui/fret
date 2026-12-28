@@ -184,11 +184,6 @@ pub(super) fn sanitize(sizing: AxisSizing) -> AxisSizing {
             value: length(value),
             max: length(max),
         },
-        ClampLength { min, pref, max } => ClampLength {
-            min: length(min),
-            pref: length(pref),
-            max: length(max),
-        },
         ClampFr { min, fr, max } => ClampFr {
             min: length(min),
             fr: finite_non_negative(fr),

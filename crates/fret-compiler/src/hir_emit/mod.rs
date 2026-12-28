@@ -114,6 +114,7 @@ struct Image {
     wide: bool,
     diagnostic: Option<CompilerDiagnostic>,
     profile: MountProfile,
+    typed: BTreeMap<OwnerId, std::sync::Arc<sema::TypedBody>>,
     externs: BTreeMap<String, ExternBinding>,
     slot_fields: BTreeMap<(OwnerId, String), Payload>,
     events: BTreeMap<(OwnerId, String), Payload>,
@@ -297,6 +298,7 @@ pub(crate) fn encode(
     }
     let mut image = Image {
         profile: i.mount_profile,
+        typed: i.typed.clone(),
         ..Image::default()
     };
     let result = bundle(pkg, i, lut.borrow(), &mut image);

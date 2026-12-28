@@ -3129,7 +3129,7 @@ fn render_draw_list_frame(
     let view = texture.create_view(&Default::default());
     let mut pass = renderer.create_pass_state();
     pass.set_glyph_display_transfer(fret_render::ColorTransfer::Srgb);
-    let stats = renderer.prepare_with_resolver(
+    let mut stats = renderer.prepare_with_resolver(
         &mut pass,
         queue,
         draw_list,
@@ -3137,6 +3137,19 @@ fn render_draw_list_frame(
         screen,
         text_cache,
     )?;
+    for _ in 0..16 {
+        if stats.deferred_glyph_rasters == 0 {
+            break;
+        }
+        stats = renderer.prepare_with_resolver(
+            &mut pass,
+            queue,
+            draw_list,
+            HEADLESS_TARGET,
+            screen,
+            text_cache,
+        )?;
+    }
     if stats.draw_calls == 0 {
         return Err("rendered zero draw calls".into());
     }
@@ -4452,6 +4465,112 @@ mod tests {
             assert_eq!(verification::text_node(&ui, "Meridian").is_ok(), visible);
             verification::text_node(&ui, "Key light")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unbounded_clamp_stories_do_not_collapse_in_gallery_scroll_host() -> Result<()> {
+        let screen = UiSurface::Offscreen {
+            width: 1440.0,
+            height: 900.0,
+            scale_factor: 1.0,
+        };
+        let mut capture = if let Some(dir) =
+            std::env::var_os("FRET_CAPTURE_UNBOUNDED_STORY_PNG_DIR")
+        {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir)?;
+            let instance = wgpu::Instance::default();
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+            let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+            let renderer = fret_wgpu::WgpuUiRenderer::new(&device, &adapter)?;
+            Some((dir, device, queue, renderer))
+        } else {
+            None
+        };
+
+        // 1. app.compound-wave-e2: h: clamp(820dp, 100vh, .unbounded) -> SidebarProvider >= 820dp
+        {
+            let (mut gallery, id, mut ui) = headless_story("app.compound-wave-e2")?;
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            let provider = verification::required(&ui, "wave_e2_provider")?;
+            let provider_bounds = ui
+                .tree
+                .bounds(provider)
+                .ok_or("missing wave_e2_provider bounds")?;
+            assert!(
+                provider_bounds.height >= 820.0,
+                "app.compound-wave-e2 collapsed in Gallery scroll_view: {provider_bounds:?}"
+            );
+            let sidebar = verification::required(&ui, "wave_e2_sidebar")?;
+            let sidebar_bounds = ui
+                .tree
+                .bounds(sidebar)
+                .ok_or("missing wave_e2_sidebar bounds")?;
+            assert!(
+                sidebar_bounds.height >= 800.0,
+                "app.compound-wave-e2 sidebar collapsed: {sidebar_bounds:?}"
+            );
+            if let Some((dir, device, queue, renderer)) = &mut capture {
+                render_png(
+                    device,
+                    queue,
+                    renderer,
+                    &ui,
+                    &gallery.text_cache,
+                    screen,
+                    &dir.join("gallery-e2-fixed.png"),
+                )?;
+            }
+        }
+
+        // 2. app.compound-wave-e1: h: clamp(820dp, 100vh, .unbounded)
+        {
+            let (mut gallery, id, mut ui) = headless_story("app.compound-wave-e1")?;
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            let status = verification::required(&ui, "wave_e1_status")?;
+            let mut ancestor = status;
+            let mut max_h = 0.0_f32;
+            while let Some(parent) = ui.tree.parent(ancestor) {
+                if let Some(bounds) = ui.tree.bounds(parent) {
+                    max_h = max_h.max(bounds.height);
+                }
+                ancestor = parent;
+            }
+            assert!(
+                max_h >= 820.0,
+                "app.compound-wave-e1 collapsed in Gallery scroll_view: max_h={max_h}"
+            );
+        }
+
+        // 3. app.compound-carousel: CarouselContent(h: clamp(160dp, 11rem, .unbounded))
+        {
+            let (mut gallery, id, mut ui) = headless_story("app.compound-carousel")?;
+            step_headless(&mut gallery, id, &mut ui, screen)?;
+            let label = verification::text_node(&ui, "Vertical Carousel")?;
+            let card = ui
+                .tree
+                .parent(label)
+                .and_then(|p| ui.tree.parent(p))
+                .ok_or("missing Vertical Carousel card")?;
+            let card_bounds = ui.tree.bounds(card).ok_or("missing card bounds")?;
+            assert!(
+                card_bounds.height >= 220.0,
+                "app.compound-carousel vertical viewport collapsed: {card_bounds:?}"
+            );
+            if let Some((dir, device, queue, renderer)) = &mut capture {
+                render_png(
+                    device,
+                    queue,
+                    renderer,
+                    &ui,
+                    &gallery.text_cache,
+                    screen,
+                    &dir.join("gallery-carousel-fixed.png"),
+                )?;
+            }
+        }
+
         Ok(())
     }
 

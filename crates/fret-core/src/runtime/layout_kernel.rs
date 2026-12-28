@@ -201,15 +201,6 @@ pub enum AxisSizing {
         /// Lower bound.
         min: Length,
     },
-    /// A preferred length with lower and upper bounds.
-    ClampLength {
-        /// Lower bound.
-        min: Length,
-        /// Preferred length.
-        pref: Length,
-        /// Upper bound.
-        max: Length,
-    },
     /// Intrinsic flex basis with weighted growth on a flex main axis.
     FlexFit(f32),
 }
@@ -294,9 +285,6 @@ pub fn single_cell_track(
         }
         Fill => parent_axis_is_extrinsic,
         Auto if derived_by_aspect_ratio => true,
-        ClampLength { min, pref, max } => {
-            parent_axis_is_extrinsic || ![min, pref, max].into_iter().any(has_percent)
-        }
         Fr(_) | ClampFr { .. } => parent_axis_is_extrinsic,
         Auto if stretched => parent_axis_is_extrinsic,
         Auto | Fit | FlexFit(_) | BoundedFit { max: None, .. } => return AUTO_TRACK_SLICE,
@@ -320,12 +308,7 @@ impl AxisSizing {
         use AxisSizing::*;
         match self {
             Fixed(length) | Length(length) | Calc(length) => [Some(length), None, None],
-            Clamp { min, value, max }
-            | ClampLength {
-                min,
-                pref: value,
-                max,
-            } => [Some(min), Some(value), Some(max)],
+            Clamp { min, value, max } => [Some(min), Some(value), Some(max)],
             BoundedFit { min, max } | ClampFr { min, max, .. } => [Some(min), max, None],
             ShrinkableFit { min } => [Some(min), None, None],
             Auto | Fill | Fit | Fr(_) | Percent(_) | SplitLead | FlexFit(_) => [None; 3],
@@ -342,7 +325,7 @@ impl AxisSizing {
         use AxisSizing::*;
         match self {
             SplitLead => true,
-            Fixed(_) | Length(_) | Calc(_) | Clamp { .. } | ClampLength { .. } => {
+            Fixed(_) | Length(_) | Calc(_) | Clamp { .. } => {
                 parent || !self.lengths().any(has_percent)
             }
             Percent(_) | Fill | Fr(_) | ClampFr { .. } => parent,
@@ -371,12 +354,7 @@ pub(crate) fn project_axis_to_taffy(
             resolve_len(crate::layout::Length::Percent(percent)),
             auto,
         ),
-        Clamp { min, value, max }
-        | ClampLength {
-            min,
-            pref: value,
-            max,
-        } => (resolve_len(min), resolve_len(value), resolve_len(max)),
+        Clamp { min, value, max } => (resolve_len(min), resolve_len(value), resolve_len(max)),
         BoundedFit { min, max } | ClampFr { min, max, .. } => (
             resolve_len(min),
             auto,
