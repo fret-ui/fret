@@ -611,7 +611,7 @@ pub struct PreparedRowPoolReload {
     module: Arc<CompiledModule>,
     contract: PoolMountContract,
     themes: ThemeStack,
-    slots: Vec<Option<PreparedPoolSlot>>,
+    slots: SmallVec<[Option<PreparedPoolSlot>; 4]>,
 }
 
 impl fmt::Debug for PreparedRowPoolReload {
@@ -1839,7 +1839,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         let contract = self.contract.tightened(&module)?;
         let slots = if Arc::ptr_eq(&module, &self.module) {
             if self.has_theme_overrides(store, &themes) {
-                Vec::new()
+                SmallVec::new()
             } else {
                 self.slots
                     .iter()
@@ -1920,7 +1920,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
         if let Some(owner) = self.owner {
             self.check_owner(tree, store, owner)?;
         }
-        let mut slots: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
+        let mut slots: SmallVec<[_; 4]> = (0..self.slots.len()).map(|_| None).collect();
         for index in dirty {
             slots[index] = Some(self.slots[index].mount.prepare_pool_update(
                 tree,

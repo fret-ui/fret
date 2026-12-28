@@ -525,9 +525,10 @@ export component DataTable(
             }
         }
         if loading || empty || (adapter == null && rows != null && len(rows ?? []) == 0) {
-            StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
+            StudioScrollArea(w: 1fr, h: viewport_height, label: label, native_focus: true) {
                 fill viewport(bounce: bounce) {
                     scroll_view(
+                        skin: StudioScrollViewportSkin,
                         scroll_bounce: bounce,
                         w: 1fr,
                         h: 100%,
@@ -550,7 +551,7 @@ export component DataTable(
                 }
             }
         } else if let window = adapter {
-            StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
+            StudioScrollArea(w: 1fr, h: viewport_height, label: label, native_focus: true) {
                 fill empty {
                     col(w: 100%, h: .fit) @wire(headless::ScrollArea::Empty) {
                         slot empty {
@@ -560,6 +561,7 @@ export component DataTable(
                 }
                 fill viewport(bounce: bounce) {
                     scroll_view(
+                        skin: StudioScrollViewportSkin,
                         scroll_bounce: bounce,
                         w: 1fr,
                         h: 100%,
@@ -598,9 +600,10 @@ export component DataTable(
                 }
             }
         } else if let inline_rows = rows {
-            StudioScrollArea(w: 1fr, h: viewport_height, label: label) {
+            StudioScrollArea(w: 1fr, h: viewport_height, label: label, native_focus: true) {
                 fill viewport(bounce: bounce) {
                     scroll_view(
+                        skin: StudioScrollViewportSkin,
                         scroll_bounce: bounce,
                         w: 1fr,
                         h: 100%,

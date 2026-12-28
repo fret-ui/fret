@@ -656,6 +656,19 @@ export component Scene() {{ Gallery(w: 100vw, h: 100vh, palette: .{palette}, {de
         for label in ["Standard", "Compact", "Comfortable", "Touch"] {
             required_bounds(&ui, required_text(&ui, label));
         }
+        if matches!(name, "touch" | "rtl-2x") {
+            let button = |label| required_bounds(&ui, only(&ui, Finder::Label(label)));
+            let group = button("Mute Telescope");
+            let child = button("Mute Rotation");
+            assert!(group.y + group.height <= child.y, "{name}: {group:?} {child:?}");
+            let sheet = required_bounds(&ui, keyed(&ui, "timeline-dope-sheet"));
+            assert!(child.y + child.height <= sheet.y + sheet.height + 0.5);
+            let lock = button("Lock Rotation");
+            assert!(!rects_overlap(child, lock, 0.5));
+            let label = required_text(&ui, "Rotation");
+            let row = required_bounds(&ui, ui.tree.parent(label).unwrap());
+            assert!(row.width > group.width + lock.width + 60. * scale);
+        }
         capture_fixture(&mut ui, &format!("gallery-{name}.png"));
     }
 }

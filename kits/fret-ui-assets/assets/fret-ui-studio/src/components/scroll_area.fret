@@ -90,6 +90,8 @@ export component StudioScrollArea(
     orientation: StudioScrollOrientation = .Vertical,
     visibility: StudioScrollVisibility = .Overlay,
     reverse: Bool = false,
+    /// A replacement viewport with interactive children paints its own direct focus ring.
+    native_focus: Bool = false,
     content_padding: Length = 0dp,
     overscroll: StudioOverscroll = .Contain,
     scroll_bounce: ScrollBounce? = null,
@@ -121,7 +123,7 @@ export component StudioScrollArea(
                 pad: content_padding,
                 a11y_label: label,
             ) @wire(headless::ScrollArea::Viewport) as export part viewport: Skin<Paint> {
-                flow(
+                flow &content(
                     w: orientation == .Vertical ? 100% : .fit,
                     h: orientation == .Horizontal ? 100% : .fit,
                     dir: orientation == .Horizontal ? .row : .col,
@@ -145,8 +147,16 @@ export component StudioScrollArea(
             size: 100%,
             hit: .none,
             a11y: .decorative,
-            skin: StudioScrollViewportSkin,
-        ) @visual_from(&viewport, .focus_visible)
+        ) @visual_from(&viewport, .focus_visible) @visual_from(&content, .focused) {
+            // Visual sources include descendant focus. Exclude the content subtree.
+            when !native_focus && .focus_visible && !.focused {
+                outline: {
+                    width: $StudioTokens.focus.width,
+                    offset: -$StudioTokens.focus.width,
+                    color: $StudioTokens.focus.color,
+                }
+            }
+        }
         if orientation != .Horizontal {
             frame(
                 key: "studio_scroll_area_track",

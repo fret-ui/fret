@@ -198,6 +198,39 @@ export component Scene() {
 }
 
 #[test]
+fn studio_scroll_area_ring_follows_the_viewport_only() {
+    let mut ui = SceneBuilder::new(
+        r#"@fret(1)
+import { StudioScrollArea } from "@fret_ui/studio"
+export component Scene() {
+    StudioScrollArea(w: 200dp, h: 100dp) {
+        button(key: "child", h: 32dp, w: 120dp, a11y_label: "Select")
+        frame(h: 200dp)
+    }
+}"#,
+        [220, 120],
+    )
+    .mount();
+    let ring = keyed(&ui, "studio_scroll_area_focus");
+    let viewport = part(&ui, "viewport");
+    let child = keyed(&ui, "child");
+    for target in [viewport, child] {
+        super::key_down(&mut ui, fret_core::KeyCode::Tab);
+        assert!(
+            ui.tree
+                .pseudo_state(target)
+                .contains(PseudoState::FOCUS_VISIBLE)
+        );
+        assert_eq!(ui.tree.focused(), Some(target));
+        let style = ui.tree.style(ring).unwrap();
+        assert_eq!(
+            style.decoration.is_some_and(|d| d.ring_width > 0.),
+            target == viewport
+        );
+    }
+}
+
+#[test]
 fn studio_scroll_area_preserves_the_custom_viewport_and_its_chrome() {
     const SOURCE: &str = r#"@fret(1)
 import { StudioScrollArea, studio_dark, studio_high_contrast } from "@fret_ui/studio"

@@ -416,7 +416,8 @@ export component Story() {
                                                         obj.branch ? "Group" : (
                                                             obj.id == 9u64 ? "50 mm" : "3D"
                                                         ),
-                                                        color: $studio::StudioTokens.text.muted,
+                                                        color: $studio::StudioTokens.high_contrast ? $studio::StudioTokens.text.secondary : $studio::StudioTokens.text.muted,
+                                                        font_numeric: .tabular,
                                                         selectable: false,
                                                     )
                                                 }

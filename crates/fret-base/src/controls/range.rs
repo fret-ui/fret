@@ -1362,6 +1362,7 @@ impl Range {
         {
             projection.semantics.actions = NUMERIC_ACTIONS;
         }
+        let mut controlled = None;
         let keys = match &self.model {
             Model::Slider(_) => {
                 ControlKeys::HORIZONTAL
@@ -1371,18 +1372,12 @@ impl Range {
             }
             Model::Split(split) => {
                 projection.semantics.orientation = Some(AXES[1 - axis_index(axis)]);
-                projection
-                    .semantics
-                    .controls
-                    .extend(split.controlled_pane(part));
+                controlled = split.controlled_pane(part);
                 project_cursor(tree, part, axis, adjustable);
                 keys_for_axis(axis) | ControlKeys::EDGES | ControlKeys::ENTER
             }
             Model::Bar(_) | Model::Area(_) => {
-                projection
-                    .semantics
-                    .controls
-                    .extend(self.scroll_target(control));
+                controlled = self.scroll_target(control);
                 keys_for_axis(axis) | ControlKeys::EDGES | ControlKeys::PAGE | ControlKeys::SPACE
             }
         };
@@ -1415,7 +1410,14 @@ impl Range {
         }
         let touch_drag = !slider && (adjustable || role == TRACK || AREA_TRACKS.contains(&role));
         tree.set_touch_drag(part, control.writable() && touch_drag);
-        projector.project(tree, control.spec, part, Some(role), projection);
+        projector.project_with_single_control(
+            tree,
+            control.spec,
+            part,
+            Some(role),
+            projection,
+            controlled,
+        );
     }
 
     fn project_bar(

@@ -269,6 +269,8 @@ export component AssetPickerPopover(
     choose_label: String? = null,
     search_label: String = t("fret-ui-studio-search-assets"),
     inout open: Bool = state(false),
+    /// Use the supplied button as the trigger and focus owner.
+    attached: Bool = false,
     delegate_open: Bool? = null,
     delegate_dismiss: Bool = false,
     inout query: String = state(""),
@@ -303,13 +305,14 @@ export component AssetPickerPopover(
             row &trigger(
                 w: 1fr,
                 align_y: .center,
+                display: attached ? .contents : .auto,
                 skin: StudioButtonSkin,
                 disabled: disabled,
                 aria_expanded: open,
                 a11y_label: choose_label ?? t("fret-ui-studio-choose-label", args: { label: label }),
             ) @wire(headless::Popover::Trigger) as export part trigger: Skin<Paint> {
                 on click => {
-                    if !disabled && !open {
+                    if !attached && !disabled && !open {
                         emit self::open()
                     }
                 }

@@ -2555,7 +2555,8 @@ export component Scene() {
                 .part(fret_base::PartId("handle"))
                 .unwrap();
             let line = ui.tree.style(handle).unwrap();
-            assert_eq!(line.opacity, 0., "{palette}: idle label grip");
+            assert_eq!(line.opacity, 1., "{palette}: visible idle label grip");
+            assert_eq!(required_bounds(&ui, handle).width, 1.);
             let status = required_bounds(&ui, package_fixtures::part(&ui, "status"));
             let tile = required_bounds(&ui, required_text(&ui, "Optics"));
             let last = required_bounds(&ui, required_text(&ui, "Preview ready"));
@@ -2573,6 +2574,44 @@ export component Scene() {
             );
         }
     }
+}
+
+#[test]
+fn studio_workspace_scroll_reaches_the_single_preview_picker_at_double_scale() {
+    let source = r#"@fret(1)
+import { Gallery } from "@fret_ui/stories/studio/workspace.fret"
+export component Scene() {
+    col(size: 100%) { Gallery() }
+}"#;
+    let mut ui = SceneBuilder::new(source, [672, 560])
+        .font_scale(2.)
+        .reduced_motion(false)
+        .mount();
+    let viewport = keyed(&ui, "inspector-scroll");
+    let preview = required_bounds(&ui, keyed(&ui, "workspace-preview"));
+    let console = required_bounds(&ui, package_fixtures::part(&ui, "console"));
+    let status = required_bounds(&ui, package_fixtures::part(&ui, "status"));
+    let view = required_bounds(&ui, viewport);
+    assert!(view.height > 0. && view.y + view.height <= preview.y);
+    assert!(preview.y + preview.height <= console.y);
+    assert!(console.y + console.height <= status.y && status.y + status.height <= 560.5);
+    let trigger = only(&ui, Finder::Label("Preview mesh: Choose mesh..."));
+    assert!(ui.tree.scroll_into_view(ui.root(), trigger));
+    ui.pump(Duration::ZERO).unwrap();
+    let field = required_bounds(&ui, trigger);
+    assert!(field.y >= view.y && field.y + field.height <= view.y + view.height + 0.5);
+    ui.click(&Finder::Id(trigger), true).unwrap();
+    ui.pump(Duration::from_millis(16)).unwrap();
+    let panel = keyed(&ui, "asset-picker-panel");
+    assert!(ui.tree.is_painted(panel));
+    assert!(ui.tree.style(panel).unwrap().opacity >= 0.99);
+    let stage = Finder::Key("asset-picker-option")
+        .and(Finder::Label("Stage"))
+        .within(Finder::Id(panel));
+    ui.click(&stage, true).unwrap();
+    ui.pump_until_settled().unwrap();
+    assert!(!ui.tree.is_painted(panel));
+    only(&ui, Finder::Label("Preview mesh: Stage"));
 }
 
 #[test]

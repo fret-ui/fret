@@ -31,6 +31,10 @@ pub(in crate::runtime) struct TreeViewPoolReload {
 
 pub(in crate::runtime) type TreeViewPoolReloads = SmallVec<[TreeViewPoolReload; 2]>;
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Boxing the inline resident slot plans would allocate on every projection flush"
+)]
 enum ResidentPoolUpdate {
     Source {
         prepared: PreparedRowPoolReload,
@@ -119,6 +123,7 @@ impl BaseRuntime {
             let skin = view.skin_override.clone().or_else(|| {
                 TreeViewSkin::from_properties(
                     candidate.program(),
+                    Some(&rows.skin),
                     |name| candidate.property(tree, store, control.root, name),
                     |name| candidate.resolve_entry_template(control.root, name),
                 )
@@ -253,6 +258,8 @@ impl BaseRuntime {
                     };
                     let skin = TreeViewSkin::from_properties(
                         candidate.program(),
+                        view.and_then(|view| view.rows.as_ref())
+                            .map(|rows| &rows.skin),
                         |property| node.property(store, property),
                         |name| node.resolve_entry_template(name),
                     );

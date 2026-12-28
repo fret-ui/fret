@@ -882,7 +882,8 @@ impl MountedBundle {
             theme_schemas: [0; 4],
             known: true,
         };
-        let mut visited = SmallVec::<[_; 8]>::new();
+        // Forwarded row-template defaults can cross several component and slot scopes.
+        let mut visited = SmallVec::<[_; 16]>::new();
         while let Some((instance, id)) = pending.pop() {
             if visited.contains(&(instance, id)) {
                 continue;

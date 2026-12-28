@@ -6,8 +6,6 @@ import "@fret_ui/studio" as studio
 
 import { Icon, Icons } from "@fret_ui/icons"
 
-import { PreviewInspector, PreviewInventory } from "@fret_ui/studio"
-
 export {
     studio_dark as dark,
     studio_light as light,
@@ -89,6 +87,7 @@ export component Story() {
 }
 
 export component Gallery(live_sync: Bool = true, project_name: String = "") {
+    let short_view = $view.h < 22rem
     let tile_width = max(96dp, 4.5rem)
     let tile_height = max(72dp, 48dp + 1.4rem + 12dp)
     state position: studio::Vec3 = { x: 1.25, y: 0.0, z: -4.5 }
@@ -96,16 +95,6 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
     state preview_query: String = ""
     state preview_open: Bool = false
     state preview_mesh: String = ""
-    let preview_inventory: PreviewInventory = {
-        label: preview_mesh,
-        reference: preview_mesh,
-        status: preview_mesh == "" ? .Empty : .Resolved,
-        can_clear: preview_mesh != "",
-        inline_items: preview_matches ?? [
-            { id: 1u64, label: "Stage" },
-            { id: 2u64, label: "Camera rig" },
-        ],
-    }
     state studio_roughness: Number? = null
     state studio_tab: RowKey? = 1u64
     state studio_selected_asset: RowKey? = 4u64
@@ -135,11 +124,18 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                 color: $studio::StudioTokens.accent.text,
                 a11y: .decorative,
             )
-            col(w: 1fr) {
+            flow(
+                w: 1fr,
+                dir: short_view ? .row : .col,
+                gap: short_view ? $studio::StudioTokens.space.lg : 0dp,
+                align_y: .center,
+                wrap: false,
+            ) {
                 text &gallery_kicker(
                     "FRET / STUDIO",
                     key: "gallery_kicker",
                     skin: WorkspaceKickerSkin,
+                    max_lines: 1,
                     truncate: true,
                     selectable: false,
                 )
@@ -147,6 +143,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     "Lighting study",
                     key: "gallery_title",
                     skin: WorkspaceTitleSkin,
+                    max_lines: 1,
                     truncate: true,
                     role: .heading,
                     selectable: false,
@@ -188,15 +185,15 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
         }
         row &workspace_columns(
             w: 100%,
-            h: 1fr,
+            h: clamp(0dp, 1fr, .unbounded),
             gap: $studio::StudioTokens.space.sm,
             align_y: .stretch,
         ) {
-            col &assets_column(w: 216dp, gap: $studio::StudioTokens.space.sm) {
+            col &assets_column(w: 216dp, h: 100%, gap: $studio::StudioTokens.space.sm) {
                 studio::TreeOutliner &scene_objects(
                     label: "Scene objects",
                     selection <=> outliner_selection,
-                    view_height: 96dp,
+                    view_height: short_view ? 2.375rem : 96dp,
                 ) as part outliner = outliner
                 studio::AssetGrid &asset_library(
                     label: "Asset library",
@@ -232,114 +229,129 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                 }
             }
             col &details_column(w: 1fr, gap: $studio::StudioTokens.space.sm) {
-                studio::InspectorSection &scene_details(
-                    label: "Inspector",
-                    expanded <=> inspector_section_open,
+                scroll_view(
+                    key: "inspector-scroll",
+                    w: 100%,
+                    h: flex_fit(0),
+                    axis: .y,
+                    gap: $studio::StudioTokens.space.sm,
+                    overscroll: .contain,
+                    focusable: false,
+                    a11y_label: "Inspector properties",
                 ) {
-                    studio::SplitPanel &label_split(
-                        key: "label_split",
-                        value <=> inspector_label_fraction,
-                        reset_ratio: 0.38,
-                        quiet_handle: true,
-                        min_first: 80.0,
-                        min_second: 160.0,
-                        handle_hit_slop: 5dp,
-                        h: 8dp,
-                        bg: $studio::StudioTokens.surface.panel,
-                        label: "Resize inspector label column",
-                    ) as export part label_split = handle: Skin<Paint>
-                    studio::PropertyGroup(
-                        label: "CAMERA RIG",
-                        label_ratio: ratio(inspector_label_fraction),
+                    studio::InspectorSection &scene_details(
+                        label: "Inspector",
+                        h: .fit,
+                        expanded <=> inspector_section_open,
                     ) {
-                        studio::Vec3Row &position_prop(
-                            label: "Local translation",
-                            value <=> position,
-                            step: 0.1,
-                        )
-                        ExposureRow &exposure_prop(value <=> studio_exposure)
-                        studio::PropertyRow &roughness_prop(label: "Surface roughness") {
-                            fill control {
-                                studio::ScrubNumber &roughness_control(
-                                    label: "R",
-                                    accessible_name: "Surface roughness",
-                                    value <=> studio_roughness,
-                                    min: 0.0,
-                                    max: 1.0,
-                                    step: 0.01,
-                                )
+                        studio::SplitPanel &label_split(
+                            key: "label_split",
+                            value <=> inspector_label_fraction,
+                            reset_ratio: 0.38,
+                            min_first: 80.0,
+                            min_second: 160.0,
+                            handle_hit_slop: 5dp,
+                            h: 8dp,
+                            bg: $studio::StudioTokens.surface.panel,
+                            label: "Resize inspector label column",
+                        ) as export part label_split = handle: Skin<Paint>
+                        studio::PropertyGroup(
+                            label: "CAMERA RIG",
+                            label_ratio: ratio(inspector_label_fraction),
+                        ) {
+                            studio::Vec3Row &position_prop(
+                                label: "Local translation",
+                                value <=> position,
+                                step: 0.1,
+                            )
+                            ExposureRow &exposure_prop(value <=> studio_exposure)
+                            studio::PropertyRow &roughness_prop(label: "Surface roughness") {
+                                fill control {
+                                    studio::ScrubNumber &roughness_control(
+                                        label: "R",
+                                        accessible_name: "Surface roughness",
+                                        value <=> studio_roughness,
+                                        min: 0.0,
+                                        max: 1.0,
+                                        step: 0.01,
+                                    )
+                                }
                             }
-                        }
-                        studio::PropertyRow &tint_prop(label: "Tint") {
-                            fill control {
-                                studio::GalleryTint()
+                            studio::PropertyRow &tint_prop(label: "Tint") {
+                                fill control {
+                                    studio::GalleryTint()
+                                }
                             }
-                        }
-                        studio::PropertyRow &mesh_prop(label: "Preview mesh") {
-                            fill control {
-                                studio::AssetReferenceField &mesh_control(
-                                    label: "Preview mesh",
-                                    reference: preview_mesh,
-                                    placeholder: "Choose mesh...",
-                                    compact_empty: true,
-                                ) {
-                                    on activate => {
-                                        set preview_open = !preview_open
-                                        emit fret_ui_studio_asset_choose("preview_mesh")
-                                    }
-                                    on clear => {
-                                        set preview_mesh = ""
-                                        set preview_open = false
+                            studio::PropertyRow &mesh_prop(label: "Preview mesh") {
+                                fill control {
+                                    studio::AssetPickerPopover(
+                                        label: "Preview mesh",
+                                        attached: true,
+                                        open <=> preview_open,
+                                        query <=> preview_query,
+                                        can_clear: preview_mesh != "",
+                                        empty: preview_matches != null ? len(preview_matches ?? []) == 0 : null,
+                                        items: preview_matches != null ? null : [
+                                            { id: 1u64, label: "Stage" },
+                                            { id: 2u64, label: "Camera rig" },
+                                        ],
+                                    ) {
+                                        on dismiss => set preview_open = false
+                                        on search(query) => emit search_preview(query)
+                                        on pick(key) => {
+                                            set preview_mesh = key == 1u64 ? "Stage" : "Camera rig"
+                                            set preview_open = false
+                                        }
+                                        on clear => {
+                                            set preview_mesh = ""
+                                            set preview_open = false
+                                        }
+                                        fill trigger {
+                                            studio::AssetReferenceField &mesh_control(
+                                                label: "Preview mesh",
+                                                reference: preview_mesh,
+                                                placeholder: "Choose mesh...",
+                                                compact_empty: true,
+                                            ) {
+                                                on activate => {
+                                                    set preview_open = !preview_open
+                                                    emit fret_ui_studio_asset_choose("preview_mesh")
+                                                }
+                                                on clear => {
+                                                    set preview_mesh = ""
+                                                    set preview_open = false
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                        studio::PropertyRow &entity_name(
-                            label: "Source",
-                            read_only: true,
-                            reason: "Imported file",
-                            can_copy: true,
-                        ) {
-                            on copy => emit fret_ui_studio_property_copy("source")
-                            fill control {
-                                text &name(
-                                    "camera.fret",
-                                    key: "name",
-                                    skin: WorkspaceValueSkin,
-                                    direction: .ltr,
-                                    selectable: true,
-                                )
+                            studio::PropertyRow &entity_name(
+                                label: "Source",
+                                read_only: true,
+                                reason: "Imported file",
+                                can_copy: true,
+                            ) {
+                                on copy => emit fret_ui_studio_property_copy("source")
+                                fill control {
+                                    text &name(
+                                        "camera.fret",
+                                        key: "name",
+                                        skin: WorkspaceValueSkin,
+                                        direction: .ltr,
+                                        selectable: true,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-                if preview_open {
-                    PreviewInspector(
-                        inventory: preview_inventory,
-                        windowed: preview_matches != null,
-                        empty: preview_matches != null ? len(preview_matches ?? []) == 0 : null,
-                        open <=> preview_open,
-                        query <=> preview_query,
-                    ) {
-                        on open => set preview_open = true
-                        on dismiss => set preview_open = false
-                        on search(query) => emit search_preview(query)
-                        on pick(key) => {
-                            set preview_mesh = key == 1u64 ? "Stage" : "Camera rig"
-                            set preview_open = false
-                        }
-                        on clear => {
-                            set preview_mesh = ""
-                            set preview_open = false
-                        }
+                    if studio_tab == 2u64 {
+                        studio::TimelineEditor(
+                            playhead: 2.0,
+                            h: 124dp,
+                            rows: [{ id: "exposure", label: "Exposure", top: 0dp, height: 26dp }],
+                        )
                     }
-                }
-                if studio_tab == 2u64 {
-                    studio::TimelineEditor(
-                        playhead: 2.0,
-                        h: clamp(64dp, 1fr, 124dp),
-                        rows: [{ id: "exposure", label: "Exposure", top: 0dp, height: 26dp }],
-                    )
                 }
                 row &preview_card(
                     key: "workspace-preview",
@@ -358,15 +370,25 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                         color: $studio::StudioTokens.status.info,
                         a11y: .decorative,
                     )
-                    col {
+                    flow(
+                        w: 1fr,
+                        dir: short_view ? .row : .col,
+                        wrap: false,
+                        align_y: .center,
+                        gap: short_view ? $studio::StudioTokens.space.lg : 0dp,
+                    ) {
                         text &preview_kicker(
-                            !live_sync ? "PREVIEW PAUSED" : project_name != "" ? project_name : "ACTIVE OBJECT",
+                            !live_sync ? "PREVIEW PAUSED" : project_name != "" ? project_name : short_view ? "ACTIVE" : "ACTIVE OBJECT",
                             skin: WorkspaceKickerSkin,
+                            max_lines: 1,
+                            truncate: true,
                             selectable: false,
                         )
                         text &preview_name(
                             !live_sync ? paused_preview_label ?? "Camera Rig / 50 mm" : preview_mesh != "" ? preview_mesh : outliner_preview_label ?? "Camera Rig / 50 mm",
                             skin: WorkspaceValueSkin,
+                            max_lines: 1,
+                            truncate: true,
                             selectable: false,
                         )
                     }

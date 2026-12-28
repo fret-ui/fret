@@ -267,6 +267,7 @@ impl TreeViewSkin {
     fn authored(mount: &MountedBlueprint, store: &DataStore, root: NodeId) -> Option<Self> {
         Self::from_properties(
             mount.module(),
+            None,
             |name| mount.active_prop(store, root, name),
             |name| mount.resolve_entry_template(root, name),
         )
@@ -274,6 +275,7 @@ impl TreeViewSkin {
 
     fn from_properties<'a>(
         module: &Arc<CompiledModule>,
+        retained: Option<&Self>,
         mut property: impl FnMut(&str) -> Option<UiValue>,
         resolve: impl FnOnce(&str) -> Option<&'a str>,
     ) -> Option<Self> {
@@ -301,7 +303,9 @@ impl TreeViewSkin {
             .collect();
         Some(Self {
             module: Arc::clone(module),
-            template: template.into(),
+            template: retained
+                .filter(|skin| skin.template == template)
+                .map_or_else(|| template.into(), |skin| skin.template.clone()),
             capacity,
             overscan,
             drag_kind: None,
