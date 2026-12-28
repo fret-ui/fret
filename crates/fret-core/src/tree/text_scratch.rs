@@ -21,6 +21,7 @@ pub(super) struct TextLeaf {
 pub(crate) struct TextEffects {
     pub(crate) stroke: Option<TextStroke>,
     pub(crate) shadow: Option<TextShadow>,
+    pub(crate) shadow_blur: f32,
 }
 
 impl TextEffects {
@@ -280,10 +281,31 @@ impl UiTree {
         stroke: Option<TextStroke>,
         shadow: Option<TextShadow>,
     ) {
+        self.set_node_text_paints_with_blur(id, stroke, shadow, 0.);
+    }
+
+    /// Returns the resolved shadow radius in logical pixels for the text leaf.
+    pub fn node_text_shadow_blur(&self, id: NodeId) -> Option<f32> {
+        let effects = self.text_effects(id);
+        effects.shadow.map(|_| effects.shadow_blur)
+    }
+
+    /// Publishes the text leaf's evaluated paint lengths, including the shadow radius.
+    pub fn set_node_text_paints_with_blur(
+        &mut self,
+        id: NodeId,
+        stroke: Option<TextStroke>,
+        shadow: Option<TextShadow>,
+        blur: f32,
+    ) {
         if self.text_content(id).is_none() || self.is_exiting_snapshot(id) {
             return;
         }
-        let effects = TextEffects { stroke, shadow };
+        let effects = TextEffects {
+            stroke,
+            shadow,
+            shadow_blur: if shadow.is_some() { blur.max(0.) } else { 0. },
+        };
         if effects.is_empty() && !self.kinds.text_leaves.contains_key(id) {
             return;
         }
@@ -333,6 +355,11 @@ impl UiTree {
                     color: resolve(outline.color),
                 })
             }),
+            shadow_blur: if leaf.effects.shadow.is_some() {
+                leaf.effects.shadow_blur
+            } else {
+                raw.text_shadow.map_or(0., |shadow| shadow.blur)
+            },
             shadow: leaf.effects.shadow.or_else(|| {
                 raw.text_shadow.map(|shadow| TextShadow {
                     offset: shadow.offset,

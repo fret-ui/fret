@@ -1328,6 +1328,7 @@ impl MountedBundle {
     ) -> Result<Published, BundleError> {
         let node = self.nodes.get(index).ok_or(rom::INVALID)?;
         let mut projection = Projection::new(node, self, tree, samples, control, reads, false);
+        tree.prepare_style_projection(&mut projection.style);
         let visible = self.project_node(
             index,
             store,

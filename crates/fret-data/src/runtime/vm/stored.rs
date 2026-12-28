@@ -344,12 +344,14 @@ fn packed(tag: u32, value: f32) -> UiValue {
 fn encode_length(read: Read<'_, '_>, length: LengthValue) -> VmResult<UiValue> {
     Ok(match length {
         LengthValue::Stored(value) => value.clone(),
-        LengthValue::Calc(..) => {
-            let ops = read
-                .program(length, read.scope.inputs.density())
-                .ok_or(VmFault::Bounds)?;
-            CalcLengths::encode_program(&ops).ok_or(VmFault::Bounds)?
-        }
+        LengthValue::Calc(..) => read
+            .with_program(
+                length,
+                read.scope.inputs.density(),
+                CalcLengths::encode_program,
+            )
+            .flatten()
+            .ok_or(VmFault::Bounds)?,
         LengthValue::Unit(unit, value) => packed(unit.tag(), value),
         LengthValue::Linear([a, b, c, d, e, f, g, h]) => {
             list([UiValue::Vec4([a, b, c, d]), UiValue::Vec4([e, f, g, h])])

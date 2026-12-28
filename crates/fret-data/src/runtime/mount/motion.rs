@@ -625,7 +625,8 @@ fn animation(
                 vm::evaluate_in_with(bundle, binding.dag, input, tree, |value, _| {
                     let value = value.value();
                     for &lane in lanes(prop) {
-                        let Some(value) = sample(prop, lane, value, input, units, mod_blur_limit)
+                        let Some(value) =
+                            sample(prop, lane, value, input, units, mod_blur_limit, true)
                         else {
                             continue;
                         };
@@ -776,6 +777,30 @@ fn reversed(direction: AnimationDirection, cycle: u32) -> bool {
     }
 }
 
+// A synthetic fractional stop must interpolate lengths, since the border box
+// will only be available to the player. Preserve non-linear min/max operands.
+fn translation_stop(track: &KeyframeTrack, at: f32, timing: TransitionSpec) -> Option<UiValue> {
+    use fret_core::layout::{CalcLengths, Length};
+    let frames = track.frames();
+    let next = frames.partition_point(|(time, _)| *time <= at);
+    let (start, from) = frames.get(next.saturating_sub(1))?;
+    let Some((end, to)) = frames.get(next).filter(|_| at > *start) else {
+        return Some(from.clone());
+    };
+    let span = end - start;
+    let t = timing
+        .curve
+        .sample_with_duration((at - start) / span, timing.duration * span);
+    let weighted = |value: &UiValue, factor: f32| {
+        let length = match value {
+            UiValue::F64(px) => UiValue::Length(Length::Px(*px as f32)),
+            _ => value.clone(),
+        };
+        CalcLengths::compose("*", &[length, UiValue::F64(f64::from(factor))])
+    };
+    CalcLengths::compose("+", &[weighted(from, 1. - t)?, weighted(to, t)?])
+}
+
 fn fractional_track(
     track: &KeyframeTrack,
     base: &Animation,
@@ -787,6 +812,16 @@ fn fractional_track(
     };
     let property = track.property();
     let sample = |at| {
+        if matches!(
+            property,
+            MotionProperty::TranslateX | MotionProperty::TranslateY
+        ) && track
+            .frames()
+            .iter()
+            .any(|(_, v)| matches!(v, UiValue::Length(_) | UiValue::List(_)))
+        {
+            return translation_stop(track, at, timing).ok_or(rom::INVALID);
+        }
         let [x, y, z, a] = track.sample_at(at, timing).ok_or(rom::INVALID)?;
         use MotionProperty as P;
         Ok::<_, LoadError>(
@@ -949,6 +984,7 @@ fn sample(
     input: &Inputs<'_>,
     units: PixelUnits,
     mod_blur_limit: Option<f32>,
+    keyframe: bool,
 ) -> Option<UiValue> {
     use MotionProperty as P;
     let is_mod = mod_blur_limit.is_some();
@@ -987,6 +1023,15 @@ fn sample(
                 fret_core::layout::Length::Px(n) => n,
                 _ => return None,
             }
+        }
+        P::TranslateX | P::TranslateY if keyframe => {
+            // The animation is shared across frames and resizes. Only dp needs
+            // conversion here. Keep the axis-relative operand until sampling.
+            return style::with_relative_program(value, units.density, |ops| match ops {
+                [] => Some(UiValue::F64(f64::from(units.value_pixels(value)?))),
+                [fret_core::layout::CalcOp::Length(length)] => Some(UiValue::Length(*length)),
+                _ => fret_core::layout::CalcLengths::encode_program(ops),
+            });
         }
         P::TranslateX => units
             .with_basis(fret_core::layout::PercentBasis::Width)
@@ -1128,7 +1173,7 @@ pub(super) fn project_transform(
     let mod_blur_limit = input.layer.map(|layer| layer.summary.max_blur_radius_dp);
     for &lane in lanes(prop) {
         let Some(n) =
-            sample(prop, lane, value, input, units, mod_blur_limit).and_then(|v| v.as_f64())
+            sample(prop, lane, value, input, units, mod_blur_limit, false).and_then(|v| v.as_f64())
         else {
             continue;
         };

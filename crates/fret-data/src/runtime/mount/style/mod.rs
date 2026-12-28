@@ -32,7 +32,7 @@ use super::{
     typography, vm,
 };
 
-pub(super) use computed::{ComputedStyle, PixelUnits};
+pub(super) use computed::{ComputedStyle, PixelUnits, with_relative_program};
 pub(super) use pass::PreparedNode;
 pub(super) use props::{
     container_layout, enum_value, is_query_layout, node_key, number, primitive, property_key,

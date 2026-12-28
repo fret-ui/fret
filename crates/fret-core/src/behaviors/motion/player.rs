@@ -1,5 +1,6 @@
 //! Compose timeline, exit and manual samples over the underlying property values.
 
+use super::keyframe::SampleBounds;
 use super::marker::MarkerBudget;
 use super::state::{
     AnimatedChannel, AnimationPlayer, AnimationRegistration, AnimationSlot, MotionOrigin, Sample,
@@ -18,16 +19,24 @@ impl AnimationSlot {
             || self.awaiting_placement()
     }
 
+    // Forward fills with relative stops still need the authored track after
+    // the clock has stopped (including reduced-motion snaps before layout).
+    pub(super) fn relative_fill(&self) -> bool {
+        self.timeline.as_ref().is_some_and(|t| {
+            t.settled && t.sampled.is_some() && t.animation.has_relative_translation()
+        })
+    }
+
     pub(super) fn playing(&self) -> Option<&Timeline> {
         self.timeline
             .as_ref()
-            .filter(|timeline| !timeline.awaiting_placement)
+            .filter(|timeline| !timeline.awaiting_placement && !timeline.settled)
     }
 
     pub(super) fn playing_mut(&mut self) -> Option<&mut Timeline> {
         self.timeline
             .as_mut()
-            .filter(|timeline| !timeline.awaiting_placement)
+            .filter(|timeline| !timeline.awaiting_placement && !timeline.settled)
     }
 
     pub(super) fn awaiting_placement(&self) -> bool {
@@ -86,7 +95,11 @@ impl AnimationPlayer {
             .any(|track| track.property == property)
     }
 
-    pub(super) fn translation_endpoints(&self, property: MotionProperty) -> Option<[f32; 2]> {
+    pub(super) fn translation_endpoints(
+        &self,
+        property: MotionProperty,
+        bounds: SampleBounds,
+    ) -> Option<[f32; 2]> {
         if self
             .manual
             .iter()
@@ -116,7 +129,7 @@ impl AnimationPlayer {
                     .find(|track| track.property == property)?;
                 Some((timeline, track))
             })?;
-        timeline.translation_endpoints(track)
+        timeline.translation_endpoints(track, bounds)
     }
 
     pub(super) fn record_base(&mut self, property: MotionProperty, value: Sample) -> bool {
@@ -235,6 +248,7 @@ impl AnimationPlayer {
         id: NodeId,
         transitions: &[TransitionTrack],
     ) -> bool {
+        let bounds = SampleBounds::for_node(tree, id);
         let mut fills = SmallVec::<[(MotionProperty, Sample); 4]>::new();
         let mut has_playback = false;
         for slot in &mut self.timelines {
@@ -242,15 +256,17 @@ impl AnimationPlayer {
                 .timeline
                 .as_ref()
                 .is_some_and(|timeline| timeline.settled)
+                && !slot.relative_fill()
                 && let Some(timeline) = slot.timeline.take()
             {
-                timeline.samples(|property, sample| fills.push((property, sample)));
+                timeline.samples(bounds, |property, sample| fills.push((property, sample)));
             }
             has_playback |= slot.has_playback();
         }
         // A restart keeps its priority while another slot on the node can still play.
         self.timelines.retain(|slot| {
             slot.has_playback()
+                || slot.relative_fill()
                 || matches!(slot.registration, AnimationRegistration::Entrance(_))
                 || has_playback && matches!(slot.registration, AnimationRegistration::Restart)
         });
@@ -289,11 +305,11 @@ impl AnimationPlayer {
             });
         };
         for exit in self.exits.iter().filter(|exit| exit.rate < 0.0) {
-            exit.samples(&mut compose);
+            exit.samples(bounds, &mut compose);
         }
         for slot in &self.timelines {
-            if let Some(timeline) = slot.playing() {
-                timeline.samples(&mut compose);
+            if let Some(timeline) = slot.timeline.as_ref().filter(|t| !t.awaiting_placement) {
+                timeline.samples(bounds, &mut compose);
             } else if let AnimationRegistration::Entrance(entrance) = &slot.registration
                 && entrance.pending_origin.is_some()
                 && !entrance.resume
@@ -309,14 +325,14 @@ impl AnimationPlayer {
                     curve: animation.curve,
                 };
                 for track in &animation.tracks {
-                    if let Some(value) = track.sample(at, timing, None) {
+                    if let Some(value) = track.sample(at, timing, None, Some(bounds)) {
                         track.property.channels(value, &mut compose);
                     }
                 }
             }
         }
         for exit in self.exits.iter().filter(|exit| exit.rate >= 0.0) {
-            exit.samples(&mut compose);
+            exit.samples(bounds, &mut compose);
         }
         for entry in &self.manual {
             if let Some(value) = entry.sample {

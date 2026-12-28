@@ -1089,41 +1089,69 @@ fn calc<'a>(x: Operands<'_, 'a>, out: u16, op: CalcOperator) -> VmResult<Payload
     )
 }
 
+enum Task {
+    Operand(Register),
+    Apply(CalcOperator),
+}
+
+#[derive(Default)]
+struct ProgramScratch {
+    ops: smallvec::SmallVec<[CalcOp; 16]>,
+    tasks: smallvec::SmallVec<[Task; 16]>,
+}
+
+thread_local! {
+    static PROGRAM_SCRATCH: std::cell::Cell<ProgramScratch> = std::cell::Cell::default();
+}
+
 impl Read<'_, '_> {
-    // Expand only the selected expression, bounding both work and traversal stack
-    // even if a DAG reuses a subexpression exponentially many times.
-    pub(super) fn program(
+    // Like split evaluation, lend both buffers to the consumer only for the
+    // duration of this call. Reentrant evaluations get independent scratch.
+    pub(super) fn with_program<T>(
         self,
         length: LengthValue,
         density: f32,
-    ) -> Option<smallvec::SmallVec<[CalcOp; 16]>> {
-        enum Task {
-            Operand(Register),
-            Apply(CalcOperator),
-        }
+        use_ops: impl FnOnce(&[CalcOp]) -> T,
+    ) -> Option<T> {
+        let mut scratch = PROGRAM_SCRATCH.take();
+        let result = scratch
+            .expand(self, length, density)
+            .map(|()| use_ops(&scratch.ops));
+        scratch.tasks.clear();
+        scratch.ops.clear();
+        PROGRAM_SCRATCH.set(scratch);
+        result
+    }
+}
+
+impl ProgramScratch {
+    // Bound both work and traversal depth even when a DAG reuses a
+    // subexpression exponentially many times.
+    fn expand(&mut self, read: Read<'_, '_>, length: LengthValue, density: f32) -> Option<()> {
+        let ops = &mut self.ops;
         if let LengthValue::Stored(value) = length {
-            return Some(CalcLengths::decode_program(value)?.collect());
+            ops.extend(CalcLengths::decode_program(value)?);
+            return Some(());
         }
         let LengthValue::Calc(op, args) = length else {
             return None;
         };
-        let mut tasks = smallvec::SmallVec::<[Task; 16]>::new();
-        let mut ops = smallvec::SmallVec::<[CalcOp; 16]>::new();
+        let Self { tasks, ops } = self;
         let expand =
             |tasks: &mut smallvec::SmallVec<[Task; 16]>, op: CalcOperator, args: [Register; 3]| {
                 tasks.push(Task::Apply(op));
                 tasks.extend(args[..op.arity()].iter().rev().copied().map(Task::Operand));
             };
-        expand(&mut tasks, op, args);
+        expand(tasks, op, args);
         while let Some(task) = tasks.pop() {
             match task {
                 Task::Apply(op) => ops.push(CalcOp::Operator(op)),
                 Task::Operand(index) => {
-                    let slot = self.reg(index).ok()?;
+                    let slot = read.reg(index).ok()?;
                     match slot.get().ok()? {
                         Payload::Length(v) | Payload::Size(SizeAtom::Length(v)) => {
                             if let LengthValue::Calc(op, args) = v {
-                                expand(&mut tasks, op, args);
+                                expand(tasks, op, args);
                             } else if let LengthValue::Stored(value) = v {
                                 ops.extend(CalcLengths::decode_program(value)?);
                             } else {
@@ -1143,7 +1171,7 @@ impl Read<'_, '_> {
                 return None;
             }
         }
-        Some(ops)
+        Some(())
     }
 }
 

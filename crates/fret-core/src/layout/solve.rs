@@ -2120,7 +2120,8 @@ impl Solve<'_> {
                 self.nodes[node].uniform_border = uniform
                     .resolve_or_zero(input.parent_size.width, |handle, basis| {
                         self.resolve_calc_value(handle, basis)
-                    });
+                    })
+                    .max(0.0);
             }
             let has_box = visible && !self.nodes[node].contents;
             let flags = &mut self.nodes[node].flags;

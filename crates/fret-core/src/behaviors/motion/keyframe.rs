@@ -3,9 +3,30 @@
 use super::property::mix;
 use super::state::Sample;
 use super::{Curve, MotionProperty, TransitionSpec};
-use crate::UiValue;
+use crate::layout::{CalcLengths, Length, ViewportMetrics};
 use crate::tree::records;
+use crate::{NodeId, UiTree, UiValue};
 use thiserror::Error;
+
+#[derive(Clone, Copy)]
+pub(super) struct SampleBounds {
+    size: [f32; 2],
+    viewport: ViewportMetrics,
+}
+
+impl SampleBounds {
+    pub(super) fn for_node(tree: &UiTree, id: NodeId) -> Self {
+        let size = tree
+            .local_bounds(id)
+            .map_or([0.; 2], |r| [r.width, r.height]);
+        Self {
+            size,
+            viewport: tree
+                .layout_view(id)
+                .unwrap_or_else(|| ViewportMetrics::new(size)),
+        }
+    }
+}
 
 records! {
     #[derive(Clone, PartialEq)]
@@ -14,6 +35,7 @@ records! {
         pub(super) property: MotionProperty,
         /// Ordered offsets in `0..=1`, with paint-only values.
         pub(super) frames: Vec<(f32, UiValue)>,
+        pub(super) relative: bool,
         stop_curves: Option<Box<[Option<Curve>]>>,
     }
 }
@@ -83,7 +105,14 @@ impl KeyframeTrack {
         {
             return Err(KeyframeError::InvalidMaterialValue);
         }
+        let relative = matches!(
+            property,
+            MotionProperty::TranslateX | MotionProperty::TranslateY
+        ) && frames.iter().any(|(_, v)| {
+            matches!(v, UiValue::Length(Length::Percent(_))) || CalcLengths::is_expression(v)
+        });
         Ok(Self {
+            relative,
             property,
             frames,
             stop_curves: None,
@@ -119,7 +148,7 @@ impl KeyframeTrack {
     /// Samples the authored track without a playhead, fill, or lifecycle events.
     pub fn sample_at(&self, progress: f32, timing: TransitionSpec) -> Option<[f32; 4]> {
         progress.is_finite().then_some(())?;
-        self.sample(progress.clamp(0.0, 1.0), timing, None)
+        self.sample(progress.clamp(0.0, 1.0), timing, None, None)
     }
 
     pub(super) fn stop_curve(&self, index: usize, fallback: Curve) -> Curve {
@@ -129,14 +158,30 @@ impl KeyframeTrack {
             .unwrap_or(fallback)
     }
 
+    fn value(&self, value: &UiValue, bounds: Option<SampleBounds>) -> Option<Sample> {
+        if self.relative
+            && let Some(bounds) = bounds
+        {
+            let basis = bounds.size[usize::from(self.property == MotionProperty::TranslateY)];
+            let px = match value {
+                UiValue::Length(Length::Percent(part)) => basis * (*part / 100.),
+                UiValue::List(_) => CalcLengths::resolve_encoded(value, bounds.viewport, basis)?,
+                _ => return self.property.value(value),
+            };
+            return px.is_finite().then_some([px, 0., 0., 0.]);
+        }
+        self.property.value(value)
+    }
+
     pub(super) fn sample(
         &self,
         at: f32,
         timing: TransitionSpec,
         initial: Option<Sample>,
+        bounds: Option<SampleBounds>,
     ) -> Option<Sample> {
         Some(
-            self.segment(at, timing.curve, initial)?
+            self.segment(at, timing.curve, initial, bounds)?
                 .sample(at, timing.duration),
         )
     }
@@ -146,11 +191,12 @@ impl KeyframeTrack {
         at: f32,
         fallback: Curve,
         initial: Option<Sample>,
+        bounds: Option<SampleBounds>,
     ) -> Option<KeyframeSegment> {
         let next = self.frames.partition_point(|(time, _)| *time <= at);
         let index = next.saturating_sub(1);
         let (start, from) = self.frames.get(index)?;
-        let from = self.property.value(from)?;
+        let from = self.value(from, bounds)?;
         if let Some(initial) = initial {
             if next == 0 {
                 return Some(KeyframeSegment {
@@ -188,7 +234,7 @@ impl KeyframeTrack {
         let (end, to, curve) = if let Some((end, to)) = self.frames.get(next) {
             (
                 *end,
-                self.property.value(to)?,
+                self.value(to, bounds)?,
                 self.stop_curve(index, fallback),
             )
         } else {
@@ -208,13 +254,14 @@ impl KeyframeTrack {
         at: f32,
         timing: TransitionSpec,
         initial: Sample,
+        bounds: Option<SampleBounds>,
     ) -> Option<Sample> {
         let ((end, last), previous) = self.frames.split_last()?;
         if *end < 1.0 && at > *end {
             let span = 1.0 - end;
             let curve = self.stop_curve(previous.len(), timing.curve);
             return Some(mix(
-                self.property.value(last)?,
+                self.value(last, bounds)?,
                 initial,
                 curve.sample_with_duration((at - end) / span, timing.duration * span),
             ));
@@ -233,12 +280,12 @@ impl KeyframeTrack {
                     .map_or(timing.curve, |index| self.stop_curve(index, timing.curve));
                 let span = end - start;
                 return Some(mix(
-                    self.property.value(from)?,
+                    self.value(from, bounds)?,
                     initial,
                     curve.sample_with_duration((at - start) / span, timing.duration * span),
                 ));
             }
         }
-        self.sample(at, timing, None)
+        self.sample(at, timing, None, bounds)
     }
 }

@@ -260,6 +260,7 @@ macro_rules! style_columns {
             $(pub(crate) $ocolumn: Column<$oty>,)+
             pub(crate) grid: Column<GridStyle>,
             pub(crate) calcs: Column<CalcLengths>,
+            projection_calcs: CalcLengths,
             cursors: Column<NodeCursor>,
         }
 
@@ -1320,6 +1321,7 @@ impl StyleColumns {
 
     pub(crate) fn calc_lengths(&self, id: NodeId) -> Option<&CalcLengths> {
         self.get_cold(Cold::calcs, &self.calcs, id)
+            .filter(|table| !table.is_empty())
     }
 
     pub(crate) fn grid_style(&self, id: NodeId) -> Option<&GridStyle> {
@@ -1641,9 +1643,31 @@ impl StyleColumns {
             calcs.retain(&used);
         }
         let same_layout = calcs.same_layout(self.calcs.get(id));
-        if !store_cold!(self, id, calcs, (!calcs.is_empty()).then_some(calcs)) {
-            Dirty::empty()
-        } else if same_layout {
+        // Keep the high-water capacities of both the unpublished projection and
+        // the committed table, including across a completely empty cascade.
+        if calcs.spilled() && !self.projection_calcs.spilled() {
+            if calcs.is_empty() && !self.calcs.contains_key(id) {
+                self.projection_calcs = calcs;
+                return Dirty::empty();
+            }
+            let Some(entry) = self.calcs.entry(id) else {
+                return Dirty::empty();
+            };
+            let current = entry.or_default();
+            let changed = *current != calcs;
+            if changed {
+                current.copy_from(&calcs);
+            }
+            self.presence_bits[id] |= Cold::calcs.mask();
+            calcs.reset();
+            self.projection_calcs = calcs;
+            if !changed {
+                return Dirty::empty();
+            }
+        } else if !store_cold!(self, id, calcs, (!calcs.is_empty()).then_some(calcs)) {
+            return Dirty::empty();
+        }
+        if same_layout {
             Dirty::PAINT
         } else {
             STYLE_LAYOUT
@@ -1869,4 +1893,14 @@ fn read_edge(mut edges: EdgeInsets, side: &str, length: Length, clear: bool) -> 
         _ => return None,
     }
     Some(edges)
+}
+
+impl crate::UiTree {
+    /// Lend the next live style projection the previous cascade's cleared storage.
+    /// The published style remains readable until the caller commits the new one.
+    pub fn prepare_style_projection(&mut self, style: &mut NodeStyle) {
+        if style.calcs.is_empty() {
+            style.calcs = std::mem::take(&mut self.styles.projection_calcs);
+        }
+    }
 }

@@ -13,6 +13,7 @@ fn mount(body: &str) -> (UiTree, DataStore, MountedBundle) {
     let src = format!(
         r#"@fret(1)
 extern readonly changed: Bool = "changed"
+extern readonly amount: Number = "amount"
 {body}
 "#
     );
@@ -21,12 +22,14 @@ extern readonly changed: Bool = "changed"
     let mut store = DataStore::new();
     let changed = store.path("changed");
     assert!(store.set(changed, false.into()));
+    let amount = store.path("amount");
+    assert!(store.set(amount, fret_data::UiValue::F64(-10.)));
     let mount = bundle
         .mount(
             "Main",
             &mut tree,
             &mut store,
-            BundleMountOptions::default().with_extern_paths(&[changed]),
+            BundleMountOptions::default().with_extern_paths(&[changed, amount]),
         )
         .unwrap();
     assert_clean(&mount);
@@ -1407,6 +1410,10 @@ fn uniform_border_survives_physical_and_logical_overrides() {
 fn warmed_relative_programs_allocate_nothing() {
     for props in [
         "radius:changed ? min(20px,50%) : 25%",
+        "radius:changed ? min(20px,max(5px,50%) + 1px) : 0px",
+        "radius:changed ? min(20px,max(5px,min(30px,max(3px,min(40px,max(2px,min(50px,max(1px,50%))))))) + 1px) : 0px",
+        "radius:changed ? min(20px,max(5px,50%) + 1px) : 25%,x:10%,y:20%,filter_blur:10%,backdrop_blur:15%",
+        "radius:changed ? min(20px,max(5px,50%) + 1px) : 25%,pad:min(10px,20%)",
         "radius:changed ? 25% : 50%,x:10%",
         "box_shadow:{offset_x:changed ? 25% : 50%,offset_y:10%,color:#fff}",
         "pad:min(10px,20%),radius:changed ? min(20px,50%) : 25%",
@@ -1583,4 +1590,204 @@ extern readonly changed: Bool = "changed"
         tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
         assert!(seen, "{consumer}");
     }
+}
+
+#[test]
+fn spilled_paint_programs_reuse_capacity_across_cascades() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+        export component Main(){ frame &card(w:120px,h:40px,
+            radius:changed ? min(20px,max(5px,50%) + 1px) : 10%,
+            x:changed ? 50% : 25%, y:50%, filter_blur:10%) {
+            when changed { backdrop_blur: 25% }
+        }}"#,
+    );
+    let id = mount.named_node("card").unwrap();
+    let path = store.path("changed");
+    layout(&mut tree);
+    let mut update = |flag: bool| {
+        assert!(store.set(path, flag.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        assert!(!tree.node_layout_pending(id));
+        assert_eq!(
+            tree.resolved_corners(id).top_left,
+            if flag { 20. } else { 4. }
+        );
+        assert_eq!(
+            tree.transform(id).unwrap().translate[..2],
+            [if flag { 60. } else { 30. }, 20.]
+        );
+    };
+    update(true);
+    update(false);
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..16 {
+            update(true);
+            update(false);
+        }
+    });
+    assert_eq!(stats.bytes_total, 0, "{stats:?}");
+    for flag in [true, false, true, false] {
+        assert!(store.set(path, flag.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        let style = tree.style(id).unwrap();
+        assert_eq!(style.filter_blur, 4.);
+        assert_eq!(style.backdrop_blur, if flag { 10. } else { 0. });
+    }
+}
+
+#[test]
+fn runtime_percent_borders_clamp_content_and_painted_edges() {
+    for direction in ["ltr", "rtl"] {
+        for edge in ["", "left_", "right_", "top_", "bottom_", "start_", "end_"] {
+            let (mut tree, mut store, mut mount) = mount(&format!(
+                r#"
+            export component Main(){{ col(w:200px,h:200px,direction:.{direction}){{
+                frame &card(size:100px,border_{edge}width:pct(amount),border_color:#fff){{ frame &inner(w:100%,h:100%) }}
+            }} }}"#
+            ));
+            let path = store.path("amount");
+            for n in [-10., 0., 10., -10.] {
+                let _ = store.set(path, fret_data::UiValue::F64(n));
+                mount.flush(&mut tree, &mut store).unwrap();
+                layout(&mut tree);
+                assert_clean(&mount);
+                let width = if n > 0. { 20. } else { 0. };
+                let expected = ["left_", "right_", "top_", "bottom_"].map(|side| {
+                    let physical = match (edge, direction) {
+                        ("start_", "ltr") | ("end_", "rtl") => "left_",
+                        ("start_", "rtl") | ("end_", "ltr") => "right_",
+                        _ => edge,
+                    };
+                    if edge.is_empty() || physical == side {
+                        width
+                    } else {
+                        0.
+                    }
+                });
+                let [left, right, top, bottom] = expected;
+                let inner = tree
+                    .local_bounds(mount.named_node("inner").unwrap())
+                    .unwrap();
+                assert_eq!(
+                    [inner.x, inner.y, inner.width, inner.height],
+                    [left, top, 100. - left - right, 100. - top - bottom],
+                    "{direction} {edge} {n}"
+                );
+                assert_eq!(
+                    tree.inspect_paint_border_widths(mount.named_node("card").unwrap())
+                        .unwrap()
+                        .0,
+                    expected,
+                    "{direction} {edge} {n}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn relative_keyframes_follow_border_box_without_restarting() {
+    for (end, initial, resized) in [
+        ("50%", 60., 100.),
+        ("10dp + 25%", 40., 60.),
+        ("min(70px,10dp + 25%)", 40., 60.),
+    ] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            r#"
+            keyframes move_card {{ from {{ x:0px; y:0px }} to {{ x:{end}; y:50% }} }}
+            export component Main(){{ col(w:changed ? 200px : 120px,h:120px) {{
+                frame &card(w:100%,h:40px) @animation(track:"move",frames:move_card,duration:1s,curve:.linear,fill:.both)
+            }} }}"#
+        ));
+        let id = mount.named_node("card").unwrap();
+        layout(&mut tree);
+        assert!(tree.tick_animations(0.5));
+        assert_eq!(
+            tree.transform(id).unwrap().translate[..2],
+            [initial * 0.5, 10.]
+        );
+        let path = store.path("changed");
+        assert!(store.set(path, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(
+            tree.transform(id).unwrap().translate[..2],
+            [resized * 0.5, 10.]
+        );
+        assert!(tree.tick_animations(0.5));
+        assert_eq!(tree.transform(id).unwrap().translate[..2], [resized, 20.]);
+        assert!(!tree.animation_running(id));
+        assert!(store.set(path, false.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(tree.transform(id).unwrap().translate[..2], [initial, 20.]);
+        assert_clean(&mount);
+    }
+}
+
+#[test]
+fn relative_text_paints_resolve_on_first_layout_and_resize_only() {
+    use fret_core::{
+        paint::{PaintCache, extract_draw_list},
+        text::TextLayoutCache,
+    };
+    use fret_render::{DrawCmd, DrawList};
+    let (mut tree, _, mount) = mount(
+        r#"export component Main(){
+        col(w:100vw,h:100vh) { text &leaf("Hi",w:100vw,h:100vh,
+            text_outline:{width:5%,color:#0f0},
+            text_shadow:{offset_x:25%, offset_y:-10%, blur:min(10px,10%), color:#f00}) }
+    }"#,
+    );
+    let id = mount.named_node("leaf").unwrap();
+    assert_eq!(tree.node_text_shadow_blur(id), Some(0.));
+    let mut text = TextLayoutCache::new();
+    assert_eq!(
+        text.register_font_bytes(include_bytes!(
+            "../../../../registries/fret-ui-app/fonts/InterVariable.ttf"
+        )),
+        1
+    );
+    let mut cache = PaintCache::new();
+    let mut list = DrawList::new();
+    for (size, offset, stroke, blur) in [
+        ([120., 40.], [30., -4.], 2., 4.),
+        ([200., 80.], [50., -8.], 4., 8.),
+        ([120., 40.], [30., -4.], 2., 4.),
+    ] {
+        tree.layout(LayoutPass::new(ViewportMetrics::new(size)).with_text(&mut text, 1.));
+        let rect = tree.local_bounds(id).unwrap();
+        assert_eq!([rect.width, rect.height], size);
+        assert_eq!(tree.node_text_shadow_blur(id), Some(blur));
+        extract_draw_list(&tree, mount.root(), &mut text, &mut cache, 1., &mut list);
+        let paints = list
+            .commands()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                DrawCmd::GlyphRun {
+                    offset,
+                    stroke_width,
+                    ..
+                } => Some((*offset, *stroke_width)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(paints, [(offset, 0.), ([0.; 2], stroke), ([0.; 2], 0.)]);
+    }
+}
+
+#[test]
+fn relative_keyframe_fractional_fill_resolves_after_layout() {
+    let (mut tree, _, mount) = mount(
+        r#"
+    keyframes slide { from { x:0px } to { x:50% } }
+    export component Main(){ frame &card(w:120px,h:40px) @animation(track:"slide",frames:slide,duration:1s,iterations:0.5,curve:.linear,fill:.both) }"#,
+    );
+    let id = mount.named_node("card").unwrap();
+    let _ = tree.tick_animations(1.);
+    assert!(!tree.animation_running(id));
+    layout(&mut tree);
+    assert_eq!(tree.transform(id).unwrap().translate[0], 30.);
 }

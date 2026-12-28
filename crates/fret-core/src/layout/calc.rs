@@ -19,9 +19,14 @@ pub struct CalcId(u32);
 
 /// The expression table owned by an authored style. Use `NodeStyle::apply_property` to add lengths.
 #[derive(Debug, Default, Clone, PartialEq)]
-// Virtual placement edits clone the authored style even when the expression
-// itself is unchanged. Keep the common paint and layout programs inline.
-pub struct CalcLengths(SmallVec<[Option<Entry>; 4]>);
+// Stable slot indices are exposed to the solver. Instructions share a single
+// reusable buffer so retiring one program never frees its spill capacity.
+pub struct CalcLengths {
+    slots: SmallVec<[Option<Entry>; 4]>,
+    ops: SmallVec<[Op; 5]>,
+}
+
+type LayoutEntry<'a> = (usize, Option<PaintLength>, Option<f32>, bool, &'a [Op]);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
@@ -42,10 +47,10 @@ impl Entry {
             Self::Program(p) => p.paint,
         }
     }
-    fn resolve(&self, view: ViewportMetrics, basis: f32) -> f32 {
+    fn resolve(&self, table: &CalcLengths, view: ViewportMetrics, basis: f32) -> f32 {
         match self {
             Self::Percent(_, part) => basis * (*part / 100.0),
-            Self::Program(p) => p.resolve(view, basis),
+            Self::Program(p) => p.resolve(table, view, basis),
         }
     }
 }
@@ -74,7 +79,7 @@ impl LengthContext<'_> {
             ))
         } else {
             LengthPercentage::length(super::node::solver_length(
-                expr.resolve(self.viewport, 0.0),
+                expr.resolve(calcs, self.viewport, 0.0),
                 non_negative,
             ))
         }
@@ -101,7 +106,7 @@ impl CalcLengths {
         }
         let info = inspect(ops.iter().copied().map(Some))?;
         (info.result == Dimension::Length).then_some(())?;
-        self.intern(Ops::from_slice(ops), info, true)
+        self.intern(ops, info, true)
     }
 
     /// Evaluates a postfix length for a property whose percentage basis is already known.
@@ -112,6 +117,14 @@ impl CalcLengths {
             return None;
         }
         resolve_ops(ops, viewport, basis, true)
+    }
+
+    pub(crate) fn resolve_encoded(
+        value: &UiValue,
+        view: ViewportMetrics,
+        basis: f32,
+    ) -> Option<f32> {
+        evaluate(Self::decode_program(value)?, view, basis, true)
     }
 
     /// Packs a checked postfix length for transport across value bindings.
@@ -227,13 +240,13 @@ impl CalcLengths {
             return self.parse(text);
         }
         let (ops, info) = decode_expression(value)?;
-        self.intern(ops, info, false)
+        self.intern(&ops, info, false)
     }
 
     pub(crate) fn parse(&mut self, text: &str) -> Option<Length> {
         let ops = parse_ops(text)?;
         let info = inspect(ops.iter().copied().map(Some))?;
-        self.intern(ops, info, false)
+        self.intern(&ops, info, false)
     }
 
     pub(crate) fn linear(&mut self, terms: impl IntoIterator<Item = Length>) -> Option<Length> {
@@ -248,15 +261,15 @@ impl CalcLengths {
             }
         }
         let info = inspect(ops.iter().copied().map(Some))?;
-        self.intern(ops, info, false)
+        self.intern(&ops, info, false)
     }
 
-    fn intern(&mut self, ops: Ops, info: ProgramInfo, min_wins: bool) -> Option<Length> {
-        if let Some(index) = self.0.iter().position(|entry| {
+    fn intern(&mut self, ops: &[Op], info: ProgramInfo, min_wins: bool) -> Option<Length> {
+        if let Some(index) = self.slots.iter().position(|entry| {
             entry.as_ref().and_then(Entry::program).is_some_and(|expr| {
                 expr.min_wins == min_wins
                     && expr.paint.is_none()
-                    && expr.ops.as_slice() == ops.as_slice()
+                    && &self.ops[expr.ops.clone()] == ops
             })
         }) {
             return Some(Length::Calc(CalcId(index as u32)));
@@ -264,33 +277,72 @@ impl CalcLengths {
         let expr = Expression {
             min_wins,
             paint: None,
-            ops: SmallVec::from_slice(&ops),
+            ops: self.append_ops(ops),
             units: info.units,
             percent: info.percent,
         };
-        let index = if let Some(index) = self.0.iter().position(Option::is_none) {
-            self.0[index] = Some(Entry::Program(expr));
+        let index = if let Some(index) = self.slots.iter().position(Option::is_none) {
+            self.slots[index] = Some(Entry::Program(expr));
             index
         } else {
-            let index = self.0.len();
+            let index = self.slots.len();
             if index > crate::runtime::CALC_POOL_INDEX_MASK as usize {
                 return None;
             }
-            self.0.push(Some(Entry::Program(expr)));
+            self.slots.push(Some(Entry::Program(expr)));
             index
         };
         Some(Length::Calc(CalcId(index as u32)))
     }
 
+    fn append_ops(&mut self, ops: &[Op]) -> std::ops::Range<usize> {
+        let start = self.ops.len();
+        self.ops.extend_from_slice(ops);
+        start..self.ops.len()
+    }
+
+    fn clear_slot(&mut self, i: usize) {
+        let Some(Entry::Program(old)) = self.slots[i].take() else {
+            return;
+        };
+        let count = old.ops.len();
+        self.ops.drain(old.ops.clone());
+        for entry in self.slots.iter_mut().flatten() {
+            if let Entry::Program(p) = entry
+                && p.ops.start >= old.ops.end
+            {
+                p.ops.start -= count;
+                p.ops.end -= count;
+            }
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.slots.clear();
+        self.ops.clear();
+    }
+
+    pub(crate) fn spilled(&self) -> bool {
+        self.slots.spilled() || self.ops.spilled()
+    }
+
+    pub(crate) fn copy_from(&mut self, source: &Self) {
+        self.reset();
+        self.slots.extend(source.slots.iter().cloned());
+        self.ops.extend_from_slice(&source.ops);
+    }
+
     pub(super) fn border_lengths(&self, node: NodeId) -> Option<[Option<LengthPercentage>; 7]> {
         let mut lengths = [None; 7];
         let mut found = false;
-        for (index, slot) in self.0.iter().enumerate() {
+        for (index, slot) in self.slots.iter().enumerate() {
             if let Some(PaintLength::Border(side)) = slot.as_ref().and_then(Entry::target) {
                 let handle = (u64::from(node_index(node)) << 32)
                     | u64::from(crate::runtime::encode_calc_handle(index as u32, true));
                 lengths[usize::from(side)] = Some(match slot {
-                    Some(Entry::Percent(_, percent)) => LengthPercentage::percent(*percent / 100.0),
+                    Some(Entry::Percent(_, percent)) => {
+                        LengthPercentage::percent(percent.max(0.0) / 100.0)
+                    }
                     _ => LengthPercentage::calc(CalcHandle::from_bits(handle)),
                 });
                 found = true;
@@ -300,33 +352,43 @@ impl CalcLengths {
     }
 
     pub(crate) fn same_layout(&self, other: Option<&Self>) -> bool {
-        fn layout(table: Option<&CalcLengths>) -> impl Iterator<Item = (usize, &Entry)> {
-            table
-                .into_iter()
-                .flat_map(|t| t.0.iter().enumerate())
-                .filter_map(|(index, slot)| {
-                    let entry = slot.as_ref()?;
-                    matches!(entry.target(), None | Some(PaintLength::Border(_)))
-                        .then_some((index, entry))
-                })
-        }
-        layout(Some(self)).eq(layout(other))
+        // Paint edits may relocate an otherwise identical layout program.
+        let mut other = other.into_iter().flat_map(Self::layout_entries);
+        self.layout_entries()
+            .all(|entry| other.next() == Some(entry))
+            && other.next().is_none()
+    }
+
+    fn layout_entries(&self) -> impl Iterator<Item = LayoutEntry<'_>> {
+        self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            let entry = slot.as_ref()?;
+            let target = entry.target();
+            if !matches!(target, None | Some(PaintLength::Border(_))) {
+                return None;
+            }
+            Some(match entry {
+                Entry::Percent(_, part) => (index, target, Some(*part), false, &[][..]),
+                Entry::Program(p) => (index, target, None, p.min_wins, &self.ops[p.ops.clone()]),
+            })
+        })
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.slots.is_empty()
     }
 
     pub(crate) fn retain(&mut self, used: &[CalcId]) {
-        for (index, expr) in self.0.iter_mut().enumerate() {
+        for index in 0..self.slots.len() {
             if !used.contains(&CalcId(index as u32))
-                && !expr.as_ref().is_some_and(|e| e.target().is_some())
+                && !self.slots[index]
+                    .as_ref()
+                    .is_some_and(|e| e.target().is_some())
             {
-                *expr = None;
+                self.clear_slot(index);
             }
         }
-        self.0.truncate(
-            self.0
+        self.slots.truncate(
+            self.slots
                 .iter()
                 .rposition(Option::is_some)
                 .map_or(0, |last| last + 1),
@@ -334,14 +396,17 @@ impl CalcLengths {
     }
 
     fn get(&self, id: CalcId) -> Option<&Expression> {
-        self.0.get(id.0 as usize)?.as_ref().and_then(Entry::program)
+        self.slots
+            .get(id.0 as usize)?
+            .as_ref()
+            .and_then(Entry::program)
     }
 
     pub(super) fn resolve(&self, id: CalcId, viewport: ViewportMetrics, basis: f32) -> f32 {
-        self.0
+        self.slots
             .get(id.0 as usize)
             .and_then(Option::as_ref)
-            .map_or(0.0, |expr| expr.resolve(viewport, basis))
+            .map_or(0.0, |expr| expr.resolve(self, viewport, basis))
     }
 }
 
@@ -355,6 +420,9 @@ enum PaintLength {
     RingWidth,
     RingOffset,
     ShadowOffset(u8),
+    TextOutline,
+    TextShadowOffset(u8),
+    TextShadowBlur,
     ShadowBlur,
     StrokeWidth,
     FilterBlur,
@@ -396,14 +464,24 @@ impl PercentBasis {
 impl PaintLength {
     fn basis(self) -> PercentBasis {
         match self {
-            Self::Translate(0) | Self::ShadowOffset(0) => PercentBasis::Width,
-            Self::Translate(_) | Self::ShadowOffset(_) => PercentBasis::Height,
+            Self::Translate(0) | Self::ShadowOffset(0) | Self::TextShadowOffset(0) => {
+                PercentBasis::Width
+            }
+            Self::Translate(_) | Self::ShadowOffset(_) | Self::TextShadowOffset(_) => {
+                PercentBasis::Height
+            }
             Self::BoxShadow(_, field) => PercentBasis::shadow(field.into()),
             _ => PercentBasis::MinEdge,
         }
     }
 }
 impl crate::NodeStyle {
+    /// Whether the style already carries programs that must travel with its
+    /// local slots when resolving additional computed sizes.
+    pub fn has_calc_lengths(&self) -> bool {
+        !self.calcs.is_empty()
+    }
+
     /// Retain a checked paint program until the border box is definite. An empty
     /// program clears a preceding declaration when the cascade supplies pixels.
     pub fn set_border_box_length(&mut self, name: &str, ops: &[Op]) -> Option<()> {
@@ -417,6 +495,10 @@ impl crate::NodeStyle {
             "border_end_width" => PaintLength::Border(6),
             "x" => PaintLength::Translate(0),
             "y" => PaintLength::Translate(1),
+            "text_outline.width" => PaintLength::TextOutline,
+            "text_shadow.offset_x" => PaintLength::TextShadowOffset(0),
+            "text_shadow.offset_y" => PaintLength::TextShadowOffset(1),
+            "text_shadow.blur" => PaintLength::TextShadowBlur,
             "outline.width" => PaintLength::RingWidth,
             "outline.offset" => PaintLength::RingOffset,
             "drop_shadow.x" => PaintLength::ShadowOffset(0),
@@ -442,13 +524,13 @@ impl crate::NodeStyle {
     }
 
     fn set_relative_length(&mut self, target: PaintLength, ops: &[Op]) -> Option<()> {
-        let slots = &mut self.calcs.0;
+        let slots = &mut self.calcs.slots;
         let existing = slots
             .iter()
             .position(|s| s.as_ref().and_then(Entry::target) == Some(target));
         if ops.is_empty() {
             if let Some(i) = existing {
-                slots[i] = None;
+                self.calcs.clear_slot(i);
             }
             return Some(());
         }
@@ -461,24 +543,18 @@ impl crate::NodeStyle {
                 slots.push(None);
                 slots.len() - 1
             });
-        if let [Op::Length(Length::Percent(part))] = ops {
-            slots[i] = Some(Entry::Percent(target, *part));
-        } else if let Some(Entry::Program(p)) = &mut slots[i] {
-            if p.ops.as_slice() != ops {
-                p.ops.clear();
-                p.ops.extend_from_slice(ops);
-                p.units = info.units;
-                p.percent = info.percent;
-            }
+        self.calcs.clear_slot(i);
+        self.calcs.slots[i] = Some(if let [Op::Length(Length::Percent(part))] = ops {
+            Entry::Percent(target, *part)
         } else {
-            slots[i] = Some(Entry::Program(Expression {
-                ops: SmallVec::from_slice(ops),
+            Entry::Program(Expression {
+                ops: self.calcs.append_ops(ops),
                 units: info.units,
                 percent: info.percent,
                 min_wins: true,
                 paint: Some(target),
-            }));
-        }
+            })
+        });
         Some(())
     }
 }
@@ -501,39 +577,49 @@ impl crate::UiTree {
             }
             let size = layout.measured.size;
             let bounds = [size.width, size.height];
+            let mut text = None;
             let mut blurs = [None; 2];
             let mut translate = [None; 2];
-            for expr in table.0.iter().flatten() {
+            for expr in table.slots.iter().flatten() {
                 let Some(target) = expr.target() else {
                     continue;
                 };
                 let Some(view) = self.layout_view(id) else {
                     continue;
                 };
-                let raw = expr.resolve(view, target.basis().resolve(bounds, view.root_font_size));
+                let raw = expr.resolve(
+                    table,
+                    view,
+                    target.basis().resolve(bounds, view.root_font_size),
+                );
                 let px = raw.max(0.0);
                 match target {
                     PaintLength::Border(side) => {
                         let border = layout.measured.border;
                         match side {
-                            0 => self.styles.visual[id].border_width = layout.uniform_border,
+                            0 => {
+                                self.styles.visual[id].border_width = layout.uniform_border.max(0.0)
+                            }
                             1..=4 => {
                                 if let Some(edges) = self.styles.border_widths.get_mut(id) {
                                     let i = usize::from(side - 1);
                                     edges[i] = Some(
-                                        [border.left, border.right, border.top, border.bottom][i],
+                                        [border.left, border.right, border.top, border.bottom][i]
+                                            .max(0.0),
                                     );
                                 }
                             }
                             _ => {
                                 if let Some(edges) = self.styles.border_inline_widths.get_mut(id) {
                                     let i = usize::from(side - 5);
-                                    edges[i] =
-                                        Some(if (i == 0) != self.layout.direction(id).is_rtl() {
+                                    edges[i] = Some(
+                                        if (i == 0) != self.layout.direction(id).is_rtl() {
                                             border.left
                                         } else {
                                             border.right
-                                        });
+                                        }
+                                        .max(0.0),
+                                    );
                                 }
                             }
                         }
@@ -572,6 +658,24 @@ impl crate::UiTree {
                             }
                         }
                     }
+                    PaintLength::TextOutline
+                    | PaintLength::TextShadowOffset(_)
+                    | PaintLength::TextShadowBlur => {
+                        let effects = text.get_or_insert_with(|| self.text_effects(id));
+                        match target {
+                            PaintLength::TextOutline => {
+                                if let Some(stroke) = &mut effects.stroke {
+                                    stroke.width = px;
+                                }
+                            }
+                            PaintLength::TextShadowOffset(i) => {
+                                if let Some(shadow) = &mut effects.shadow {
+                                    shadow.offset[usize::from(i)] = raw;
+                                }
+                            }
+                            _ => effects.shadow_blur = px,
+                        }
+                    }
                     PaintLength::Radius => {
                         self.styles.visual[id].corners = fret_render::Corners {
                             top_left: px,
@@ -593,6 +697,14 @@ impl crate::UiTree {
                     PaintLength::FilterBlur => blurs[0] = Some(px),
                     PaintLength::BackdropBlur => blurs[1] = Some(px),
                 }
+            }
+            if let Some(effects) = text {
+                self.set_node_text_paints_with_blur(
+                    id,
+                    effects.stroke,
+                    effects.shadow,
+                    effects.shadow_blur,
+                );
             }
             if translate.iter().any(Option::is_some) {
                 let mut transform = self.transform(id).unwrap_or_default();
@@ -618,7 +730,7 @@ impl crate::UiTree {
 struct Expression {
     min_wins: bool,
     paint: Option<PaintLength>,
-    ops: SmallVec<[Op; 5]>,
+    ops: std::ops::Range<usize>,
     units: UnitFlags,
     percent: bool,
 }
@@ -834,18 +946,28 @@ fn parse_ops(text: &str) -> Option<Ops> {
 }
 
 impl Expression {
-    fn resolve(&self, viewport: ViewportMetrics, basis: f32) -> f32 {
-        resolve_ops(&self.ops, viewport, basis, self.min_wins).unwrap_or_default()
+    fn resolve(&self, table: &CalcLengths, viewport: ViewportMetrics, basis: f32) -> f32 {
+        resolve_ops(&table.ops[self.ops.clone()], viewport, basis, self.min_wins)
+            .unwrap_or_default()
     }
 }
 
 fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32, min_wins: bool) -> Option<f32> {
+    evaluate(ops.iter().copied(), viewport, basis, min_wins)
+}
+
+fn evaluate(
+    ops: impl Iterator<Item = Op>,
+    viewport: ViewportMetrics,
+    basis: f32,
+    min_wins: bool,
+) -> Option<f32> {
     use Operator::*;
     let [width, height] = viewport.size;
     // Keep percentage dependence local to each operand. A percentage in the
     // preferred value cannot make an inverted pair of fixed bounds valid.
     let mut stack = SmallVec::<[(f32, bool); MAX_OPS]>::new();
-    for &op in ops {
+    for op in ops {
         let mut relative = matches!(op, Op::Length(Length::Percent(_)));
         let value = match op {
             Op::Length(length) => match length {
@@ -1090,4 +1212,12 @@ pub(super) fn numeric_length(number: f32, unit: &str) -> Option<Length> {
         "vmax" => Length::Vmax(number),
         _ => return None,
     })
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn retained_style_size_budget() {
+    assert!(size_of::<crate::NodeStyle>() <= 1840);
+    assert!(size_of::<super::solve::LayoutNode>() <= 120);
+    assert!(size_of::<CalcLengths>() <= 232);
 }

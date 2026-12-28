@@ -792,16 +792,18 @@ impl<'a> ValueRef<'a> {
         viewport: fret_core::layout::ViewportMetrics,
         basis: f32,
     ) -> Option<f32> {
-        let ops = self.read.program(self.as_length()?, density)?;
-        fret_core::layout::CalcLengths::resolve_program(&ops, viewport, basis)
+        self.read.with_program(self.as_length()?, density, |ops| {
+            fret_core::layout::CalcLengths::resolve_program(ops, viewport, basis)
+        })?
     }
 
-    pub(in crate::runtime) fn calc_program(
+    pub(in crate::runtime) fn with_calc_program<T>(
         self,
         length: LengthValue,
         density: f32,
-    ) -> Option<smallvec::SmallVec<[fret_core::layout::CalcOp; 16]>> {
-        self.read.program(length, density)
+        use_ops: impl FnOnce(&[fret_core::layout::CalcOp]) -> T,
+    ) -> Option<T> {
+        self.read.with_program(length, density, use_ops)
     }
 
     pub(in crate::runtime) fn as_length(self) -> Option<LengthValue<'a>> {
@@ -1104,9 +1106,13 @@ fn equal_nested<'a>(
                 if a.is_calc() && b.is_calc() =>
             {
                 let density = read.scope.inputs.density();
-                let left = read.program(a, density).ok_or(VmFault::Bounds)?;
-                let right = read.program(b, density).ok_or(VmFault::Bounds)?;
-                if left != right {
+                let same = read
+                    .with_program(a, density, |left| {
+                        read.with_program(b, density, |right| left == right)
+                    })
+                    .flatten()
+                    .ok_or(VmFault::Bounds)?;
+                if !same {
                     return Ok(false);
                 }
                 None

@@ -121,21 +121,7 @@ impl PropertyFaults<'_> {
             set(&[]);
             return;
         };
-        let ops = match source.as_length().filter(|v| v.has_percent()) {
-            Some(value) if value.is_calc() => source.calc_program(value, density),
-            Some(value) => {
-                let mut ops = SmallVec::new();
-                for term in value.core_terms(density) {
-                    ops.push(CalcOp::Length(term));
-                    if ops.len() > 1 {
-                        ops.push(CalcOp::Operator(fret_core::layout::CalcOperator::Add));
-                    }
-                }
-                Some(ops)
-            }
-            None => Some(SmallVec::new()),
-        };
-        if ops.and_then(|ops| set(&ops)).is_none() {
+        if with_relative_program(source, density, set).is_none() {
             self.record(LowerFaultKind::InvalidLength);
         }
     }
@@ -149,8 +135,8 @@ impl PropertyFaults<'_> {
     ) -> Option<Length> {
         let length = if value.is_calc() {
             source
-                .calc_program(value, density)
-                .and_then(|ops| style.calc_program(&ops))
+                .with_calc_program(value, density, |ops| style.calc_program(ops))
+                .flatten()
         } else {
             computed_length(style, value, density)
         };
@@ -158,6 +144,27 @@ impl PropertyFaults<'_> {
             self.record(LowerFaultKind::InvalidLength);
         }
         length
+    }
+}
+
+pub(in crate::runtime::mount) fn with_relative_program<T>(
+    source: vm::ValueRef<'_>,
+    density: f32,
+    use_ops: impl FnOnce(&[CalcOp]) -> Option<T>,
+) -> Option<T> {
+    match source.as_length().filter(|v| v.has_percent()) {
+        Some(value) if value.is_calc() => source.with_calc_program(value, density, use_ops)?,
+        Some(value) => {
+            let mut ops = SmallVec::<[CalcOp; 16]>::new();
+            for term in value.core_terms(density) {
+                ops.push(CalcOp::Length(term));
+                if ops.len() > 1 {
+                    ops.push(CalcOp::Operator(fret_core::layout::CalcOperator::Add));
+                }
+            }
+            use_ops(&ops)
+        }
+        None => use_ops(&[]),
     }
 }
 
@@ -210,8 +217,7 @@ impl ComputedLengths {
             return Some(DeferredLength::Linear(linear));
         }
         let start = self.ops.len();
-        self.ops
-            .extend_from_slice(&source.calc_program(length, density)?);
+        source.with_calc_program(length, density, |ops| self.ops.extend_from_slice(ops))?;
         Some(DeferredLength::Program {
             start,
             end: self.ops.len(),
@@ -344,9 +350,12 @@ impl ComputedLengths {
         cache: &mut ComputedStyles,
         faults: &mut LowerFaults,
     ) -> Result<(), BundleError> {
-        if self == Self::default() {
+        // A projected table already owns reusable storage. Append computed
+        // sizes in place instead of cloning that table into the sizing cache.
+        if self == Self::default() || style.has_calc_lengths() {
             cache.remove(&node.id());
-            return node.set_style(style).map_err(tree_error);
+            let resolved = self.resolve_style(style, density, node.id(), faults);
+            return node.set_style(resolved).map_err(tree_error);
         }
         if let Some(old) = cache.get_mut(&node.id())
             && old.lengths == self

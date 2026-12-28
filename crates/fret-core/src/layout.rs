@@ -4417,6 +4417,9 @@ fn publish_layout(
             tree.layout.provisional_layout_nodes.push(id);
         }
         let geometry_changed = tree.write_local_bounds_in_layout(id, bounds, true);
+        if geometry_changed {
+            tree.refresh_relative_keyframes(id);
+        }
         if !geometry_changed {
             // Paint also uses the published padding, border, gutter, direction and reveal box.
             tree.mark_subtree_paint(id);

@@ -1,5 +1,6 @@
 //! Animation timing, direction, marker crossings and sampling for one playhead.
 
+use super::keyframe::SampleBounds;
 use super::marker::{MarkerBudget, MarkerCursor, MarkerWindow};
 use super::state::{MotionOrigin, ResumeSamples, Sample, Timeline};
 use super::{AnimationMarker, Curve, KeyframeTrack, MotionProperty, TransitionSpec};
@@ -85,6 +86,10 @@ impl Default for Animation {
 }
 
 impl Animation {
+    pub(super) fn has_relative_translation(&self) -> bool {
+        self.tracks.iter().any(|track| track.relative)
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.duration.is_finite()
             && (self.duration > 0.0
@@ -261,7 +266,8 @@ impl Timeline {
     }
 
     pub(super) fn cancel(&self, tree: &mut UiTree, id: NodeId, surface: Option<NodeId>) {
-        if self.awaiting_placement
+        if self.settled
+            || self.awaiting_placement
             || !self.origin.is_current(tree)
             || self.occupant.is_some_and(|owner| !owner.is_live_in(tree))
         {
@@ -417,12 +423,16 @@ impl Timeline {
         )
     }
 
-    pub(super) fn samples(&self, mut visit: impl FnMut(MotionProperty, Sample)) {
+    pub(super) fn samples(
+        &self,
+        bounds: SampleBounds,
+        mut visit: impl FnMut(MotionProperty, Sample),
+    ) {
         let Some((at, blend)) = self.sampled else {
             return;
         };
         for track in &self.animation.tracks {
-            if let Some(value) = self.sample_track(track, at, blend, self.elapsed < 0.0) {
+            if let Some(value) = self.sample_track(track, at, blend, self.elapsed < 0.0, bounds) {
                 track.property.channels(value, &mut visit);
             }
         }
@@ -434,6 +444,7 @@ impl Timeline {
         at: f32,
         blend: bool,
         delayed: bool,
+        bounds: SampleBounds,
     ) -> Option<Sample> {
         let initial = self.resume_sample(track.property, blend);
         let timing = TransitionSpec {
@@ -443,9 +454,9 @@ impl Timeline {
         match initial {
             Some(initial) if delayed => Some(initial),
             Some(initial) if self.animation.direction.reversed(0.0) => {
-                track.sample_from_end(at, timing, initial)
+                track.sample_from_end(at, timing, initial, Some(bounds))
             }
-            _ => track.sample(at, timing, initial),
+            _ => track.sample(at, timing, initial, Some(bounds)),
         }
     }
 
@@ -457,7 +468,11 @@ impl Timeline {
             .find_map(|&(channel, sample)| (channel == property).then_some(sample))
     }
 
-    pub(super) fn translation_endpoints(&self, track: &KeyframeTrack) -> Option<[f32; 2]> {
+    pub(super) fn translation_endpoints(
+        &self,
+        track: &KeyframeTrack,
+        bounds: SampleBounds,
+    ) -> Option<[f32; 2]> {
         if !self.started || self.settled {
             return None;
         }
@@ -472,8 +487,15 @@ impl Timeline {
             direction.progress(iteration, 0.0),
             iteration == 0.0,
             false,
+            bounds,
         )?;
-        let rest = self.sample_track(track, direction.progress(iteration, 1.0), false, false)?;
+        let rest = self.sample_track(
+            track,
+            direction.progress(iteration, 1.0),
+            false,
+            false,
+            bounds,
+        )?;
         Some(if self.rate < 0.0 {
             [rest[0], start[0]]
         } else {
@@ -520,7 +542,7 @@ impl Timeline {
         let initial = self.resume_sample(track.property, blending);
         let mut at = at;
         loop {
-            let Some(segment) = track.segment(at, fallback, initial) else {
+            let Some(segment) = track.segment(at, fallback, initial, None) else {
                 return false;
             };
             if !within(segment.to) || segment.end > at && !segment.curve.monotone() {

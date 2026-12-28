@@ -314,6 +314,32 @@ pub(super) struct TranslationGlideState {
 }
 
 impl UiTree {
+    // Layout publication resamples the current playhead without ticking time,
+    // firing markers or changing the registration of a shared animation.
+    pub(crate) fn refresh_relative_keyframes(&mut self, id: NodeId) {
+        let Some(player) = self
+            .motion
+            .nodes
+            .get(&id)
+            .and_then(|node| node.player.as_ref())
+        else {
+            return;
+        };
+        let needs_sample = player.timelines.iter().any(|slot| {
+            slot.timeline
+                .as_ref()
+                .is_some_and(|t| t.animation.has_relative_translation())
+                || matches!(&slot.registration, AnimationRegistration::Entrance(e)
+                    if e.pending_origin.is_some() && e.animation.has_relative_translation())
+        }) || player
+            .exits
+            .iter()
+            .any(|t| t.animation.has_relative_translation());
+        if needs_sample {
+            self.with_node_motion(id, |tree, node| node.update_player(tree, id));
+        }
+    }
+
     pub(crate) fn has_translation_motion(&self) -> bool {
         self.motion
             .active
@@ -354,7 +380,10 @@ impl UiTree {
         {
             let poses =
                 if let Some(player) = node.player.as_ref().filter(|player| player.owns(property)) {
-                    player.translation_endpoints(property)
+                    player.translation_endpoints(
+                        property,
+                        super::keyframe::SampleBounds::for_node(self, id),
+                    )
                 } else {
                     node.transitions
                         .iter()

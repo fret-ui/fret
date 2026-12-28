@@ -675,7 +675,14 @@ impl Projection<'_> {
             TypographyBoundary => self.typography_reset = variant(value, "reset"),
             TextGradient => self.typography.gradient = value.as_gradient(),
             TextOutline => {
-                // Verified record members are in lexical key order.
+                // Mod typography cannot retain percentages. Explicitly clear an
+                // earlier application's relative target even for a null override.
+                faults.defer_field(
+                    &mut self.style,
+                    "text_outline.width",
+                    value.field(1).filter(|_| input.layer.is_none()),
+                    density,
+                );
                 self.typography.stroke = (|| {
                     let mut width = self.pixels(value.field(1)?)?.max(0.0);
                     if input.layer.is_some() {
@@ -763,21 +770,52 @@ impl Projection<'_> {
             }
             ClipPath => self.style.clip_path = paint::clip_path(value, self.units.density),
             TextShadow => {
+                use fret_core::layout::PercentBasis;
                 use fret_loader::schema::text_shadow_record as fields;
+                let (color, x, y, blur) = if value.len() == Some(4) {
+                    (
+                        fields::COLOR_4,
+                        fields::X_4,
+                        fields::Y_4,
+                        value.field(fields::BLUR_4),
+                    )
+                } else {
+                    (fields::COLOR_3, fields::X_3, fields::Y_3, None)
+                };
+                let x = value.field(x);
+                let y = value.field(y);
+                for (name, field) in [
+                    ("text_shadow.offset_x", x),
+                    ("text_shadow.offset_y", y),
+                    ("text_shadow.blur", blur),
+                ] {
+                    faults.defer_field(
+                        &mut self.style,
+                        name,
+                        field.filter(|_| input.layer.is_none()),
+                        density,
+                    );
+                }
+                let blur = blur
+                    .and_then(|v| self.units.value_pixels(v))
+                    .unwrap_or_default()
+                    .max(0.);
+                self.typography.shadow_blur = if input.layer.is_some() {
+                    blur.min(4. * density)
+                } else {
+                    blur
+                };
                 self.typography.shadow = (|| {
-                    let (color, x, y) = match value.len()? {
-                        3 => (fields::COLOR_3, fields::X_3, fields::Y_3),
-                        4 => {
-                            // The core glyph shadow currently paints color and offset.
-                            let _blur = value.field(fields::BLUR_4)?;
-                            (fields::COLOR_4, fields::X_4, fields::Y_4)
-                        }
-                        _ => return None,
-                    };
-                    let mut offset = [self.pixels(value.field(x)?)?, self.pixels(value.field(y)?)?];
+                    let mut offset = [
+                        self.units
+                            .with_basis(PercentBasis::Width)
+                            .value_pixels(x?)?,
+                        self.units
+                            .with_basis(PercentBasis::Height)
+                            .value_pixels(y?)?,
+                    ];
                     if input.layer.is_some() {
-                        offset = offset
-                            .map(|n| n.clamp(-8.0 * self.units.density, 8.0 * self.units.density));
+                        offset = offset.map(|n| n.clamp(-8. * density, 8. * density));
                     }
                     Some(fret_core::text::TextShadow {
                         offset,
