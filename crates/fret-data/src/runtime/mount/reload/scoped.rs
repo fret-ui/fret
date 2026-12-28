@@ -577,6 +577,7 @@ impl MountedBundle {
             tree,
             &ids,
             &previous_queries,
+            &mut self.lower_faults,
             Some(&nodes.next),
         )?;
         self.queries.merge_scope(candidate.queries);

@@ -217,12 +217,19 @@ impl MountCommitPipeline {
         tree: &mut UiTree,
         ids: &FxHashMap<NodeId, NodeId>,
         previous: &super::super::queries::Queries,
+        faults: &mut super::super::style::LowerFaults,
         scoped_nodes: Option<&[usize]>,
     ) -> Result<Vec<NodeId>, BundleError> {
+        let hosts = candidate
+            .queries
+            .rebind(|node| ids[&node], previous, tree)?;
+        candidate
+            .queries
+            .publish_guard_faults(&candidate.nodes, faults);
         if let Some(nodes) = scoped_nodes {
             candidate.queries.rebase(|index| nodes[index]);
         }
-        candidate.queries.rebind(|node| ids[&node], previous, tree)
+        Ok(hosts)
     }
 
     pub(super) fn preserve_routes(

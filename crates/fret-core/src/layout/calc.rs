@@ -19,7 +19,9 @@ pub struct CalcId(u32);
 
 /// The expression table owned by an authored style. Use `NodeStyle::apply_property` to add lengths.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct CalcLengths(Vec<Option<Arc<Expression>>>);
+// Virtual placement edits clone the authored style even when the expression
+// itself is unchanged. Keep the common single-expression table inline.
+pub struct CalcLengths(SmallVec<[Option<Arc<Expression>>; 1]>);
 
 #[derive(Clone, Copy)]
 pub(super) struct LengthContext<'a> {
@@ -63,6 +65,52 @@ pub(super) fn decode(handle: CalcHandle) -> Option<(u32, CalcId, bool)> {
 }
 
 impl CalcLengths {
+    /// Maximum size of a flattened length expression, including operands.
+    pub const MAX_OPS: usize = MAX_OPS;
+
+    pub(crate) fn program(&mut self, ops: &[Op]) -> Option<Length> {
+        if !(2..=MAX_OPS).contains(&ops.len()) {
+            return None;
+        }
+        let info = inspect(ops.iter().copied().map(Some))?;
+        (info.result == Dimension::Length).then_some(())?;
+        self.intern(Ops::from_slice(ops), info)
+    }
+
+    /// Evaluates a postfix length for a property whose percentage basis is already known.
+    pub fn resolve_program(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32> {
+        if !(2..=MAX_OPS).contains(&ops.len())
+            || inspect(ops.iter().copied().map(Some))?.result != Dimension::Length
+        {
+            return None;
+        }
+        resolve_ops(ops, viewport, basis)
+    }
+
+    /// Packs a checked postfix length for transport across value bindings.
+    pub fn encode_program(ops: &[Op]) -> Option<UiValue> {
+        if !(2..=MAX_OPS).contains(&ops.len())
+            || inspect(ops.iter().copied().map(Some))?.result != Dimension::Length
+        {
+            return None;
+        }
+        Some(Self::pack(ops.iter().copied()))
+    }
+
+    fn pack(ops: impl Iterator<Item = Op>) -> UiValue {
+        UiValue::List(
+            std::iter::once(UiValue::Length(Length::Calc(CalcId(EXPRESSION_TAG))))
+                .chain(ops.map(Op::encode))
+                .collect(),
+        )
+    }
+
+    /// Reads a checked postfix length without converting the expression to text.
+    pub fn decode_program(value: &UiValue) -> Option<impl Iterator<Item = Op> + '_> {
+        Self::expression_op_count(value)?;
+        Some(expression_ops(value)?.flatten())
+    }
+
     /// Identifies the reserved calc carrier, including malformed programs.
     pub fn has_expression_tag(value: &UiValue) -> bool {
         expression_cells(value).is_some()
@@ -121,11 +169,7 @@ impl CalcLengths {
         }
         (operator.result(&dimensions)? == Dimension::Length).then_some(())?;
         ops.push(Op::Operator(operator));
-        Some(UiValue::List(
-            std::iter::once(UiValue::Length(Length::Calc(CalcId(EXPRESSION_TAG))))
-                .chain(ops.into_iter().map(Op::encode))
-                .collect(),
-        ))
+        Some(Self::pack(ops.into_iter()))
     }
 
     /// Formats a length program for an API that takes CSS-like layout text.
@@ -243,9 +287,13 @@ struct Expression {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Op {
+/// One instruction in a postfix layout length expression.
+pub enum Op {
+    /// Push a finite unit length.
     Length(Length),
+    /// Push a dimensionless factor.
     Scalar(f32),
+    /// Apply an operator to the preceding operands.
     Operator(Operator),
 }
 
@@ -292,14 +340,23 @@ impl Op {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(u8)]
-enum Operator {
+/// Arithmetic on lengths and scalar factors, in operand order.
+pub enum Operator {
+    /// Sum.
     Add = 0,
+    /// Difference.
     Subtract = 1,
+    /// Product with a scalar.
     Multiply = 2,
+    /// Division by a scalar.
     Divide = 3,
+    /// Unary minus.
     Negate = 4,
+    /// Lesser value.
     Min = 5,
+    /// Greater value.
     Max = 6,
+    /// Lower bound, preferred value, upper bound.
     Clamp = 7,
 }
 
@@ -321,7 +378,8 @@ impl Operator {
             .find_map(|&(key, op)| (key == name).then_some(op))
     }
 
-    fn arity(self) -> usize {
+    /// Number of input values consumed by this operator.
+    pub fn arity(self) -> usize {
         match self {
             Self::Negate => 1,
             Self::Clamp => 3,
@@ -440,61 +498,57 @@ fn parse_ops(text: &str) -> Option<Ops> {
 
 impl Expression {
     fn resolve(&self, viewport: ViewportMetrics, basis: f32) -> f32 {
-        use Operator::*;
-        let [width, height] = viewport.size;
-        let mut stack = SmallVec::<[f32; MAX_OPS]>::new();
-        for &op in &self.ops {
-            let value = match op {
-                Op::Length(length) => match length {
-                    Length::Px(value) => value,
-                    Length::Percent(part) => basis * (part / 100.0),
-                    Length::Rem(part) => viewport.root_font_size * part,
-                    Length::Vw(part) => width * (part / 100.0),
-                    Length::Vh(part) => height * (part / 100.0),
-                    Length::Vmin(part) => width.min(height) * (part / 100.0),
-                    Length::Vmax(part) => width.max(height) * (part / 100.0),
-                    _ => return 0.0,
-                },
-                Op::Scalar(value) => value,
-                Op::Operator(Negate) => {
-                    let Some(operand) = stack.pop() else {
-                        return 0.0;
-                    };
-                    -operand
-                }
-                Op::Operator(Clamp) => {
-                    let (Some(upper), Some(preferred), Some(lower)) =
-                        (stack.pop(), stack.pop(), stack.pop())
-                    else {
-                        return 0.0;
-                    };
-                    if lower > upper {
-                        return 0.0;
-                    }
-                    preferred.clamp(lower, upper)
-                }
-                Op::Operator(operator) => {
-                    let (Some(right), Some(left)) = (stack.pop(), stack.pop()) else {
-                        return 0.0;
-                    };
-                    match operator {
-                        Add => left + right,
-                        Subtract => left - right,
-                        Multiply => left * right,
-                        Divide => left / right,
-                        Min => left.min(right),
-                        Max => left.max(right),
-                        Negate | Clamp => unreachable!(),
-                    }
-                }
-            };
-            if !value.is_finite() {
-                return 0.0;
-            }
-            stack.push(value);
-        }
-        stack.pop().unwrap_or(0.0)
+        resolve_ops(&self.ops, viewport, basis).unwrap_or_default()
     }
+}
+
+fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32> {
+    use Operator::*;
+    let [width, height] = viewport.size;
+    let mut stack = SmallVec::<[f32; MAX_OPS]>::new();
+    for &op in ops {
+        let value = match op {
+            Op::Length(length) => match length {
+                Length::Px(value) => value,
+                Length::Percent(part) => basis * (part / 100.0),
+                Length::Rem(part) => viewport.root_font_size * part,
+                Length::Vw(part) => width * (part / 100.0),
+                Length::Vh(part) => height * (part / 100.0),
+                Length::Vmin(part) => width.min(height) * (part / 100.0),
+                Length::Vmax(part) => width.max(height) * (part / 100.0),
+                _ => return None,
+            },
+            Op::Scalar(value) => value,
+            Op::Operator(Negate) => -stack.pop()?,
+            Op::Operator(Clamp) => {
+                let upper = stack.pop()?;
+                let preferred = stack.pop()?;
+                let lower = stack.pop()?;
+                if lower > upper {
+                    return None;
+                }
+                preferred.clamp(lower, upper)
+            }
+            Op::Operator(operator) => {
+                let right = stack.pop()?;
+                let left = stack.pop()?;
+                match operator {
+                    Add => left + right,
+                    Subtract => left - right,
+                    Multiply => left * right,
+                    Divide => left / right,
+                    Min => left.min(right),
+                    Max => left.max(right),
+                    Negate | Clamp => unreachable!(),
+                }
+            }
+        };
+        if !value.is_finite() {
+            return None;
+        }
+        stack.push(value);
+    }
+    stack.pop()
 }
 
 fn write_node(

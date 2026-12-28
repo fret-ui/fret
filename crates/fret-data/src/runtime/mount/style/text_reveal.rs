@@ -18,7 +18,9 @@ pub(super) struct TextReveal {
 impl TextReveal {
     pub(super) fn project_chars(&mut self, value: vm::ValueRef<'_>) {
         if value.is_null() == Ok(true) {
-            self.reveal = Some(RevealLimit::All);
+            if !matches!(self.reveal, Some(RevealLimit::Ratio(_))) {
+                self.reveal = Some(RevealLimit::All);
+            }
         } else if let Some(count) = value
             .as_i64()
             .and_then(|n| u32::try_from(n).ok())
@@ -30,7 +32,9 @@ impl TextReveal {
 
     pub(super) fn project_ratio(&mut self, value: vm::ValueRef<'_>) {
         if value.is_null() == Ok(true) {
-            self.reveal = Some(RevealLimit::All);
+            if !matches!(self.reveal, Some(RevealLimit::Chars(_))) {
+                self.reveal = Some(RevealLimit::All);
+            }
         } else if let Some(ratio) = value.as_f64().filter(|n| (0.0..=1.0).contains(n)) {
             self.reveal = Some(RevealLimit::Ratio(ratio as f32));
         }

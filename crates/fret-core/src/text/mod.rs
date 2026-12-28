@@ -210,8 +210,6 @@ macro_rules! text_styles {
         #[non_exhaustive]
         pub struct TextStyle {
             $($(#[$doc])* pub $field: $ty,)+
-            // Slot boundaries belong to the mounted inline content, never to shaping keys.
-            inline_alt: Option<Arc<RichInlineAlt>>,
         }
         /// Shaping inputs with borrowed strings, resolved direction, and logical pixel size.
         #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,7 +219,7 @@ macro_rules! text_styles {
 
         static DEFAULT_TEXT_STYLE: LazyLock<TextStyle> = LazyLock::new(TextStyle::default);
         impl Default for TextStyle {
-            fn default() -> Self { Self { $($field: $default,)+ inline_alt: None } }
+            fn default() -> Self { Self { $($field: $default,)+ } }
         }
 
         impl TextStyle {
@@ -248,7 +246,7 @@ macro_rules! text_styles {
         impl ResolvedTextStyle<'_> {
             fn to_cached(self) -> TextStyle {
                 let $style = self;
-                TextStyle { $($field: text_styles!(@value $style.$field $(=> $owned)?),)+ inline_alt: None }
+                TextStyle { $($field: text_styles!(@value $style.$field $(=> $owned)?),)+ }
             }
         }
     };

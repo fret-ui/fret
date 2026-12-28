@@ -1129,6 +1129,11 @@ impl NodeStyle {
         self.calcs.parse(expression)
     }
 
+    /// Validates and interns a bounded postfix expression in this style's calc table.
+    pub fn calc_program(&mut self, ops: &[crate::layout::CalcOp]) -> Option<Length> {
+        self.calcs.program(ops)
+    }
+
     /// Interns a sum of signed, finite unit lengths in this style's calc table.
     /// Rejects empty sums, keywords, nested handles and sums over 64 terms.
     pub fn linear_length(&mut self, terms: impl IntoIterator<Item = Length>) -> Option<Length> {

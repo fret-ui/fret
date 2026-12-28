@@ -150,6 +150,13 @@ impl NodeMut<'_> {
                 alt
             }
         });
+        self.set_inline_alt(alt.map(Into::into))
+    }
+
+    pub(crate) fn set_inline_alt(
+        &mut self,
+        alt: Option<crate::text::RichInlineAlt>,
+    ) -> Result<bool, TreeError> {
         if self.tree.inline_text_alt.get(self.id) == alt.as_ref() {
             return Ok(false);
         }

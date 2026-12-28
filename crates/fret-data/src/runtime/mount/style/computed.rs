@@ -5,9 +5,10 @@ use super::{LowerFaultKind, LowerFaults};
 use crate::UiValue;
 use fret_core::{
     NodeId, NodeStyle,
-    layout::{AxisSizing, Length, ViewportMetrics},
+    layout::{AxisSizing, CalcOp, Length, ViewportMetrics},
 };
 use fret_loader::schema::BuiltinProp;
+use smallvec::SmallVec;
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::mount) struct PixelUnits {
@@ -17,8 +18,20 @@ pub(in crate::runtime::mount) struct PixelUnits {
 }
 
 impl PixelUnits {
+    pub(in crate::runtime::mount) fn value_pixels(self, value: vm::ValueRef<'_>) -> Option<f32> {
+        let length = value.as_length()?;
+        if length.is_calc() {
+            value.calc_pixels(self.density, self.view, self.percent_basis)
+        } else {
+            self.pixels(length)
+        }
+    }
+
     pub(in crate::runtime::mount) fn pixels(self, length: vm::LengthValue) -> Option<f32> {
         use vm::LengthUnit::*;
+        if length.is_calc() {
+            return None;
+        }
         if let Some(Length::Px(px)) = length.to_core(self.density) {
             return Some(px);
         }
@@ -62,10 +75,17 @@ impl PropertyFaults<'_> {
     pub(super) fn length(
         &mut self,
         style: &mut NodeStyle,
+        source: vm::ValueRef<'_>,
         value: vm::LengthValue,
         density: f32,
     ) -> Option<Length> {
-        let length = computed_length(style, value, density);
+        let length = if value.is_calc() {
+            source
+                .calc_program(value, density)
+                .and_then(|ops| style.calc_program(&ops))
+        } else {
+            computed_length(style, value, density)
+        };
         if length.is_none() {
             self.record(LowerFaultKind::InvalidLength);
         }
@@ -79,10 +99,19 @@ fn computed_length(style: &mut NodeStyle, value: vm::LengthValue, density: f32) 
         .or_else(|| style.linear_length(value.core_terms(density)))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum DeferredLength {
+    Linear(vm::LengthValue<'static>),
+    Program { start: usize, end: usize },
+}
+
 #[derive(Default, PartialEq)]
 pub(super) struct ComputedLengths {
-    axes: [Option<(BuiltinProp, vm::SizeValue)>; 2],
-    offsets: [Option<vm::LengthValue>; 2],
+    axes: [Option<(BuiltinProp, vm::SizeValue<DeferredLength>)>; 2],
+    offsets: [Option<DeferredLength>; 2],
+    // One inline buffer for both axes, their bounds and offsets. Register IDs
+    // expire after evaluation, so compare the actual operands on cache hits.
+    ops: SmallVec<[CalcOp; 16]>,
 }
 
 pub(in crate::runtime::mount) type ComputedStyles = rustc_hash::FxHashMap<NodeId, ComputedStyle>;
@@ -93,7 +122,46 @@ pub(in crate::runtime::mount) struct ComputedStyle {
     density: f32,
 }
 
+impl ComputedStyle {
+    pub(in crate::runtime::mount) fn apply_placement(
+        &mut self,
+        placement: &super::super::virtual_window::Placement,
+    ) {
+        placement.apply(&mut self.style);
+    }
+}
+
 impl ComputedLengths {
+    fn defer(
+        &mut self,
+        source: vm::ValueRef<'_>,
+        length: vm::LengthValue,
+        density: f32,
+    ) -> Option<DeferredLength> {
+        if let Some(linear) = length.linear() {
+            return Some(DeferredLength::Linear(linear));
+        }
+        let start = self.ops.len();
+        self.ops
+            .extend_from_slice(&source.calc_program(length, density)?);
+        Some(DeferredLength::Program {
+            start,
+            end: self.ops.len(),
+        })
+    }
+
+    fn resolve(
+        &self,
+        style: &mut NodeStyle,
+        length: DeferredLength,
+        density: f32,
+    ) -> Option<Length> {
+        match length {
+            DeferredLength::Linear(value) => computed_length(style, value, density),
+            DeferredLength::Program { start, end } => style.calc_program(&self.ops[start..end]),
+        }
+    }
+
     pub(super) fn project_axes(
         &mut self,
         style: &mut NodeStyle,
@@ -104,7 +172,15 @@ impl ComputedLengths {
     ) {
         let (axis, deferred) = match simple_sizing(value, density) {
             SimpleSizing::Ready(axis) => (axis, None),
-            SimpleSizing::Deferred(size) => (None, Some((faults.prop, size))),
+            SimpleSizing::Deferred(size) => {
+                let start = self.ops.len();
+                let deferred = size.try_map(|length| self.defer(value, length, density));
+                if deferred.is_none() {
+                    self.ops.truncate(start);
+                    faults.record(LowerFaultKind::InvalidSize);
+                }
+                (None, deferred.map(|size| (faults.prop, size)))
+            }
             SimpleSizing::Invalid => {
                 faults.record(LowerFaultKind::InvalidSize);
                 (None, None)
@@ -132,8 +208,14 @@ impl ComputedLengths {
         if input.is_none() && value.is_null() != Ok(true) {
             faults.record(LowerFaultKind::InvalidLength);
         }
-        let length = input.and_then(|value| value.to_core(density));
-        self.offsets[index] = input.filter(|_| length.is_none());
+        let length = input.and_then(|length| length.to_core(density));
+        self.offsets[index] = input.filter(|_| length.is_none()).and_then(|length| {
+            let deferred = self.defer(value, length, density);
+            if deferred.is_none() {
+                faults.record(LowerFaultKind::InvalidLength);
+            }
+            deferred
+        });
         if index == 0 {
             style.offset_x = length;
         } else {
@@ -154,11 +236,11 @@ impl ComputedLengths {
         let mut resolved = style;
         for (index, size) in self.axes.into_iter().enumerate() {
             if let Some((prop, size)) = size {
-                let axis = sizing(size, |length| {
-                    computed_length(&mut resolved, length, density)
-                })
-                .inspect_err(|_| faults.record(node, prop.as_str(), LowerFaultKind::InvalidSize))
-                .ok();
+                let axis = sizing(size, |length| self.resolve(&mut resolved, length, density))
+                    .inspect_err(|_| {
+                        faults.record(node, prop.as_str(), LowerFaultKind::InvalidSize)
+                    })
+                    .ok();
                 if index == 0 {
                     resolved.w = axis;
                 } else {
@@ -168,7 +250,7 @@ impl ComputedLengths {
         }
         for (index, length) in self.offsets.into_iter().enumerate() {
             if let Some(length) = length {
-                let offset = computed_length(&mut resolved, length, density);
+                let offset = self.resolve(&mut resolved, length, density);
                 if offset.is_none() {
                     faults.record(
                         node,
@@ -255,13 +337,13 @@ fn update_computed_paint(
 
 // A mixed-unit operand needs the node's calc table. Query fast paths must
 // leave it to normal projection, where a final failure is observable.
-pub(super) enum SimpleSizing {
+pub(super) enum SimpleSizing<'a> {
     Ready(Option<AxisSizing>),
-    Deferred(vm::SizeValue),
+    Deferred(vm::SizeValue<vm::LengthValue<'a>>),
     Invalid,
 }
 
-pub(super) fn simple_sizing(value: vm::ValueRef<'_>, density: f32) -> SimpleSizing {
+pub(super) fn simple_sizing(value: vm::ValueRef<'_>, density: f32) -> SimpleSizing<'_> {
     match value.as_size() {
         Some(size) => match sizing(size, |length| length.to_core(density)) {
             Ok(axis) => SimpleSizing::Ready(Some(axis)),
@@ -274,9 +356,9 @@ pub(super) fn simple_sizing(value: vm::ValueRef<'_>, density: f32) -> SimpleSizi
 
 struct UnresolvedLength;
 
-fn sizing(
-    value: vm::SizeValue,
-    mut project: impl FnMut(vm::LengthValue) -> Option<Length>,
+fn sizing<L>(
+    value: vm::SizeValue<L>,
+    mut project: impl FnMut(L) -> Option<Length>,
 ) -> Result<fret_core::layout::AxisSizing, UnresolvedLength> {
     use fret_core::layout::AxisSizing as A;
     use vm::{SizeAtom as S, SizeValue::*};
@@ -345,15 +427,15 @@ pub(super) fn grid_tracks(
         let min = match min {
             B::Auto => GridMin::Length(Length::Auto),
             B::Fit => GridMin::MaxContent,
-            B::Length(v) => GridMin::Length(faults.length(style, v, density)?),
+            B::Length(v) => GridMin::Length(faults.length(style, value, v, density)?),
             _ => return None,
         };
         let max = match max {
             B::Auto => GridMax::Length(Length::Auto),
             B::Fit => GridMax::MaxContent,
-            B::Length(v) => GridMax::Length(faults.length(style, v, density)?),
+            B::Length(v) => GridMax::Length(faults.length(style, value, v, density)?),
             B::Fraction(n) => GridMax::Fraction(n),
-            B::FitContent(v) => GridMax::FitContent(faults.length(style, v, density)?),
+            B::FitContent(v) => GridMax::FitContent(faults.length(style, value, v, density)?),
         };
         let track = TrackSize { min, max };
         match repeat {
@@ -376,11 +458,12 @@ mod tests {
 
     #[test]
     fn density_overflow_reports_each_unrepresentable_projection() {
-        let dp = vm::LengthValue::Unit(vm::LengthUnit::Dp, f32::MAX);
+        let dp = DeferredLength::Linear(vm::LengthValue::Unit(vm::LengthUnit::Dp, f32::MAX));
         let size = vm::SizeValue::Simple(vm::SizeAtom::Length(dp));
         let lengths = ComputedLengths {
             axes: [Some((BuiltinProp::W, size)), None],
             offsets: [None, Some(dp)],
+            ..Default::default()
         };
         let mut faults = LowerFaults::default();
         let style =

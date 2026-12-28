@@ -638,3 +638,354 @@ fn division_by_zero_falls_back_and_records_bounded_style_faults() {
     mount.clear_lower_faults();
     assert_clean(&mount);
 }
+
+#[test]
+fn null_reveal_only_clears_its_own_limit_in_either_shaping_mode() {
+    use fret_core::text::{RevealLimit, VisibleCharsMode};
+    for (name, mode) in [
+        ("after_shaping", VisibleCharsMode::AfterShaping),
+        ("before_shaping", VisibleCharsMode::BeforeShaping),
+    ] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            r#"export component Main() {{ col {{
+            text &count("abcd", visible_chars_mode: .{name}, visible_chars: 1, visible_ratio: changed ? 0.75 : null)
+            text &fraction("abcd", visible_chars_mode: .{name}, visible_ratio: 0.25, visible_chars: changed ? 3 : null)
+        }} }}"#
+        ));
+        let path = store.path("changed");
+        for changed in [false, true, false] {
+            let _ = store.set(path, changed.into());
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_clean(&mount);
+            for (label, expected) in [
+                (
+                    "count",
+                    if changed {
+                        RevealLimit::Ratio(0.75)
+                    } else {
+                        RevealLimit::Chars(1)
+                    },
+                ),
+                (
+                    "fraction",
+                    if changed {
+                        RevealLimit::Chars(3)
+                    } else {
+                        RevealLimit::Ratio(0.25)
+                    },
+                ),
+            ] {
+                let style = tree.text_style(mount.named_node(label).unwrap()).unwrap();
+                assert_eq!((style.visible_chars_mode, style.reveal), (mode, expected));
+            }
+        }
+    }
+}
+
+#[test]
+fn reload_keeps_only_published_faults_and_preserves_history_until_clear() {
+    let compile = |opacity: &str, children: &str| {
+        FretBundle::compile_single_module(&format!(
+            r#"@fret(1)
+extern readonly changed: Bool = "changed"
+export component Main() {{ row &meter(opacity: {opacity}) {{ {children} }} }}"#
+        ))
+        .unwrap()
+    };
+    // Vary the child topology to require full reconciliation instead of a
+    // presentation-only reload that skips unchanged declarations.
+    let expr = "1.0 / (changed ? 0.0 : 2.0)";
+    let failing = compile(expr, "frame(size:1px)");
+    let persistent = compile(expr, "frame(size:1px); frame(size:2px)");
+    let fixed = compile("0.25", "");
+    let mut tree = UiTree::new();
+    // Make live and staging node IDs observably different.
+    tree.spawn(NodeKind::Box, Default::default());
+    let mut store = DataStore::new();
+    let paths = [store.path("changed")];
+    assert!(store.set(paths[0], true.into()));
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = failing
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let meter = mount.named_node("meter").unwrap();
+    assert_eq!(mount.lower_fault_count(), 1);
+    for (bundle, count) in [(&persistent, 2), (&fixed, 2), (&failing, 3)] {
+        mount
+            .reload(bundle, "Main", &mut tree, &mut store, options)
+            .unwrap();
+        assert_eq!(mount.named_node("meter"), Some(meter));
+        assert_eq!(mount.lower_fault_count(), count);
+        assert_eq!(mount.lower_faults().len() as u64, count);
+        assert!(
+            mount
+                .lower_faults()
+                .iter()
+                .all(|fault| fault.node() == meter && tree.kind(fault.node()).is_some())
+        );
+    }
+    let history = mount.lower_faults().to_vec();
+    assert!(
+        mount
+            .reload(&fixed, "Missing", &mut tree, &mut store, options)
+            .is_err()
+    );
+    assert_eq!(mount.lower_faults(), history);
+    assert_eq!(mount.lower_fault_count(), 3);
+    assert_eq!(tree.style(meter).unwrap().opacity, 1.);
+    mount.clear_lower_faults();
+    mount
+        .reload(&fixed, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_clean(&mount);
+    assert_eq!(tree.style(meter).unwrap().opacity, 0.25);
+}
+
+#[test]
+fn nested_skin_spread_and_plain_query_guards_report_vm_faults() {
+    use fret_data::{expr::EvalFault, runtime::LowerFaultKind};
+    for (property, source) in [
+        (
+            "skin",
+            r#"skin Base(active: Bool = false) { opacity: active ? 0.5 : 1.0 }
+            skin Derived(flag: Bool = false) { ...Base(active: 1.0 / (flag ? 0.0 : 1.0) > 0.0) }
+            export component Main() { row &meter(skin: Derived(flag: changed)) }"#,
+        ),
+        (
+            "when",
+            r#"export component Main() { col(w:160px,h:100px) @container(axis:.inline) {
+            row &meter(w:10px,h:20px) { when 1.0 / (changed ? 0.0 : 1.0) > 0.0 { when container.w > 50px { w:40px } } }
+        } }"#,
+        ),
+    ] {
+        let (mut tree, mut store, mut mount) = mount(source);
+        let meter = mount.named_node("meter").unwrap();
+        let path = store.path("changed");
+        layout(&mut tree);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        assert!(store.set(path, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(
+            mount.lower_fault_count(),
+            1,
+            "{property} {:?}",
+            mount.lower_faults()
+        );
+        let fault = &mount.lower_faults()[0];
+        assert_eq!(
+            (fault.node(), fault.property(), fault.kind()),
+            (meter, property, LowerFaultKind::Vm(EvalFault::ZeroDivisor))
+        );
+        if property == "skin" {
+            assert_eq!(tree.style(meter).unwrap().opacity, 1.0);
+        } else {
+            assert_eq!(tree.local_bounds(meter).unwrap().width, 10.);
+        }
+        mount.inspect_style(&mut tree, &store, Some(meter)).unwrap();
+        assert_eq!(mount.lower_fault_count(), 1, "inspecting {property}");
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.lower_fault_count(), 1, "settling {property}");
+        assert!(store.set(path, false.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(mount.lower_fault_count(), 1, "recovering {property}");
+        if property == "when" {
+            assert_eq!(tree.local_bounds(meter).unwrap().width, 40.);
+        }
+    }
+}
+
+#[test]
+fn native_guard_faults_publish_once_on_cold_mount_and_structural_reload() {
+    let compile = |extra: &str| {
+        FretBundle::compile_single_module(&format!(
+            r#"@fret(1)
+extern readonly divisor: Number = "divisor"
+export component Main() {{
+    col(w:160px,h:100px) @container(axis:.inline) {{
+        row &meter(w:10px,h:20px) {{
+            when 1.0 / divisor > 0.0 {{ when container.w > 50px {{ w:40px }} }}
+        }}
+        {extra}
+    }}
+}}"#
+        ))
+        .unwrap()
+    };
+    let mut tree = UiTree::new();
+    tree.spawn(NodeKind::Box, Default::default());
+    let mut store = DataStore::new();
+    let paths = [store.path("divisor")];
+    assert!(store.set(paths[0], 0.0.into()));
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = compile("")
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    for (count, extra) in [(1, ""), (2, "frame(size:5px)")] {
+        if !extra.is_empty() {
+            mount
+                .reload(&compile(extra), "Main", &mut tree, &mut store, options)
+                .unwrap();
+        }
+        let meter = mount.named_node("meter").unwrap();
+        layout(&mut tree);
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            mount.lower_fault_count(),
+            count,
+            "{:?}",
+            mount.lower_faults()
+        );
+        let fault = mount.lower_faults().last().unwrap();
+        assert_eq!((fault.node(), fault.property()), (meter, "when"));
+        assert_eq!(tree.local_bounds(meter).unwrap().width, 10.);
+    }
+}
+
+#[test]
+fn missing_environment_defers_length_selection_to_each_layout() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+        col(w:300px, h:300px) {
+            frame &row_size(w:min(200dp, 80vw), h:max(24dp, 1.4rem))
+            frame &bounded(w:clamp(max(24dp, 1.4rem), .fit, .unbounded), h:10px)
+            frame &mixed(w:max(24dp, 1.05rem + 2px), h:10px)
+            frame &preferred(w:clamp(20px, 2rem, 50px), h:10px)
+            frame &dynamic(w:max(changed ? 60dp : 24dp, 1.4rem), h:10px)
+        }
+    }"#,
+    );
+    // Change each layout input independently, without publishing a surface
+    // environment or rerunning the VM between layout passes.
+    let path = store.path("changed");
+    for flag in [false, true, false] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        for (width, font, expected_w, expected_h, mixed, preferred) in [
+            (200., 16., 160., 24., 24., 32.),
+            (200., 32., 160., 44.8, 35.6, 50.),
+            (400., 32., 200., 44.8, 35.6, 50.),
+            (400., 16., 200., 24., 24., 32.),
+        ] {
+            let mut view = ViewportMetrics::new([width, 320.]);
+            view.root_font_size = font;
+            tree.layout(LayoutPass::new(view));
+            assert_clean(&mount);
+            let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
+            let row = rect("row_size");
+            assert_eq!((row.width, row.height), (expected_w, expected_h));
+            assert_eq!(rect("bounded").width, expected_h);
+            assert_eq!(rect("mixed").width, mixed);
+            assert_eq!(rect("preferred").width, preferred);
+            assert_eq!(rect("dynamic").width, if flag { 60. } else { expected_h });
+        }
+    }
+}
+
+#[test]
+fn missing_environment_still_faults_in_boolean_length_comparisons() {
+    use fret_data::{expr::EvalFault, runtime::LowerFaultKind};
+    for op in ["<", "<=", ">", ">=", "=="] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            "export component Main() {{ frame(opacity: (changed ? 1rem : 8dp) {op} 24dp ? 0.5 : 1.0) }}"
+        ));
+        let path = store.path("changed");
+        assert!(store.set(path, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.lower_fault_count(), 1, "{op}");
+        assert_eq!(
+            mount.lower_faults()[0].kind(),
+            LowerFaultKind::Vm(EvalFault::MissingInput),
+            "{op}"
+        );
+    }
+}
+
+#[test]
+fn percentage_programs_follow_the_live_basis_in_lengths_and_size_operands() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main() {
+        col(w: changed ? 320px : 180px, h: 240px) {
+            row(w:100%, h:20px, gap:min(120dp,50%)) { frame(size:10px); frame &spaced(size:10px) }
+            row(w:100%, h:20px, pad:min(120dp, 10%)) { frame &padded(size:1px) }
+            frame &sum(w:min(120dp,50%) + 10px, h:10px)
+            frame &nested(w:max(40px,min(120dp,50%)), h:10px)
+            frame &bounded(w:clamp(max(20px,10%), 80%, min(120dp,50%)), h:10px)
+            frame &scaled(w:(min(120dp,50%) * 2.0 - 20px) / 2.0, h:10px)
+            row(w:100%, h:10px, gap:clamp(max(4px,5%), 25%, min(60px,50%))) { frame(size:5px); frame &clamped(size:5px) }
+        }
+    }"#,
+    );
+    let path = store.path("changed");
+    for (changed, half, pad, gap) in [
+        (false, 90., 18., 45.),
+        (true, 120., 32., 60.),
+        (false, 90., 18., 45.),
+    ] {
+        let _ = store.set(path, changed.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
+        assert_eq!(rect("spaced").x, 10. + half);
+        assert_eq!(rect("padded").x, pad);
+        assert_eq!(rect("sum").width, half + 10.);
+        assert_eq!(rect("nested").width, half);
+        assert_eq!(rect("bounded").width, half);
+        assert_eq!(rect("scaled").width, half - 10.);
+        assert_eq!(rect("clamped").x, 5. + gap);
+    }
+}
+
+#[test]
+fn percentage_programs_cross_component_parameters_without_losing_the_parent_basis() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+        component Meter(space: Length) { row(w:100%, h:20px, gap: space + 2px) { frame(size:5px); frame(size:5px) } }
+        export component Main() { col(w:changed ? 320px : 180px,h:60px) { Meter &meter(space:min(120dp,50%)) } }
+    "#,
+    );
+    let path = store.path("changed");
+    for (flag, expected) in [(false, 97.), (true, 127.)] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        let mut node = mount.named_node("meter").unwrap();
+        while let [child] = tree.children(node) {
+            node = *child;
+        }
+        assert_eq!(
+            tree.local_bounds(tree.children(node)[1]).unwrap().x,
+            expected
+        );
+    }
+}
+
+#[test]
+fn oversized_length_programs_report_the_property_that_could_not_be_lowered() {
+    use fret_data::runtime::LowerFaultKind;
+    // A balanced sum keeps the source nesting shallow. Each leaf has three
+    // instructions and each joining addition contributes one more.
+    let mut expr = String::from("min(1px,1%)");
+    for _ in 0..5 {
+        expr = format!("({expr} + {expr})");
+    }
+    expr.push_str(" + 1px");
+    for (prop, kind) in [
+        ("gap", LowerFaultKind::InvalidLength),
+        ("w", LowerFaultKind::InvalidSize),
+    ] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            "export component Main() {{ row &meter({prop}: changed ? ({expr}) : 1px) }}"
+        ));
+        let path = store.path("changed");
+        assert!(store.set(path, true.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.lower_fault_count(), 1);
+        let fault = &mount.lower_faults()[0];
+        assert_eq!((fault.property(), fault.kind()), (prop, kind));
+    }
+}

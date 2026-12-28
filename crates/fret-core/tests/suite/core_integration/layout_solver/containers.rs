@@ -412,6 +412,27 @@ fn structured_lengths_share_the_calc_table_and_reject_non_units() {
 }
 
 #[test]
+fn editing_placement_keeps_a_single_calc_without_allocating() {
+    let mut tree = UiTree::new();
+    let mut style = fixed(100., 20.);
+    let height = style.calc_length("calc(max(24px, 1.4rem))").unwrap();
+    style.h = Some(AxisSizing::Length(height));
+    let row = tree.spawn(NodeKind::Box, style);
+    let mut place = |y| {
+        tree.node_mut(row)
+            .unwrap()
+            .edit_style(|style| style.inset.top = Px(y))
+            .unwrap();
+    };
+    place(10.);
+    let allocations = measure(|| place(20.));
+    assert_eq!(allocations.count_total, 0);
+    let style = tree.style(row).unwrap();
+    assert_eq!(style.h, Some(AxisSizing::Length(height)));
+    assert_eq!(style.inset.top, Px(20.));
+}
+
+#[test]
 fn absolute_calc_cells_under_intrinsic_parents_align_against_the_definite_axis() {
     for kind in [Frame, Stack] {
         let mut tree = UiTree::new();

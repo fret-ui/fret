@@ -780,7 +780,7 @@ tree_columns! {
         pub(crate) atlas_regions: SparseSecondaryMap<NodeId, crate::resource::SpriteAtlasBinding>,
         pub(crate) semantics: SparseSecondaryMap<NodeId, SemanticsNode>,
         pub(crate) debug_origins: SparseSecondaryMap<NodeId, crate::debug_origin::Binding>,
-        pub(crate) inline_text_alt: SparseSecondaryMap<NodeId, SmolStr>,
+        pub(crate) inline_text_alt: SparseSecondaryMap<NodeId, crate::text::RichInlineAlt>,
         pub(crate) control_semantics: SparseSecondaryMap<NodeId, crate::semantics::ControlSemantics>,
         pub(crate) control_semantic_feedback: SparseSecondaryMap<NodeId, crate::semantics::SemanticFeedback>,
         control_display: SparseSecondaryMap<NodeId, Display>,
@@ -1983,6 +1983,15 @@ impl UiTree {
             .is_some_and(TextEditState::composing)
         {
             return Err(TreeError::TextComposing);
+        }
+        // Slot geometry can change without replacing the inline content.
+        if self.inline_text_alt.contains_key(id)
+            && !matches!((self.kind(id), &kind),
+            (Some(NodeKind::RichText(old)), NodeKind::RichText(new))
+                if old.text == new.text && old.inline_boxes.iter().map(|b| (b.id, b.index))
+                    .eq(new.inline_boxes.iter().map(|b| (b.id, b.index))))
+        {
+            self.inline_text_alt.remove(id);
         }
         self.edit_kind(id, |current| {
             let same_icon_mask = matches!((&*current, &kind),

@@ -403,6 +403,24 @@ export component Scene() {{ col(w:400px,h:240px) {{ {body} }} }}"#
                     drift = drift.max((tree.visual_bounds(anchor).unwrap().y - before).abs());
                 }
             }
+            if let Some(m) = &bin {
+                assert_eq!(
+                    m.lower_fault_count(),
+                    0,
+                    "{item} binary={binary} recorded unexpected lower faults: {:?}",
+                    m.lower_faults()
+                );
+            }
+            if let Some(m) = &src
+                && let Some(bundle) = m.mounted_bundle()
+            {
+                assert_eq!(
+                    bundle.lower_fault_count(),
+                    0,
+                    "{item} binary={binary} recorded unexpected lower faults: {:?}",
+                    bundle.lower_faults()
+                );
+            }
             eprintln!("{item} binary={binary} {allocations} allocations, {drift}px upward drift");
             totals.push((allocations, drift));
         }

@@ -42,7 +42,7 @@ pub use alignment::{
     AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, GridAutoFlow, JustifyContent,
     JustifyItems, JustifySelf,
 };
-pub use calc::{CalcId, CalcLengths};
+pub use calc::{CalcId, CalcLengths, Op as CalcOp, Operator as CalcOperator};
 pub use geometry::{AvailableSpace, Edges, Line, Size};
 pub use grid::{
     FitTolerance, GridLanesDirection, GridMax, GridMin, GridPlacement, GridTrack, RepetitionCount,

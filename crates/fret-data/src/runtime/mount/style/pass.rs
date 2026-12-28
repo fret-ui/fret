@@ -104,6 +104,17 @@ fn style_gates_pass(
     matched: Option<bool>,
 ) -> vm::VmResult<bool> {
     let guards = &prop.guards;
+    // Before scopes are installed a plain guard may precede the deferred
+    // container predicate. Let the definition pass evaluate it once.
+    if matched.is_none() && !guards.is_empty() && input.container.contains(&None) {
+        let missing =
+            u8::from(input.container[0].is_none()) | (u8::from(input.container[1].is_none()) << 1);
+        if guards.iter().any(|gate| {
+            super::super::queries::container_axes(input.image.bundle, gate.dag) & missing != 0
+        }) {
+            return Ok(false);
+        }
+    }
     if input
         .pseudo
         .state
@@ -1994,7 +2005,7 @@ impl<'a> Projection<'a> {
         }
         Self {
             style,
-            faults: LowerFaults::default(),
+            faults: mount.lower_faults.pending(inspect_only),
             computed: ComputedLengths::default(),
             key: None,
             typography: Default::default(),
@@ -2639,18 +2650,24 @@ impl<'a> Projection<'a> {
                     };
                     let mut values = smallvec::SmallVec::<[(usize, UiValue); 8]>::new();
                     for binding in owner.children(index).flat_map(|(_, arg)| owner.refs(arg)) {
-                        if let Some(slot) = binding.slot
-                            && let Some(value) = vm::evaluate_in_with(
-                                bundle,
-                                binding.dag,
-                                input,
-                                tree,
-                                |result, tree| result.value().to_owned_value(tree, true).ok(),
-                            )
-                            .ok()
-                            .flatten()
-                        {
-                            values.push((usize::from(slot), value));
+                        let Some(slot) = binding.slot else { continue };
+                        let result = input
+                            .evaluate_style(bundle, binding.dag, tree, |value, tree| {
+                                value.to_owned_value(tree, true)
+                            })
+                            .and_then(|value| value);
+                        // The same spread feeds every later response layer. Charge
+                        // a failed argument only in the layer that declared it.
+                        match result {
+                            Ok(value) => values.push((usize::from(slot), value)),
+                            Err(fault) if input.cascade.includes(input.inherited_tier) => {
+                                self.faults.record(
+                                    node.node,
+                                    "skin",
+                                    LowerFaultKind::Vm(fault.into()),
+                                );
+                            }
+                            Err(_) => {}
                         }
                     }
                     self.skin(id, &values, input, node, tree, depth + 1)?;

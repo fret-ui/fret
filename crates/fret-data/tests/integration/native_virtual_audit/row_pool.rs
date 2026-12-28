@@ -469,3 +469,129 @@ fn filtered_provider_keys_cannot_resume_old_pins_or_reveal_requests() {
         None
     );
 }
+
+fn check_far_jump(
+    tree: &mut UiTree,
+    surface: NodeId,
+    owner: NodeId,
+    focusable: bool,
+    mut project: impl FnMut(&mut UiTree, usize) -> NodeId,
+) {
+    use fret_core::{FocusMode, SeatId};
+    let seat = SeatId::PRIMARY;
+    let mut row = |tree: &mut UiTree, index| {
+        let node = project(tree, index);
+        tree.node_mut(owner)
+            .unwrap()
+            .edit_style(|s| {
+                s.focus_mode = if focusable {
+                    FocusMode::All
+                } else {
+                    FocusMode::None
+                }
+            })
+            .unwrap();
+        tree.node_mut(node)
+            .unwrap()
+            .edit_style(|s| s.focus_mode = FocusMode::All)
+            .unwrap();
+        tree.set_logical_focus_item(node, owner, index.to_string().into(), index);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([120., 20.])));
+        tree.occupant_id(node).unwrap()
+    };
+    let first = row(tree, 0);
+    assert!(tree.set_focus_in(surface, first.node));
+    let request = tree
+        .request_logical_focus(surface, seat, owner, "7420".into())
+        .unwrap();
+    let target = row(tree, 7420);
+    assert_eq!(first.node, target.node);
+    assert!(!first.is_live_in(tree));
+    assert_eq!(
+        tree.pending_logical_focus(surface, seat, owner),
+        Some((request, "7420"))
+    );
+    assert!(
+        tree.take_logical_focus_restores(|id| id == owner)
+            .is_empty()
+    );
+    assert!(!tree.complete_logical_focus(surface, seat, request, first));
+    assert!(tree.complete_logical_focus(surface, seat, request, target));
+    assert_eq!(tree.focused(), Some(target.node));
+    assert!(tree.pending_logical_focus(surface, seat, owner).is_none());
+}
+
+#[test]
+fn row_pool_far_jump_preserves_pending_logical_focus() {
+    use fret_core::NodeStyle;
+    for focusable in [true, false] {
+        let module = parse_blueprint(
+            r#"@fret(1)
+component Row() { state name: String = ""; text(name) }"#,
+        )
+        .unwrap()
+        .compile(&[])
+        .unwrap();
+        let mut pool = fret_data::patch::VirtualRowPool::new(module, "Row", 1, ["name"]);
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let surface = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let owner = tree
+            .spawn_child(surface, NodeKind::Box, NodeStyle::default())
+            .unwrap();
+        check_far_jump(&mut tree, surface, owner, focusable, |tree, index| {
+            let values = [UiValue::from(index.to_string())];
+            pool.reconcile(tree, &mut store, owner, [(index, &values[..])])
+                .unwrap();
+            tree.children(owner)[0]
+        });
+    }
+}
+
+#[test]
+fn native_window_far_jump_preserves_pending_logical_focus() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 120px, h: 20px) {
+        for item in @virtual(rows, extent: 20px, capacity: 1, overscan: 0) {
+            button(focusable: true, h: 20px)
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let snapshot = |index: usize| {
+        VirtualAdapterSnapshot::new(
+            1,
+            index as u64 + 1,
+            vec![(ValueKey::U64(index as u64), (index as i64).into())],
+            0..1,
+            VirtualRowSize::Fixed(20.),
+        )
+        .unwrap()
+    };
+    for focusable in [true, false] {
+        let mut adapters = VirtualAdapters::default();
+        adapters.insert("rows", snapshot(0)).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_virtual_adapters(&adapters),
+            )
+            .unwrap();
+        let list = mount.named_node("list").unwrap();
+        check_far_jump(&mut tree, mount.root(), list, focusable, |tree, index| {
+            if index != 0 {
+                mount
+                    .set_virtual_adapter(tree, &mut store, "rows", snapshot(index))
+                    .unwrap();
+            }
+            tree.children(list)[0]
+        });
+    }
+}

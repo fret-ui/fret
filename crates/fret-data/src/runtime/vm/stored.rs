@@ -2,7 +2,11 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use fret_core::{layout::Length, text::RichToken, value::UiValue};
+use fret_core::{
+    layout::{CalcLengths, Length},
+    text::RichToken,
+    value::UiValue,
+};
 use fret_loader::*;
 use fret_render::GradientStop;
 use smol_str::SmolStr;
@@ -272,8 +276,8 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             Payload::Size(_) | Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) if action => {
                 return Err(VmFault::Type);
             }
-            Payload::Length(value) => encode_length(value),
-            Payload::Size(atom) => encode_size_atom(atom),
+            Payload::Length(value) => encode_length(read, value)?,
+            Payload::Size(atom) => encode_size_atom(read, atom)?,
             Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) => {
                 let [a, b, c] = read.size_bounds(slot)?;
                 list([
@@ -282,7 +286,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
                     self.value(c, next)?,
                 ])
             }
-            Payload::Track(track) => encode_track(track.project(read)?),
+            Payload::Track(track) => encode_track(read, track.project(read)?)?,
             Payload::Gradient(gradient) => encode_gradient(gradient.project(read)?),
             Payload::Span(span) => self.span(span, next)?,
             Payload::Rich(_) => self.rich(slot, next)?,
@@ -333,17 +337,25 @@ fn packed(tag: u32, value: f32) -> UiValue {
     UiValue::U64((u64::from(tag) << 32) | u64::from(value.to_bits()))
 }
 
-fn encode_length(length: LengthValue) -> UiValue {
-    match length {
+fn encode_length(read: Read<'_, '_>, length: LengthValue) -> VmResult<UiValue> {
+    Ok(match length {
+        LengthValue::Stored(value) => value.clone(),
+        LengthValue::Calc(..) => {
+            let ops = read
+                .program(length, read.scope.inputs.density())
+                .ok_or(VmFault::Bounds)?;
+            CalcLengths::encode_program(&ops).ok_or(VmFault::Bounds)?
+        }
         LengthValue::Unit(unit, value) => packed(unit.tag(), value),
         LengthValue::Linear([a, b, c, d, e, f, g, h]) => {
             list([UiValue::Vec4([a, b, c, d]), UiValue::Vec4([e, f, g, h])])
         }
-    }
+    })
 }
 
-fn decode_length(scope: Scope<'_>, value: &UiValue) -> VmResult<LengthValue> {
+fn decode_length<'a>(scope: Scope<'a>, value: &'a UiValue) -> VmResult<LengthValue<'a>> {
     let length = match value {
+        UiValue::List(_) if CalcLengths::is_expression(value) => LengthValue::Stored(value),
         UiValue::Length(value) => LengthValue::from_core(*value)?,
         UiValue::U64(bits) => {
             let Payload::Length(length) = super::scalar::sizing_bits(scope, TY_LENGTH_ID, *bits)?
@@ -363,16 +375,16 @@ fn decode_length(scope: Scope<'_>, value: &UiValue) -> VmResult<LengthValue> {
     scope.length(length)
 }
 
-fn encode_size_atom(value: SizeAtom) -> UiValue {
-    match value {
+fn encode_size_atom(read: Read<'_, '_>, value: SizeAtom<LengthValue>) -> VmResult<UiValue> {
+    Ok(match value {
         SizeAtom::Auto => packed(0, 0.0),
         SizeAtom::Fit => packed(1, 0.0),
         SizeAtom::Fr(value) => packed(2, value),
         SizeAtom::SplitLead => packed(7, 0.0),
         SizeAtom::Unbounded => packed(8, 0.0),
         SizeAtom::FlexFit(value) => UiValue::U64(FLEX_FIT_TAG | u64::from(value.to_bits())),
-        SizeAtom::Length(value) => encode_length(value),
-    }
+        SizeAtom::Length(value) => encode_length(read, value)?,
+    })
 }
 
 fn decode_size<'a>(scope: Scope<'a>, value: &'a UiValue) -> VmResult<Payload<'a>> {
@@ -382,9 +394,11 @@ fn decode_size<'a>(scope: Scope<'a>, value: &'a UiValue) -> VmResult<Payload<'a>
             SizeAtom::FlexFit(f32::from_bits(*bits as u32)).checked(scope)?,
         )),
         UiValue::U64(bits) => super::scalar::sizing_bits(scope, TY_SIZE_SPEC_ID, *bits),
-        UiValue::List(values) if values.len() == 3 => Ok(Payload::StoredSizeClamp(
-            values.as_ref().try_into().map_err(|_| VmFault::Type)?,
-        )),
+        UiValue::List(values) if values.len() == 3 && !CalcLengths::has_expression_tag(value) => {
+            Ok(Payload::StoredSizeClamp(
+                values.as_ref().try_into().map_err(|_| VmFault::Type)?,
+            ))
+        }
         _ => Ok(Payload::Size(SizeAtom::Length(decode_length(
             scope, value,
         )?))),
@@ -400,30 +414,32 @@ pub(super) fn decode_size_bound<'a>(scope: Scope<'a>, value: &'a UiValue) -> VmR
 
 use fret_core::layout::RepetitionCount;
 
-fn encode_track(track: TrackValue) -> UiValue {
-    let breadth = |value| match value {
-        TrackBreadth::Auto => UiValue::Null,
-        TrackBreadth::Fit => UiValue::Bool(true),
-        TrackBreadth::Fraction(value) => UiValue::F64(f64::from(value)),
-        TrackBreadth::Length(value) => encode_length(value),
-        TrackBreadth::FitContent(value) => list([encode_length(value)]),
+fn encode_track(read: Read<'_, '_>, track: TrackValue) -> VmResult<UiValue> {
+    let breadth = |value| {
+        Ok::<_, VmFault>(match value {
+            TrackBreadth::Auto => UiValue::Null,
+            TrackBreadth::Fit => UiValue::Bool(true),
+            TrackBreadth::Fraction(value) => UiValue::F64(f64::from(value)),
+            TrackBreadth::Length(value) => encode_length(read, value)?,
+            TrackBreadth::FitContent(value) => list([encode_length(read, value)?]),
+        })
     };
-    list([
-        breadth(track.min),
-        breadth(track.max),
+    Ok(list([
+        breadth(track.min)?,
+        breadth(track.max)?,
         match track.repeat {
             RepetitionCount::Count(count) => UiValue::U64(u64::from(count)),
             RepetitionCount::AutoFill => UiValue::Bool(false),
             RepetitionCount::AutoFit => UiValue::Bool(true),
         },
-    ])
+    ]))
 }
 
-pub(super) fn decode_track(value: &UiValue, scope: Scope<'_>) -> VmResult<TrackValue> {
+pub(super) fn decode_track<'a>(value: &'a UiValue, scope: Scope<'a>) -> VmResult<TrackValue<'a>> {
     let [min, max, repeat] = values(value)? else {
         return Err(VmFault::Type);
     };
-    let breadth = |value: &UiValue| match value {
+    let breadth = |value: &'a UiValue| match value {
         UiValue::Null => Ok(TrackBreadth::Auto),
         UiValue::Bool(true) => Ok(TrackBreadth::Fit),
         UiValue::F64(value) => Ok(TrackBreadth::Fraction(*value as f32)),

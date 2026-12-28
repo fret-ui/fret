@@ -275,7 +275,11 @@ impl Typography {
                 let Some(length) = value.as_length() else {
                     return;
                 };
-                let projected = metric_length(length, units);
+                let projected = if length.is_calc() {
+                    units.for_font().value_pixels(value).map(Length::Px)
+                } else {
+                    metric_length(length, units)
+                };
                 if let Some(length) = projected {
                     if index == 1 {
                         self.metrics.font_size = Literal(length);

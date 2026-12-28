@@ -14,10 +14,11 @@ use fret_core::{
 use fret_data::patch::{InstanceId, MountDelta, MountedBlueprint};
 use fret_render::{Color, DrawList, Rect};
 use jellyflow::{
-    ApplyOutcome, CanvasA11yFormatter, CanvasEffects, CanvasEngine, CanvasInput, ChangeBatch,
-    DebugOverlayLayers, DebugOverlayScene, EdgeId, EdgeVisualRole, FinishFrameStatus, FocusOptions,
-    FrameHits, FramePlan, Graph, GraphStore, InputContext, MiniMapOptions, MiniMapScene, MountPlan,
-    Node, NodeMeasurement, PointerCaptureEffect, PublishHitsOutcome, ViewSize, ViewportSettleWake,
+    ApplyOutcome, CanvasA11yFormatter, CanvasEffects, CanvasEngine, CanvasInput, CanvasPoint,
+    ChangeBatch, DebugOverlayLayers, DebugOverlayScene, EdgeId, EdgeVisualRole, FinishFrameStatus,
+    FocusOptions, FrameHits, FramePlan, Graph, GraphStore, InputContext, MiniMapOptions,
+    MiniMapScene, MountPlan, Node, NodeMeasurement, PasteOutcome, PointerCaptureEffect,
+    PublishHitsOutcome, ViewSize, ViewportSettleWake,
 };
 
 pub use paint::GraphPaint;
@@ -110,6 +111,15 @@ pub type EdgeStyleFn<N, E, P> =
 /// Optional per-node accent color resolver for cards, containers, and minimap thumbnails.
 pub type NodeAccentFn<N> = fn(&Node<N>, bool, &GraphPaint) -> Option<Color>;
 
+/// Placement supplied by the canvas for a host paste operation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GraphPastePlacement {
+    /// The host accumulates this offset for successive pastes.
+    Step(CanvasPoint),
+    /// Center the pasted selection on this canvas position.
+    Center(CanvasPoint),
+}
+
 /// A document operation requested by the canvas in host-controlled mode.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
@@ -120,6 +130,17 @@ pub enum GraphIntent<'a> {
     Undo,
     /// Replay the next host transaction.
     Redo,
+    /// Duplicate the selected nodes at the requested offset.
+    Duplicate {
+        nodes: &'a [jellyflow::NodeId],
+        offset: CanvasPoint,
+    },
+    /// Copy the selection and its internal edges to the host clipboard.
+    Copy(&'a [jellyflow::NodeId]),
+    /// Copy and delete atomically after validating this deletion batch.
+    Cut(&'a ChangeBatch),
+    /// Paste from the host clipboard.
+    Paste(GraphPastePlacement),
 }
 
 type IntentSink = dyn FnMut(GraphIntent<'_>);
@@ -158,6 +179,35 @@ impl<N: Clone, E: Clone + Default, P: Clone> jellyflow::GraphCommandTarget
     fn redo(&mut self) -> bool {
         (self.emit)(GraphIntent::Redo);
         false
+    }
+
+    fn duplicate_selection(
+        &mut self,
+        nodes: &[jellyflow::NodeId],
+        offset: CanvasPoint,
+    ) -> Option<(Vec<jellyflow::NodeId>, Vec<EdgeId>)> {
+        (self.emit)(GraphIntent::Duplicate { nodes, offset });
+        None
+    }
+
+    fn copy_selection(&mut self, nodes: &[jellyflow::NodeId]) -> bool {
+        (self.emit)(GraphIntent::Copy(nodes));
+        false
+    }
+
+    fn cut_selection(&mut self, batch: &ChangeBatch) -> ApplyOutcome {
+        (self.emit)(GraphIntent::Cut(batch));
+        ApplyOutcome::Noop
+    }
+
+    fn paste_clipboard(&mut self, step: CanvasPoint) -> PasteOutcome {
+        (self.emit)(GraphIntent::Paste(GraphPastePlacement::Step(step)));
+        PasteOutcome::Empty
+    }
+
+    fn paste_clipboard_at(&mut self, center: CanvasPoint) -> PasteOutcome {
+        (self.emit)(GraphIntent::Paste(GraphPastePlacement::Center(center)));
+        PasteOutcome::Empty
     }
 }
 

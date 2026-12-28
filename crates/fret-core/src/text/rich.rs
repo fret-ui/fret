@@ -384,7 +384,7 @@ pub enum RichInlinePart<'a> {
 /// adjacent and repeated slots. Pass it intact to [`UiTree::set_rich_inline_text`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RichInlineAlt {
-    text: SmolStr,
+    pub(crate) text: SmolStr,
     slots: Vec<Range<usize>>,
 }
 
@@ -571,15 +571,7 @@ impl UiTree {
                 .replace([RichToken::PLACEHOLDER, RichToken::JOINER], "")
                 .into();
         }
-        self.node_mut(id)?
-            .set_inline_text_alt(Some(semantic.text.clone()))?;
-        if semantic.slots.is_empty() {
-            if let Some(style) = self.text_styles.get_mut(id) {
-                style.inline_alt = None;
-            }
-        } else if let Some(entry) = self.text_styles.entry(id) {
-            entry.or_default().inline_alt = Some(Arc::new(semantic));
-        }
+        self.node_mut(id)?.set_inline_alt(Some(semantic))?;
         let current = self
             .text_styles
             .get(id)
@@ -633,24 +625,17 @@ impl UiTree {
     }
 
     fn rebind_inline_alt(&mut self, id: NodeId, index: usize, alt: &str) -> bool {
-        let Some(template) = self
-            .text_styles
-            .get_mut(id)
-            .and_then(|style| style.inline_alt.as_mut())
-        else {
+        let Some(template) = self.inline_text_alt.get_mut(id) else {
             return false;
         };
-        // A later whole-string override no longer has the catalog's slot boundaries.
         if template
             .slots
             .get(index)
             .is_none_or(|range| &template.text[range.clone()] == alt)
-            || self.inline_text_alt.get(id) != Some(&template.text)
         {
             return false;
         }
-        Arc::make_mut(template).replace_slot(index, alt);
-        self.inline_text_alt.insert(id, template.text.clone());
+        template.replace_slot(index, alt);
         self.mark_semantics(id);
         true
     }

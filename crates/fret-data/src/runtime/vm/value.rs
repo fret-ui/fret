@@ -85,13 +85,6 @@ pub(super) const fn is_nullable(ty: u16) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SizeOperands {
-    Clamp([Register; 3]),
-    Min(Register, Register),
-    Max(Register, Register),
-}
-
-#[derive(Clone, Copy)]
 pub(super) enum Payload<'a> {
     Null,
     SecretNull,
@@ -102,9 +95,9 @@ pub(super) enum Payload<'a> {
     Text(Text<'a>),
     InheritInk,
     Color(ColorValue),
-    Length(LengthValue),
-    Size(SizeAtom),
-    SizeClamp(SizeOperands),
+    Length(LengthValue<'a>),
+    Size(SizeAtom<LengthValue<'a>>),
+    SizeClamp([Register; 3]),
     StoredSizeClamp(&'a [UiValue; 3]),
     Track(Track<'a>),
     Asset(u32),
@@ -633,7 +626,7 @@ impl<'a> Read<'_, 'a> {
 
     pub(super) fn size_bounds(self, slot: ValSlot<'a>) -> VmResult<[ValSlot<'a>; 3]> {
         match slot.get()? {
-            Payload::SizeClamp(operands) => {
+            Payload::SizeClamp([min, preferred, max]) => {
                 let size = |reg| {
                     let slot = self.reg(reg)?;
                     match slot.get()? {
@@ -645,24 +638,7 @@ impl<'a> Read<'_, 'a> {
                         _ => Err(VmFault::Type),
                     }
                 };
-                // Axis extents have a zero floor. Express extrema using the
-                // ordinary CSS clamp, with the parent basis still unresolved.
-                let ty = self.scope.ty(TY_SIZE_SPEC_ID)?;
-                let bound = |atom| ValSlot::new(ty, Payload::Size(atom));
-                Ok(match operands {
-                    SizeOperands::Clamp([min, preferred, max]) => {
-                        [size(min)?, size(preferred)?, size(max)?]
-                    }
-                    SizeOperands::Min(a, b) => [
-                        bound(SizeAtom::Length(LengthValue::Unit(
-                            super::LengthUnit::Px,
-                            0.0,
-                        ))),
-                        size(a)?,
-                        size(b)?,
-                    ],
-                    SizeOperands::Max(a, b) => [size(a)?, size(b)?, bound(SizeAtom::Unbounded)],
-                })
+                Ok([size(min)?, size(preferred)?, size(max)?])
             }
             Payload::StoredSizeClamp(bounds) => {
                 let [min, preferred, max] = bounds;
@@ -787,7 +763,25 @@ impl<'a> ValueRef<'a> {
         self.read.scope.inputs.density()
     }
 
-    pub(in crate::runtime) fn as_length(self) -> Option<LengthValue> {
+    pub(in crate::runtime) fn calc_pixels(
+        self,
+        density: f32,
+        viewport: fret_core::layout::ViewportMetrics,
+        basis: f32,
+    ) -> Option<f32> {
+        let ops = self.read.program(self.as_length()?, density)?;
+        fret_core::layout::CalcLengths::resolve_program(&ops, viewport, basis)
+    }
+
+    pub(in crate::runtime) fn calc_program(
+        self,
+        length: LengthValue,
+        density: f32,
+    ) -> Option<smallvec::SmallVec<[fret_core::layout::CalcOp; 16]>> {
+        self.read.program(length, density)
+    }
+
+    pub(in crate::runtime) fn as_length(self) -> Option<LengthValue<'a>> {
         match self.public()? {
             Payload::Length(v) => Some(v),
             _ => None,
@@ -801,11 +795,11 @@ impl<'a> ValueRef<'a> {
         }
     }
 
-    pub(in crate::runtime) fn as_size(self) -> Option<SizeValue> {
+    pub(in crate::runtime) fn as_size(self) -> Option<SizeValue<LengthValue<'a>>> {
         self.decode_size().ok()
     }
 
-    fn decode_size(self) -> VmResult<SizeValue> {
+    fn decode_size(self) -> VmResult<SizeValue<LengthValue<'a>>> {
         match self.public().ok_or(VmFault::Type)? {
             Payload::Length(v) => Ok(SizeValue::Simple(SizeAtom::Length(v))),
             Payload::Size(v) => v.try_into(),
@@ -819,7 +813,7 @@ impl<'a> ValueRef<'a> {
     }
 
     /// Projects a public track or a public fixed length or simple size that widens to a track.
-    pub(in crate::runtime) fn as_track(self) -> Option<TrackValue> {
+    pub(in crate::runtime) fn as_track(self) -> Option<TrackValue<'a>> {
         match self.public()? {
             Payload::Track(v) => v.project(self.read).ok(),
             Payload::Size(atom) => Track::from_atom(atom).ok(),
@@ -1077,6 +1071,19 @@ fn equal_nested<'a>(
             (Payload::Length(a), Payload::Length(b)) => {
                 let (a, b) = read.compare_lengths(a, b)?;
                 if a != b {
+                    return Ok(false);
+                }
+                None
+            }
+            // A captured size bound stores a postfix program, while a freshly
+            // evaluated bound can refer to registers in this VM invocation.
+            (Payload::Size(SizeAtom::Length(a)), Payload::Size(SizeAtom::Length(b)))
+                if a.is_calc() && b.is_calc() =>
+            {
+                let density = read.scope.inputs.density();
+                let left = read.program(a, density).ok_or(VmFault::Bounds)?;
+                let right = read.program(b, density).ok_or(VmFault::Bounds)?;
+                if left != right {
                     return Ok(false);
                 }
                 None

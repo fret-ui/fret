@@ -52,7 +52,8 @@ struct Declaration {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Projection {
     breakpoint: u8,
-    native_layout: bool,
+    // A staged definition can be published directly after rebinding its node IDs.
+    native_layout: vm::VmResult<bool>,
 }
 
 struct Subscription {
@@ -130,6 +131,26 @@ impl Definition {
 }
 
 impl Queries {
+    // Reload installs the prepared rules directly. Replay only their guard
+    // failures, using the live IDs assigned before subscriber indices rebase.
+    pub(super) fn publish_guard_faults(
+        &self,
+        nodes: &[super::Retained],
+        faults: &mut style::LowerFaults,
+    ) {
+        for (&index, subscriber) in &self.subscribers {
+            for declaration in &subscriber.declarations {
+                if let Some(Projection {
+                    native_layout: Err(fault),
+                    ..
+                }) = declaration.projection
+                {
+                    faults.guard(nodes[index].node, fault);
+                }
+            }
+        }
+    }
+
     pub(super) fn clear_staged_extents(&mut self) {
         self.staged_extents.clear();
     }
@@ -321,7 +342,9 @@ impl Queries {
             .conjunction_host
             .and_then(|host| tree.container_query_matches(host))
             .map(|mask| mask & (1 << projection.breakpoint) != 0);
-        (projection.native_layout, matched)
+        // A failed native rule is disabled. Its fault belongs to the definition
+        // refresh, never to a later paint pass or an inspector read.
+        (projection.native_layout.unwrap_or(true), matched)
     }
 
     pub(super) fn extents(&self, index: usize, tree: &UiTree) -> [Option<f32>; 2] {
@@ -485,9 +508,12 @@ impl Queries {
                         {
                             bits |= 1 << breakpoint;
                         }
-                        if native_layout
-                            && style::plain_gates_pass(mount, &prop.guards, store, tree, index)
-                        {
+                        let enabled = if native_layout {
+                            style::plain_gates_pass(mount, &prop.guards, store, tree, index)
+                        } else {
+                            Ok(false)
+                        };
+                        if enabled == Ok(true) {
                             next.scope.rules.push(ContainerQueryRule {
                                 breakpoint,
                                 target: node.node,
@@ -497,7 +523,7 @@ impl Queries {
                         }
                         Some(Projection {
                             breakpoint,
-                            native_layout,
+                            native_layout: enabled.map(|_| native_layout),
                         })
                     } else {
                         None
@@ -1022,6 +1048,13 @@ impl MountedBundle {
                     subscriber.bits = bits;
                 }
                 for &(index, ordinal, projection) in &definition.projections {
+                    if let Some(Projection {
+                        native_layout: Err(fault),
+                        ..
+                    }) = projection
+                    {
+                        self.lower_faults.guard(self.nodes[index].node, fault);
+                    }
                     if let Some(declaration) = self
                         .queries
                         .subscribers

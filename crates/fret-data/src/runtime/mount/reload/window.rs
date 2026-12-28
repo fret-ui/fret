@@ -758,7 +758,7 @@ impl MountedBundle {
             let _ = self.refresh(tree, store);
             return Err(error);
         }
-        tree.reset_interactive_subtrees(
+        tree.reset_virtual_subtrees(
             scratch
                 .recycled
                 .iter()

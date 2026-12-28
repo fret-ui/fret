@@ -1,6 +1,8 @@
 use core::cmp::Ordering;
 
-use fret_core::layout::{Length, RepetitionCount, ViewportMetrics};
+use fret_core::layout::{
+    CalcLengths, CalcOp, CalcOperator, Length, RepetitionCount, ViewportMetrics,
+};
 use fret_loader::{
     expr_dag::*,
     ink_and_text::{
@@ -11,7 +13,7 @@ use fret_loader::{
 use fret_render::{Color, GradientStop, oklab_to_linear_srgb};
 
 use super::text::concat;
-use super::value::{Payload, Read, Scope, SizeOperands};
+use super::value::{Payload, Read, Scope};
 use super::{Operands, Register, ValSlot, VmFault, VmResult};
 
 const LENGTH_PERCENT: u32 = 6;
@@ -78,11 +80,13 @@ impl LengthUnit {
     }
 }
 
-/// A length with one unit or an in-register sum of the eight unit coefficients.
+/// Linear values stay in-register. Nonlinear expressions reference earlier DAG slots.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) enum LengthValue {
+pub(in crate::runtime) enum LengthValue<'a> {
     Unit(LengthUnit, f32),
     Linear([f32; 8]),
+    Calc(CalcOperator, [Register; 3]),
+    Stored(&'a fret_core::UiValue),
 }
 
 pub(crate) fn is_portable_length(length: Length, allow_auto: bool) -> bool {
@@ -92,7 +96,7 @@ pub(crate) fn is_portable_length(length: Length, allow_auto: bool) -> bool {
     LengthValue::from_core(length).is_ok()
 }
 
-impl LengthValue {
+impl LengthValue<'_> {
     pub(in crate::runtime) fn from_bits(bits: u64) -> Option<Self> {
         let unit = LengthUnit::from_tag((bits >> 32) as u32)?;
         Some(Self::Unit(unit, f32::from_bits(bits as u32)))
@@ -130,6 +134,7 @@ impl LengthValue {
         let (terms, single) = match self {
             Self::Unit(unit, value) => (self.lanes(), (value == 0.0).then_some(unit)),
             Self::Linear(terms) => (terms, None),
+            Self::Calc(..) | Self::Stored(_) => ([0.; 8], None),
         };
         UNITS
             .into_iter()
@@ -138,6 +143,9 @@ impl LengthValue {
     }
 
     pub(in crate::runtime) fn to_core(self, density: f32) -> Option<Length> {
+        if self.is_calc() {
+            return None;
+        }
         let Self::Unit(unit, value) = self else {
             // Px and dp can share a single logical-pixel projection.
             if self
@@ -182,13 +190,28 @@ impl LengthValue {
     }
 
     pub(in crate::runtime) fn has_percent(self) -> bool {
-        self.terms().any(|(unit, _)| unit == LengthUnit::Percent)
+        self.is_calc() || self.terms().any(|(unit, _)| unit == LengthUnit::Percent)
+    }
+
+    pub(in crate::runtime) fn linear(self) -> Option<LengthValue<'static>> {
+        match self {
+            Self::Unit(unit, n) => Some(LengthValue::Unit(unit, n)),
+            Self::Linear(terms) => Some(LengthValue::Linear(terms)),
+            _ => None,
+        }
+    }
+
+    pub(in crate::runtime) fn is_calc(self) -> bool {
+        matches!(self, Self::Calc(..) | Self::Stored(_))
     }
 
     pub(super) fn lanes(self) -> [f32; 8] {
         match self {
             Self::Unit(unit, value) => UNITS.map(|lane| if lane == unit { value } else { 0.0 }),
             Self::Linear(terms) => terms,
+            Self::Calc(..) | Self::Stored(_) => {
+                unreachable!("nonlinear length has no coefficients")
+            }
         }
     }
 
@@ -211,6 +234,9 @@ impl LengthValue {
     }
 
     pub(super) fn check(self, scope: Scope<'_>) -> VmResult<Self> {
+        if self.is_calc() {
+            return Ok(self);
+        }
         if !self.lanes().into_iter().all(f32::is_finite) {
             return Err(VmFault::Arithmetic);
         }
@@ -243,6 +269,7 @@ impl LengthValue {
         match self {
             Self::Unit(unit, value) => Ok(Self::Unit(unit, finite_f32(scale(value))?)),
             Self::Linear(terms) => Self::normalize(terms.map(|value| scale(value) as f32)),
+            Self::Calc(..) | Self::Stored(_) => Err(VmFault::Type),
         }
     }
 
@@ -278,6 +305,9 @@ impl LengthValue {
         root_font_size: Option<f32>,
         density: f32,
     ) -> VmResult<f64> {
+        if self.is_calc() {
+            return Err(VmFault::Type);
+        }
         let mut pixels = 0.0;
         for (unit, coefficient) in self.terms() {
             let factor = match unit {
@@ -347,23 +377,23 @@ fn density_scale(value: f32) -> VmResult<f64> {
 }
 
 impl Scope<'_> {
-    pub(super) fn length(self, value: LengthValue) -> VmResult<LengthValue> {
+    pub(super) fn length<'a>(self, value: LengthValue<'a>) -> VmResult<LengthValue<'a>> {
         value.check(self)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) enum SizeAtom<Limit = ()> {
+pub(in crate::runtime) enum SizeAtom<L, Limit = ()> {
     Auto,
     Fit,
     Fr(f32),
     FlexFit(f32),
     SplitLead,
     Limit(Limit),
-    Length(LengthValue),
+    Length(L),
 }
 
-impl SizeAtom {
+impl SizeAtom<LengthValue<'_>> {
     // This wire sentinel may occur in an operand register, never in a simple axis.
     #[allow(non_upper_case_globals)]
     pub(super) const Unbounded: Self = Self::Limit(());
@@ -379,13 +409,13 @@ impl SizeAtom {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) enum UpperBound {
-    Finite(LengthValue),
+pub(in crate::runtime) enum UpperBound<L> {
+    Finite(L),
     Unbounded,
 }
 
-impl UpperBound {
-    pub(in crate::runtime) fn finite(self) -> Option<LengthValue> {
+impl<L> UpperBound<L> {
+    pub(in crate::runtime) fn finite(self) -> Option<L> {
         match self {
             Self::Finite(value) => Some(value),
             Self::Unbounded => None,
@@ -394,31 +424,78 @@ impl UpperBound {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) enum SizeValue {
-    Simple(SizeAtom<core::convert::Infallible>),
+pub(in crate::runtime) enum SizeValue<L> {
+    Simple(SizeAtom<L, core::convert::Infallible>),
     LengthClamp {
-        min: LengthValue,
-        preferred: LengthValue,
-        max: UpperBound,
+        min: L,
+        preferred: L,
+        max: UpperBound<L>,
     },
     FrClamp {
-        min: LengthValue,
+        min: L,
         fr: f32,
-        max: UpperBound,
+        max: UpperBound<L>,
     },
     BoundedFit {
-        min: LengthValue,
-        max: UpperBound,
+        min: L,
+        max: UpperBound<L>,
     },
     ShrinkableFit {
-        min: LengthValue,
+        min: L,
     },
 }
 
-impl TryFrom<SizeAtom> for SizeValue {
+impl<L> SizeValue<L> {
+    pub(in crate::runtime) fn try_map<T>(
+        self,
+        mut map: impl FnMut(L) -> Option<T>,
+    ) -> Option<SizeValue<T>> {
+        use SizeValue::*;
+        fn bound<L, T>(
+            limit: UpperBound<L>,
+            project: &mut impl FnMut(L) -> Option<T>,
+        ) -> Option<UpperBound<T>> {
+            Some(match limit {
+                UpperBound::Finite(value) => UpperBound::Finite(project(value)?),
+                UpperBound::Unbounded => UpperBound::Unbounded,
+            })
+        }
+        Some(match self {
+            Simple(atom) => Simple(match atom {
+                SizeAtom::Length(value) => SizeAtom::Length(map(value)?),
+                SizeAtom::Auto => SizeAtom::Auto,
+                SizeAtom::Fit => SizeAtom::Fit,
+                SizeAtom::Fr(n) => SizeAtom::Fr(n),
+                SizeAtom::FlexFit(n) => SizeAtom::FlexFit(n),
+                SizeAtom::SplitLead => SizeAtom::SplitLead,
+            }),
+            LengthClamp {
+                min,
+                preferred,
+                max,
+            } => LengthClamp {
+                min: map(min)?,
+                preferred: map(preferred)?,
+                max: bound(max, &mut map)?,
+            },
+            FrClamp { min, fr, max } => FrClamp {
+                min: map(min)?,
+                fr,
+                max: bound(max, &mut map)?,
+            },
+            BoundedFit { min, max } => BoundedFit {
+                min: map(min)?,
+                max: bound(max, &mut map)?,
+            },
+            ShrinkableFit { min } => ShrinkableFit { min: map(min)? },
+        })
+    }
+}
+
+impl<'a> TryFrom<SizeAtom<LengthValue<'a>>> for SizeValue<LengthValue<'a>> {
     type Error = VmFault;
 
-    fn try_from(atom: SizeAtom) -> VmResult<Self> {
+    fn try_from(atom: SizeAtom<LengthValue<'a>>) -> VmResult<Self> {
         use SizeAtom::*;
         Ok(Self::Simple(match atom {
             Auto => Auto,
@@ -432,10 +509,10 @@ impl TryFrom<SizeAtom> for SizeValue {
     }
 }
 
-impl TryFrom<[SizeAtom; 3]> for SizeValue {
+impl<'a> TryFrom<[SizeAtom<LengthValue<'a>>; 3]> for SizeValue<LengthValue<'a>> {
     type Error = VmFault;
 
-    fn try_from(bounds: [SizeAtom; 3]) -> VmResult<Self> {
+    fn try_from(bounds: [SizeAtom<LengthValue<'a>>; 3]) -> VmResult<Self> {
         use SizeAtom::*;
         let [Length(min), preferred, max] = bounds else {
             return Err(VmFault::Type);
@@ -460,22 +537,22 @@ impl TryFrom<[SizeAtom; 3]> for SizeValue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) enum TrackBreadth {
+pub(in crate::runtime) enum TrackBreadth<'a> {
     Auto,
     Fit,
-    Length(LengthValue),
+    Length(LengthValue<'a>),
     Fraction(f32),
-    FitContent(LengthValue),
+    FitContent(LengthValue<'a>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) struct TrackValue {
-    pub(in crate::runtime) min: TrackBreadth,
-    pub(in crate::runtime) max: TrackBreadth,
+pub(in crate::runtime) struct TrackValue<'a> {
+    pub(in crate::runtime) min: TrackBreadth<'a>,
+    pub(in crate::runtime) max: TrackBreadth<'a>,
     pub(in crate::runtime) repeat: RepetitionCount,
 }
 
-impl TrackValue {
+impl TrackValue<'_> {
     pub(super) fn checked(self, scope: Scope<'_>) -> VmResult<Self> {
         if matches!(self.repeat, RepetitionCount::Count(n) if !(1..=MAX_TRACK_REPEAT).contains(&n))
             || !matches!(
@@ -504,7 +581,7 @@ impl TrackValue {
 
 #[derive(Clone, Copy)]
 pub(super) enum Track<'a> {
-    Simple(SizeAtom),
+    Simple(SizeAtom<LengthValue<'a>>),
     FitContent(Register),
     MinMax([Register; 2]),
     Repeat {
@@ -524,7 +601,7 @@ fn combine_repeats(outer: RepetitionCount, inner: RepetitionCount) -> VmResult<R
 }
 
 impl<'a> Track<'a> {
-    pub(super) fn from_atom(atom: SizeAtom) -> VmResult<TrackValue> {
+    pub(super) fn from_atom(atom: SizeAtom<LengthValue<'a>>) -> VmResult<TrackValue<'a>> {
         let (min, max) = match atom {
             SizeAtom::Auto => (TrackBreadth::Auto, TrackBreadth::Auto),
             SizeAtom::Fit => (TrackBreadth::Fit, TrackBreadth::Fit),
@@ -544,7 +621,7 @@ impl<'a> Track<'a> {
         })
     }
 
-    pub(super) fn project(self, read: Read<'_, 'a>) -> VmResult<TrackValue> {
+    pub(super) fn project(self, read: Read<'_, 'a>) -> VmResult<TrackValue<'a>> {
         let mut value = self;
         let mut repeat = RepetitionCount::Count(1);
         for _ in 0..super::MAX_DAG_LEN {
@@ -584,7 +661,7 @@ impl<'a> Track<'a> {
         Err(VmFault::Bounds)
     }
 
-    fn bound(value: Payload<'a>, scope: Scope<'a>) -> VmResult<TrackBreadth> {
+    fn bound(value: Payload<'a>, scope: Scope<'a>) -> VmResult<TrackBreadth<'a>> {
         let track = match value {
             Payload::Length(value) => return Ok(TrackBreadth::Length(value)),
             Payload::Track(Self::Simple(value)) => return Ok(Self::from_atom(value)?.max),
@@ -729,6 +806,9 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
                 .ok_or(VmFault::IntegerOverflow)?;
                 typed(x, TY_INT_ID, Payload::Int(value))
             }
+            Payload::Length(value) if value.is_calc() && mode == ARITH_NEG => {
+                calc(x, TY_LENGTH_ID, CalcOperator::Negate)
+            }
             Payload::Length(value) => {
                 let value = if mode == ARITH_NEG {
                     value.scale(-1.0, false)?
@@ -788,7 +868,6 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
             )),
         ),
         ARITH_LENGTH_TO_SIZE if ty == TY_LENGTH_ID => match a.get()? {
-            deferred @ Payload::SizeClamp(_) => typed(x, TY_SIZE_SPEC_ID, deferred),
             Payload::Length(value) => {
                 typed(x, TY_SIZE_SPEC_ID, Payload::Size(SizeAtom::Length(value)))
             }
@@ -855,6 +934,32 @@ fn binary<'a>(
             }
             .ok_or(VmFault::IntegerOverflow)?;
             typed(x, TY_U64_ID, Payload::Uint(value))
+        }
+        (Payload::Length(a), Payload::Length(b)) if a.is_calc() || b.is_calc() => {
+            let op = match mode {
+                ARITH_ADD => CalcOperator::Add,
+                ARITH_SUB => CalcOperator::Subtract,
+                _ => return Err(VmFault::Type),
+            };
+            calc(x, TY_LENGTH_ID, op)
+        }
+        (Payload::Length(length), _)
+            if length.is_calc() && matches!(mode, ARITH_MUL | ARITH_DIV) =>
+        {
+            number(b)?;
+            calc(
+                x,
+                TY_LENGTH_ID,
+                if mode == ARITH_DIV {
+                    CalcOperator::Divide
+                } else {
+                    CalcOperator::Multiply
+                },
+            )
+        }
+        (_, Payload::Length(length)) if length.is_calc() && mode == ARITH_MUL => {
+            number(a)?;
+            calc(x, TY_LENGTH_ID, CalcOperator::Multiply)
         }
         (Payload::Length(a), Payload::Length(b)) => match mode {
             ARITH_LT..=ARITH_GE => {
@@ -965,6 +1070,83 @@ fn pick<'a>(
     )
 }
 
+fn calc<'a>(x: Operands<'_, 'a>, out: u16, op: CalcOperator) -> VmResult<Payload<'a>> {
+    let mut args = [0; 3];
+    for (i, arg) in args.iter_mut().take(op.arity()).enumerate() {
+        let (index, slot) = x.register(i)?;
+        slot.get()?;
+        *arg = index;
+    }
+    let length = LengthValue::Calc(op, args);
+    typed(
+        x,
+        out,
+        if out == TY_SIZE_SPEC_ID {
+            Payload::Size(SizeAtom::Length(length))
+        } else {
+            Payload::Length(length)
+        },
+    )
+}
+
+impl Read<'_, '_> {
+    // Expand only the selected expression, bounding both work and traversal stack
+    // even if a DAG reuses a subexpression exponentially many times.
+    pub(super) fn program(
+        self,
+        length: LengthValue,
+        density: f32,
+    ) -> Option<smallvec::SmallVec<[CalcOp; 16]>> {
+        enum Task {
+            Operand(Register),
+            Apply(CalcOperator),
+        }
+        if let LengthValue::Stored(value) = length {
+            return Some(CalcLengths::decode_program(value)?.collect());
+        }
+        let LengthValue::Calc(op, args) = length else {
+            return None;
+        };
+        let mut tasks = smallvec::SmallVec::<[Task; 16]>::new();
+        let mut ops = smallvec::SmallVec::<[CalcOp; 16]>::new();
+        let expand =
+            |tasks: &mut smallvec::SmallVec<[Task; 16]>, op: CalcOperator, args: [Register; 3]| {
+                tasks.push(Task::Apply(op));
+                tasks.extend(args[..op.arity()].iter().rev().copied().map(Task::Operand));
+            };
+        expand(&mut tasks, op, args);
+        while let Some(task) = tasks.pop() {
+            match task {
+                Task::Apply(op) => ops.push(CalcOp::Operator(op)),
+                Task::Operand(index) => {
+                    let slot = self.reg(index).ok()?;
+                    match slot.get().ok()? {
+                        Payload::Length(v) | Payload::Size(SizeAtom::Length(v)) => {
+                            if let LengthValue::Calc(op, args) = v {
+                                expand(&mut tasks, op, args);
+                            } else if let LengthValue::Stored(value) = v {
+                                ops.extend(CalcLengths::decode_program(value)?);
+                            } else {
+                                for (i, term) in v.core_terms(density).enumerate() {
+                                    ops.push(CalcOp::Length(term));
+                                    if i > 0 {
+                                        ops.push(CalcOp::Operator(CalcOperator::Add));
+                                    }
+                                }
+                            }
+                        }
+                        _ => ops.push(CalcOp::Scalar(finite_f32(number(slot).ok()?).ok()?)),
+                    }
+                }
+            }
+            if ops.len() + tasks.len() > CalcLengths::MAX_OPS {
+                return None;
+            }
+        }
+        Some(ops)
+    }
+}
+
 pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     x.scalar_flow()?;
     let (a, b) = (x.arg(0)?, x.arg(1)?);
@@ -975,7 +1157,22 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
         if out == TY_SIZE_SPEC_ID {
             return size(x, 0);
         }
-        (out, pick(x.read, a, pick(x.read, b, max, true)?, false)?)
+        if out == TY_LENGTH_ID
+            && [a, b, max]
+                .into_iter()
+                .any(|slot| matches!(slot.value, Ok(Payload::Length(v)) if v.has_percent()))
+        {
+            return calc(x, out, CalcOperator::Clamp);
+        }
+        // A length selection can wait for layout metrics. Boolean comparisons
+        // still need an answer in the VM and propagate MissingInput unchanged.
+        let selected = pick(x.read, b, max, true).and_then(|value| pick(x.read, a, value, false));
+        match selected {
+            Err(VmFault::MissingInput) if out == TY_LENGTH_ID => {
+                return calc(x, out, CalcOperator::Clamp);
+            }
+            result => (out, result?),
+        }
     } else {
         x.shape(3, 0)?;
         let [_, _, mode] = x.op.operands;
@@ -986,17 +1183,22 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
             && x.out.taint == TAINT_PUBLIC
             && let (SizeAtom::Length(left), SizeAtom::Length(right)) =
                 (size_atom(a)?, size_atom(b)?)
-            && (left.has_percent() || right.has_percent())
         {
-            let (a, b) = (x.register(0)?.0, x.register(1)?.0);
-            let operands = if mode == ARITH_MIN {
-                SizeOperands::Min(a, b)
+            let operator = if mode == ARITH_MIN {
+                CalcOperator::Min
             } else {
-                SizeOperands::Max(a, b)
+                CalcOperator::Max
             };
-            return typed(x, out, Payload::SizeClamp(operands));
+            if left.has_percent() || right.has_percent() {
+                return calc(x, out, operator);
+            }
+            match pick(x.read, a, b, mode == ARITH_MIN) {
+                Err(VmFault::MissingInput) => return calc(x, out, operator),
+                result => (out, result?),
+            }
+        } else {
+            (out, pick(x.read, a, b, mode == ARITH_MIN)?)
         }
-        (out, pick(x.read, a, b, mode == ARITH_MIN)?)
     };
     match (out, result.get()?) {
         (TY_NUMBER_ID, Payload::Int(int)) => floating(x, out, int as f64),
@@ -1085,7 +1287,7 @@ fn inverse(a: ValSlot<'_>, b: ValSlot<'_>, v: ValSlot<'_>) -> VmResult<f64> {
     finite(finite(v - a)? / finite(b - a)?)
 }
 
-pub(super) fn size_atom(value: ValSlot<'_>) -> VmResult<SizeAtom> {
+pub(super) fn size_atom(value: ValSlot<'_>) -> VmResult<SizeAtom<LengthValue<'_>>> {
     match value.get()? {
         Payload::Length(value) => Ok(SizeAtom::Length(value)),
         Payload::Size(value) => Ok(value),
@@ -1109,7 +1311,7 @@ pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> 
         min_slot.get()?;
         pref_slot.get()?;
         max_slot.get()?;
-        return Ok(Payload::SizeClamp(SizeOperands::Clamp([min, pref, max])));
+        return Ok(Payload::SizeClamp([min, pref, max]));
     }
     let (a_index, a) = x.register(0)?;
     if a.ty.any_nullable() {

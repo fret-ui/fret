@@ -1495,9 +1495,7 @@ impl<K: Clone + Eq + Hash> VirtualRowPool<K> {
                 .map_or_else(BTreeMap::new, |mount| mount.row_focus_policies(tree));
             slot.mount.suspend_pool_slot(tree, store);
         }
-        tree.reset_interactive_subtrees(
-            retiring.iter().map(|&index| self.slots[index].mount.root()),
-        );
+        tree.reset_virtual_subtrees(retiring.iter().map(|&index| self.slots[index].mount.root()));
         store.retire_pooled_edits(
             tree,
             retiring

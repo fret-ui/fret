@@ -7,7 +7,7 @@ pub use jellyflow;
 pub use jellyflow::LayoutCoordinatePolicy;
 pub use jellyflow_adapter::{
     CardSlot, EdgeInk, EdgeStyleFn, GRAPH_CANVAS_TAG, GraphBinding, GraphIntent, GraphPaint,
-    GraphProjection, JellyflowFretBridge, NodeAccentFn, RetainedCards,
+    GraphPastePlacement, GraphProjection, JellyflowFretBridge, NodeAccentFn, RetainedCards,
 };
 
 #[cfg(test)]

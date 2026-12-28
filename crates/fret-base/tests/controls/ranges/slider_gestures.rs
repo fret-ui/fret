@@ -336,3 +336,67 @@ export component Main() {
             if source == slider && path == value
     )));
 }
+
+#[test]
+fn slider_fill_preserves_authored_cross_axis_bounds() {
+    let horizontal = r#"
+@fret(1)
+export component Orrery() {
+    slider &beam(
+        key: "beam",
+        default_value: 100,
+        min: 0,
+        max: 100,
+        step: 1,
+        w: 200px,
+        h: 36px,
+    ) {
+        stack &groove(key: "groove", w: 200px, h: 36px) @wire(headless::Slider::Track) as export part track {
+            frame &band(key: "band", h: 6px, offset_y: 15px, hit: .none) @wire(headless::Slider::Fill) as export part fill
+            frame(key: "peg", w: 12px, h: 20px) @wire(headless::Slider::Thumb) as export part thumb
+        }
+    }
+}
+"#;
+    let ui = Surface::new(horizontal, &[]);
+    let rail = ui.tree.bounds(ui.node("groove")).unwrap();
+    let band = ui.tree.bounds(ui.node("band")).unwrap();
+    near(f64::from(band.height), 6.0);
+    near(f64::from(band.y), f64::from(rail.y + 15.0));
+    near(f64::from(band.x), f64::from(rail.x));
+    near(
+        f64::from(band.x + band.width),
+        f64::from(ui.center("peg")[0]),
+    );
+
+    let vertical = r#"
+@fret(1)
+export component Orrery() {
+    slider &beam(
+        key: "beam",
+        orientation: .vertical,
+        default_value: 75,
+        min: 0,
+        max: 100,
+        step: 1,
+        w: 36px,
+        h: 200px,
+    ) {
+        stack &groove(key: "groove", w: 36px, h: 200px) @wire(headless::Slider::Track) as export part track {
+            frame &band(key: "band", w: 6px, offset_x: 15px, hit: .none) @wire(headless::Slider::Fill) as export part fill
+            frame(key: "peg", w: 20px, h: 12px) @wire(headless::Slider::Thumb) as export part thumb
+        }
+    }
+}
+"#;
+    let ui = Surface::new(vertical, &[]);
+    let rail = ui.tree.bounds(ui.node("groove")).unwrap();
+    let band = ui.tree.bounds(ui.node("band")).unwrap();
+    near(f64::from(band.width), 6.0);
+    near(f64::from(band.x), f64::from(rail.x + 15.0));
+    near(f64::from(band.y), f64::from(ui.center("peg")[1]));
+    near(
+        f64::from(band.y + band.height),
+        f64::from(rail.y + rail.height),
+    );
+}

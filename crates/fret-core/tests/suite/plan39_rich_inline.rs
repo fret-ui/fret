@@ -419,3 +419,39 @@ fn swapping_input_devices_refreshes_the_slot_and_derived_label_in_place() {
     tree.node_mut(id).unwrap().set_semantics(None).unwrap();
     assert_eq!(name(&tree), "Press 空格 for Map");
 }
+
+#[test]
+fn inline_alternatives_survive_style_replacement_until_overridden() {
+    let mut catalog = catalog();
+    let a = RichInlineBinding::new([16., 12.], "A", sprite(1, 0.)).unwrap();
+    let cross = RichInlineBinding::new([16., 12.], "Cross", icon()).unwrap();
+    catalog.register("accept", a.clone());
+    let (rich, alt, paints) = catalog
+        .assemble([Text("Press "), Inline("accept")])
+        .unwrap();
+    let (mut tree, id, _) = label(TextDirection::Ltr);
+    tree.set_rich_inline_text(id, rich, alt, paints).unwrap();
+    let mut style = fret_core::text::TextStyle::default();
+    style.font_family = "monospace".into();
+    for replacement in [Some(style), None] {
+        tree.node_mut(id)
+            .unwrap()
+            .set_text_style(replacement)
+            .unwrap();
+        tree.bind_rich_inline_slot(id, 0, &cross).unwrap();
+        assert_eq!(
+            tree.semantic_node(id).unwrap().label.as_deref(),
+            Some("Press Cross")
+        );
+        tree.bind_rich_inline_slot(id, 0, &a).unwrap();
+    }
+    tree.node_mut(id)
+        .unwrap()
+        .set_inline_text_alt(Some("Press A".into()))
+        .unwrap();
+    tree.bind_rich_inline_slot(id, 0, &cross).unwrap();
+    assert_eq!(
+        tree.semantic_node(id).unwrap().label.as_deref(),
+        Some("Press A")
+    );
+}

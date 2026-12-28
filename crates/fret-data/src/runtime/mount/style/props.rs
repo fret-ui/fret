@@ -859,18 +859,18 @@ impl Projection<'_> {
             Gap => {
                 self.style.gap = value
                     .as_length()
-                    .and_then(|length| faults.length(&mut self.style, length, density))
+                    .and_then(|length| faults.length(&mut self.style, value, length, density))
                     .unwrap_or(defaults.gap)
             }
             GapX | ColumnGap => {
                 self.style.column_gap = value
                     .as_length()
-                    .and_then(|length| faults.length(&mut self.style, length, density))
+                    .and_then(|length| faults.length(&mut self.style, value, length, density))
             }
             GapY | RowGap => {
                 self.style.row_gap = value
                     .as_length()
-                    .and_then(|length| faults.length(&mut self.style, length, density))
+                    .and_then(|length| faults.length(&mut self.style, value, length, density))
             }
             Pad | Padding | Margin | Inset | HitSlop => {
                 let default = if matches!(prop, Pad | Padding) {
@@ -886,7 +886,7 @@ impl Projection<'_> {
                     default
                 } else {
                     inset_record(value, default, |value| {
-                        faults.length(&mut self.style, value.as_length()?, density)
+                        faults.length(&mut self.style, value, value.as_length()?, density)
                     })
                 };
                 if matches!(prop, Pad | Padding) {
@@ -904,7 +904,7 @@ impl Projection<'_> {
             | InsetTop | InsetBottom => {
                 let length = value
                     .as_length()
-                    .and_then(|length| faults.length(&mut self.style, length, density));
+                    .and_then(|length| faults.length(&mut self.style, value, length, density));
                 if length.is_none() && !null {
                     return Ok(());
                 }
@@ -951,7 +951,7 @@ impl Projection<'_> {
                 } else {
                     value
                         .as_length()
-                        .and_then(|v| faults.length(&mut self.style, v, density))
+                        .and_then(|v| faults.length(&mut self.style, value, v, density))
                         .map(fret_core::layout::FitTolerance::Length)
                         .unwrap_or_default()
                 };
@@ -1509,7 +1509,7 @@ impl Projection<'_> {
     }
 
     pub(super) fn pixels(&self, value: vm::ValueRef<'_>) -> Option<f32> {
-        self.units.pixels(value.as_length()?)
+        self.units.value_pixels(value)
     }
 }
 

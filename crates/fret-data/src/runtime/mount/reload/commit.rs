@@ -496,11 +496,20 @@ impl MountedBundle {
         } else {
             None
         };
-        let query_hosts =
-            MountCommitPipeline::rebind_queries(&mut candidate, tree, &ids, &self.queries, None)?;
+        let query_hosts = MountCommitPipeline::rebind_queries(
+            &mut candidate,
+            tree,
+            &ids,
+            &self.queries,
+            &mut self.lower_faults,
+            None,
+        )?;
         self.clear_event_routes(tree, store);
         let surface = self.sandbox_presentation_surface(tree);
         candidate.publish_sandbox_gpu(Some(self), store, surface);
+        // Staging used temporary node IDs. Only live publication contributes
+        // new samples, and the history belongs to the mount across images.
+        candidate.lower_faults = std::mem::take(&mut self.lower_faults);
         let mut previous = std::mem::replace(self, *candidate);
         if prune_portals {
             tree.retain_declarative_portals(self.root, |id| {

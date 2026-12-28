@@ -75,25 +75,50 @@ pub enum LowerFaultKind {
     InvalidLength,
 }
 
-#[derive(Default)]
 pub(super) struct LowerFaults {
     samples: Vec<LowerFault>,
     count: u64,
+    limit: usize,
+}
+
+impl Default for LowerFaults {
+    fn default() -> Self {
+        Self {
+            samples: Vec::new(),
+            count: 0,
+            limit: Self::LIMIT,
+        }
+    }
 }
 
 impl LowerFaults {
     const LIMIT: usize = 64;
 
+    fn pending(&self, inspect_only: bool) -> Self {
+        Self {
+            limit: if inspect_only {
+                0
+            } else {
+                self.limit - self.samples.len()
+            },
+            ..Self::default()
+        }
+    }
+
     #[cold]
     fn record(&mut self, node: NodeId, property: &str, kind: LowerFaultKind) {
         self.count = self.count.saturating_add(1);
-        if self.samples.len() < Self::LIMIT {
+        if self.samples.len() < self.limit {
             self.samples.push(LowerFault {
                 node,
                 property: property.into(),
                 kind,
             });
         }
+    }
+
+    pub(super) fn guard(&mut self, node: NodeId, fault: vm::VmFault) {
+        self.record(node, "when", LowerFaultKind::Vm(fault.into()));
     }
 
     fn vm<T>(&mut self, node: NodeId, name: &str, result: vm::VmResult<T>) -> Option<T> {
@@ -111,7 +136,7 @@ impl LowerFaults {
                 pending
                     .samples
                     .into_iter()
-                    .take(Self::LIMIT - self.samples.len()),
+                    .take(self.limit - self.samples.len()),
             );
         }
     }
@@ -1265,21 +1290,10 @@ pub(super) fn plain_gates_pass(
     store: &DataStore,
     tree: &mut UiTree,
     index: usize,
-) -> bool {
+) -> vm::VmResult<bool> {
     let inputs = Inputs::app(mount, store, None, Some(index), Some(tree));
-    gates
-        .iter()
-        .filter(|gate| !container_condition(&mount.bundle, gate.dag))
-        .all(|gate| {
-            let mut scoped = inputs;
-            scoped.instance = Some(gate.instance);
-            vm::evaluate_with(&mount.bundle, gate.dag, &scoped, tree, |output, _| {
-                output.value().as_bool()
-            })
-            .ok()
-            .flatten()
-                == Some(gate.sense)
-        })
+    // Native breakpoints handle the container conditions at layout time.
+    query_gates_pass(gates, inputs, &mut vm::Scratch::Live(tree), Some(true))
 }
 
 struct ProjectedBinding<'a> {
@@ -1344,4 +1358,34 @@ struct Projection<'a> {
     motion: motion::Projection,
     mod_usage: ModFrameUsage,
     origin: (fret_core::ChangeSource, fret_core::SeatId),
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+
+    #[test]
+    fn capped_projection_faults_count_without_allocating_samples() {
+        let mut history = LowerFaults::default();
+        let mut project = || {
+            let mut pending = history.pending(false);
+            pending.record(
+                NodeId::default(),
+                "opacity",
+                LowerFaultKind::Vm(crate::expr::EvalFault::ZeroDivisor),
+            );
+            history.append(pending);
+        };
+        for _ in 0..LowerFaults::LIMIT {
+            project();
+        }
+        let measured = allocation_counter::measure(|| {
+            for _ in 0..256 {
+                project();
+            }
+        });
+        assert_eq!(measured.count_total, 0, "{measured:?}");
+        assert_eq!(history.count, 320);
+        assert_eq!(history.samples.len(), 64);
+    }
 }

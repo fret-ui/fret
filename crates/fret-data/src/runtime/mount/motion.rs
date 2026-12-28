@@ -988,7 +988,7 @@ fn sample(
             }
         }
         P::TranslateX | P::TranslateY | P::TranslateZ | P::Perspective => {
-            units.pixels(value.as_length()?)?
+            units.value_pixels(value)?
         }
         P::OriginX => style::number(value.field(0).unwrap_or(value))?,
         P::OriginY => style::number(value.field(1).unwrap_or(value))?,

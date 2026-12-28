@@ -747,9 +747,7 @@ impl MountedBundle {
             };
             let mut length = |key| {
                 let prop = self.directive_property(node, key)?;
-                self.evaluate_directive(prop, index, tree, store, |value| {
-                    units.pixels(value.as_length()?)
-                })
+                self.evaluate_directive(prop, index, tree, store, |value| units.value_pixels(value))
             };
             let [gap, cross_offset, margin] = PLACEMENT_LENGTHS.map(&mut length);
             let margin = margin.map(|margin| margin.max(0.0));

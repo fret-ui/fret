@@ -1801,15 +1801,17 @@ impl UiTree {
             let rich_text = matches!(text, crate::text::TextContent::Rich(_));
             let text = || match text {
                 crate::text::TextContent::Plain(text) => SmolStr::new(text),
-                crate::text::TextContent::Rich(rich) => {
-                    self.inline_text_alt.get(id).cloned().unwrap_or_else(|| {
+                crate::text::TextContent::Rich(rich) => self
+                    .inline_text_alt
+                    .get(id)
+                    .map(|alt| alt.text.clone())
+                    .unwrap_or_else(|| {
                         if rich.text.contains('\u{fffc}') {
                             rich.text.replace('\u{fffc}', "").into()
                         } else {
                             rich.text.clone()
                         }
-                    })
-                }
+                    }),
             };
             if input {
                 node.value = Some(text());

@@ -46,12 +46,12 @@ pub(super) struct VirtualSource {
 
 #[derive(Clone, Copy)]
 pub(super) enum VirtualExtent {
-    Static(vm::LengthValue),
+    Static(vm::LengthValue<'static>),
     Dynamic {
         dag: u32,
         instance: usize,
         theme_parent: Option<usize>,
-        cached: Option<vm::LengthValue>,
+        cached: Option<vm::LengthValue<'static>>,
     },
 }
 
@@ -3285,7 +3285,7 @@ impl<'a> Build<'a> {
             )
             .with_default_root_font_size();
             match vm::evaluate_with(&bundle, binding.dag, &input, self.tree, |value, _| {
-                value.value().as_length()
+                value.value().as_length()?.linear()
             }) {
                 Ok(Some(length)) => {
                     validate_virtual_extent_length(length, self.mount.environment)?;
@@ -3296,12 +3296,15 @@ impl<'a> Build<'a> {
                         cached: Some(length),
                     }))
                 }
-                Err(vm::VmFault::MissingInput) if self.mount.environment.is_none() => {
+                // A viewport-dependent selection can now return a calc program.
+                // Extents need a scalar, so probe with metrics before accepting
+                // it and keep using the adapter estimate until the first layout.
+                Ok(None) | Err(vm::VmFault::MissingInput) if self.mount.environment.is_none() => {
                     let probe = input
                         .with_viewport(fret_core::layout::ViewportMetrics::new([100.0, 100.0]));
                     let viewport_only =
                         vm::evaluate_with(&bundle, binding.dag, &probe, self.tree, |value, _| {
-                            value.value().as_length()
+                            value.value().as_length()?.linear()
                         })
                         .ok()
                         .flatten()

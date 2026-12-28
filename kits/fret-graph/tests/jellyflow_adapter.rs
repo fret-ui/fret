@@ -1506,3 +1506,42 @@ fn host_history_round_trips_a_graph_without_speculative_edits() {
         assert!(requests.borrow().is_empty());
     }
 }
+
+#[test]
+fn host_can_reject_duplicate_and_clipboard_shortcuts_without_local_edits() {
+    use fret_graph::{GraphIntent, GraphPastePlacement, GraphProjection};
+    use std::{cell::RefCell, rc::Rc};
+    let mut f = Fixture::new(instant());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = requests.clone();
+    let selected = f.node;
+    f.bridge = f.bridge.with_host_intents(move |intent| {
+        sink.borrow_mut().push(match intent {
+            GraphIntent::Duplicate { nodes, offset } if nodes == [selected] && offset.is_finite() => "d",
+            GraphIntent::Copy(nodes) if nodes == [selected] => "c",
+            GraphIntent::Cut(batch) if matches!(batch.changes.as_slice(), [GraphChange::Delete {nodes, edges}] if nodes == &[selected] && edges.is_empty()) => "x",
+            GraphIntent::Paste(GraphPastePlacement::Step(p) | GraphPastePlacement::Center(p)) if p.is_finite() => "v",
+            other => panic!("unexpected intent {other:?}"),
+        });
+    });
+    let point = f.node_center();
+    f.send(mouse(PointerPhase::Down(PRIMARY), point));
+    f.send(mouse(PointerPhase::Up(PRIMARY), point));
+    f.frame();
+    let original = GraphProjection::read(&f.bridge).unwrap().to_value();
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    for shortcut in ["d", "c", "x", "v"] {
+        f.send(key(KeyCode::Character(shortcut.into()), ctrl));
+        assert_eq!(requests.take(), [shortcut]);
+        f.frame();
+        assert_eq!(
+            GraphProjection::read(&f.bridge).unwrap().to_value(),
+            original
+        );
+        assert_eq!(f.bridge.store().undo_len(), 0);
+        assert_eq!(f.bridge.store().redo_len(), 0);
+    }
+}

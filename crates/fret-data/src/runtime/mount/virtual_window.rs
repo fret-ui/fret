@@ -696,7 +696,7 @@ fn resolve_extent(
                         .with_default_root_font_size()
                         .with_viewport(viewport);
                 vm::evaluate_with(&mount.bundle, dag, &input, tree, |value, _| {
-                    value.value().as_length()
+                    value.value().as_length()?.linear()
                 })
                 .ok()
                 .flatten()
@@ -2002,6 +2002,7 @@ impl MountedBundle {
                         snapshot,
                         nodes: &self.nodes,
                         placements: &mut self.tables.virtual_placements,
+                        computed: &mut self.tables.computed_styles,
                         sample,
                         tree,
                     }
@@ -2051,6 +2052,7 @@ struct WindowProjection<'a> {
     snapshot: &'a VirtualAdapterSnapshot,
     nodes: &'a [Retained],
     placements: &'a mut FxHashMap<NodeId, Placement>,
+    computed: &'a mut FxHashMap<NodeId, style::ComputedStyle>,
     sample: Sample,
     tree: &'a mut UiTree,
 }
@@ -2065,6 +2067,7 @@ impl WindowProjection<'_> {
             snapshot,
             nodes,
             placements,
+            computed,
             sample,
             tree,
         } = self;
@@ -2198,6 +2201,11 @@ impl WindowProjection<'_> {
                         .map_err(tree_error)?
                         .edit_style(|style| placement.apply(style))
                         .map_err(tree_error)?;
+                    // Geometry edits bypass style publication. Mirror them in
+                    // the cache so moving a row keeps its resolved calc table.
+                    if let Some(cached) = computed.get_mut(&root.node) {
+                        cached.apply_placement(&placement);
+                    }
                     placements.insert(root.node, placement);
                 }
             }

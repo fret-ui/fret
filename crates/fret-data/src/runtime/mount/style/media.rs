@@ -239,10 +239,7 @@ impl MediaProjection {
                         .then(|| fret_render::Rect::new(x, y, w, h))
                 })();
             }
-            StrokeWidth => {
-                self.inline_icon.overrides.stroke_width =
-                    value.as_length().and_then(|v| units.pixels(v))
-            }
+            StrokeWidth => self.inline_icon.overrides.stroke_width = units.value_pixels(value),
             FillRule => self.inline_icon.overrides.even_odd = Some(variant(value, "evenodd")),
             StrokeLinecap => {
                 use fret_render::StrokeLineCap as Cap;

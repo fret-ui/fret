@@ -2080,7 +2080,12 @@ fn place_fill(
 ) {
     let start = first.min(last);
     let extent = (last - first).abs();
-    set_bounds(tree, fill, with_segment(track, axis, start, extent));
+    let cross = AXES[1 - axis_index(axis)];
+    let base = tree
+        .bounds(fill)
+        .filter(|rect| segment(*rect, cross)[1] > 0.0)
+        .unwrap_or(track);
+    set_bounds(tree, fill, with_segment(base, axis, start, extent));
 }
 
 fn set_bounds(tree: &mut UiTree, node: NodeId, rect: Rect) {
