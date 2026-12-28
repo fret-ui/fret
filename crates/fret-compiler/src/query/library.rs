@@ -295,6 +295,8 @@ pub struct LoadedProject {
     pub files_by_path: BTreeMap<String, FileId>,
     /// Manifest or loading warnings/diagnostics collected during package discovery.
     pub load_diagnostics: Vec<CompilerDiagnostic>,
+    // Catalog diagnostics are refreshed when an already loaded dependency changes.
+    catalog_start: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -318,13 +320,6 @@ impl LoadedCatalogs {
 
     pub(super) fn root_manifest_digest(&self) -> Option<[u8; 32]> {
         self.catalogs.root_manifest_digest()
-    }
-
-    fn equivalent(&self, other: &Self) -> bool {
-        self.indices == other.indices
-            && self.indices.values().all(|&index| {
-                self.catalogs.fingerprint_for(index) == other.catalogs.fingerprint_for(index)
-            })
     }
 }
 
@@ -386,32 +381,28 @@ impl QueryDb {
             false,
             projected_entry,
         )?;
-        let (catalogs, diagnostics) = self.load_package_catalogs(fs, project.root)?;
-        let saved_changed = self
-            .catalogs
-            .get(&project.root)
-            .is_some_and(|saved| !catalogs.equivalent(saved));
-        // Replacing an entry spec drops its loaded catalogs. Keep the last input
-        // digest independently so a simultaneous dependency catalog edit is visible.
         let mut changed = BTreeSet::new();
-        for (&pkg, &index) in &catalogs.indices {
-            let digest = catalogs.catalogs.own_digest(index);
-            if self
-                .catalog_digests
-                .insert(pkg, digest)
-                .is_some_and(|old| old != digest)
+        for (path, &pkg) in &project.packages_by_root {
+            let manifest = self
+                .package_spec(pkg)
+                .and_then(|spec| spec.manifest.as_deref())
+                .ok_or(QueryError::MissingPackage(pkg))?;
+            let catalog = crate::catalog::ControlCatalog::load(fs, path, manifest);
+            let digest = catalog.as_ref().ok().map(|c| c.digest());
+            if let Some(previous) = self.package_catalogs.insert(pkg, catalog)
+                && previous.as_ref().ok().map(|c| c.digest()) != digest
             {
                 changed.insert(pkg);
             }
         }
-        if saved_changed || !changed.is_empty() {
+        if !changed.is_empty() {
             self.catalogs
-                .retain(|_, saved| !changed.iter().any(|&pkg| saved.contains(pkg)));
+                .retain(|_, view| !changed.iter().any(|&pkg| view.contains(pkg)));
             self.revision += 1;
             self.control_catalog.1 = self.revision;
         }
-        self.catalogs.insert(project.root, catalogs);
-        project.load_diagnostics.extend(diagnostics);
+        project.catalog_start = Some(project.load_diagnostics.len());
+        self.append_catalog_diagnostics(project.root, &mut project.load_diagnostics);
         Ok(project)
     }
 
@@ -437,59 +428,79 @@ impl QueryDb {
         self.load_graph(fs, package_root, workspace, projected_library_entry)
     }
 
-    fn load_package_catalogs(
-        &self,
-        fs: &dyn PackageFs,
-        root: PackageId,
-    ) -> Result<(LoadedCatalogs, Vec<CompilerDiagnostic>), QueryError> {
+    // Root first, then normalized dependency paths, independent of session history.
+    pub(super) fn package_order(&self, root: PackageId) -> Result<Vec<PackageId>, QueryError> {
         let mut pending = vec![root];
-        let mut reachable = BTreeSet::new();
-        while let Some(package) = pending.pop() {
-            if !reachable.insert(package) {
+        let mut seen = BTreeSet::new();
+        let mut packages = Vec::new();
+        while let Some(pkg) = pending.pop() {
+            if !seen.insert(pkg) {
                 continue;
             }
             let spec = self
-                .package_spec(package)
-                .ok_or(QueryError::MissingPackage(package))?;
-            pending.extend(spec.dependencies.values().copied());
-            pending.extend(spec.mod_target);
+                .package_spec(pkg)
+                .ok_or(QueryError::MissingPackage(pkg))?;
+            pending.extend(spec.dependencies.values().copied().chain(spec.mod_target));
+            packages.push(pkg);
         }
-        let packages = reachable
+        packages[1..].sort_unstable_by_key(|pkg| &self.packages[pkg].0.root);
+        Ok(packages)
+    }
+
+    fn append_catalog_diagnostics(&self, root: PackageId, out: &mut Vec<CompilerDiagnostic>) {
+        if let Ok(packages) = self.package_order(root) {
+            for pkg in packages {
+                if (pkg != root || self.control_catalog.0.is_none())
+                    && let Some(Err(diag)) = self.package_catalogs.get(&pkg)
+                {
+                    out.push(diag.clone());
+                }
+            }
+        }
+    }
+
+    pub(super) fn load_diagnostics(&self, project: &LoadedProject) -> Vec<CompilerDiagnostic> {
+        let mut diagnostics = project.load_diagnostics.clone();
+        if let Some(start) = project.catalog_start {
+            diagnostics.truncate(start);
+            self.append_catalog_diagnostics(project.root, &mut diagnostics);
+        }
+        diagnostics
+    }
+
+    pub(super) fn ensure_catalog_view(&mut self, root: PackageId) {
+        if self.catalogs.contains_key(&root) || !self.package_catalogs.contains_key(&root) {
+            return;
+        }
+        let Ok(packages) = self.package_order(root) else {
+            return;
+        };
+        let catalogs = packages
             .iter()
-            .map(|id| {
-                let spec = self
-                    .package_spec(*id)
-                    .ok_or(QueryError::MissingPackage(*id))?;
-                Ok((*id, spec.root.clone(), spec.manifest.clone()))
+            .map(|pkg| {
+                self.package_catalogs
+                    .get(pkg)
+                    .and_then(|catalog| catalog.as_ref().ok())
+                    .cloned()
+                    .unwrap_or_default()
             })
-            .collect::<Result<Vec<_>, QueryError>>()?;
-        let root_index = packages
-            .iter()
-            .position(|(id, _, _)| *id == root)
-            .ok_or(QueryError::MissingPackage(root))?;
-        let inputs = packages
-            .iter()
-            .map(|(_, package_root, manifest)| (package_root.clone(), manifest.clone()))
-            .collect::<Vec<_>>();
-        let (catalogs, diagnostics) = crate::catalog::PackageCatalogs::load_packages(
-            fs,
-            &inputs,
-            root_index,
-            self.control_catalog.0.as_ref(),
-            &self.host_tags.0,
-        );
-        let indices = packages
-            .iter()
-            .enumerate()
-            .map(|(index, &(id, ..))| (id, index))
             .collect();
-        Ok((
+        let indices = packages
+            .into_iter()
+            .enumerate()
+            .map(|(i, pkg)| (pkg, i))
+            .collect();
+        self.catalogs.insert(
+            root,
             LoadedCatalogs {
-                catalogs: Arc::new(catalogs),
+                catalogs: Arc::new(crate::catalog::PackageCatalogs::compose(
+                    catalogs,
+                    self.control_catalog.0.as_ref(),
+                    &self.host_tags.0,
+                )),
                 indices,
             },
-            diagnostics,
-        ))
+        );
     }
 
     pub(crate) fn editor_inputs(
@@ -2581,6 +2592,226 @@ mod tests {
             format!("{root}/src/main.fret"),
             "@fret(1)\nexport component Widget() { row }",
         );
+    }
+
+    #[test]
+    fn graph_order_is_independent_of_prior_dependency_and_file_ids() {
+        let mut fs = MemoryPackageFs::new();
+        for (name, component) in [("a", "Alpha"), ("b", "Beta")] {
+            library(
+                &mut fs,
+                name,
+                name,
+                "1.0.0",
+                "[assets]\ninclude=['assets/*.png']",
+            );
+            fs.insert_text(
+                format!("{name}/src/main.fret"),
+                format!(
+                    r#"@fret(1)
+export component {component}() {{ image(src: "assets/{name}.png") }}"#
+                ),
+            );
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            png.extend_from_slice(&(component.len() as u32).to_be_bytes());
+            png.extend_from_slice(&8u32.to_be_bytes());
+            fs.insert_bytes(format!("{name}/assets/{name}.png"), png);
+        }
+        let mut db = QueryDb::new(4096);
+        let manifest = "[package]\nname='app'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n[dependencies]\nb={path='../b'}\n";
+        fs.insert_text("app/fret.toml", manifest);
+        fs.insert_text(
+            "app/src/main.fret",
+            r#"@fret(1)
+import { Beta } from "b"
+export component App() { Beta() }"#,
+        );
+        let initial = compile(&mut db, &fs, "app");
+        assert!(initial.fretb.is_some(), "{:?}", initial.diagnostics);
+        fs.insert_text("app/fret.toml", format!("{manifest}a={{path='../a'}}"));
+        fs.insert_text(
+            "app/src/main.fret",
+            r#"@fret(1)
+import { Alpha } from "a"
+import { Beta } from "b"
+export component App() { col { Alpha()
+ Beta() } }"#,
+        );
+        let warm = compile(&mut db, &fs, "app");
+        let cold = compile(&mut QueryDb::default(), &fs, "app");
+        assert!(warm.fretb.is_some(), "{:?}", warm.diagnostics);
+        assert_eq!(warm.asset_paths.len(), 2);
+        assert_eq!(warm.diagnostics, cold.diagnostics);
+        assert!(warm.fretb == cold.fretb);
+        for (name, component) in [("a", "Alpha"), ("b", "Beta")] {
+            fs.insert_text(format!("{name}/src/main.fret"), format!("@fret(1)\nexport component {component}() {{ missing_{name} }}\ncomponent Broken() {{ let flag: Bool = 1; row }}"));
+        }
+        let warm = compile(&mut db, &fs, "app");
+        let cold = compile(&mut QueryDb::default(), &fs, "app");
+        assert!(warm.fretb.is_none());
+        for name in ["a", "b"] {
+            for code in ["E202", "E205"] {
+                assert!(
+                    warm.diagnostics
+                        .iter()
+                        .any(|d| d.code == code && d.path == format!("{name}/src/main.fret")),
+                    "{:?}",
+                    warm.diagnostics
+                );
+            }
+        }
+        assert_eq!(warm.diagnostics, cold.diagnostics);
+    }
+
+    fn compile(db: &mut QueryDb, fs: &MemoryPackageFs, root: &str) -> crate::CompileOutput {
+        db.compile_package_output(
+            fs,
+            root,
+            None,
+            &crate::CompileOptions::default(),
+            None,
+            &[],
+            false,
+        )
+    }
+
+    #[test]
+    fn mutual_recursion_survives_reverse_summary_queries_and_partial_eviction() {
+        let mut fs = MemoryPackageFs::new();
+        library(&mut fs, "cycle", "cycle", "1.0.0", "");
+        fs.insert_text(
+            "cycle/src/main.fret",
+            "@fret(1)\nexport component A() { B() }\ncomponent B() { A() }",
+        );
+        let mut db = QueryDb::default();
+        let project = db.load_package_graph(&fs, "cycle", None).unwrap();
+        let file = project.files_by_path["cycle/src/main.fret"];
+        let tree = db.item_tree(file).unwrap();
+        let [a, b] = ["A", "B"].map(|name| {
+            tree.items()
+                .iter()
+                .find_map(|(id, h)| {
+                    (tree.name(id) == Some(name)).then_some(OwnerId::new(file, h.key))
+                })
+                .unwrap()
+        });
+        let cold = compile(&mut QueryDb::default(), &fs, "cycle");
+        assert!(cold.diagnostics.iter().any(|d| d.code == "E216"));
+        for evict in [false, true] {
+            db.component_summary(b).unwrap();
+            if evict {
+                db.component_contract(b).unwrap();
+                db.evict_lru(2);
+                assert_eq!(db.memo_count(), 2);
+            }
+            let summary = db.component_summary(a).unwrap();
+            assert!(
+                summary.diagnostics.iter().any(|d| d.code == "E216"),
+                "{:?}",
+                summary.diagnostics
+            );
+            let warm = db.compile_loaded_project_output(
+                &project,
+                &crate::CompileOptions::default(),
+                false,
+            );
+            assert_eq!(warm.diagnostics, cold.diagnostics);
+        }
+    }
+
+    #[test]
+    fn refreshing_shared_catalog_preserves_other_loaded_roots() {
+        let mut fs = MemoryPackageFs::new();
+        let descriptor = r#"{"schema":1,"package":"studio","key":"knob","properties":[],"parts":[],"events":[],"outputs":[],"variants":[],"types":[]}"#;
+        library(
+            &mut fs,
+            "shared",
+            "shared",
+            "1.0.0",
+            "[controls]\ncatalog='controls.json'",
+        );
+        fs.insert_text("shared/controls.json", "[]");
+        fs.insert_text(
+            "shared/src/main.fret",
+            "@fret(1)\nexport component Widget() { studio::meter }",
+        );
+        for name in ["first", "second"] {
+            fs.insert_text(format!("{name}/fret.toml"), format!("[package]\nname='{name}'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n[controls]\ncatalog='controls.json'\n[dependencies]\nshared={{path='../shared'}}"));
+            fs.insert_text(
+                format!("{name}/src/main.fret"),
+                r#"@fret(1)
+import { Widget } from "shared"
+export component App() { col { studio::knob
+ Widget() } }"#,
+            );
+        }
+        fs.insert_text("first/controls.json", descriptor);
+        fs.insert_text("second/controls.json", "[]");
+        let mut db = QueryDb::new(4096);
+        let first = db.load_package_graph(&fs, "first", None).unwrap();
+        let opts = crate::CompileOptions::default();
+        let before = db.compile_loaded_project_output(&first, &opts, false);
+        assert!(
+            before
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E202" && d.path.starts_with("shared/"))
+        );
+        fs.insert_text("shared/controls.json", descriptor.replace("knob", "meter"));
+        db.load_package_graph(&fs, "second", None).unwrap();
+        let warm = db.compile_loaded_project_output(&first, &opts, false);
+        let cold = compile(&mut QueryDb::default(), &fs, "first");
+        assert!(cold.fretb.is_some(), "{:?}", cold.diagnostics);
+        assert_eq!(warm.diagnostics, cold.diagnostics);
+        assert_eq!(warm.fretb, cold.fretb);
+    }
+
+    #[test]
+    fn synthetic_row_names_use_the_current_module_paths() {
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname='app'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'",
+        );
+        for (file, component) in [("a", "First"), ("b", "Second")] {
+            fs.insert_text(
+                format!("app/src/{file}.fret"),
+                format!(
+                    r#"@fret(1)
+component InternalRow() {{ frame }}
+component Preview(row_template: String) {{ frame }}
+export component {component}() {{ Preview(row_template: "InternalRow") }}"#
+                ),
+            );
+        }
+        let mut db = QueryDb::new(4096);
+        fs.insert_text(
+            "app/src/main.fret",
+            r#"@fret(1)
+import { Second } from "./b.fret"
+export component App() { Second() }"#,
+        );
+        let initial = compile(&mut db, &fs, "app");
+        assert_eq!(initial.internal_row_entries, ["app::InternalRow"]);
+        fs.insert_text(
+            "app/src/main.fret",
+            r#"@fret(1)
+import { First } from "./a.fret"
+import { Second } from "./b.fret"
+export component App() { col { First()
+ Second() } }"#,
+        );
+        let warm = compile(&mut db, &fs, "app");
+        let cold = compile(&mut QueryDb::default(), &fs, "app");
+        assert!(warm.fretb.is_some(), "{:?}", warm.diagnostics);
+        assert_eq!(
+            warm.internal_row_entries,
+            ["app::InternalRow", "app::InternalRow@1"]
+        );
+        assert_eq!(warm.row_templates, cold.row_templates);
+        assert_eq!(warm.internal_row_entries, cold.internal_row_entries);
+        assert_eq!(warm.diagnostics, cold.diagnostics);
+        assert!(warm.fretb == cold.fretb);
     }
 
     #[test]

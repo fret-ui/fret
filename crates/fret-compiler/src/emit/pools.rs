@@ -1043,6 +1043,8 @@ pub(crate) fn resources(
     bytes.extend_from_slice(&count(resources.assets.len())?.to_le_bytes());
     bytes.extend_from_slice(&count(resources.fonts.len())?.to_le_bytes());
     bytes.extend_from_slice(&[0; 8]);
+    // Write in canonical allocation order. DAG constants and font references
+    // already address these slots, so serialization must preserve their indices.
     for asset in &resources.assets {
         bytes.extend_from_slice(&asset.digest);
         bytes.extend_from_slice(&strings.id(&asset.path)?.to_le_bytes());

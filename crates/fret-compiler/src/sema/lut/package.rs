@@ -419,7 +419,7 @@ pub(super) fn validate(root: PackageId, i: &Inputs) -> Result<(), QueryError> {
 
 fn validate_symbols(i: &Inputs, errors: &mut Vec<CompilerDiagnostic>) {
     let mut versions = BTreeMap::new();
-    for spec in i.specs.values() {
+    for (_, spec) in i.ordered_specs() {
         let Some(m) = spec.manifest.as_ref() else {
             continue;
         };

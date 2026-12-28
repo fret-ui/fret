@@ -352,10 +352,16 @@ pub struct ProjectCompilation {
     manifests: BTreeMap<PathBuf, PackageManifest>,
     entry: Option<String>,
     compiler_output: CompileOutput,
+    library_stats: fret_compiler::query::QueryStats,
     checked: OnceLock<CheckedModule>,
 }
 
 impl ProjectCompilation {
+    /// CompiledLibrary query activity for this request, including the root itself.
+    pub fn library_query_stats(&self) -> fret_compiler::query::QueryStats {
+        self.library_stats
+    }
+
     /// The loader-verified App image from this compilation.
     pub fn bundle(&self) -> Option<&FretBundle> {
         self.bundle.as_ref()
@@ -786,18 +792,38 @@ pub struct ProjectCompileSession {
 
 #[derive(Debug)]
 struct CompilerState {
-    root: PathBuf,
     db: fret_compiler::query::QueryDb,
     sources: BTreeMap<PathBuf, Source>,
 }
 
 impl CompilerState {
-    fn new(root: &Path) -> Self {
+    fn new() -> Self {
         Self {
-            root: root.to_owned(),
             db: fret_compiler::query::QueryDb::new(65_536),
             sources: BTreeMap::new(),
         }
+    }
+
+    fn can_retain(&self, project: &ProjectCompilation) -> bool {
+        const MAX_RETAINED_INPUTS: usize = 4096;
+        const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+        // Keep small inactive graphs for entry switching. A large removed package
+        // should release its resources even when the next graph is tiny.
+        const HISTORY_BYTES: usize = 4 * 1024 * 1024;
+        let bytes = self.db.graph_input_bytes();
+        let snapshots = self
+            .sources
+            .values()
+            .map(|s| s.text().len())
+            .fold(0, usize::saturating_add);
+        let captured = project
+            .files
+            .values()
+            .map(Vec::len)
+            .fold(0, usize::saturating_add);
+        self.db.graph_input_count() <= MAX_RETAINED_INPUTS
+            && bytes.saturating_add(snapshots) <= MAX_INPUT_BYTES
+            && bytes.saturating_sub(captured) <= HISTORY_BYTES
     }
 }
 
@@ -827,27 +853,24 @@ impl ProjectCompileSession {
         budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
         options: CompileOptions,
     ) -> Option<ProjectCompilation> {
-        // Resource indices follow package discovery order. A library projected as
-        // an App must get the same root ID as a fresh compilation, even when it
-        // was previously a dependency of a different App in this workspace.
-        let mut state = {
-            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-            idle.iter()
-                .rposition(|state| state.root == package_root)
-                .map(|index| idle.remove(index))
-        }
-        .unwrap_or_else(|| CompilerState::new(package_root));
+        // Sequential requests share the most recently used graph, including
+        // libraries common to different roots. No IDs escape through the result.
+        let state = self.idle.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let mut state = state.unwrap_or_else(CompilerState::new);
+        state.db.reset_stats();
         let project = compile_project_in(&mut state, fs, package_root, source_uri, budget, options);
-        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        // Bound both parallel bursts and long-running editors cycling through
-        // distinct paths. No query IDs escape through ProjectCompilation.
-        const MAX_IDLE: usize = 8;
-        const MAX_RETAINED_INPUTS: usize = 4096;
-        if state.db.graph_input_count() <= MAX_RETAINED_INPUTS {
-            if idle.len() == MAX_IDLE {
-                idle.remove(0);
-            }
-            idle.push(state);
+        if project
+            .as_ref()
+            .is_some_and(|project| state.can_retain(project))
+        {
+            const MAX_IDLE: usize = 8;
+            let evicted = {
+                let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+                let evicted = (idle.len() == MAX_IDLE).then(|| idle.remove(0));
+                idle.push(state);
+                evicted
+            };
+            drop(evicted);
         }
         project
     }
@@ -1016,6 +1039,9 @@ fn compile_project_in(
         });
     state.sources = sources.borrow().clone();
     Some(ProjectCompilation {
+        library_stats: state
+            .db
+            .stats(fret_compiler::query::QueryKind::CompiledLibrary),
         diagnostics,
         bundle,
         abi: compiler_output.abi_snapshot.take(),
@@ -1050,6 +1076,50 @@ fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_large_dependency_releases_retained_inputs() {
+        let session = ProjectCompileSession::default();
+        let run = |fs: &MemoryPackageFs| {
+            let app = session
+                .compile(fs, Path::new("app"), |path| path.display().to_string())
+                .unwrap();
+            assert!(app.fretb().is_some(), "{:?}", app.diagnostics);
+            session
+                .idle
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|state| state.db.graph_input_bytes())
+                .sum::<usize>()
+        };
+        let mut fs = MemoryPackageFs::new();
+        let manifest =
+            "[package]\nname='app'\nrole='app'\nversion='1.0.0'\nentry='src/main.fret'\n";
+        fs.insert_text(
+            "app/fret.toml",
+            format!("{manifest}[dependencies]\nlarge={{path='../large'}}"),
+        );
+        fs.insert_text(
+            "app/src/main.fret",
+            "@fret(1)\nimport { Widget } from \"large\"\nexport component App() { Widget() }",
+        );
+        fs.insert_text("large/fret.toml", "[package]\nname='large'\nrole='library'\nversion='1.0.0'\n[exports]\n'.'='src/widget.fret'\n[assets]\ninclude=['assets/*.ogg']");
+        fs.insert_text(
+            "large/src/widget.fret",
+            "@fret(1)\nexport component Widget() { row }",
+        );
+        let mut asset = b"OggS".to_vec();
+        asset.resize(5 * 1024 * 1024, 0);
+        let size = asset.len();
+        fs.insert_bytes("large/assets/sound.ogg", asset);
+        assert!(run(&fs) > size);
+        fs.insert_text("app/fret.toml", manifest);
+        let source = "@fret(1)\nexport component App() { row }";
+        fs.insert_text("app/src/main.fret", source);
+        assert_eq!(run(&fs), 0);
+        assert_eq!(run(&fs), source.len());
+    }
 
     #[test]
     fn session_rechecks_admission_lints_options_and_source_identity() {

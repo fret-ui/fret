@@ -426,6 +426,76 @@ fn check_story_batch(batch: usize, batches: usize) {
 
 story_batches::story_batches!(check_story_batch);
 
+#[test]
+fn entry_permutations_reuse_libraries_across_dependency_changes() {
+    use fret_tooling::project::{MemoryPackageFs, ProjectCompileSession};
+
+    let mut fs = MemoryPackageFs::new();
+    let mut assets = BuiltinAssetProvider::new();
+    for (name, component, icon) in [("a", "Up", "arrow_up"), ("b", "Down", "arrow_down")] {
+        fs.insert_text(format!("{name}/fret.toml"), format!("[package]\nname='{name}'\nrole='library'\nversion='1.0.0'\n[exports]\n'.'='src/main.fret'\n[assets]\ninclude=['assets/*.svg']"));
+        let (bytes, _) = embedded(
+            &mut assets,
+            &format!("@fret_ui/icons/assets/icons/{icon}.svg"),
+        );
+        fs.insert_bytes(format!("{name}/assets/{icon}.svg"), bytes.to_vec());
+        fs.insert_text(
+            format!("{name}/src/main.fret"),
+            format!(
+                r#"@fret(1)
+export component {component}() {{ icon("assets/{icon}.svg", a11y: .decorative) }}
+export component Spare() {{ row }}"#
+            ),
+        );
+    }
+    fs.insert_text(
+        "demo/src/single.fret",
+        r#"@fret(1)
+import { Down } from "b"
+import { Spare } from "b"
+export component Main() { Down() }"#,
+    );
+    fs.insert_text(
+        "demo/src/both.fret",
+        r#"@fret(1)
+import { Up } from "a"
+import { Down } from "b"
+import { Spare } from "b"
+export component Main() { col { Up()
+    Down() } }"#,
+    );
+    let run = |session: &ProjectCompileSession, fs: &MemoryPackageFs| {
+        session
+            .compile(fs, Path::new("demo"), |path| path.display().to_string())
+            .unwrap()
+    };
+    for order in [
+        ["single", "both", "single", "both"],
+        ["both", "single", "both", "single"],
+    ] {
+        let session = ProjectCompileSession::default();
+        let mut seen = BTreeSet::new();
+        for entry in order {
+            let mut manifest = format!(
+                "[package]\nname='demo'\nrole='app'\nversion='1.0.0'\nentry='src/{entry}.fret'\n[lints]\nunused_import='warn'\n[dependencies]\nb={{path='../b'}}\n"
+            );
+            let mut expected = 1 + u64::from(seen.insert("b"));
+            if entry == "both" {
+                manifest.push_str("a={path='../a'}\n");
+                expected += u64::from(seen.insert("a"));
+            }
+            fs.insert_text("demo/fret.toml", manifest);
+            let cold = run(&ProjectCompileSession::default(), &fs);
+            let warm = run(&session, &fs);
+            assert!(cold.fretb().is_some(), "{:?}", cold.diagnostics);
+            assert!(cold.diagnostics.iter().any(|d| d.code == "unused_import"));
+            assert_eq!(warm.diagnostics, cold.diagnostics, "{entry}");
+            assert!(warm.fretb() == cold.fretb(), "{entry}");
+            assert_eq!(warm.library_query_stats().recomputes, expected, "{entry}");
+        }
+    }
+}
+
 /// Run with --ignored --nocapture to isolate project compilation from the
 /// source-backed blueprint adapter exercised by the executable story batches.
 #[test]

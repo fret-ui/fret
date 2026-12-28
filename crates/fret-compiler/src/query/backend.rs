@@ -30,11 +30,32 @@ pub(crate) struct Inputs {
     pub(crate) dependency_lint_owners: BTreeSet<OwnerId>,
     lint_edges: Vec<MemoKey>,
     rom_edges: Vec<MemoKey>,
-    pub(super) dep_packages: Vec<PackageId>,
+    // IDs are session-local lookup keys. Observable traversal always follows
+    // the current root, then dependency roots and reachable modules by path.
+    pub(crate) package_order: Vec<PackageId>,
+    pub(crate) module_order: Vec<FileId>,
+    pub(crate) module_rank: BTreeMap<FileId, usize>,
     pub(super) reachable_dep_files: Vec<FileId>,
 }
 
+/// Both dependency libraries and the typed bodies of every reachable import
+/// have been populated. Only prepare_rom can construct this view.
+pub(super) struct RomInputs<'a> {
+    root: PackageId,
+    inputs: &'a mut Inputs,
+}
+
+impl RomInputs<'_> {
+    pub(super) fn inputs(&mut self) -> &mut Inputs {
+        self.inputs
+    }
+}
+
 impl Inputs {
+    pub(crate) fn ordered_specs(&self) -> impl Iterator<Item = (PackageId, &PackageSpec)> {
+        self.package_order.iter().map(|&id| (id, &self.specs[&id]))
+    }
+
     pub fn universe(&self) -> SemaUniverse<'_> {
         SemaUniverse {
             catalogs: self.catalogs.as_ref(),
@@ -79,22 +100,10 @@ impl QueryDb {
         };
 
         // 1. Discover package specs reachable from `root`.
-        let mut pending_pkgs = vec![root];
-        while let Some(pkg) = pending_pkgs.pop() {
-            if data.specs.contains_key(&pkg) {
-                continue;
-            }
-            let spec = self
-                .package_spec(pkg)
-                .ok_or(QueryError::MissingPackage(pkg))?
-                .clone();
-            pending_pkgs.extend(spec.dependencies.values().copied().chain(spec.mod_target));
-            if pkg != root {
-                data.dep_packages.push(pkg);
-            }
-            data.specs.insert(pkg, spec);
+        data.package_order = self.package_order(root)?;
+        for &pkg in &data.package_order {
+            data.specs.insert(pkg, self.packages[&pkg].0.clone());
         }
-        data.dep_packages.sort();
 
         // 2. Discover only files reachable from `root` via direct imports (plus Mod target facades).
         let root_spec = data
@@ -146,12 +155,19 @@ impl QueryDb {
             data.rom_edges.push(MemoKey::Global(key));
         }
 
-        for &file in &reachable_files {
+        data.paths = reachable_files
+            .into_iter()
+            .map(|file| (file, self.file_path(file)))
+            .collect();
+        data.module_order = data.paths.keys().copied().collect();
+        data.module_order
+            .sort_unstable_by_key(|file| &data.paths[file]);
+        for (rank, &file) in data.module_order.iter().enumerate() {
+            data.module_rank.insert(file, rank);
             self.items(file)?;
             self.bodies(file)?;
             data.snapshots
                 .insert(file, ModuleSnapshot::new(file, self.lower(file)?));
-            data.paths.insert(file, self.file_path(file));
             let table = self.module_item_table_inner(file)?;
             data.skins.extend(table.skins.clone());
             data.tables.insert(file, table);
@@ -495,32 +511,28 @@ impl QueryDb {
         Ok(data)
     }
 
-    pub(super) fn populate_dep_rom_data(
+    pub(super) fn prepare_rom<'a>(
         &mut self,
         root: PackageId,
-        inputs: &mut Inputs,
-    ) -> Result<(), QueryError> {
+        inputs: &'a mut Inputs,
+    ) -> Result<RomInputs<'a>, QueryError> {
         let ctx = self.catalog_ctx_for_root(root);
-        let deps = inputs.dep_packages.clone();
-        for dep_pkg in deps {
-            if !inputs.libraries.contains_key(&dep_pkg) {
-                let lib = self.compiled_library_inner(dep_pkg, ctx)?;
-                for (&id, c) in &lib.components {
-                    inputs
-                        .contracts
-                        .entry(id)
-                        .or_insert_with(|| Arc::new(c.contract.clone()));
-                }
-                inputs.libraries.insert(dep_pkg, lib);
+        for &dep_pkg in &inputs.package_order[1..] {
+            let lib = self.compiled_library_inner(dep_pkg, ctx)?;
+            for (&id, c) in &lib.components {
+                inputs
+                    .contracts
+                    .entry(id)
+                    .or_insert_with(|| Arc::new(c.contract.clone()));
             }
+            inputs.libraries.insert(dep_pkg, lib);
         }
-        let dep_files = inputs.reachable_dep_files.clone();
-        for file in dep_files {
+        for &file in &inputs.reachable_dep_files {
             inputs
                 .typed
                 .extend(self.module_semantics_inner(file, ctx)?.bodies.clone());
         }
-        Ok(())
+        Ok(RomInputs { root, inputs })
     }
 
     pub(super) fn specialize(
@@ -617,8 +629,7 @@ impl QueryDb {
             .filter(|d| d.severity == Severity::Error)
             .cloned()
             .collect();
-        let dep_packages = inputs.dep_packages.clone();
-        for dep_pkg in dep_packages {
+        for &dep_pkg in &inputs.package_order[1..] {
             let dep_errors = self.package_errors_inner(dep_pkg, ctx)?;
             errors.extend(dep_errors.iter().cloned());
         }
@@ -627,20 +638,21 @@ impl QueryDb {
             return Err(QueryError::PackageLoad(errors));
         }
 
-        self.rom_from_inputs(pkg, &mut inputs, &lut)
+        let prepared = self.prepare_rom(pkg, &mut inputs)?;
+        self.rom_from_inputs(prepared, &lut)
     }
 
     /// Both callers have checked the lint report and each dependency's error
     /// projection. Reuse that exact graph instead of assembling it a second time.
     pub(super) fn rom_from_inputs(
         &mut self,
-        pkg: PackageId,
-        inputs: &mut Inputs,
+        prepared: RomInputs<'_>,
         lut: &ThemeSkinLut<u32>,
     ) -> Result<Arc<crate::hir_emit::Product>, QueryError> {
+        let RomInputs { root: pkg, inputs } = prepared;
         let key = MemoKey::Package(Q::EmitPackageRom, pkg);
         let ctx = self.catalog_ctx_for_root(pkg);
-        for &dep_pkg in &inputs.dep_packages {
+        for &dep_pkg in &inputs.package_order[1..] {
             inputs
                 .rom_edges
                 .push(MemoKey::PackageInCtx(Q::PackageErrors, dep_pkg, ctx));
@@ -652,9 +664,6 @@ impl QueryDb {
 
         let mut precomputed = None;
         if self.needs_compute(key, &inputs.rom_edges)? {
-            if inputs.libraries.len() != inputs.specs.len() {
-                self.populate_dep_rom_data(pkg, inputs)?;
-            }
             precomputed = Some(Arc::new(crate::hir_emit::encode(
                 pkg,
                 inputs,

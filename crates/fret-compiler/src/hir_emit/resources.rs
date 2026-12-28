@@ -33,7 +33,7 @@ impl Image {
         let mut out = Resources::default();
         out.locales.insert(String::new());
         let mut digests = BTreeMap::new();
-        for &pkg in packages {
+        for &pkg in i.package_order.iter().filter(|pkg| packages.contains(pkg)) {
             let spec = i.specs.get(&pkg).ok_or(INVALID)?;
             let m = spec.manifest.as_ref().ok_or(INVALID)?;
             let mut insert = |path: &str, kind: u8| -> Result<u32> {
@@ -261,7 +261,7 @@ pub(crate) fn source_assets(
     let universe = inputs.universe();
     let mut resolver = HirResolver::new(&universe);
     let mut extra = Vec::new();
-    for (&pkg, spec) in &inputs.specs {
+    for (pkg, spec) in inputs.ordered_specs() {
         let Some(m) = &spec.manifest else { continue };
         if !spec.files.keys().any(|file| files.contains(file)) {
             continue;
@@ -329,10 +329,13 @@ pub(crate) fn source_assets(
                 ));
             }
         }
-        for (&file, path) in &spec.files {
-            if !files.contains(&file) {
-                continue;
-            }
+        let mut emitted: Vec<_> = spec
+            .files
+            .iter()
+            .filter(|(file, _)| files.contains(file))
+            .collect();
+        emitted.sort_unstable_by_key(|(_, path)| *path);
+        for (&file, path) in emitted {
             let Some(snap) = inputs.snapshots.get(&file) else {
                 continue;
             };

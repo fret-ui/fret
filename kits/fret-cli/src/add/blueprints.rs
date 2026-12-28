@@ -38,7 +38,8 @@ impl Project {
         self.files.remove(path);
     }
 
-    pub(super) fn validate(&self, catalog: &ProjectCatalog) -> CliResult<()> {
+    /// Validate the entire installation and report the number of library builds.
+    pub(super) fn validate(&self, catalog: &ProjectCatalog) -> CliResult<u64> {
         let mut fs = MemoryPackageFs::new();
         let mut roots = PackageRoots::new();
         for (path, bytes) in &self.files {
@@ -47,7 +48,9 @@ impl Project {
         for package in self.packages.keys() {
             roots.insert(package)?;
         }
+        // One session per installation keeps transitive libraries warm as roots change.
         let session = ProjectCompileSession::default();
+        let mut builds = 0;
         for (id, directory) in &self.packages {
             let compilation = session
                 .compile(&fs, Path::new(directory), |path| {
@@ -60,6 +63,7 @@ impl Project {
                         .unwrap_or_else(|| path.display().to_string())
                 })
                 .ok_or_else(|| format!("cannot compile registry package {id}"))?;
+            builds += compilation.library_query_stats().recomputes;
             if let Some(issue) = crate::check::project_errors(&compilation, &roots, catalog)
                 .into_iter()
                 .next()
@@ -67,7 +71,7 @@ impl Project {
                 return Err(issue.to_string().into());
             }
         }
-        Ok(())
+        Ok(builds)
     }
 }
 
@@ -215,4 +219,43 @@ fn relative_reference(from: &str, to: &str) -> String {
         to.next();
     }
     from.map(|_| "..").chain(to).collect::<Vec<_>>().join("/")
+}
+
+#[test]
+fn installation_builds_each_shared_transitive_library_once() -> CliResult<()> {
+    let mut project = Project {
+        files: BTreeMap::new(),
+        packages: BTreeMap::new(),
+    };
+    for (name, dep) in [
+        ("a", Some("widgets")),
+        ("b", Some("widgets")),
+        ("widgets", Some("base")),
+        ("base", None),
+    ] {
+        let id = format!("@demo/{name}");
+        let directory = format!("demo/{name}");
+        let mut manifest = format!(
+            "[package]\nname='{id}'\nversion='1.0.0'\nrole='library'\n[exports]\n'.'='src/index.fret'\n"
+        );
+        let source = if let Some(dep) = dep {
+            manifest.push_str(&format!(
+                "[dependencies]\n'@demo/{dep}'={{path='../{dep}'}}\n"
+            ));
+            format!("@fret(1)\nexport import {{ Widget }} from \"@demo/{dep}\"")
+        } else {
+            "@fret(1)\nexport component Widget() { row }".to_owned()
+        };
+        project
+            .files
+            .insert(join(&directory, MANIFEST_FILENAME), manifest.into_bytes());
+        project
+            .files
+            .insert(join(&directory, "src/index.fret"), source.into_bytes());
+        project.packages.insert(id, directory);
+    }
+    // The two consumers sort before both dependencies. Their combined closure
+    // has exactly four unique packages, including the later standalone roots.
+    assert_eq!(project.validate(&ProjectCatalog::default())?, 4);
+    Ok(())
 }

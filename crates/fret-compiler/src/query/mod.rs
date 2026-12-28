@@ -356,7 +356,8 @@ pub struct QueryDb {
     control_catalog: (Option<crate::catalog::ControlCatalog>, Revision),
     host_tags: (Arc<[String]>, Revision),
     catalogs: BTreeMap<PackageId, library::LoadedCatalogs>,
-    catalog_digests: BTreeMap<PackageId, [u8; 32]>,
+    package_catalogs:
+        BTreeMap<PackageId, Result<crate::catalog::ControlCatalog, CompilerDiagnostic>>,
     package_ids: BTreeMap<String, PackageId>,
     file_ids: BTreeMap<String, FileId>,
     next_pkg: u32,
@@ -405,7 +406,7 @@ impl QueryDb {
             control_catalog: (None, 0),
             host_tags: (Arc::default(), 0),
             catalogs: BTreeMap::new(),
-            catalog_digests: BTreeMap::new(),
+            package_catalogs: BTreeMap::new(),
             package_ids: BTreeMap::new(),
             file_ids: BTreeMap::new(),
             next_pkg: 0,
@@ -463,6 +464,7 @@ impl QueryDb {
     /// Remove a package specification and invalidate package readers.
     pub fn remove_package(&mut self, package: PackageId) {
         if self.packages.remove(&package).is_some() {
+            self.package_catalogs.remove(&package);
             self.revision += 1;
             self.catalogs
                 .retain(|_, catalogs| !catalogs.contains(package));
@@ -556,6 +558,7 @@ impl QueryDb {
     /// mutating `self.revision`, collapsing empty or globally overridden roots to
     /// [`CatalogCtxId::EMPTY`].
     pub(super) fn catalog_ctx_for_root(&mut self, root: PackageId) -> CatalogCtxId {
+        self.ensure_catalog_view(root);
         if self.control_catalog.0.is_some() {
             return CatalogCtxId::EMPTY;
         }
@@ -596,6 +599,20 @@ impl QueryDb {
     /// derived queries these cannot be evicted while callers retain file IDs.
     pub fn graph_input_count(&self) -> usize {
         self.file_ids.len() + self.package_ids.len() + self.catalog_ctx_ids.len()
+    }
+
+    /// Raw source and resource bytes still held by all registered graph inputs,
+    /// including packages no longer reachable from the last compiled root.
+    pub fn graph_input_bytes(&self) -> usize {
+        self.sources
+            .values()
+            .map(|(source, _)| source.len())
+            .chain(
+                self.packages
+                    .values()
+                    .flat_map(|(spec, _)| spec.resources.values().map(|bytes| bytes.len())),
+            )
+            .fold(0, usize::saturating_add)
     }
 
     /// Inspect one family of query counters.

@@ -60,7 +60,8 @@ pub(crate) fn unresolved(
         }
     }
     let mut errors = Vec::new();
-    for (&file, snap) in &i.snapshots {
+    for &file in &i.module_order {
+        let snap = &i.snapshots[&file];
         for (item, h) in snap.items().items().iter() {
             let Some(b) = snap.hir().body(item) else {
                 continue;

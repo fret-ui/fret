@@ -124,61 +124,37 @@ pub(crate) struct PackageCatalogs {
     host_tags: BTreeSet<String>,
 }
 
-impl PackageCatalogs {
-    pub(crate) fn load_packages(
+impl ControlCatalog {
+    pub(crate) fn load(
         fs: &dyn PackageFs,
-        packages: &[(String, Option<Arc<crate::PackageManifest>>)],
-        root: usize,
+        root: &str,
+        manifest: &crate::PackageManifest,
+    ) -> Result<Self, CompilerDiagnostic> {
+        let Some(controls) = &manifest.controls else {
+            return Ok(Self::default());
+        };
+        let path = crate::model::resources::join_path(root, &controls.catalog);
+        fs.source_text(&path)
+            .ok_or_else(|| CatalogError("cannot read control catalog as UTF-8".into()))
+            .and_then(|source| Self::from_json(&source))
+            .map_err(|error| CompilerDiagnostic::error("E608", path, None, error.to_string()))
+    }
+}
+
+impl PackageCatalogs {
+    pub(crate) fn compose(
+        catalogs: Vec<ControlCatalog>,
         supplied: Option<&ControlCatalog>,
-        host_tags: &[String],
-    ) -> (Self, Vec<CompilerDiagnostic>) {
-        let mut diagnostics = Vec::new();
-        let catalogs = packages
-            .iter()
-            .enumerate()
-            .map(|(index, (package_root, manifest))| {
-                let Some(controls) = manifest
-                    .as_ref()
-                    .and_then(|manifest| manifest.controls.as_ref())
-                else {
-                    return ControlCatalog::default();
-                };
-                let path = if package_root.is_empty() {
-                    controls.catalog.clone()
-                } else {
-                    format!(
-                        "{}/{}",
-                        package_root.trim_end_matches('/'),
-                        controls.catalog
-                    )
-                };
-                let catalog = fs
-                    .source_text(&path)
-                    .ok_or_else(|| CatalogError("cannot read control catalog as UTF-8".into()))
-                    .and_then(|source| ControlCatalog::from_json(&source));
-                catalog.unwrap_or_else(|error| {
-                    if index == root && supplied.is_some() {
-                        return ControlCatalog::default();
-                    }
-                    diagnostics.push(CompilerDiagnostic::error(
-                        "E608",
-                        path,
-                        None,
-                        error.to_string(),
-                    ));
-                    ControlCatalog::default()
-                })
-            })
-            .collect();
+        tags: &[String],
+    ) -> Self {
         let mut loaded = Self {
+            manifest_root: catalogs[0].clone(),
             catalogs,
-            root,
-            manifest_root: ControlCatalog::default(),
+            root: 0,
             host_tags: BTreeSet::new(),
         };
-        loaded.manifest_root = loaded.catalogs.get(root).cloned().unwrap_or_default();
-        loaded.set_globals(supplied, host_tags);
-        (loaded, diagnostics)
+        loaded.set_globals(supplied, tags);
+        loaded
     }
 
     pub(crate) fn set_globals(&mut self, supplied: Option<&ControlCatalog>, tags: &[String]) {
@@ -227,32 +203,9 @@ impl PackageCatalogs {
         (!self.manifest_root.0.is_empty()).then_some(self.manifest_root.1)
     }
 
-    pub(crate) fn own_digest(&self, package: usize) -> [u8; 32] {
-        self.catalogs.get(package).map_or([0; 32], |c| c.1)
-    }
-
     #[cfg(test)]
     pub(crate) fn has_host_tag(&self, name: &str) -> bool {
         self.host_tags.contains(name)
-    }
-
-    pub(crate) fn fingerprint_for(&self, package: usize) -> [u8; 32] {
-        let mut hasher = crate::Blake3Hasher::new();
-        hasher.update(b"fret-catalog-fp-v1");
-        if let Some(local) = self.catalogs.get(package) {
-            hasher.update(&local.1);
-        }
-        if package != self.root
-            && let Some(root) = self.catalogs.get(self.root)
-        {
-            hasher.update(&root.1);
-        }
-        hasher.update(&(self.host_tags.len() as u64).to_le_bytes());
-        for tag in &self.host_tags {
-            hasher.update(&(tag.len() as u64).to_le_bytes());
-            hasher.update(tag.as_bytes());
-        }
-        hasher.finalize()
     }
 }
 

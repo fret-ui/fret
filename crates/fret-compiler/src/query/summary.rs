@@ -717,17 +717,6 @@ impl QueryDb {
             if graph.contains_key(&c) {
                 continue;
             }
-            // A verified non-generic callee already supplies both facts any caller
-            // can consume. Generic instantiation also needs its children's contracts.
-            if let Some(Value::CompContract(contract)) =
-                self.current(MemoKey::ItemInCtx(Q::ComponentContract, c, ctx))
-                && contract.type_parameters.is_empty()
-                && self
-                    .current(MemoKey::ItemInCtx(Q::ComponentSummary, c, ctx))
-                    .is_some()
-            {
-                continue;
-            }
             let _ = self.item_body_inner(c)?;
             let tree = self.items(c.file)?;
             let hir = self.bodies(c.file)?;
@@ -774,6 +763,18 @@ impl QueryDb {
         let sccs = component_sccs(&graph);
 
         for group in sccs {
+            // A cached member can still close a back edge to an uncached caller.
+            // Reuse only after discovery, and only for an entire verified SCC.
+            if group.iter().all(|&member| {
+                self.current(MemoKey::ItemInCtx(Q::ComponentContract, member, ctx))
+                    .is_some()
+                    && (!need_summary.contains(&member)
+                        || self
+                            .current(MemoKey::ItemInCtx(Q::ComponentSummary, member, ctx))
+                            .is_some())
+            }) {
+                continue;
+            }
             let is_cyclic = group.len() > 1
                 || group
                     .first()

@@ -87,7 +87,7 @@ impl QueryDb {
         self.set_pack_mod(pack_mod);
 
         let mut output = CompileOutput {
-            diagnostics: project.load_diagnostics.clone(),
+            diagnostics: self.load_diagnostics(project),
             ..CompileOutput::default()
         };
 
@@ -164,8 +164,7 @@ impl QueryDb {
 
         // Collect dependency error diagnostics (matching backend::rom).
         let ctx = self.catalog_ctx_for_root(root);
-        let dep_packages = inputs.dep_packages.clone();
-        for dep_pkg in dep_packages {
+        for &dep_pkg in &inputs.package_order[1..] {
             match self.request(|db| db.package_errors_inner(dep_pkg, ctx)) {
                 Ok(errors) => output.diagnostics.extend(errors.iter().cloned()),
                 Err(error) => output
@@ -183,31 +182,35 @@ impl QueryDb {
         }
 
         // Compute per-package ManifestUsageReport and run manifest hygiene lints.
-        if let Err(error) = self.request(|db| db.populate_dep_rom_data(root, &mut inputs)) {
-            output
-                .diagnostics
-                .extend(self.query_error_diagnostics(error, &root_spec.root));
-            return output;
-        }
-        let mut usage_by_pkg = collect_package_usage(&inputs);
-        let emitted_files = emission_file_closure(&inputs, root);
+        let mut prepared = match self.prepare_rom(root, &mut inputs) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                output
+                    .diagnostics
+                    .extend(self.query_error_diagnostics(error, &root_spec.root));
+                return output;
+            }
+        };
+        let ready = prepared.inputs();
+        let mut usage_by_pkg = collect_package_usage(ready);
+        let emitted_files = emission_file_closure(ready, root);
         let mut resolved_paths = BTreeMap::new();
         let extra = crate::hir_emit::resources::source_assets(
-            &inputs,
+            ready,
             fs,
             &emitted_files,
             &mut usage_by_pkg,
             &mut output.diagnostics,
             &mut resolved_paths,
         );
-        inputs.extra_assets = extra;
-        inputs.asset_paths = resolved_paths;
+        ready.extra_assets = extra;
+        ready.asset_paths = resolved_paths;
         if let Some(root_usage) = usage_by_pkg.get(&root) {
             output.usage = root_usage.clone();
         }
-        let partial_host_libraries = compute_partial_host_libraries(&inputs, root, &emitted_files);
+        let partial_host_libraries = compute_partial_host_libraries(ready, root, &emitted_files);
 
-        for (&pkg_id, pkg_spec) in &inputs.specs {
+        for (pkg_id, pkg_spec) in ready.ordered_specs() {
             let Some(manifest) = pkg_spec.manifest.as_ref() else {
                 continue;
             };
@@ -215,7 +218,7 @@ impl QueryDb {
             for &file in pkg_spec
                 .files
                 .keys()
-                .filter(|file| !inputs.snapshots.contains_key(file))
+                .filter(|file| !ready.snapshots.contains_key(file))
             {
                 if let Ok(tree) = self.item_tree(file) {
                     usage.used_dependencies.extend(
@@ -257,7 +260,7 @@ impl QueryDb {
         }
 
         if root_manifest.role == PackageRole::Library {
-            let Some(asset_paths) = check_library_resources(&inputs, &opts.mount_profile) else {
+            let Some(asset_paths) = check_library_resources(ready, &opts.mount_profile) else {
                 output.diagnostics.push(CompilerDiagnostic::error(
                     "W603",
                     manifest_path(&root_spec.root),
@@ -266,28 +269,28 @@ impl QueryDb {
                 ));
                 return output;
             };
-            let _ = self.populate_interface_snapshots(&mut inputs);
+            let _ = self.populate_interface_snapshots(ready);
             if collect_contracts {
-                output.component_contracts = crate::component_contracts::from_hir_inputs(&inputs);
+                output.component_contracts = crate::component_contracts::from_hir_inputs(ready);
             }
-            let interface = crate::hir_emit::library::library_interface(&inputs, root);
+            let interface = crate::hir_emit::library::library_interface(ready, root);
             output.library_api_snapshot = Some(interface.library_snapshot());
             output.public_interface = Some(interface);
             output.asset_paths = asset_paths;
             output.material_shaders =
                 crate::hir_emit::material_meta::collect_library_material_shaders(
-                    &inputs,
+                    ready,
                     &mut output.diagnostics,
                 );
             return output;
         }
 
         // App or Mod: run/reuse memoized position-independent `Product`.
-        let product = match if inputs.extra_assets.is_empty() && inputs.asset_paths.is_empty() {
-            self.request(|db| db.rom_from_inputs(root, &mut inputs, &lut))
+        let product = match if ready.extra_assets.is_empty() && ready.asset_paths.is_empty() {
+            self.request(|db| db.rom_from_inputs(prepared, &lut))
         } else {
-            lut.freeze_a(&inputs)
-                .and_then(|legacy| crate::hir_emit::encode(root, &inputs, &legacy))
+            lut.freeze_a(ready)
+                .and_then(|legacy| crate::hir_emit::encode(root, ready, &legacy))
                 .map(Arc::new)
         } {
             Ok(product) => product,

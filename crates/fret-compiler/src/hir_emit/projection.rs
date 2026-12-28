@@ -449,7 +449,10 @@ impl Image {
                 let ty = self
                     .types
                     .reserve_nominal(
-                        (sym.file.raw() as usize, count(decl.index())?),
+                        (
+                            *i.module_rank.get(&sym.file).ok_or(INVALID)?,
+                            count(decl.index())?,
+                        ),
                         kind,
                         name,
                         args,

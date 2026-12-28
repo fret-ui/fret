@@ -464,7 +464,10 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
                                     if !used_entry_names.contains(&base) {
                                         base
                                     } else {
-                                        format!("{base}@{}", sym.owner.file.raw())
+                                        format!(
+                                            "{base}@{}",
+                                            i.module_rank.get(&sym.owner.file).ok_or(INVALID)?
+                                        )
                                     }
                                 };
                                 used_entry_names.insert(preferred.clone());
