@@ -552,6 +552,12 @@ impl SnippetSession {
     pub fn linked(&self, selection: &SelectionSet) -> bool {
         self.linked.as_ref() == Some(selection)
     }
+    pub fn can_map_parallel(&self, before: &SelectionSet) -> bool {
+        self.active() && self.linked.as_ref().is_none_or(|linked| linked == before)
+    }
+    pub fn detach_mirrors(&mut self) {
+        self.linked = None;
+    }
     pub fn map_boundaries(&mut self, map: impl Fn(usize) -> usize, after: &SelectionSet) {
         for (stop, _) in &mut self.stops {
             stop.range = map(stop.range.start)..map(stop.range.end);
@@ -564,7 +570,12 @@ impl SnippetSession {
         self.linked = None;
         for (s, _) in &mut self.stops {
             let start = desc.map_pos(s.range.start, MapAssoc::After);
-            s.range = start..desc.map_pos(s.range.end, MapAssoc::Before).max(start);
+            let end = desc.map_pos(s.range.end, MapAssoc::Before);
+            if !s.range.is_empty() && end <= start {
+                *self = Self::default();
+                return;
+            }
+            s.range = start..end.max(start);
         }
     }
 }

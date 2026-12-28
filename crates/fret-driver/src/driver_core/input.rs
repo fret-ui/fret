@@ -45,6 +45,27 @@ pub fn dispatch_cleanup(
         scroll,
         pointer: (device, press),
     } = input;
+    // Cleanup has no controller callback to complete a deferred handoff.
+    let cancelled;
+    let event = if let InputEvent::TrackpadScroll {
+        id,
+        point,
+        modifiers,
+        phase: fret_core::ScrollPhase::Ended | fret_core::ScrollPhase::Cancelled,
+        ..
+    } = *event
+    {
+        cancelled = InputEvent::TrackpadScroll {
+            id,
+            point,
+            modifiers,
+            phase: fret_core::ScrollPhase::Cancelled,
+            delta: [0.; 2],
+        };
+        &cancelled
+    } else {
+        event
+    };
     let device = press
         .map(|press| press.device)
         .or(device)
@@ -80,7 +101,7 @@ pub fn dispatch_cleanup(
     let mut response = if let Some(scroll) = scroll {
         tree.dispatch_scroll_sample_with_options(
             root,
-            scroll.sample,
+            scroll.routed(event).sample,
             scroll.modifiers,
             Default::default(),
         )

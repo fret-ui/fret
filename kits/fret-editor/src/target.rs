@@ -210,8 +210,7 @@ impl EditorView {
             .ok_or(Error::InvalidBoundary)
     }
     pub(super) fn initialize_target(&mut self) {
-        self.input.session =
-            TextTargetStamp::new(NEXT.fetch_add(1, Ordering::Relaxed), 1, Default::default());
+        self.input.session = TextTargetStamp::new(next_incarnation(), 1, Default::default());
         self.frame.rope = self.rope.clone();
         self.frame.revision = self.revision;
         self.frame.primary = self.selection.primary();
@@ -221,12 +220,24 @@ impl EditorView {
     }
     /// Attach a host-issued target and seat identity.
     pub fn attach_input(&mut self, target: TextTargetStamp) {
+        if self.input.session == target {
+            return;
+        }
+        self.ide.pending.clear();
         self.input.session = target;
         self.frame.stamp.target = target;
         if let Some(p) = &mut self.input.pending {
             p.stamp.target = target;
         }
-        self.frame.incarnation += 1;
+        // Focus can attach the seat during a body press. Only the previous
+        // publication's overlay capture belongs to the old attachment.
+        if matches!(self.pointer.drag_mode, DragMode::Overlay(_)) {
+            self.pointer_up();
+        }
+        self.frame.hits.clear();
+        self.frame.completion.bounds = None;
+        self.needs_layout = true;
+        self.frame.incarnation = next_incarnation();
     }
     /// Suppress all surrounding-text and accessible-text exports immediately.
     pub fn set_protected(&mut self, value: bool) {
@@ -234,6 +245,7 @@ impl EditorView {
             return;
         }
         self.cancel_preedit();
+        self.ide.pending.clear();
         self.input.protected = value;
         self.input.session.session_gen += 1;
         // Do not re-expose a previously protected publication before a fresh
@@ -253,7 +265,11 @@ impl EditorView {
         let origin = if f.protected {
             0
         } else if f.preedit.is_some() {
-            f.ime().window_rope_bytes().start
+            WindowedImeRequest::new(&f.rope, f.revision, f.primary)
+                .with_visible_bytes(f.window.clone())
+                .with_preedit(f.preedit.as_ref(), f.mark)
+                .with_config(f.projection)
+                .origin()
         } else {
             crate::projection::compute_bounded_window_bytes(
                 &f.rope,
@@ -275,7 +291,7 @@ impl EditorView {
             || stamp.content.doc_rev != f.stamp.content.doc_rev
             || stamp.composition != f.stamp.composition
         {
-            f.incarnation = NEXT.fetch_add(1, Ordering::Relaxed);
+            f.incarnation = next_incarnation();
         }
         f.stamp = stamp;
     }
@@ -381,6 +397,35 @@ impl EditorView {
     }
 }
 impl TextInputTarget for EditorView {
+    fn retire_surface(&mut self) {
+        {
+            let mut store = self.store.borrow_mut();
+            store.cancel_view_proposals(self.key);
+            if let Some(g) = store
+                .view(self.key)
+                .and_then(|v| v.composition())
+                .map(ActiveComposition::generation)
+            {
+                store.cancel_composition(self.key, g);
+            }
+        }
+        self.cancel_preedit();
+        self.ide.pending.clear();
+        self.ide.transition = None;
+        self.ide.completion = None;
+        self.ide.snippet = Default::default();
+        self.pointer_up();
+        self.blink.focused = false;
+        self.input.generation = None;
+        self.input.session.session_gen = self.input.session.session_gen.wrapping_add(1);
+        self.node = None;
+        self.frame = Default::default();
+        self.frame.protected = true;
+        self.freeze_target();
+        self.frame.incarnation = next_incarnation();
+        self.needs_layout = true;
+    }
+
     fn input_status(&self) -> TextInputStatus {
         if !self.is_attached() {
             return TextInputStatus::new(Default::default(), true, true);
@@ -597,6 +642,7 @@ impl TextInputTarget for EditorView {
         text: &str,
         time_ns: u64,
     ) -> Result<TextInputOutcome, Error> {
+        self.last_commit_result = None;
         self.check_current()?;
         self.live_stamp().validate_selection(expected)?;
         if self.input.ime_preedit.is_some() {
@@ -612,6 +658,7 @@ impl TextInputTarget for EditorView {
         Ok(TextInputOutcome::Applied)
     }
     fn apply_input(&mut self, request: TextInputRequest) -> Result<TextInputOutcome, Error> {
+        self.last_commit_result = None;
         self.check_current()?;
         request.validate_stamp(self.live_stamp())?;
         use TextInputRequest::*;
@@ -1098,6 +1145,7 @@ impl TextA11ySource for EditorView {
         ))
     }
     fn apply_a11y_action(&mut self, action: TextA11yAction) -> Result<TextInputOutcome, Error> {
+        self.last_commit_result = None;
         if self.input.pending.is_some() {
             return Err(Error::PendingLayout);
         }

@@ -163,6 +163,7 @@ impl EditorView {
             && let StepResult::Done(_) = worker.step(budget)
         {
             self.background.matches = worker.matches().to_vec();
+            self.invalidate_overview_cache();
             self.background.search = None;
             self.needs_layout = true;
         }

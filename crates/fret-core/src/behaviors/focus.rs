@@ -1199,6 +1199,16 @@ impl UiTree {
         self.focus_in(root, seat, Some(id), FocusCause::Navigated)
     }
 
+    /// Revoke all seats focused on this node while leaving sibling focus intact.
+    pub fn clear_focus_for_node(&mut self, node: NodeId) {
+        let seats = self
+            .focused_seats()
+            .filter_map(|(s, n)| (n == node).then_some(s))
+            .collect::<Vec<_>>();
+        for seat in seats {
+            self.clear_focus_for_seat(seat);
+        }
+    }
     /// Clears the target for one seat through the normal focus transition path.
     pub fn clear_focus_for_seat(&mut self, seat: SeatId) {
         let surface = self.focus_surface(seat);

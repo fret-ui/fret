@@ -25,7 +25,21 @@ impl Inspector {
         if let Some(gesture) = gesture {
             let shift =
                 matches!(event, InputEvent::KeyDown { stroke, .. } if stroke.modifiers.shift);
-            if self.command(gesture, shift, &mut ui.tree, clipboard, text) {
+            let repaint = if let TextGesture::Scroll(delta) = gesture {
+                let point = match *event {
+                    InputEvent::Wheel { point, .. } | InputEvent::TrackpadScroll { point, .. } => {
+                        point
+                    }
+                    _ => unreachable!("scroll gesture requires a wheel event"),
+                };
+                let rest = self.surface.scroll_at(point, delta);
+                self.bridge
+                    .finish_wheel_remainder(ui, event, response, delta, rest);
+                rest != delta
+            } else {
+                self.command(gesture, shift, &mut ui.tree, clipboard, text)
+            };
+            if repaint {
                 self.bridge.invalidate_geometry();
                 ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
             }
@@ -59,15 +73,17 @@ impl Inspector {
                 column,
                 time_ns,
             } => {
-                return view
-                    .pointer_down(
-                        point,
-                        clicks,
-                        EditorModifiers::new(extend, toggle, column),
-                        time_ns,
-                        text,
-                    )
-                    .needs_repaint;
+                let outcome = view.pointer_down(
+                    point,
+                    clicks,
+                    EditorModifiers::new(extend, toggle, column),
+                    time_ns,
+                    text,
+                );
+                if outcome.press_owner != fret_editor::PointerPressOwner::Text {
+                    self.bridge.cancel_deferred_alt();
+                }
+                return outcome.needs_repaint;
             }
             Motion {
                 point,
@@ -85,7 +101,6 @@ impl Inspector {
                 return view.pointer_move(point, text).needs_repaint;
             }
             Release => view.pointer_up(),
-            Scroll([x, y]) => view.scroll_by(x.into(), y.into()),
             Copy | Cut => {
                 let mut ranges = view.selection().iter().filter(|r| !r.is_collapsed());
                 let chunks = ranges.by_ref().enumerate().flat_map(|(i, r)| {
@@ -203,5 +218,82 @@ impl Inspector {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::MockClipboard;
+    use super::super::GalleryTheme;
+    use super::*;
+    use fret_core::{
+        FocusMode, Modifiers, NodeKind, NodeStyle, PointerButton, PointerId,
+        layout::{LayoutPass, Length, ViewportMetrics},
+    };
+    use fret_editor::{CompletionItem, CompletionSession};
+    #[test]
+    fn alt_completion_press_never_restarts_a_column_drag() {
+        let mut tree = UiTree::new();
+        let root = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| {
+                s.width = Length::Px(600.);
+                s.height = Length::Px(300.);
+                s.focus_mode = FocusMode::All;
+            }),
+        );
+        let mut inspector = Inspector::mount(&mut tree, root, "\n\n\n\n", GalleryTheme::Dark);
+        tree.layout(LayoutPass::new(ViewportMetrics::new([600., 300.])));
+        tree.set_focus(Some(root));
+        tree.set_input_modifiers(Modifiers {
+            alt: true,
+            ..Default::default()
+        });
+        let mut cache = TextLayoutCache::default();
+        inspector.surface.start_completion(CompletionSession::new(
+            vec![CompletionItem::snippet("item", "${1:ok}$0")],
+            "",
+        ));
+        let popup = inspector
+            .surface
+            .prepare_frame(tree.bounds(root).unwrap(), &mut cache)
+            .completion_bounds()
+            .unwrap();
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+        let id = PointerId::Mouse;
+        let point = [popup.x + 5., popup.y + 5.];
+        for e in [
+            InputEvent::PointerDown {
+                id,
+                point,
+                button: PointerButton::Primary,
+            },
+            InputEvent::PointerMove {
+                id,
+                point: [point[0] + 80., point[1] + 60.],
+                delta: [80., 60.],
+            },
+        ] {
+            let mut r = ui.tree.dispatch(root, e.clone(), Default::default());
+            if matches!(e, InputEvent::PointerDown { .. }) {
+                assert!(
+                    ui.tree
+                        .pointer_press_modifiers_for_device(r.pointer_device, id)
+                        .unwrap()
+                        .alt
+                );
+            }
+            inspector.input(
+                &mut ui,
+                &e,
+                &mut r,
+                &mut MockClipboard::default(),
+                &mut cache,
+            );
+            assert_eq!(inspector.surface.revision(), 1);
+            assert_eq!(inspector.surface.rope(), "ok\n\n\n\n");
+            assert!(inspector.surface.snippet_active());
+            assert_eq!(inspector.surface.selection().primary().range(), 0..2);
+        }
     }
 }

@@ -18,6 +18,341 @@ pub enum LineWrapMode {
     /// Extended grapheme aligned chunks, independently broken and reordered.
     DegradedChunked,
 }
+/// Stable band identity within a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId(u64, bool);
+impl BlockId {
+    pub(crate) fn legacy(line: usize) -> Self {
+        Self(line as u64, true)
+    }
+    /// Wrap a caller-assigned identifier.
+    pub const fn new(value: u64) -> Self {
+        Self(value, false)
+    }
+    /// Caller-assigned identifier.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+/// Identity for replacing or retiring a family of bands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockOwnerId(u64);
+impl BlockOwnerId {
+    /// Wrap a caller-assigned identifier.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+    /// Caller-assigned identifier.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+/// Stable identity of an interactive region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OverlayHitId(u64);
+impl OverlayHitId {
+    /// Wrap a caller-assigned identifier.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+    /// Caller-assigned identifier.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+/// Application action associated with a region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OverlayActionId(u64);
+impl OverlayActionId {
+    /// Wrap a caller-assigned identifier.
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+    /// Caller-assigned identifier.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+}
+/// Anchor relative to the entire document or a logical source line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockPlacement {
+    /// Above the first line and its bands.
+    DocumentStart,
+    /// Immediately above the line's text.
+    BeforeLine(usize),
+    /// Immediately below the line's text.
+    AfterLine(usize),
+    /// Below the last visible line and its bands.
+    DocumentEnd,
+}
+/// Whether space contributes to intrinsic group height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockBandKind {
+    /// Intrinsic space for content such as a lens or peek editor.
+    Content,
+    /// Extrinsic space supplied by an alignment coordinator.
+    AlignmentPadding,
+}
+/// Owned vertical reservation. Multiple bands stack by order and ID within their placement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockBand {
+    pub(crate) id: BlockId,
+    pub(crate) owner: BlockOwnerId,
+    pub(crate) placement: BlockPlacement,
+    pub(crate) order: i32,
+    pub(crate) height: f32,
+    pub(crate) kind: BlockBandKind,
+    pub(crate) hide_when_folded: bool,
+}
+impl BlockBand {
+    /// Create an intrinsic band hidden by folds. Reject non-finite or negative heights.
+    pub fn new(
+        id: BlockId,
+        owner: BlockOwnerId,
+        placement: BlockPlacement,
+        height: f32,
+    ) -> Option<Self> {
+        (height.is_finite() && height >= 0.).then_some(Self {
+            id,
+            owner,
+            placement,
+            height,
+            order: 0,
+            kind: BlockBandKind::Content,
+            hide_when_folded: true,
+        })
+    }
+    /// Set stacking priority.
+    pub fn with_order(mut self, order: i32) -> Self {
+        self.order = order;
+        self
+    }
+    /// Choose intrinsic content or alignment padding.
+    pub fn with_kind(mut self, kind: BlockBandKind) -> Self {
+        self.kind = kind;
+        self
+    }
+    /// If false, project folded anchors onto the visible header.
+    pub fn with_hide_when_folded(mut self, hide: bool) -> Self {
+        self.hide_when_folded = hide;
+        self
+    }
+    /// Stable band identity.
+    pub fn id(&self) -> BlockId {
+        self.id
+    }
+    /// Contributing owner.
+    pub fn owner(&self) -> BlockOwnerId {
+        self.owner
+    }
+    /// Source anchor.
+    pub fn placement(&self) -> BlockPlacement {
+        self.placement
+    }
+    /// Stacking priority, lower first.
+    pub fn order(&self) -> i32 {
+        self.order
+    }
+    /// Reserved pixels.
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+    /// Height category.
+    pub fn kind(&self) -> BlockBandKind {
+        self.kind
+    }
+    /// Whether hidden anchors suppress their bands.
+    pub fn hide_when_folded(&self) -> bool {
+        self.hide_when_folded
+    }
+}
+/// Frozen band geometry in surface coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PreparedBand {
+    pub(crate) band: BlockBand,
+    pub(crate) rect: Rect,
+    pub(crate) clipped_rect: Rect,
+}
+impl PreparedBand {
+    /// Source band.
+    pub fn band(&self) -> BlockBand {
+        self.band
+    }
+    /// Complete rectangle.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+    /// Intersection with the code viewport.
+    pub fn clipped_rect(&self) -> Rect {
+        self.clipped_rect
+    }
+}
+/// Independent contributions to one projected line, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RowHeightBreakdown {
+    pub(crate) line: usize,
+    pub(crate) natural_content: f64,
+    pub(crate) content_bands_before: f64,
+    pub(crate) content_bands_after: f64,
+    pub(crate) alignment_padding_before: f64,
+    pub(crate) alignment_padding_after: f64,
+    pub(crate) measured: bool,
+}
+impl RowHeightBreakdown {
+    /// Height an alignment coordinator should use as its input.
+    pub fn intrinsic_height(&self) -> f32 {
+        (self.natural_content + self.content_bands_before + self.content_bands_after) as f32
+    }
+    pub(crate) fn leading(&self) -> f64 {
+        self.content_bands_before + self.alignment_padding_before
+    }
+    pub(crate) fn total(&self) -> f64 {
+        self.leading()
+            + self.natural_content
+            + self.content_bands_after
+            + self.alignment_padding_after
+    }
+    /// Source line.
+    pub fn line(&self) -> usize {
+        self.line
+    }
+    /// Text height excluding every band.
+    pub fn natural_content(&self) -> f32 {
+        self.natural_content as f32
+    }
+    /// Intrinsic leading reservations.
+    pub fn content_bands_before(&self) -> f32 {
+        self.content_bands_before as f32
+    }
+    /// Intrinsic trailing reservations.
+    pub fn content_bands_after(&self) -> f32 {
+        self.content_bands_after as f32
+    }
+    /// Extrinsic leading padding.
+    pub fn alignment_padding_before(&self) -> f32 {
+        self.alignment_padding_before as f32
+    }
+    /// Extrinsic trailing padding.
+    pub fn alignment_padding_after(&self) -> f32 {
+        self.alignment_padding_after as f32
+    }
+    /// True when no wrap chunks remain estimated.
+    pub fn measured(&self) -> bool {
+        self.measured
+    }
+}
+/// Frozen pointer target. Later painted regions win ties.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlayHitRegion {
+    pub(crate) attachment: fret_core::text::TextTargetStamp,
+    pub(crate) layer: Option<LayerHandle>,
+    pub(crate) generation: u64,
+    pub(crate) emission: usize,
+    pub(crate) id: OverlayHitId,
+    pub(crate) bounds: Rect,
+    pub(crate) action: OverlayActionId,
+    pub(crate) z_order: i32,
+}
+impl OverlayHitRegion {
+    /// Construct one region in the same coordinates used for painting.
+    pub fn new(id: OverlayHitId, bounds: Rect, action: OverlayActionId, z_order: i32) -> Self {
+        Self {
+            id,
+            bounds,
+            action,
+            z_order,
+            attachment: Default::default(),
+            layer: None,
+            generation: 0,
+            emission: 0,
+        }
+    }
+    /// Region identity.
+    pub fn id(&self) -> OverlayHitId {
+        self.id
+    }
+    /// Surface rectangle.
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+    /// Host action.
+    pub fn action(&self) -> OverlayActionId {
+        self.action
+    }
+    /// Registering layer, once the region has been frozen.
+    pub fn layer(&self) -> Option<LayerHandle> {
+        self.layer
+    }
+    /// Publication in which this action was offered.
+    pub fn publication_generation(&self) -> u64 {
+        self.generation
+    }
+    /// Higher values receive input first within the same layer.
+    pub fn z_order(&self) -> i32 {
+        self.z_order
+    }
+}
+/// Work performed by the most recent preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EditorFrameTelemetry {
+    pub(crate) alignment_rounds: u64,
+    pub(crate) visited_bands: usize,
+    pub(crate) extent_visits: usize,
+    pub(crate) migrated_bands: usize,
+    pub(crate) reprojected_rows: usize,
+    pub(crate) extent_rebuilds: u64,
+    pub(crate) paragraph_hits: usize,
+    pub(crate) paragraph_misses: usize,
+    pub(crate) offscreen_measurements: usize,
+    pub(crate) anchor_compensation_px: f64,
+    pub(crate) layout_generation: u64,
+}
+impl EditorFrameTelemetry {
+    /// Solver rounds recorded for this frame only.
+    pub fn alignment_rounds(&self) -> u64 {
+        self.alignment_rounds
+    }
+    /// Branch summaries and leaf records inspected while projecting row origins.
+    pub fn extent_visits(&self) -> usize {
+        self.extent_visits
+    }
+    /// Bands individually migrated by revision synchronization since the last frame.
+    pub fn migrated_bands(&self) -> usize {
+        self.migrated_bands
+    }
+    /// Projected stacks refreshed or shifted by revision synchronization.
+    pub fn reprojected_rows(&self) -> usize {
+        self.reprojected_rows
+    }
+    /// Individual band records inspected.
+    pub fn visited_bands(&self) -> usize {
+        self.visited_bands
+    }
+    /// Cumulative whole extent resets or remaps.
+    pub fn extent_rebuilds(&self) -> u64 {
+        self.extent_rebuilds
+    }
+    /// Resident paragraph hits.
+    pub fn paragraph_hits(&self) -> usize {
+        self.paragraph_hits
+    }
+    /// Paragraph shapes on misses.
+    pub fn paragraph_misses(&self) -> usize {
+        self.paragraph_misses
+    }
+    /// Deferred measurements completed.
+    pub fn offscreen_measurements(&self) -> usize {
+        self.offscreen_measurements
+    }
+    /// Scroll adjustment for anchor preservation.
+    pub fn anchor_compensation_px(&self) -> f64 {
+        self.anchor_compensation_px
+    }
+    /// Generation of the published layout.
+    pub fn layout_generation(&self) -> u64 {
+        self.layout_generation
+    }
+}
 /// Vertical space preceding a logical line. Hidden rows hide their spacers too.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BlockSpacer {
@@ -482,6 +817,10 @@ impl HighlightBox {
 /// native callbacks, uses the same pinned paragraphs and presentation coordinates.
 #[derive(Default)]
 pub struct PreparedViewportSnapshot {
+    pub(crate) bands: Vec<PreparedBand>,
+    pub(crate) heights: Vec<RowHeightBreakdown>,
+    pub(crate) hits: Vec<OverlayHitRegion>,
+    pub(crate) telemetry: EditorFrameTelemetry,
     pub(crate) map: DisplayMap,
     pub(crate) regions: EditorLayoutRegions,
     pub(crate) scope: Option<FontScope>,
@@ -526,6 +865,38 @@ impl std::fmt::Debug for PreparedViewportSnapshot {
     }
 }
 impl PreparedViewportSnapshot {
+    /// Visible reservations, in paint order.
+    pub fn bands(&self) -> &[PreparedBand] {
+        &self.bands
+    }
+    /// Projected lines, including overscan.
+    pub fn row_heights(&self) -> &[RowHeightBreakdown] {
+        &self.heights
+    }
+    /// Find one projected logical line.
+    pub fn row_height(&self, line: usize) -> Option<&RowHeightBreakdown> {
+        self.heights
+            .binary_search_by_key(&line, |r| r.line)
+            .ok()
+            .map(|i| &self.heights[i])
+    }
+    /// Frozen hits in increasing Z order.
+    pub fn overlay_hits(&self) -> &[OverlayHitRegion] {
+        &self.hits
+    }
+    /// Cached ruler markers in document order.
+    pub fn overview_markers(&self) -> &[OverviewMarker] {
+        &self.overview
+    }
+    /// Deterministic frame counters.
+    pub fn telemetry(&self) -> &EditorFrameTelemetry {
+        &self.telemetry
+    }
+    /// Current geometry generation.
+    pub fn layout_generation(&self) -> u64 {
+        self.telemetry.layout_generation
+    }
+
     /// Immutable geometry and shaping results.
     pub fn display_map(&self) -> &DisplayMap {
         &self.map

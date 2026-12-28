@@ -176,6 +176,8 @@ pub enum TransactionError {
     InvalidComposition,
     /// A reaction would exceed the depth cap.
     FollowUpDepthExceeded,
+    /// This step requires store-wide grouped traversal.
+    BatchRequired(crate::BatchGroupId),
 }
 impl From<ChangeError> for TransactionError {
     fn from(e: ChangeError) -> Self {
@@ -365,6 +367,10 @@ pub enum TransactionOutcome {
     },
     /// Pending approval.
     Proposed(ProposedTransaction),
-    /// No document change, including selection-only commands and rejected receipts.
+    /// Host veto or view-side policy rejection.
+    Rejected,
+    /// A newer host intent won.
+    Superseded,
+    /// No document change, including selection-only commands and cancellation.
     Unchanged,
 }

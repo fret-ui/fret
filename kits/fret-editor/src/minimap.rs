@@ -591,6 +591,8 @@ impl<'a> MinimapPaintInput<'a> {
 /// Zero-steady-state-allocation GPU minimap & overview ruler painter.
 #[derive(Debug, Clone, Default)]
 pub struct MinimapRenderer {
+    ticks: Vec<(Rect, Color)>,
+    tick_key: Option<(Rect, Rect, MinimapTheme, f32)>,
     line_scratch: String,
 }
 
@@ -600,6 +602,7 @@ impl MinimapRenderer {
     pub fn new() -> Self {
         Self {
             line_scratch: String::with_capacity(256),
+            ..Default::default()
         }
     }
 
@@ -615,6 +618,17 @@ impl MinimapRenderer {
     /// warnings, search hits, git diffs, primary caret), and translucent viewport slider thumb
     /// directly into `out`.
     pub fn prepare(
+        &mut self,
+        input: MinimapPaintInput<'_>,
+        out: &mut Vec<(Rect, Color)>,
+    ) -> MinimapMetrics {
+        self.invalidate_ticks();
+        self.prepare_cached(input, out)
+    }
+    pub(crate) fn invalidate_ticks(&mut self) {
+        self.tick_key = None;
+    }
+    pub(crate) fn prepare_cached(
         &mut self,
         input: MinimapPaintInput<'_>,
         out: &mut Vec<(Rect, Color)>,
@@ -763,7 +777,7 @@ impl MinimapRenderer {
     }
 
     fn paint_overview_ruler(
-        &self,
+        &mut self,
         input: &MinimapPaintInput<'_>,
         metrics: &MinimapMetrics,
         total_doc_lines: usize,
@@ -771,28 +785,14 @@ impl MinimapRenderer {
         out: &mut Vec<(Rect, Color)>,
     ) {
         let ruler = metrics.ruler_rect;
-        let half_w = (ruler.width * 0.5).max(2.0);
 
-        // Git diff ticks on left half of ruler.
-        let mut last_git_px = i32::MIN;
-        for marker in input.git_diffs {
-            let y = metrics.y_for_doc_line(marker.line, total_doc_lines);
-            let py = y.round() as i32;
-            if py == last_git_px {
-                continue;
-            }
-            last_git_px = py;
-            let color = match marker.kind {
-                GitDiffKind::Added => input.theme.git_added,
-                GitDiffKind::Modified => input.theme.git_modified,
-                GitDiffKind::Deleted => input.theme.git_deleted,
-            };
-            out.push((
-                Rect::new(ruler.x, y, 2.0f32.min(half_w), 2.0),
-                color.modulate_alpha(opacity),
-            ));
+        let key = (metrics.bounds, ruler, input.theme, opacity);
+        if self.tick_key != Some(key) {
+            self.ticks.clear();
+            Self::static_ticks(input, metrics, total_doc_lines, opacity, &mut self.ticks);
+            self.tick_key = Some(key);
         }
-
+        out.extend_from_slice(&self.ticks);
         // Search hit ticks (prefer document-wide index; fall back to visible window matches).
         let search_matches = if !input.search.indexed_matches().is_empty() {
             input.search.indexed_matches()
@@ -817,6 +817,42 @@ impl MinimapRenderer {
                 }
                 idx += step;
             }
+        }
+
+        // Primary caret position marker across full ruler width.
+        let caret_y = metrics.y_for_doc_line(input.primary_caret_line, total_doc_lines);
+        out.push((
+            Rect::new(ruler.x, caret_y, ruler.width, 2.0),
+            input.theme.caret_tick.modulate_alpha(opacity),
+        ));
+    }
+    fn static_ticks(
+        input: &MinimapPaintInput<'_>,
+        metrics: &MinimapMetrics,
+        total_doc_lines: usize,
+        opacity: f32,
+        out: &mut Vec<(Rect, Color)>,
+    ) {
+        let ruler = metrics.ruler_rect;
+        let half_w = (ruler.width * 0.5).max(2.);
+        // Git diff ticks on left half of ruler.
+        let mut last_git_px = i32::MIN;
+        for marker in input.git_diffs {
+            let y = metrics.y_for_doc_line(marker.line, total_doc_lines);
+            let py = y.round() as i32;
+            if py == last_git_px {
+                continue;
+            }
+            last_git_px = py;
+            let color = match marker.kind {
+                GitDiffKind::Added => input.theme.git_added,
+                GitDiffKind::Modified => input.theme.git_modified,
+                GitDiffKind::Deleted => input.theme.git_deleted,
+            };
+            out.push((
+                Rect::new(ruler.x, y, 2.0f32.min(half_w), 2.0),
+                color.modulate_alpha(opacity),
+            ));
         }
 
         // Explicit diagnostic overview markers on right half of ruler.
@@ -876,13 +912,6 @@ impl MinimapRenderer {
                 });
             }
         }
-
-        // Primary caret position marker across full ruler width.
-        let caret_y = metrics.y_for_doc_line(input.primary_caret_line, total_doc_lines);
-        out.push((
-            Rect::new(ruler.x, caret_y, ruler.width, 2.0),
-            input.theme.caret_tick.modulate_alpha(opacity),
-        ));
     }
 }
 

@@ -22,6 +22,12 @@ pub enum EditorLayerPass {
 pub trait EditorLayer {
     /// Stable position within the sandwich.
     fn pass(&self) -> EditorLayerPass;
+    /// Emit surface-local pointer targets once when freezing the presentation.
+    fn hit_regions(&self, _snapshot: &PreparedViewportSnapshot, _out: &mut Vec<OverlayHitRegion>) {}
+    /// Offer wheel input to a frozen hit. Return the unconsumed delta per axis.
+    fn wheel(&mut self, _hit: OverlayHitRegion, delta: [f32; 2]) -> [f32; 2] {
+        delta
+    }
     /// Append primitives using the frozen presentation coordinates.
     fn paint(&self, snapshot: &PreparedViewportSnapshot, ctx: &mut EditorPaintContext<'_>);
 }
@@ -48,6 +54,11 @@ pub trait GutterColumn {
 }
 /// Append additional ticks to the right-hand ruler.
 pub trait OverviewContributor {
+    /// Snapshot-dependent by default. Return false for data-only markers and
+    /// call `EditorView::invalidate_overview_cache` on external changes.
+    fn is_dynamic(&self) -> bool {
+        true
+    }
     /// Append logical line markers for this publication.
     fn contribute(&self, snapshot: &PreparedViewportSnapshot, out: &mut Vec<OverviewMarker>);
 }
@@ -61,9 +72,12 @@ pub(crate) fn underline(v: UnderlineStyle) -> TextDecorationStyle {
 }
 #[derive(Default)]
 pub(crate) struct Extensions {
-    pub columns: Vec<Box<dyn GutterColumn>>,
-    pub contributors: Vec<Box<dyn OverviewContributor>>,
-    pub layers: Vec<Box<dyn EditorLayer>>,
+    pub columns: Vec<(GutterColumnHandle, Box<dyn GutterColumn>)>,
+    pub contributors: Vec<(OverviewContributorHandle, Box<dyn OverviewContributor>)>,
+    pub layers: Vec<(LayerHandle, EditorLayerPass, Box<dyn EditorLayer>)>,
+    pub static_markers: Vec<OverviewMarker>,
+    pub overview_data_gen: u64,
+    pub overview_cached_gen: u64,
     gutter: Gutter,
 }
 struct Gutter {
@@ -218,20 +232,23 @@ impl Content {
     }
 }
 impl Extensions {
-    pub fn paint(&self, f: &PreparedViewportSnapshot, ctx: &mut EditorPaintContext<'_>) {
+    pub const PASSES: [EditorLayerPass; 6] = {
         use EditorLayerPass::*;
-        for pass in [
+        [
             SurfaceUnderlay,
             LineUnderlay,
             ContentUnderlay,
             TextAndInline,
             ContentOverlay,
             ForegroundOverlay,
-        ] {
+        ]
+    };
+    pub fn paint(&self, f: &PreparedViewportSnapshot, ctx: &mut EditorPaintContext<'_>) {
+        use EditorLayerPass::*;
+        for pass in Self::PASSES {
             match pass {
                 SurfaceUnderlay => ctx.fill_rect(f.regions.surface_bounds, f.theme.background),
                 ForegroundOverlay => {
-                    f.completion.paint(f.theme, ctx);
                     for &bar in f.scrollbars.iter().flatten() {
                         ctx.fill_rect(bar, f.theme.minimap.slider_fill);
                     }
@@ -244,19 +261,20 @@ impl Extensions {
                 _ => {
                     if pass == LineUnderlay {
                         self.gutter.paint(f, ctx);
-                        for (col, &rect) in self.columns.iter().zip(&f.columns) {
+                        for ((_, col), &rect) in self.columns.iter().zip(&f.columns) {
                             ctx.with_clip(rect, 0., |ctx| col.paint(f, rect, ctx));
                         }
                     }
                     ctx.with_clip(f.regions.code_rect, 0., |ctx| Content::paint(pass, f, ctx));
                 }
             }
-            for layer in &self.layers {
-                if layer.pass() == pass {
+            for (_, rank, layer) in &self.layers {
+                if *rank == pass {
                     ctx.with_opacity(1., |child| layer.paint(f, child));
                 }
             }
         }
+        f.completion.paint(f.theme, ctx);
     }
 }
 pub(crate) fn compute_fold_chevron_rect(

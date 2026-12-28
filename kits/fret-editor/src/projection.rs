@@ -254,23 +254,28 @@ pub(crate) enum CompositionDelta {
     Interior,
     Seam(Option<Range<usize>>),
 }
-impl WindowedImeSnapshot {
-    /// Builds a bounded IME snapshot covering `visible_bytes` and `primary_selection` from `rope`
-    /// without ever exceeding `config.max_window_bytes`, validating and snapping all boundaries
-    /// cleanly to non-CRLF-splitting extended grapheme boundaries.
-    #[must_use]
-    pub fn project(request: WindowedImeRequest<'_>) -> Self {
+struct WindowPlan<'a> {
+    window_rope_bytes: Range<usize>,
+    safe_selection: SelectionRange,
+    replacement: Option<Range<usize>>,
+    clipped_preedit_slice: &'a str,
+    clipped_cursor: Range<usize>,
+    preedit_clipped: bool,
+    preedit_clip_start: usize,
+}
+impl<'a> WindowedImeRequest<'a> {
+    pub(crate) fn origin(&self) -> usize {
+        self.plan().window_rope_bytes.start
+    }
+    fn plan(&self) -> WindowPlan<'a> {
         let WindowedImeRequest {
             rope,
-            doc_revision,
             visible_bytes,
             primary_selection,
-            caret_rect,
             preedit,
-            composition_rect,
             config,
-        } = request;
-
+            ..
+        } = self.clone();
         let doc_len = rope.len_bytes();
         let budget = config.effective_max_bytes();
 
@@ -322,7 +327,7 @@ impl WindowedImeSnapshot {
         let rope_budget = budget.saturating_sub(preedit_len);
         // Budget only visible bytes. A large hidden selection must not consume the
         // surrounding-text allowance or force a proportional String allocation.
-        let replaced_bytes = replacement.as_ref().map_or(0, Range::len);
+
         let window_rope_bytes = if let Some(r) = &replacement
             && !r.is_empty()
         {
@@ -339,6 +344,44 @@ impl WindowedImeSnapshot {
                 .map_or(safe_selection, |r| SelectionRange::caret(r.start));
             compute_bounded_window_bytes(rope, safe_visible, selection, rope_budget, config)
         };
+        WindowPlan {
+            window_rope_bytes,
+            safe_selection,
+            replacement,
+            clipped_preedit_slice,
+            clipped_cursor,
+            preedit_clipped,
+            preedit_clip_start,
+        }
+    }
+}
+impl WindowedImeSnapshot {
+    /// Builds a bounded IME snapshot covering `visible_bytes` and `primary_selection` from `rope`
+    /// without ever exceeding `config.max_window_bytes`, validating and snapping all boundaries
+    /// cleanly to non-CRLF-splitting extended grapheme boundaries.
+    #[must_use]
+    pub fn project(request: WindowedImeRequest<'_>) -> Self {
+        let WindowPlan {
+            window_rope_bytes,
+            safe_selection,
+            replacement,
+            clipped_preedit_slice,
+            clipped_cursor,
+            preedit_clipped,
+            preedit_clip_start,
+        } = request.plan();
+        let WindowedImeRequest {
+            rope,
+            doc_revision,
+            caret_rect,
+            composition_rect,
+            preedit,
+            config,
+            ..
+        } = request;
+        let preedit_len = clipped_preedit_slice.len();
+        let budget = config.effective_max_bytes();
+        let replaced_bytes = replacement.as_ref().map_or(0, Range::len);
         let mut window_text =
             String::with_capacity(window_rope_bytes.len() - replaced_bytes + preedit_len);
         let mut preedit_window_bytes = None;

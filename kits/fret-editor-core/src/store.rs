@@ -1,5 +1,7 @@
 //! Single-writer store. Publication ends before notification starts.
 use crate::*;
+mod batch;
+pub use batch::*;
 use std::{collections::BTreeMap, ops::Range};
 
 macro_rules! handle {
@@ -42,6 +44,7 @@ pub struct EditorStore {
     docs: Vec<Slot<Document>>,
     views: Vec<Slot<View>>,
     proposal_seq: u64,
+    batch_seq: u64,
     selection_scratch: Vec<(SelectionRange, bool)>,
     observers: Vec<Observer>,
     validators: Vec<Box<dyn TransactionValidator>>,
@@ -95,6 +98,7 @@ impl EditorStore {
                 composition: None,
                 generation: 0,
                 selection_generation: 0,
+                settled: None,
                 channels: BTreeMap::new(),
             },
         );
@@ -115,16 +119,29 @@ impl EditorStore {
     }
     /// Retires a view and its pending proposals.
     pub fn close_view(&mut self, key: ViewKey) -> bool {
-        let Some(v) = self.view(key) else {
+        if self.view(key).is_none() {
             return false;
-        };
-        let doc = v.doc;
-        self.doc_mut(doc)
-            .unwrap()
-            .pending
-            .retain(|_, p| p.source != Some(key));
+        }
+        self.cancel_view_proposals(key);
         self.views[key.index].value = None;
         true
+    }
+    /// Revoke pending host proposals from this view only.
+    pub fn cancel_view_proposals(&mut self, key: ViewKey) -> usize {
+        let Some(doc) = self.view(key).map(|v| v.doc) else {
+            return 0;
+        };
+        let doc = self.doc_mut(doc).unwrap();
+        doc.stale.retain(|_, source| *source != Some(key));
+        let pending = &mut doc.pending;
+        let before = pending.len();
+        pending.retain(|_, p| p.source != Some(key));
+        before - pending.len()
+    }
+    /// Drop both local history branches, leaving other batch members tagged.
+    pub fn clear_history(&mut self, key: DocumentKey) -> Option<()> {
+        self.doc_mut(key)?.history.clear();
+        Some(())
     }
     /// Reads a live document.
     pub fn document(&self, k: DocumentKey) -> Option<&Document> {
@@ -559,14 +576,24 @@ impl EditorStore {
         delta: StoreDelta,
         depth: usize,
     ) -> Result<TransactionOutcome, TransactionError> {
+        let queue = self.collect_follow_ups(&delta);
+        Ok(self.run_follow_ups(delta, depth, queue))
+    }
+    fn collect_follow_ups(&self, delta: &StoreDelta) -> Vec<Transaction> {
         for f in &self.observers {
-            f(self, &delta);
+            f(self, delta);
         }
-        let queue: Vec<_> = self
-            .reactors
+        self.reactors
             .iter()
-            .filter_map(|r| r.follow_up(self, &delta))
-            .collect();
+            .filter_map(|r| r.follow_up(self, delta))
+            .collect()
+    }
+    fn run_follow_ups(
+        &mut self,
+        delta: StoreDelta,
+        depth: usize,
+        queue: Vec<Transaction>,
+    ) -> TransactionOutcome {
         for tx in queue {
             let result = if depth >= MAX_FOLLOW_UP_DEPTH {
                 Err(TransactionError::FollowUpDepthExceeded)
@@ -588,34 +615,44 @@ impl EditorStore {
                 }
                 Ok(_) => continue,
             };
-            return Ok(TransactionOutcome::CommittedWithFollowUpError {
+            return TransactionOutcome::CommittedWithFollowUpError {
                 delta,
                 depth,
                 error,
-            });
+            };
         }
-        Ok(TransactionOutcome::Committed(delta))
+        TransactionOutcome::Committed(delta)
     }
-    /// Failed structural or revision checks leave the proposal available for correction.
+    /// Failed checks leave a live proposal available for correction. The last 64
+    /// invalidated receipts still report `StaleRevision` on late approval.
     pub fn settle_host_proposal(
         &mut self,
         id: ProposalId,
         decision: HostSettlementDecision,
     ) -> Result<TransactionOutcome, TransactionError> {
-        let p = self
+        let (index, d) = self
             .docs
             .iter()
-            .find_map(|slot| slot.value.as_ref()?.pending.get(&id))
+            .enumerate()
+            .filter_map(|(i, slot)| Some((i, slot.value.as_ref()?)))
+            .find(|(_, d)| d.pending.contains_key(&id) || d.stale.contains_key(&id))
             .ok_or(TransactionError::InvalidHandle)?;
-        let (doc, source, depth) = (p.doc, p.source, p.depth);
         let HostSettlementDecision::Applied {
             canonical,
             revision,
         } = decision
         else {
-            self.doc_mut(doc).unwrap().pending.remove(&id);
-            return Ok(TransactionOutcome::Unchanged);
+            let d = self.docs[index].value.as_mut().unwrap();
+            d.pending.remove(&id);
+            d.stale.remove(&id);
+            return Ok(match decision {
+                HostSettlementDecision::Rejected => TransactionOutcome::Rejected,
+                HostSettlementDecision::Superseded => TransactionOutcome::Superseded,
+                _ => TransactionOutcome::Unchanged,
+            });
         };
+        let p = d.pending.get(&id).ok_or(TransactionError::StaleRevision)?;
+        let (doc, source, depth) = (p.doc, p.source, p.depth);
         if revision <= p.base_revision {
             return Err(TransactionError::StaleRevision);
         }
@@ -628,12 +665,30 @@ impl EditorStore {
         let mut tx = Transaction::new(canonical, p.origin(), p.transaction.timestamp_ms)
             .at_revision(p.base_revision)
             .with_history(HistoryPolicy::Skip);
-        if current && tx.changes == p.transaction.changes {
+        let exact = current && tx.changes == p.transaction.changes;
+        if exact {
             tx.selection = Some(p.selection.clone());
         }
         let candidate = self.prepare(doc, source, tx, Preparation::Authority)?;
-        self.doc_mut(doc).unwrap().pending.remove(&id);
+        // Every other candidate shares the old base. Keep only bounded
+        // receipt identities, releasing edits and selections before notification.
+        let d = self.doc_mut(doc).unwrap();
+        d.pending.remove(&id);
+        const STALE_RECEIPTS: usize = 64;
+        for (id, p) in std::mem::take(&mut d.pending)
+            .into_iter()
+            .rev()
+            .take(STALE_RECEIPTS)
+        {
+            d.stale.insert(id, p.source);
+        }
+        while d.stale.len() > STALE_RECEIPTS {
+            d.stale.pop_first();
+        }
         let delta = self.publish(doc, source, candidate, revision, None);
+        if let Some(view) = source.and_then(|v| self.view_mut(v)) {
+            view.settled = Some((id, revision, exact.then_some(view.selection_generation)));
+        }
         self.notify(delta, depth)
     }
     /// Installs a host change against the current snapshot, superseding all pending proposals.
@@ -654,7 +709,9 @@ impl EditorStore {
         let tx =
             Transaction::new(changes, EditOrigin::RemoteSync, 0).with_history(HistoryPolicy::Skip);
         let candidate = self.prepare(doc, None, tx, Preparation::Authority)?;
-        self.doc_mut(doc).unwrap().pending.clear();
+        let d = self.doc_mut(doc).unwrap();
+        d.pending.clear();
+        d.stale.clear();
         let delta = self.publish(doc, None, candidate, revision, None);
         self.notify(delta, 0)
     }
@@ -675,6 +732,9 @@ impl EditorStore {
             let tx = Transaction::new(ChangeSet::empty(d.rope.len_bytes()), origin, time)
                 .with_history(HistoryPolicy::Skip);
             return self.dispatch_transaction(doc, Some(key), tx);
+        }
+        if let Some(id) = d.history.top_batch(redo) {
+            return Err(TransactionError::BatchRequired(id));
         }
         let Some((changes, selection)) = d.history.peek(redo) else {
             return Ok(TransactionOutcome::Unchanged);
@@ -807,19 +867,27 @@ impl EditorStore {
             .unwrap_or(DocByte(primary.from())..DocByte(primary.to()));
         let split = c.linked.partition_point(|r| r.start < target.start);
         let (left, right) = c.linked.split_at(split);
-        let mut caret = target.start.0 + text.len();
-        for r in left {
-            caret = caret - (r.end.0 - r.start.0) + text.len();
-        }
-        let edits = left
-            .iter()
-            .chain(std::iter::once(&target))
-            .chain(right)
-            .map(|r| TextEdit::replace(r.start.0, r.end.0, text));
-        let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
-        let mut selection = v.selection.clone();
-        selection.map_owned_in_place(changes.desc());
-        selection.set_primary_caret(caret);
+        let ranges = left.iter().chain(std::iter::once(&target)).chain(right);
+        // Preserve the raw caret boundaries before adjacent edits are coalesced.
+        let (changes, selection) = if !c.linked.is_empty()
+            && ranges
+                .clone()
+                .map(|r| r.start.0..r.end.0)
+                .eq(v.selection.iter().map(|r| r.range()))
+        {
+            v.selection.build_insert_text(rope, text)?.into_parts()
+        } else {
+            let mut caret = target.start.0 + text.len();
+            for r in left {
+                caret = caret - (r.end.0 - r.start.0) + text.len();
+            }
+            let edits = ranges.map(|r| TextEdit::replace(r.start.0, r.end.0, text));
+            let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
+            let mut selection = v.selection.clone();
+            selection.map_owned_in_place(changes.desc());
+            selection.set_primary_caret(caret);
+            (changes, selection)
+        };
         let tx = Transaction::new(changes, EditOrigin::ImeCommit, time).with_selection(selection);
         let outcome = self.dispatch_transaction(v.doc, Some(key), tx)?;
         // Retire this session as part of submission. A later preedit always

@@ -21,7 +21,9 @@ pub(super) struct LayoutWork {
     bracket: Option<[usize; 2]>,
     pub custom_width: f32,
     pub seek: Option<usize>,
-    spacers: Vec<BlockSpacer>,
+    pub bands: bands::BandIndex,
+    pub compensation: f64,
+    alignment_rounds: u64,
     lines: Vec<Range<usize>>,
     text: String,
     map: TransformMap,
@@ -50,21 +52,6 @@ struct Chunk {
     plain: bool,
 }
 impl LayoutWork {
-    pub fn remap_spacers(&mut self, old: &Rope, new: &Rope, changes: &ChangeDesc) {
-        // Anchor each gap to the following line, just like its extent override.
-        // Deleting that anchor retires the gap. Merging rows keeps one gap.
-        self.spacers.retain_mut(|gap| {
-            let Some(at) = old
-                .line_start_byte(gap.line())
-                .and_then(|p| changes.map_pos_opt(p, MapAssoc::After))
-            else {
-                return false;
-            };
-            *gap = BlockSpacer::new(new.byte_to_line(at), gap.height()).unwrap();
-            true
-        });
-        self.spacers.dedup_by_key(|gap| gap.line());
-    }
     pub fn invalidate_chunks(&mut self) {
         self.line_widths.clear();
         self.chunks.clear();
@@ -77,7 +64,7 @@ impl EditorView {
         self.work.navigation = Default::default();
         self.work.probe = Default::default();
         self.work.invalidate_chunks();
-        self.viewport.extents_mut().clear_overrides();
+        self.work.bands.reset_metrics(&mut self.viewport);
         self.max_content_width = 0.;
         self.needs_layout = true;
     }
@@ -91,32 +78,14 @@ impl EditorView {
         self.work.invalidate_chunks();
         self.needs_layout = true;
     }
-    /// Replaces the gap table atomically. Duplicate and out-of-range rows are refused.
-    pub fn set_block_spacers(&mut self, mut spacers: Vec<BlockSpacer>) -> bool {
-        spacers.sort_by_key(|s| s.line());
-        if spacers.windows(2).any(|w| w[0].line() == w[1].line())
-            || spacers
-                .last()
-                .is_some_and(|s| s.line() >= self.rope.line_count())
-        {
-            return false;
-        }
-        self.work.spacers = spacers;
-        self.viewport.extents_mut().clear_overrides();
-        self.needs_layout = true;
-        true
-    }
-    fn spacer(&self, line: usize) -> Option<BlockSpacer> {
-        self.work
-            .spacers
-            .binary_search_by_key(&line, |s| s.line())
-            .ok()
-            .map(|i| self.work.spacers[i])
-    }
     pub(super) fn ensure_frame(&mut self, cache: &mut TextLayoutCache) {
         if !self.is_attached() || self.needs_layout || !self.work.probe.is_compatible_with(cache) {
             self.prepare_frame(self.surface_bounds, cache);
         }
+    }
+    /// Add coordinator solver rounds to the next publication. Resets on every prepare, including idle frames.
+    pub fn record_alignment_rounds(&mut self, rounds: u64) {
+        self.work.alignment_rounds = self.work.alignment_rounds.saturating_add(rounds);
     }
     /// Freeze a complete publication. Scroll, theme and store changes take effect here.
     pub fn prepare_frame(
@@ -125,6 +94,16 @@ impl EditorView {
         cache: &mut TextLayoutCache,
     ) -> &PreparedViewportSnapshot {
         self.synchronize();
+        let stats = self.frame.stats();
+        self.frame.measured = 0;
+        self.frame.telemetry = EditorFrameTelemetry {
+            migrated_bands: std::mem::take(&mut self.work.bands.migrated_bands),
+            reprojected_rows: std::mem::take(&mut self.work.bands.reprojected_rows),
+            alignment_rounds: std::mem::take(&mut self.work.alignment_rounds),
+            layout_generation: self.frame.telemetry.layout_generation,
+            extent_rebuilds: self.viewport.extents().rebuilds,
+            ..Default::default()
+        };
         if self.detached {
             return &self.frame;
         }
@@ -133,17 +112,27 @@ impl EditorView {
             && self.work.probe.is_compatible_with(cache)
             && self.work.queue.0.is_empty()
             && self.extensions.columns.is_empty()
-            && self.extensions.contributors.is_empty()
         {
+            if self
+                .extensions
+                .contributors
+                .iter()
+                .any(|(_, c)| c.is_dynamic())
+            {
+                self.freeze_minimap();
+            }
             return &self.frame;
         }
         self.work.move_tagged.clear();
         self.work.move_tagged.reserve(self.selection.len());
         self.surface_bounds = bounds;
         self.work.column_widths.clear();
-        self.work
-            .column_widths
-            .extend(self.extensions.columns.iter().map(|c| c.width(&self.frame)));
+        self.work.column_widths.extend(
+            self.extensions
+                .columns
+                .iter()
+                .map(|(_, c)| c.width(&self.frame)),
+        );
         let style = self
             .work
             .style
@@ -156,7 +145,6 @@ impl EditorView {
             self.frame.map.cache.slots.clear();
             self.max_content_width = 0.;
             self.work.invalidate_chunks();
-            self.viewport.extents_mut().clear_overrides();
             cache.shape_paragraph(
                 &ParagraphShapeRequest::new("0", style.clone())
                     .with_scale_factor(self.config.effective_scale_factor()),
@@ -166,6 +154,7 @@ impl EditorView {
             self.default_line_height = self.work.probe.height().max(1.);
             self.viewport
                 .set_default_line_height(self.default_line_height);
+            self.work.bands.reset_metrics(&mut self.viewport);
         }
         self.frame.scope = Some(cache.font_scope());
         self.frame.theme = self.theme;
@@ -174,7 +163,9 @@ impl EditorView {
         self.frame.primary = self.selection.primary();
         self.frame.active_line = self.rope.byte_to_line(self.frame.primary.head);
         self.frame.projection = self.config.projection;
-        self.frame.preedit.clone_from(&self.input.ime_preedit);
+        if self.frame.preedit != self.input.ime_preedit {
+            self.frame.preedit.clone_from(&self.input.ime_preedit);
+        }
         self.frame.clauses.clone_from(&self.input.clauses);
         self.frame.protected = self.input.protected;
         self.frame.numbers = self.config.show_line_numbers;
@@ -207,23 +198,13 @@ impl EditorView {
         if self.work.width != width {
             self.work.width = width;
             self.frame.incarnation = super::target::next_incarnation();
-            self.viewport.extents_mut().clear_overrides();
+            self.work.bands.reset_metrics(&mut self.viewport);
             self.work.invalidate_chunks();
-        }
-        for gap in &self.work.spacers {
-            if !self.viewport.folds().is_line_hidden(gap.line()) {
-                let row = self.viewport.folds().doc_line_to_visible(gap.line());
-                if self.viewport.extents().line_height(row)
-                    < gap.height() + self.default_line_height
-                {
-                    self.viewport
-                        .extents_mut()
-                        .set_line_height(row, gap.height() + self.default_line_height);
-                }
-            }
         }
         self.frame.map.cache.begin(self.config.max_cached_lines);
         self.frame.measured = 0;
+        let anchor = (!self.work.queue.0.is_empty()).then(|| self.reading_anchor());
+        let mut within_shift = 0.;
         for _ in 0..self.config.max_off_viewport_measurements_per_frame {
             let Some((line, index)) = self.work.queue.0.pop_front() else {
                 break;
@@ -233,40 +214,68 @@ impl EditorView {
             {
                 let bytes = c.bytes.clone();
                 let height = c.height;
-                let row = self.viewport.folds().doc_line_to_visible(line);
-                let offset = self.viewport.extents().line_offset(row);
-                let end = offset
-                    + f64::from(
-                        self.spacer(line).map_or(0., BlockSpacer::height)
-                            + self.work.chunks[&line][..=index]
-                                .iter()
-                                .map(|c| c.height)
-                                .sum::<f32>(),
-                    );
-                let within = self.scroll_y >= end
-                    && self.scroll_y < offset + f64::from(self.viewport.extents().line_height(row))
-                    && !self.viewport.folds().is_line_hidden(line);
+                // Only chunks above the reading point on the anchored text line
+                // need extra compensation. Other rows and band anchors use the
+                // updated prefix sums when the anchor is restored.
+                let within = matches!(anchor, Some(bands::ReadingAnchor::TextLine { line: top, screen_offset })
+                    if top == line && within_shift - screen_offset >= self.work.chunks[&line][..=index]
+                        .iter().map(|c| f64::from(c.height)).sum::<f64>());
                 self.shape(line, index, bytes, &style, cache);
                 self.frame.measured += 1;
-                let before = self.scroll_y;
                 self.update_chunk_height(line);
                 if within {
-                    self.scroll_y =
-                        before + f64::from(self.work.chunks[&line][index].height - height);
+                    within_shift += f64::from(self.work.chunks[&line][index].height - height);
                 }
             }
+        }
+        if let Some(anchor) = anchor {
+            self.restore_anchor(anchor, |l| l);
+            self.compensate(within_shift);
         }
         self.clamp_scroll_to_extents();
         for pass in 0..3 {
             self.project();
             let rows = self.viewport.window_lines();
             self.frame.map.visible.clear();
-            self.frame.map.gaps.clear();
+            self.frame.heights.clear();
             let old_y = self.scroll_y;
             let old_x = self.scroll_x;
-            for row in rows.clone() {
-                let line = self.viewport.folds().visible_line_to_doc(row);
-                self.prepare_line(row, line, &style, cache);
+            self.work
+                .bands
+                .window_heights(&self.viewport, &mut self.frame.heights);
+            let mut shift = 0.;
+            let mut anchor = None;
+            for (i, row) in rows.clone().enumerate() {
+                let slot = self.viewport.window_slot(row);
+                let line = slot.line_index();
+                let prior = (slot.height, slot.measured);
+                let y = (slot.y_offset() + shift + self.frame.heights[i].leading() - self.scroll_y
+                    + f64::from(code.y)) as f32;
+                let (natural, measured) = self.prepare_line(y, line, &style, cache);
+                let h = &mut self.frame.heights[i];
+                h.natural_content = natural.into();
+                h.measured = measured;
+                if (h.total(), measured) != prior {
+                    shift += h.total() - prior.0;
+                    // Freeze the reading point before either the stack or its
+                    // prefix changes, including text above an AfterLine band.
+                    anchor.get_or_insert_with(|| {
+                        let bottom =
+                            old_y > 0. && old_y >= self.scroll_limits(&self.frame.regions).1 - 0.01;
+                        (self.reading_anchor(), bottom)
+                    });
+                    let height = self.work.bands.measure(line, natural, measured);
+                    self.viewport
+                        .extents_mut()
+                        .set_exact(row, height.total(), measured);
+                }
+            }
+            if let Some((anchor, bottom)) = anchor {
+                if bottom {
+                    self.compensate_to(self.scroll_limits(&self.frame.regions).1);
+                } else {
+                    self.restore_anchor(anchor, |line| line);
+                }
             }
             self.clamp_scroll_to_extents();
             self.project();
@@ -279,6 +288,7 @@ impl EditorView {
             }
         }
         self.frame.scroll = (self.scroll_x, self.scroll_y);
+        self.work.bands.freeze(&self.viewport, &mut self.frame);
         self.frame.pending = self.work.queue.0.len();
         let (mx, my) = self.scroll_limits(&self.frame.regions);
         let thumb = |length: f32, limit: f64, pos: f64| {
@@ -323,6 +333,14 @@ impl EditorView {
         self.frame.map.trim();
         self.freeze_minimap();
         self.freeze_target();
+        let t = &mut self.frame.telemetry;
+        t.extent_rebuilds = self.viewport.extents().rebuilds;
+        t.paragraph_hits = (self.frame.map.cache.stats.hits - stats.hits) as usize;
+        t.paragraph_misses = (self.frame.map.cache.stats.misses - stats.misses) as usize;
+        t.anchor_compensation_px = std::mem::take(&mut self.work.compensation);
+        t.offscreen_measurements = self.frame.measured;
+        t.layout_generation += 1;
+        self.freeze_hits();
         self.needs_layout = false;
         &self.frame
     }
@@ -395,15 +413,14 @@ impl EditorView {
             return;
         }
         let row = self.viewport.folds().doc_line_to_visible(line);
-        let y = (self.viewport.extents().line_offset(row) - self.scroll_y) as f32
-            + self.spacer(line).map_or(0., BlockSpacer::height);
+        let y = self.text_y(row, line);
         let i = self.shape(line, chunk, bytes, style, cache);
         let code = self.frame.regions.code_rect;
         let map = &mut self.frame.map;
         map.cache.slots[i].visual_start = visual_start;
         map.cache.slots[i].origin = [
             code.x + self.config.code_padding_left - self.scroll_x as f32 + dx,
-            code.y + y + dy,
+            y + dy,
         ];
         let pos = map.semantic.partition_point(|&j| {
             let s = &map.cache.slots[j];
@@ -420,6 +437,7 @@ impl EditorView {
             std::slice::from_ref(&self.ide.diagnostics),
             &self.selection,
         );
+        self.frame.telemetry.extent_visits += self.viewport.extent_visits;
     }
     fn update_chunk_height(&mut self, line: usize) {
         if self.viewport.folds().is_line_hidden(line) {
@@ -429,19 +447,12 @@ impl EditorView {
         let h = self.work.chunks[&line]
             .iter()
             .map(|c| c.height)
-            .sum::<f32>()
-            + self.spacer(line).map_or(0., BlockSpacer::height);
-        self.update_height(row, h);
-    }
-    fn update_height(&mut self, row: usize, h: f32) {
-        if self.viewport.extents().line_height(row) != h {
-            let max = self.scroll_limits(&self.frame.regions).1;
-            let bottom = self.scroll_y > 0. && self.scroll_y >= max - 0.01;
-            self.scroll_y += self.viewport.set_line_height_anchored(row, h);
-            if bottom {
-                self.scroll_y = self.scroll_limits(&self.frame.regions).1;
-            }
-        }
+            .sum::<f32>();
+        let measured = self.work.chunks[&line].iter().all(|c| !c.estimated);
+        let height = self.work.bands.measure(line, h, measured);
+        self.viewport
+            .extents_mut()
+            .set_exact(row, height.total(), measured);
     }
     fn ensure_chunks(&mut self, line: usize, bytes: Range<usize>) {
         let wrap = self.config.word_wrap;
@@ -500,28 +511,21 @@ impl EditorView {
             self.work.chunks.insert(line, parts);
         }
     }
+    fn text_y(&self, row: usize, line: usize) -> f32 {
+        let origin = self.viewport.extents().line_offset(row) + self.work.bands.leading(line);
+        (origin - self.scroll_y + f64::from(self.frame.regions.code_rect.y)) as f32
+    }
     fn prepare_line(
         &mut self,
-        row: usize,
+        y: f32,
         line: usize,
         style: &TextStyle,
         cache: &mut TextLayoutCache,
-    ) {
-        let Some(mut bytes) = self.rope.line_content_range(line) else {
-            return;
-        };
-        let y = self.frame.regions.code_rect.y
-            + (self.viewport.extents().line_offset(row) - self.scroll_y) as f32;
+    ) -> (f32, bool) {
+        let mut bytes = self.rope.line_content_range(line).expect("projected line");
         let x =
             self.frame.regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
-        let gap = self.spacer(line).map_or(0., BlockSpacer::height);
-        if let Some(s) = self.spacer(line) {
-            let code = self.frame.regions.code_rect;
-            self.frame
-                .map
-                .gaps
-                .push((s, Rect::new(code.x, y, code.width, gap)));
-        }
+
         let composing = self
             .input
             .ime_preedit
@@ -548,12 +552,11 @@ impl EditorView {
         {
             let i = self.shape(line, 0, bytes, style, cache);
             let s = &mut self.frame.map.cache.slots[i];
-            s.origin = [x, y + gap];
+            s.origin = [x, y];
             let h = s.paragraph.height().max(self.default_line_height);
             self.max_content_width = self.max_content_width.max(f64::from(s.paragraph.width()));
             self.frame.map.visible.push(i);
-            self.update_height(row, h + gap);
-            return;
+            return (h, true);
         }
         self.ensure_chunks(line, bytes);
         let mut dy = 0.;
@@ -566,14 +569,14 @@ impl EditorView {
             let code = self.frame.regions.code_rect;
             let margin = self.config.horizontal_slice_margin_px.max(0.);
             let visible = if wrap {
-                y + gap + dy + c.height >= code.y && y + gap + dy <= code.y + code.height
+                y + dy + c.height >= code.y && y + dy <= code.y + code.height
             } else {
                 x + dx + c.width >= code.x - margin && x + dx <= code.x + code.width + margin
             };
             if visible || (!wrap && self.work.seek.is_some_and(|b| c.bytes.contains(&b))) {
                 let i = self.shape(line, k, c.bytes.clone(), style, cache);
                 let s = &mut self.frame.map.cache.slots[i];
-                s.origin = [x + dx, y + gap + dy];
+                s.origin = [x + dx, y + dy];
                 s.visual_start = visual_start;
                 s.first = first;
                 first = false;
@@ -595,7 +598,8 @@ impl EditorView {
         if !wrap {
             self.work.line_widths.insert(line, f64::from(dx));
         }
-        self.update_height(row, gap + if wrap { dy } else { height });
+        let measured = !wrap || self.work.chunks[&line].iter().all(|c| !c.estimated);
+        (if wrap { dy } else { height }, measured)
     }
     fn shape(
         &mut self,
@@ -1096,12 +1100,7 @@ impl EditorView {
         }
         let code = self.frame.regions.code_rect;
         let mut x = code.x + self.config.code_padding_left - self.scroll_x as f32;
-        let mut y = code.y
-            + (self
-                .viewport
-                .extents()
-                .line_offset(self.viewport.folds().doc_line_to_visible(line))
-                - self.scroll_y) as f32;
+        let mut y = self.text_y(self.viewport.folds().doc_line_to_visible(line), line);
         let mut offset = byte - self.rope.line_start_byte(line)?;
         if let Some(chunks) = self.work.chunks.get(&line) {
             for c in chunks {
@@ -1160,6 +1159,29 @@ impl EditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resident_override_churn_keeps_cached_paragraphs_without_allocating() {
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let mut v = EditorView::from_text(&"a\n".repeat(100));
+        let bounds = Rect::new(0., 0., 300., 100.);
+        v.prepare_frame(bounds, &mut cache);
+        for row in v.viewport.extents().override_count()..17 {
+            v.viewport.extents_mut().set_line_height(row + 32, 33.);
+        }
+        assert_eq!(v.viewport.extents().override_count(), 17);
+        let mut churn = || {
+            for line in [0, 1] {
+                v.viewport.extents_mut().clear_line_height(line);
+                assert_eq!(v.viewport.extents().override_count(), 16);
+                v.needs_layout = true;
+                let t = v.prepare_frame(bounds, &mut cache).telemetry();
+                assert!(t.paragraph_hits() > 0);
+                assert_eq!(t.paragraph_misses(), 0);
+            }
+        };
+        churn();
+        assert_eq!(allocation_counter::measure(churn).bytes_total, 0);
+    }
     #[derive(Debug)]
     struct UnicodePairs;
     impl SyntaxProvider for UnicodePairs {

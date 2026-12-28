@@ -1,6 +1,28 @@
 //! IDE transactions and native overlay projections.
 use super::*;
+pub(super) enum Transition {
+    Completion(SnippetSession),
+    Ghost(String),
+    Typing(String),
+    Endings(LineEnding),
+}
+#[derive(Default, Clone, Copy)]
+pub(super) struct Generations {
+    pub completion_gen: u64,
+    pub ghost_gen: u64,
+    pub eol_gen: u64,
+}
+pub(super) struct Pending {
+    pub mapping: EditMapping,
+    pub generations: Generations,
+    pub selection: SelectionSet,
+    pub transition: Option<Transition>,
+    pub attachment: fret_core::text::TextTargetStamp,
+}
 pub(super) struct IdeState {
+    pub generations: Generations,
+    pub(super) pending: std::collections::BTreeMap<ProposalId, Pending>,
+    pub(super) transition: Option<Transition>,
     pub(super) completion: Option<CompletionSession>,
     pub(super) snippet: SnippetSession,
     pub(super) hints: Vec<InlayHint>,
@@ -19,9 +41,9 @@ use crate::{
     SignatureHelp,
 };
 
-pub(super) enum EditMapping<'a> {
+pub(super) enum EditMapping {
     Ordinary,
-    Parallel(&'a [Range<usize>], &'a [String]),
+    Parallel(Boundaries),
     Endings(Boundaries),
     History,
 }
@@ -31,7 +53,7 @@ pub(super) enum EditMapping<'a> {
 #[derive(Default)]
 pub(super) struct Boundaries(Vec<(usize, isize)>);
 impl Boundaries {
-    fn push(&mut self, from: usize, to: usize, inserted: usize) {
+    pub(super) fn push(&mut self, from: usize, to: usize, inserted: usize) {
         let delta = self.0.last().map_or(0, |v| v.1);
         self.0
             .push((to, delta + inserted as isize - (to - from) as isize));
@@ -46,7 +68,7 @@ impl Boundaries {
     }
     // History retains the canonical descriptor. Recover the individual terminators only
     // when every changed run is exactly a sequence of complete logical line endings.
-    fn from_history(old: &Rope, new: &Rope, desc: &ChangeDesc) -> Option<Self> {
+    pub(super) fn from_history(old: &Rope, new: &Rope, desc: &ChangeDesc) -> Option<Self> {
         if old.line_count() != new.line_count() {
             return None;
         }
@@ -80,6 +102,41 @@ impl Boundaries {
 }
 
 impl EditorView {
+    pub(super) fn apply_transition(&mut self, t: Transition, submitted: Generations) {
+        let current = self.ide.generations;
+        let completion = current.completion_gen == submitted.completion_gen;
+        let ghost = current.ghost_gen == submitted.ghost_gen;
+        match t {
+            Transition::Completion(snippet) if completion => {
+                self.ide.snippet = snippet;
+                self.ide.completion = None;
+                if ghost {
+                    self.set_ghost_text("");
+                }
+            }
+            Transition::Typing(text) => {
+                if completion && let Some(session) = &mut self.ide.completion {
+                    session.filter(&format!("{}{text}", session.query()));
+                }
+                if !ghost {
+                    return;
+                }
+                let rest = self
+                    .ide
+                    .ghost
+                    .strip_prefix(&text)
+                    .unwrap_or_default()
+                    .to_owned();
+                self.set_ghost_text(rest);
+            }
+            Transition::Ghost(rest) if ghost => self.set_ghost_text(rest),
+            Transition::Endings(eol) if current.eol_gen == submitted.eol_gen => {
+                self.ide.preferred_eol = eol
+            }
+            _ => {}
+        }
+        self.needs_layout = true;
+    }
     /// Updates the saved history boundary after a successful host save.
     pub fn mark_saved(&mut self) {
         self.ide.saved = self.rope().clone();
@@ -154,6 +211,7 @@ impl EditorView {
         time_ms: u64,
         cache: &mut TextLayoutCache,
     ) -> Result<bool, TransactionError> {
+        self.last_commit_result = None;
         if self.active_preedit().is_some() {
             return Ok(false);
         }
@@ -163,7 +221,9 @@ impl EditorView {
                 self.set_grammar(language.into_grammar());
                 return Ok(true);
             }
-            EditorStatusCommand::SetEol(eol) => return self.convert_eol(eol, time_ms),
+            EditorStatusCommand::SetEol(eol) => {
+                return self.edit_operation(|v| v.convert_eol(eol, time_ms));
+            }
             EditorStatusCommand::GotoLine(line) => {
                 rope.line_start_byte(line.saturating_sub(1).min(rope.line_count() - 1))
             }
@@ -199,6 +259,7 @@ impl EditorView {
         if eol == LineEnding::None {
             return Ok(false);
         }
+        self.ide.generations.eol_gen += 1;
         let rope = self.rope();
         let mut edits = Vec::new();
         for line in 0..rope.line_count() - 1 {
@@ -215,7 +276,7 @@ impl EditorView {
         if !edits.is_empty() {
             let ranges: Vec<_> = edits.iter().map(|e| e.from..e.to).collect();
             if !self.allow_exact_insert(&ranges, eol.as_str()) {
-                return Ok(false);
+                return self.reject_edit();
             }
             let mut boundaries = Boundaries::default();
             for edit in &edits {
@@ -241,13 +302,14 @@ impl EditorView {
                     })
                     .collect(),
             );
-            self.submit(
+            self.ide.transition = Some(Transition::Endings(eol));
+            return self.submit(
                 &changes,
                 next,
                 time_ms,
                 HistoryGroupKind::Isolated,
                 EditMapping::Endings(boundaries),
-            )?;
+            );
         }
         self.ide.preferred_eol = eol;
         Ok(true)
@@ -306,6 +368,7 @@ impl EditorView {
     /// Installs a provider response. The query is the replacement prefix before each caret.
     pub fn start_completion(&mut self, session: CompletionSession) {
         self.needs_layout = true;
+        self.ide.generations.completion_gen += 1;
         self.ide.completion = Some(session);
     }
     /// Current candidate list.
@@ -324,15 +387,18 @@ impl EditorView {
         page_size: usize,
         time_ms: u64,
     ) -> Result<bool, TransactionError> {
+        self.last_commit_result = None;
         if self.active_preedit().is_some() {
             return Ok(false);
         }
         if let Some(session) = &mut self.ide.completion {
             self.needs_layout = true;
             if session.navigate(key, page_size) {
+                self.ide.generations.completion_gen += 1;
                 return Ok(true);
             }
             if key == IdeKey::Escape {
+                self.ide.generations.completion_gen += 1;
                 self.ide.completion = None;
                 return Ok(true);
             }
@@ -350,7 +416,7 @@ impl EditorView {
                 Ok(true)
             }
             IdeKey::Tab | IdeKey::CtrlRight if self.ghost_text().is_some() => {
-                self.accept_ghost(key == IdeKey::CtrlRight, time_ms)
+                self.edit_operation(|v| v.accept_ghost(key == IdeKey::CtrlRight, time_ms))
             }
             IdeKey::Escape if !self.ide.ghost.is_empty() => {
                 self.set_ghost_text("");
@@ -365,64 +431,69 @@ impl EditorView {
     }
 
     pub(super) fn commit_completion(&mut self, time_ms: u64) -> Result<bool, TransactionError> {
-        let Some(session) = self.ide.completion.as_ref() else {
-            return Ok(false);
-        };
-        let Some(item) = session.selected() else {
-            return Ok(false);
-        };
-        let mut ranges = Vec::new();
-        let mut previous_end = 0;
-        for r in self.selection().iter() {
-            let mut range = r.range();
-            if r.is_collapsed() {
-                let Some(start) = r.head.checked_sub(session.query().len()) else {
-                    return Ok(false);
-                };
-                if start < previous_end
-                    || !self
-                        .rope()
-                        .slice(start..r.head)
-                        .is_ok_and(|s| s.to_cow() == session.query())
-                {
-                    return Ok(false);
+        self.edit_operation(|view| {
+            let Some(session) = view.ide.completion.as_ref() else {
+                return Ok(false);
+            };
+            let Some(item) = session.selected() else {
+                return Ok(false);
+            };
+            let mut ranges = Vec::new();
+            let mut previous_end = 0;
+            for r in view.selection().iter() {
+                let mut range = r.range();
+                if r.is_collapsed() {
+                    let Some(start) = r.head.checked_sub(session.query().len()) else {
+                        return Ok(false);
+                    };
+                    if start < previous_end
+                        || !view
+                            .rope()
+                            .slice(start..r.head)
+                            .is_ok_and(|s| s.to_cow() == session.query())
+                    {
+                        return Ok(false);
+                    }
+                    range.start = start;
                 }
-                range.start = start;
+                previous_end = range.end;
+                ranges.push(range);
             }
-            previous_end = range.end;
-            ranges.push(range);
-        }
-        let text = item.insertion();
-        if !self.allow_exact_insert(&ranges, text) {
-            return Ok(false);
-        }
-        let mut snippet = SnippetSession::default();
-        let mut edits = Vec::new();
-        let mut removed = 0;
-        for (i, r) in ranges.iter().enumerate() {
-            snippet.add(
-                item,
-                r.start - removed + i * text.len(),
-                i == self.selection().primary_index(),
-            );
-            removed += r.len();
-            edits.push(TextEdit::replace(r.start, r.end, text));
-        }
-        let changes = ChangeSet::from_edits(self.rope().len_bytes(), edits)?;
-        let Some(selection) = snippet.advance(&self.after(&changes)?) else {
-            return Ok(false);
-        };
+            let text = item.insertion();
+            if !view.allow_exact_insert(&ranges, text) {
+                return view.reject_edit();
+            }
+            let mut snippet = SnippetSession::default();
+            let mut edits = Vec::new();
+            let mut removed = 0;
+            for (i, r) in ranges.iter().enumerate() {
+                snippet.add(
+                    item,
+                    r.start - removed + i * text.len(),
+                    i == view.selection().primary_index(),
+                );
+                removed += r.len();
+                edits.push(TextEdit::replace(r.start, r.end, text));
+            }
+            let changes = ChangeSet::from_edits(view.rope().len_bytes(), edits)?;
+            let Some(selection) = snippet.advance(&view.after(&changes)?) else {
+                return Ok(false);
+            };
 
-        self.submit(
-            &changes,
-            selection,
-            time_ms,
-            HistoryGroupKind::Isolated,
-            EditMapping::Ordinary,
-        )?;
-        self.ide.completion = None;
-        self.ide.snippet = snippet;
-        Ok(true)
+            view.cancel_preedit();
+            view.flush_selection()?;
+            view.ide.transition = Some(Transition::Completion(snippet));
+            let outcome = view.dispatch_edit(
+                Transaction::new(changes.clone(), EditOrigin::UserInput, time_ms)
+                    .with_selection(selection)
+                    .with_history(HistoryPolicy::RecordSeparate),
+                EditMapping::Ordinary,
+            )?;
+            Ok(!matches!(
+                outcome,
+                TransactionOutcome::Rejected | TransactionOutcome::Superseded
+            ))
+        })
     }
 
     // Stripping or rewriting a completion would invalidate the provider's byte ranges.
@@ -459,6 +530,7 @@ impl EditorView {
             return;
         }
         self.work.invalidate_chunks();
+        self.ide.generations.ghost_gen += 1;
         self.ide.ghost = text;
         self.needs_layout = true;
     }
@@ -485,7 +557,7 @@ impl EditorView {
         }
         let at = self.selection().primary().head;
         if !self.allow_exact_insert(std::slice::from_ref(&(at..at)), &text[..end]) {
-            return Ok(false);
+            return self.reject_edit();
         }
         let changes = ChangeSet::from_edits(
             self.rope().len_bytes(),
@@ -505,16 +577,14 @@ impl EditorView {
                 })
                 .collect(),
         );
-        let remaining = text[end..].to_owned();
+        self.ide.transition = Some(Transition::Ghost(text[end..].to_owned()));
         self.submit(
             &changes,
             next,
             time_ms,
             HistoryGroupKind::Isolated,
             EditMapping::Ordinary,
-        )?;
-        self.set_ghost_text(remaining);
-        Ok(true)
+        )
     }
     /// Installs inline pills, snapping to document graphemes and preserving equal-anchor order.
     pub fn set_inlay_hints(&mut self, mut hints: Vec<InlayHint>) {
@@ -551,18 +621,7 @@ impl EditorView {
         mapping: EditMapping,
     ) {
         self.ide.dirty = self.ide.saved != *self.rope();
-        self.ide.completion = None;
-        self.set_ghost_text("");
-        let recovered;
-        let endings = match &mapping {
-            EditMapping::Endings(map) => Some(map),
-            EditMapping::History => {
-                recovered = Boundaries::from_history(old, self.rope(), desc);
-                recovered.as_ref()
-            }
-            _ => None,
-        };
-        if let Some(map) = endings {
+        if let EditMapping::Endings(map) = &mapping {
             self.ide
                 .snippet
                 .map_boundaries(|p| map.map(p), &self.selection);
@@ -581,11 +640,7 @@ impl EditorView {
         self.ide.diagnostics = self.ide.diagnostics.map(desc);
         match mapping {
             EditMapping::History => self.ide.snippet = SnippetSession::default(),
-            EditMapping::Parallel(ranges, texts) if self.ide.snippet.active() => {
-                let mut boundaries = Boundaries::default();
-                for (r, text) in ranges.iter().zip(texts) {
-                    boundaries.push(r.start, r.end, text.len());
-                }
+            EditMapping::Parallel(boundaries) => {
                 self.ide
                     .snippet
                     .map_boundaries(|p| boundaries.map(p), &self.selection);

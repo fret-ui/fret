@@ -27,6 +27,7 @@ pub struct Document {
     pub(crate) log: RevisionLog,
     pub(crate) mode: SettlementMode,
     pub(crate) pending: BTreeMap<ProposalId, ProposedTransaction>,
+    pub(crate) stale: BTreeMap<ProposalId, Option<ViewKey>>,
     pub(crate) channels: BTreeMap<String, DecorationChannel>,
     pub(crate) syntax: SyntaxDocumentState,
     pub(crate) last_writer: Option<ViewKey>,
@@ -40,6 +41,7 @@ impl Document {
             log: RevisionLog::new(0, 256, 4 * 1024 * 1024),
             mode,
             pending: BTreeMap::new(),
+            stale: BTreeMap::new(),
             channels: BTreeMap::new(),
             syntax: SyntaxDocumentState::default(),
             last_writer: None,
@@ -69,6 +71,18 @@ impl Document {
     pub fn proposals(&self) -> impl ExactSizeIterator<Item = &ProposedTransaction> {
         self.pending.values()
     }
+    /// Look up a still pending proposal in this document.
+    pub fn proposal(&self, id: ProposalId) -> Option<&ProposedTransaction> {
+        self.pending.get(&id)
+    }
+
+    /// Originating view for a live proposal or a recently invalidated receipt.
+    pub fn proposal_source(&self, id: ProposalId) -> Option<ViewKey> {
+        self.proposal(id)
+            .and_then(ProposedTransaction::source_view)
+            .or_else(|| self.stale.get(&id).copied().flatten())
+    }
+
     /// Shared decorations.
     pub fn channel(&self, name: &str) -> Option<&DecorationChannel> {
         self.channels.get(name)
@@ -81,6 +95,7 @@ impl Document {
 /// Independent state for one view of a shared document.
 #[derive(Debug)]
 pub struct View {
+    pub(crate) settled: Option<(crate::ProposalId, u64, Option<u64>)>,
     pub(crate) doc: DocumentKey,
     pub(crate) selection: SelectionSet,
     pub(crate) folds: FoldTree,
@@ -90,6 +105,19 @@ pub struct View {
     pub(crate) channels: BTreeMap<String, DecorationChannel>,
 }
 impl View {
+    /// Exact host approval still current at this revision and selection generation.
+    pub fn approved_proposal(&self, revision: u64) -> Option<crate::ProposalId> {
+        let (id, rev, Some(generation)) = self.settled? else {
+            return None;
+        };
+        (rev == revision && generation == self.selection_generation).then_some(id)
+    }
+
+    /// Source proposal of this host publication, including canonical rewrites.
+    pub fn settled_proposal(&self, revision: u64) -> Option<crate::ProposalId> {
+        let (id, rev, _) = self.settled?;
+        (rev == revision).then_some(id)
+    }
     /// Owning document.
     pub fn document(&self) -> DocumentKey {
         self.doc

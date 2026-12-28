@@ -7,6 +7,7 @@ pub use fret_editor_core::*;
 pub mod ide_overlays;
 pub mod mounted_leaf;
 pub use ide_overlays::*;
+mod prefix_tree;
 mod viewport;
 pub use viewport::*;
 mod minimap;

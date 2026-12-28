@@ -722,6 +722,8 @@ impl TextInputStatus {
 
 /// Editor-owned bidirectional input. Protected targets must refuse text queries.
 pub trait TextInputTarget {
+    /// Revoke local composition and invalidate any callbacks for a retired surface.
+    fn retire_surface(&mut self) {}
     /// Freezes the current public or protected view.
     fn input_projection(&self) -> TextInputProjection;
     /// Recheck permissions before using a cached publication. Sources with a retained

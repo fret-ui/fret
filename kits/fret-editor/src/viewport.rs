@@ -5,9 +5,8 @@
 //! - [`LineIndex`] & [`ViewportProjection`]: bridges [`RangeSet<Decoration>`] layers directly into
 //!   `fret-core`'s sparse [`fret_core::TextDecorationOverlay`] (supporting both flat strings and
 //!   `O(log N)` [`Rope`] queries).
-//! - [`LineExtentIndex`]: two-level chunked Fenwick prefix-sum index (Plan 79 `ExtentIndex`
-//!   discipline) with `O(1)` uniform fast-path, `O(log M)` point updates, `O(log M)` prefix
-//!   offsets, and `O(log M)` Fenwick binary-lifting offset-to-line lookup independent of `N`.
+//! - [`LineExtentIndex`]: sparse prefix-summed B+ tree with `O(1)` uniform fast-path, `O(log M)` point updates, `O(log M)` prefix
+//!   offsets, and `O(log M)` direct offset-to-line lookup independent of `N`.
 //! - [`VirtualLineViewport`]: reusable sliding-window buffer keyed by document identity & Rope
 //!   root, clamping effective `scroll_y`, validating UTF-8 char boundaries on projected marks and
 //!   inlays, supporting edit-aware height override shifting + reading-anchor compensation, and
@@ -360,429 +359,203 @@ impl ViewportConfig {
     }
 }
 
-const EXTENT_BLOCK_CAP: usize = 64;
-const EXTENT_SPLIT_AT: usize = EXTENT_BLOCK_CAP / 2;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct MeasuredLineHeight {
-    line: usize,
-    height: f32,
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Extent {
     delta: f64,
+    measured: bool,
 }
-
-#[derive(Debug, Clone)]
-struct ExtentBlock {
-    entries: Vec<MeasuredLineHeight>,
-    min_line: usize,
-    max_line: usize,
-    sum_delta: f64,
-}
-
-impl ExtentBlock {
-    fn from_entries(entries: Vec<MeasuredLineHeight>) -> Self {
-        let min_line = entries.first().map_or(0, |e| e.line);
-        let max_line = entries.last().map_or(0, |e| e.line);
-        let sum_delta = entries.iter().map(|e| e.delta).sum();
-        Self {
-            entries,
-            min_line,
-            max_line,
-            sum_delta,
-        }
-    }
-
-    fn refresh(&mut self) {
-        self.min_line = self.entries.first().map_or(0, |e| e.line);
-        self.max_line = self.entries.last().map_or(0, |e| e.line);
-        self.sum_delta = self.entries.iter().map(|e| e.delta).sum();
+impl crate::prefix_tree::Weight<1> for Extent {
+    fn weight(&self) -> [f64; 1] {
+        [self.delta]
     }
 }
-
-/// Two-level chunked sparse Fenwick prefix-sum index (Plan 79 `ExtentIndex` discipline):
-/// - `O(1)` uniform-height fast-path when no line overrides are installed.
-/// - `O(log M)` point updates (Fenwick point add — no `O(M)` suffix rebuild).
-/// - `O(log M)` [`Self::line_offset`] and `O(log M)` [`Self::line_at_offset`] independent of
-///   document line count `N`, with `0 B` allocation on queries.
-#[derive(Debug, Clone)]
+/// Sparse row heights in a prefix-summed B+ tree. Point edits and inverse
+/// pixel queries descend one path. Uniform gaps require no storage.
+#[derive(Clone, Debug)]
 pub struct LineExtentIndex {
+    pub(crate) rebuilds: u64,
     default_line_height: f32,
-    blocks: Vec<ExtentBlock>,
-    // Retain the last empty block when a transient multi-row preview moves between lines.
-    spare_entries: Vec<MeasuredLineHeight>,
-    /// 1-indexed Fenwick tree over `blocks[i].sum_delta`.
-    fenwick: Vec<f64>,
+    rows: crate::prefix_tree::Tree<usize, Extent, 1>,
     len: usize,
 }
-
 impl Default for LineExtentIndex {
     fn default() -> Self {
-        Self::new(20.0)
+        Self::new(20.)
     }
 }
-
 impl LineExtentIndex {
-    /// Creates an index with uniform `default_line_height` (sanitized to `> 0.0`).
-    #[must_use]
-    pub fn new(default_line_height: f32) -> Self {
-        let h = if default_line_height.is_finite() && default_line_height > 0.0 {
-            default_line_height
-        } else {
-            20.0
-        };
+    /// Create a uniform index.
+    pub fn new(height: f32) -> Self {
         Self {
-            default_line_height: h,
-            blocks: Vec::new(),
-            spare_entries: Vec::new(),
-            fenwick: Vec::new(),
+            default_line_height: if height.is_finite() && height > 0. {
+                height
+            } else {
+                20.
+            },
+            rows: Default::default(),
+            rebuilds: 0,
             len: 0,
         }
     }
-
-    /// Returns the baseline height for lines without a measured override.
-    #[inline]
-    #[must_use]
+    /// Baseline height for unmeasured lines.
     pub const fn default_line_height(&self) -> f32 {
         self.default_line_height
     }
-
-    /// Number of stored non-default measured line height overrides.
-    #[inline]
-    #[must_use]
+    /// Number of non-default heights.
     pub const fn override_count(&self) -> usize {
         self.len
     }
-
-    /// Updates the default line height and refreshes block deltas & Fenwick tree in place.
-    pub fn set_default_line_height(&mut self, height: f32) {
-        if !height.is_finite() || height <= 0.0 {
+    /// Change the baseline, preserving absolute measurements.
+    pub fn set_default_line_height(&mut self, h: f32) {
+        if !h.is_finite() || h <= 0. || h == self.default_line_height {
             return;
         }
-        self.default_line_height = height;
+        let old = std::mem::take(&mut self.rows);
         let base = f64::from(self.default_line_height);
-        for block in &mut self.blocks {
-            for entry in &mut block.entries {
-                entry.delta = f64::from(entry.height) - base;
-            }
-            block.refresh();
-        }
-        self.rebuild_fenwick();
-    }
-
-    /// Records or updates a measured height for `line`, returning the height change `(new - old)`.
-    pub fn set_line_height(&mut self, line: usize, height: f32) -> f64 {
-        if !height.is_finite() || height <= 0.0 {
-            return 0.0;
-        }
-        let old_height = self.line_height(line);
-        if (height - self.default_line_height).abs() <= f32::EPSILON {
-            self.clear_line_height(line);
-            return f64::from(self.default_line_height) - f64::from(old_height);
-        }
-        let new_delta = f64::from(height) - f64::from(self.default_line_height);
-        if self.blocks.is_empty() {
-            let mut entries = std::mem::take(&mut self.spare_entries);
-            entries.reserve(EXTENT_BLOCK_CAP);
-            entries.push(MeasuredLineHeight {
-                line,
-                height,
-                delta: new_delta,
-            });
-            self.blocks.push(ExtentBlock::from_entries(entries));
-            self.len = 1;
-            self.rebuild_fenwick();
-            return f64::from(height) - f64::from(old_height);
-        }
-
-        let mut block_idx = self.blocks.partition_point(|b| b.max_line < line);
-        if block_idx == self.blocks.len() {
-            block_idx -= 1;
-        }
-        match self.blocks[block_idx]
-            .entries
-            .binary_search_by_key(&line, |e| e.line)
-        {
-            Ok(pos) => {
-                let block = &mut self.blocks[block_idx];
-                let old_sum = block.sum_delta;
-                block.entries[pos].height = height;
-                block.entries[pos].delta = new_delta;
-                block.sum_delta = block.entries.iter().map(|e| e.delta).sum();
-                let diff = block.sum_delta - old_sum;
-                self.fenwick_add(block_idx, diff);
-            }
-            Err(pos) => {
-                let entry = MeasuredLineHeight {
-                    line,
-                    height,
-                    delta: new_delta,
-                };
-                if self.blocks[block_idx].entries.len() < EXTENT_BLOCK_CAP {
-                    let block = &mut self.blocks[block_idx];
-                    let old_sum = block.sum_delta;
-                    block.entries.insert(pos, entry);
-                    block.refresh();
-                    let diff = block.sum_delta - old_sum;
-                    self.fenwick_add(block_idx, diff);
-                } else {
-                    let mut entries = std::mem::take(&mut self.blocks[block_idx].entries);
-                    entries.insert(pos, entry);
-                    let right_entries = entries.split_off(EXTENT_SPLIT_AT);
-                    self.blocks[block_idx] = ExtentBlock::from_entries(entries);
-                    self.blocks
-                        .insert(block_idx + 1, ExtentBlock::from_entries(right_entries));
-                    self.rebuild_fenwick();
-                }
-                self.len += 1;
-            }
-        }
-        f64::from(height) - f64::from(old_height)
-    }
-
-    /// Removes any measured height override for `line`.
-    pub fn clear_line_height(&mut self, line: usize) {
-        let block_idx = self.blocks.partition_point(|b| b.max_line < line);
-        let Some(block) = self.blocks.get_mut(block_idx) else {
-            return;
-        };
-        if line < block.min_line {
-            return;
-        }
-        let Ok(pos) = block.entries.binary_search_by_key(&line, |e| e.line) else {
-            return;
-        };
-        let old_sum = block.sum_delta;
-        block.entries.remove(pos);
-        self.len = self.len.saturating_sub(1);
-        if block.entries.is_empty() {
-            self.spare_entries = self.blocks.remove(block_idx).entries;
-            self.rebuild_fenwick();
-        } else {
-            block.refresh();
-            let diff = block.sum_delta - old_sum;
-            self.fenwick_add(block_idx, diff);
-        }
-    }
-
-    /// Clears all measured overrides while retaining allocated block/Fenwick vector capacities.
-    pub fn clear_overrides(&mut self) {
-        self.blocks.clear();
-        self.fenwick.clear();
+        self.default_line_height = h;
         self.len = 0;
+        self.rebuilds += u64::from(!old.is_empty());
+        old.visit(
+            |_, _| false,
+            |i, e, _| {
+                self.set_exact(i, base + e.delta, e.measured);
+                true
+            },
+        );
     }
-
-    /// Adjusts stored overrides after replacing `deleted_lines` starting at `start_line` with
-    /// `inserted_lines`, removing overrides on edited lines, shifting downstream line indices, and
-    /// returning the vertical scroll compensation delta for lines strictly above `anchor_line`.
+    /// Measure a row, returning its height change.
+    pub fn set_line_height(&mut self, line: usize, height: f32) -> f64 {
+        self.set_exact(line, height.into(), true)
+    }
+    pub(crate) fn measured(&self, line: usize) -> bool {
+        self.rows.get(line).is_some_and(|e| e.measured)
+    }
+    pub(crate) fn set_exact(&mut self, line: usize, h: f64, measured: bool) -> f64 {
+        if !(0.0 < h && h <= f64::from(f32::MAX)) {
+            return 0.;
+        }
+        let delta = h - f64::from(self.default_line_height);
+        let old = self.rows.get(line);
+        let prev = old.map_or(0., |v| v.delta);
+        let next = (measured || delta != 0.).then_some(Extent { delta, measured });
+        if old != next {
+            self.len = self.len - usize::from(old.is_some()) + usize::from(next.is_some());
+            self.rows.set(line, next);
+        }
+        delta - prev
+    }
+    /// Forget a single measurement.
+    pub fn clear_line_height(&mut self, line: usize) {
+        self.set_exact(line, self.default_line_height.into(), false);
+    }
+    /// Reset all measurements.
+    pub fn clear_overrides(&mut self) {
+        if self.len != 0 {
+            self.rebuilds += 1;
+            self.rows = Default::default();
+            self.len = 0;
+        }
+    }
+    /// Retire replaced rows and lazily shift surviving suffixes. Returns the
+    /// displacement of the given anchor.
     pub fn apply_line_delta(
         &mut self,
-        start_line: usize,
-        deleted_lines: usize,
-        inserted_lines: usize,
-        anchor_line: usize,
+        start: usize,
+        deleted: usize,
+        inserted: usize,
+        anchor: usize,
     ) -> f64 {
-        let old_anchor_y = self.line_offset(anchor_line);
-        let edit_end = start_line.saturating_add(deleted_lines);
-        let line_shift = inserted_lines as isize - deleted_lines as isize;
-
-        self.remap_rows(|line| {
-            if line < start_line {
-                Some(line)
-            } else if line >= edit_end {
-                Some(line.saturating_add_signed(line_shift))
-            } else {
-                None
+        let before = self.line_offset(anchor);
+        let end = start.saturating_add(deleted);
+        let by = inserted as isize - deleted as isize;
+        if deleted > 0 {
+            loop {
+                let mut next = None;
+                self.rows.visit(
+                    |i, _| i < start,
+                    |i, _, _| {
+                        next = (i < end).then_some(i);
+                        false
+                    },
+                );
+                let Some(i) = next else { break };
+                self.clear_line_height(i);
             }
-        });
-        let new_anchor_line = if anchor_line < start_line {
-            anchor_line
-        } else if anchor_line >= edit_end {
-            (anchor_line as isize + line_shift).max(0) as usize
+        }
+        self.rows.shift_suffix(end, by);
+        self.line_offset(if anchor < start {
+            anchor
+        } else if anchor < end {
+            start
         } else {
-            start_line
+            anchor.saturating_add_signed(by)
+        }) - before
+    }
+    // Seek once, then fill uniform gaps and overrides in order. Count both
+    // branch summaries and leaf records examined by this traversal.
+    fn project_rows(
+        &self,
+        start: usize,
+        slots: &mut std::collections::VecDeque<VisibleLineSlot>,
+    ) -> usize {
+        let base = f64::from(self.default_line_height);
+        let mut row = start;
+        let end = start + slots.len();
+        let mut fill = |until: usize, prefix: f64, extent: Option<Extent>| {
+            while row < end && row <= until {
+                let slot = &mut slots[row - start];
+                slot.y_offset = base * row as f64 + prefix;
+                let e = extent.filter(|_| row == until);
+                slot.height = base + e.map_or(0., |e| e.delta);
+                slot.measured = e.is_some_and(|e| e.measured);
+                row += 1;
+            }
         };
-        let new_anchor_y = self.line_offset(new_anchor_line);
-        new_anchor_y - old_anchor_y
+        let mut visits = 0;
+        let [sum] = self.rows.visit(
+            |i, _| {
+                visits += 1;
+                i < start
+            },
+            |i, e, [prefix]| {
+                fill(i, prefix, Some(e));
+                i < end.saturating_sub(1)
+            },
+        );
+        fill(end, sum, None);
+        visits
     }
-
-    fn remap_rows(&mut self, mut map: impl FnMut(usize) -> Option<usize>) {
-        if !self.blocks.is_empty() {
-            let mut surviving = Vec::with_capacity(self.len);
-            for block in self.blocks.drain(..) {
-                for mut entry in block.entries {
-                    if let Some(line) = map(entry.line) {
-                        entry.line = line;
-                        surviving.push(entry);
-                    }
-                }
-            }
-            self.len = surviving.len();
-            let mut iter = surviving.into_iter();
-            while iter.len() > 0 {
-                let chunk: Vec<_> = iter.by_ref().take(EXTENT_BLOCK_CAP).collect();
-                self.blocks.push(ExtentBlock::from_entries(chunk));
-            }
-            self.rebuild_fenwick();
-        }
-    }
-
-    /// Returns the logical pixel height of `line` in `O(1)` (uniform) or `O(log M)` (measured).
-    #[inline]
-    #[must_use]
+    /// Height in logical pixels.
     pub fn line_height(&self, line: usize) -> f32 {
-        if self.blocks.is_empty() {
-            return self.default_line_height;
-        }
-        let block_idx = self.blocks.partition_point(|b| b.max_line < line);
-        let Some(block) = self.blocks.get(block_idx) else {
-            return self.default_line_height;
-        };
-        if line < block.min_line {
-            return self.default_line_height;
-        }
-        block
-            .entries
-            .binary_search_by_key(&line, |e| e.line)
-            .map_or(self.default_line_height, |idx| block.entries[idx].height)
+        self.exact(line) as f32
     }
-
-    /// Returns the cumulative vertical pixel offset of the top of `line` in `O(1)` (uniform) or
-    /// `O(log M)` (Fenwick prefix sum) with `0 B` allocation.
-    #[inline]
-    #[must_use]
+    pub(crate) fn exact(&self, line: usize) -> f64 {
+        f64::from(self.default_line_height) + self.rows.get(line).map_or(0., |x| x.delta)
+    }
+    /// Top of a row, measured from document start.
     pub fn line_offset(&self, line: usize) -> f64 {
-        let base = line as f64 * f64::from(self.default_line_height);
-        if self.blocks.is_empty() {
-            return base;
-        }
-        let block_idx = self.blocks.partition_point(|b| b.max_line < line);
-        let mut delta = self.fenwick_prefix(block_idx);
-        if let Some(block) = self.blocks.get(block_idx)
-            && line > block.min_line
-        {
-            for entry in &block.entries {
-                if entry.line >= line {
-                    break;
-                }
-                delta += entry.delta;
-            }
-        }
-        (base + delta).max(0.0)
+        line as f64 * f64::from(self.default_line_height)
+            + self.rows.visit(|i, _| i < line, |_, _, _| false)[0]
     }
-
-    /// Returns the total scrollable content height across `line_count` lines.
-    #[inline]
-    #[must_use]
-    pub fn total_height(&self, line_count: usize) -> f64 {
-        self.line_offset(line_count)
+    /// Total scrollable height.
+    pub fn total_height(&self, count: usize) -> f64 {
+        self.line_offset(count)
     }
-
-    /// Maps a vertical scroll offset `y` to the logical line covering `y` in `O(1)` (uniform) or
-    /// `O(log M)` (independent of `line_count` `N`) via direct Fenwick binary search, with `0 B`
-    /// allocation.
-    #[must_use]
-    pub fn line_at_offset(&self, y: f64, line_count: usize) -> usize {
-        if line_count == 0 || !y.is_finite() || y <= 0.0 {
+    /// Locate the first row whose bottom lies strictly below the requested pixel.
+    pub fn line_at_offset(&self, y: f64, count: usize) -> usize {
+        if count == 0 || !y.is_finite() || y <= 0. {
             return 0;
         }
-        let default_h = f64::from(self.default_line_height);
-        if self.blocks.is_empty() {
-            let approx = (y / default_h).floor();
-            if approx >= line_count as f64 {
-                return line_count - 1;
-            }
-            return approx.max(0.0) as usize;
-        }
-
-        // Binary search blocks by top offset of each block's first entry: `O(log B * log B)` ->
-        // even faster: Fenwick binary lifting finds the last block whose `max_line` top offset <= y
-        // in strictly `O(log B)` without calling `fenwick_prefix` inside a loop!
-        let num_blocks = self.blocks.len();
-        let mut idx = 0usize; // 1-based Fenwick cursor (number of complete blocks strictly before candidate)
-        let mut acc_delta = 0.0_f64;
-        let mut bit = num_blocks.next_power_of_two();
-        while bit > 0 {
-            let next = idx + bit;
-            if next <= num_blocks {
-                let candidate_delta = acc_delta + self.fenwick[next];
-                let block = &self.blocks[next - 1];
-                // Offset right AFTER the last entry in `block` (`block.max_line + 1`).
-                let end_after_block =
-                    ((block.max_line + 1) as f64 * default_h + candidate_delta).max(0.0);
-                if end_after_block <= y {
-                    idx = next;
-                    acc_delta = candidate_delta;
-                }
-            }
-            bit >>= 1;
-        }
-
-        // Now all overrides in blocks `0..idx` end at or before `y`, and their cumulative delta is
-        // `acc_delta`. Any line after `prev_end_line` up to `blocks[idx].min_line` has uniform height.
-        let mut prev_end_line = if idx > 0 {
-            self.blocks[idx - 1].max_line + 1
-        } else {
-            0
-        };
-        let mut prev_end_y = (prev_end_line as f64 * default_h + acc_delta).max(0.0);
-
-        if let Some(block) = self.blocks.get(idx) {
-            let mut running_delta = acc_delta;
-            for entry in &block.entries {
-                let entry_top = (entry.line as f64 * default_h + running_delta).max(0.0);
-                if y < entry_top {
-                    // `y` falls in the uniform gap `[prev_end_line, entry.line)`.
-                    let gap_lines = ((y - prev_end_y).max(0.0) / default_h).floor() as usize;
-                    return (prev_end_line + gap_lines)
-                        .min(entry.line.saturating_sub(1))
-                        .min(line_count - 1);
-                }
-                let entry_bottom = entry_top + f64::from(entry.height);
-                if y < entry_bottom {
-                    return entry.line.min(line_count - 1);
-                }
-                running_delta += entry.delta;
-                prev_end_line = entry.line + 1;
-                prev_end_y = entry_bottom;
-            }
-        }
-
-        // `y` lies in the uniform tail at or after `prev_end_line`.
-        let tail_lines = ((y - prev_end_y).max(0.0) / default_h).floor() as usize;
-        (prev_end_line.saturating_add(tail_lines)).min(line_count - 1)
-    }
-
-    fn rebuild_fenwick(&mut self) {
-        let n = self.blocks.len();
-        self.fenwick.clear();
-        self.fenwick.resize(n + 1, 0.0);
-        for (i, block) in self.blocks.iter().enumerate() {
-            let mut k = i + 1;
-            while k <= n {
-                self.fenwick[k] += block.sum_delta;
-                k += k.isolate_lowest_one();
-            }
-        }
-    }
-
-    fn fenwick_add(&mut self, block_idx: usize, diff: f64) {
-        let n = self.blocks.len();
-        let mut k = block_idx + 1;
-        while k <= n {
-            self.fenwick[k] += diff;
-            k += k.isolate_lowest_one();
-        }
-    }
-
-    /// Sum of `blocks[0..count].sum_delta` in `O(log B)`.
-    #[inline]
-    fn fenwick_prefix(&self, count: usize) -> f64 {
-        let mut k = count.min(self.blocks.len());
-        let mut sum = 0.0;
-        while k > 0 {
-            sum += self.fenwick[k];
-            k &= k - 1;
-        }
-        sum
+        let h = f64::from(self.default_line_height);
+        let mut limit = count - 1;
+        let [delta] = self.rows.visit(
+            |i, [d]| (i as f64 + 1.) * h + d <= y,
+            |i, _, _| {
+                limit = limit.min(i);
+                false
+            },
+        );
+        (((y - delta) / h).floor() as usize).min(limit)
     }
 }
 
@@ -797,7 +570,8 @@ pub struct VisibleLineSlot {
     content_range: Range<usize>,
     line_ending: LineEnding,
     y_offset: f64,
-    height: f32,
+    pub(crate) height: f64,
+    pub(crate) measured: bool,
     text: String,
 }
 
@@ -818,6 +592,7 @@ impl VisibleLineSlot {
             line_ending: LineEnding::None,
             y_offset: 0.0,
             height: 0.0,
+            measured: false,
             text: String::with_capacity(cap),
         }
     }
@@ -861,7 +636,7 @@ impl VisibleLineSlot {
     #[inline]
     #[must_use]
     pub const fn height(&self) -> f32 {
-        self.height
+        self.height as f32
     }
 
     /// Borrowed line text (excluding line terminator) stored in the recycled slot buffer.
@@ -962,6 +737,7 @@ pub struct ProjectedSelectionSpan {
 pub struct VirtualLineViewport {
     // EditorView projects marks directly against pinned paragraphs. Avoid
     // duplicating line strings, especially on multi-megabyte logical lines.
+    pub(crate) extent_visits: usize,
     structural_only: bool,
     config: ViewportConfig,
     folds: crate::FoldTree,
@@ -1043,6 +819,7 @@ impl VirtualLineViewport {
                 default_line_height: line_height,
                 ..config
             },
+            extent_visits: 0,
             structural_only: false,
             folds: crate::FoldTree::default(),
             extents: LineExtentIndex::new(line_height),
@@ -1150,10 +927,14 @@ impl VirtualLineViewport {
         let row = self.visible_lines.start;
         let before = self.extents.line_offset(row);
         let anchor = self.folds.doc_line_to_visible(old.visible_line_to_doc(row));
-        self.extents.remap_rows(|i| {
-            let doc = old.visible_line_to_doc(i);
-            (!self.folds.is_line_hidden(doc)).then(|| self.folds.doc_line_to_visible(doc))
-        });
+        for r in old.ranges() {
+            self.extents
+                .apply_line_delta(r.start_line + 1, 0, r.end_line - r.start_line, 0);
+        }
+        for r in self.folds.ranges().collect::<Vec<_>>().into_iter().rev() {
+            self.extents
+                .apply_line_delta(r.start_line + 1, r.end_line - r.start_line, 0, 0);
+        }
         self.extents.line_offset(anchor) - before
     }
 
@@ -1205,7 +986,10 @@ impl VirtualLineViewport {
     /// when `line` sits strictly above [`Self::visible_lines`], else `0.0`) so callers can adjust
     /// `scroll_y` to keep the visible reading anchor rock-steady at `0.0 px` drift.
     pub fn set_line_height_anchored(&mut self, line: usize, height: f32) -> f64 {
-        let delta = self.extents.set_line_height(line, height);
+        self.set_exact_anchored(line, height.into(), true)
+    }
+    pub(crate) fn set_exact_anchored(&mut self, line: usize, height: f64, measured: bool) -> f64 {
+        let delta = self.extents.set_exact(line, height, measured);
         self.slots_dirty = true;
         if line < self.visible_lines.start {
             delta
@@ -1253,21 +1037,9 @@ impl VirtualLineViewport {
         debug_assert_eq!(delta, new_count as isize - old_count as isize);
         let anchor = self.visible_lines.start;
         let before = self.extents.line_offset(anchor);
-        let mut shift = 0;
-        let mut edits = runs.iter().peekable();
-        self.extents.remap_rows(|line| {
-            while let Some((o, n)) = edits.peek() {
-                if line < o.start {
-                    break;
-                }
-                if line < o.end {
-                    return None;
-                }
-                shift = n.end as isize - o.end as isize;
-                edits.next();
-            }
-            Some(line.saturating_add_signed(shift))
-        });
+        for (o, n) in runs.iter().rev() {
+            self.extents.apply_line_delta(o.start, o.len(), n.len(), 0);
+        }
         let mapped = runs
             .iter()
             .rev()
@@ -1333,6 +1105,10 @@ impl VirtualLineViewport {
     #[must_use]
     pub const fn effective_scroll_y(&self) -> f64 {
         self.effective_scroll_y
+    }
+
+    pub(crate) fn window_slot(&self, row: usize) -> &VisibleLineSlot {
+        &self.slots[row - self.window_lines.start]
     }
 
     /// Iterates over the projected [`VisibleLineSlot`]s in ascending line order (`0 B`).
@@ -1525,6 +1301,7 @@ impl VirtualLineViewport {
         let new_window = win_start..win_end;
 
         self.sync_slots(rope, new_window.clone(), same_content);
+        self.extent_visits = self.extents.project_rows(win_start, &mut self.slots);
         self.slots_dirty = false;
         self.window_lines = new_window;
         self.last_doc_id = doc_id;
@@ -1579,7 +1356,6 @@ impl VirtualLineViewport {
     fn populate_slot(
         structural_only: bool,
         folds: &crate::FoldTree,
-        extents: &LineExtentIndex,
         rope: &Rope,
         slot: &mut VisibleLineSlot,
         line: usize,
@@ -1593,8 +1369,6 @@ impl VirtualLineViewport {
         slot.byte_range = byte_range.clone();
         slot.content_range = byte_range.start..content_end;
         slot.line_ending = ending;
-        slot.y_offset = extents.line_offset(row);
-        slot.height = extents.line_height(row);
         if !structural_only {
             let _ = rope.write_line_to(line, false, &mut slot.text);
         }
@@ -1605,6 +1379,11 @@ impl VirtualLineViewport {
     fn sync_slots(&mut self, rope: &Rope, new_window: Range<usize>, same_content: bool) {
         let old_window = self.window_lines.clone();
         let new_len = new_window.len();
+        // Reserve recycling space while the resident window grows. Its first
+        // contraction (including a reverse scroll) must not grow the spare pool.
+        if self.spare_slots.capacity() < new_len {
+            self.spare_slots.reserve(new_len - self.spare_slots.len());
+        }
 
         if same_content && old_window == new_window && self.slots.len() == new_len {
             return;
@@ -1626,7 +1405,6 @@ impl VirtualLineViewport {
                     Self::populate_slot(
                         self.structural_only,
                         &self.folds,
-                        &self.extents,
                         rope,
                         &mut slot,
                         cur_end,
@@ -1643,7 +1421,6 @@ impl VirtualLineViewport {
                     Self::populate_slot(
                         self.structural_only,
                         &self.folds,
-                        &self.extents,
                         rope,
                         &mut slot,
                         cur_start,
@@ -1669,7 +1446,6 @@ impl VirtualLineViewport {
                 Self::populate_slot(
                     self.structural_only,
                     &self.folds,
-                    &self.extents,
                     rope,
                     &mut slot,
                     cur_start,
@@ -1678,14 +1454,7 @@ impl VirtualLineViewport {
             }
             while cur_end < new_window.end {
                 let mut slot = self.pop_spare_or_alloc();
-                Self::populate_slot(
-                    self.structural_only,
-                    &self.folds,
-                    &self.extents,
-                    rope,
-                    &mut slot,
-                    cur_end,
-                );
+                Self::populate_slot(self.structural_only, &self.folds, rope, &mut slot, cur_end);
                 self.slots.push_back(slot);
                 cur_end += 1;
             }
@@ -1703,14 +1472,7 @@ impl VirtualLineViewport {
             self.slots.push_back(slot);
         }
         for (slot, line) in self.slots.iter_mut().zip(new_window) {
-            Self::populate_slot(
-                self.structural_only,
-                &self.folds,
-                &self.extents,
-                rope,
-                slot,
-                line,
-            );
+            Self::populate_slot(self.structural_only, &self.folds, rope, slot, line);
         }
     }
 

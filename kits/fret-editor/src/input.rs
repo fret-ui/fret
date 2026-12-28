@@ -21,12 +21,33 @@ pub(super) struct VisualRow {
 }
 
 impl PreparedViewportSnapshot {
+    /// Topmost interactive layer at this point, below built-in completions.
+    pub fn hit_test_overlay(&self, pos: [f32; 2]) -> Option<OverlayHitRegion> {
+        if !rect_contains(self.regions.surface_bounds, pos) || self.completion.hit(pos).is_some() {
+            return None;
+        }
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| rect_contains(h.bounds(), pos))
+            .copied()
+    }
     /// Resolve a point against this publication without measuring or changing cache order.
     pub fn hit_test(&self, pos: [f32; 2]) -> EditorViewHit {
         let r = self.regions;
         if !rect_contains(r.surface_bounds, pos) {
             return EditorViewHit::Outside;
         }
+        if let Some(i) = self.completion.hit(pos) {
+            return EditorViewHit::Completion(i);
+        }
+        if let Some(hit) = self.hit_test_overlay(pos) {
+            return EditorViewHit::Overlay(hit);
+        }
+        self.document_hit(pos)
+    }
+    fn document_hit(&self, pos: [f32; 2]) -> EditorViewHit {
+        let r = self.regions;
         if rect_contains(r.minimap_rect, pos) {
             return EditorViewHit::Minimap {
                 scroll_y: self.minimap.scroll_y_for_thumb_top(pos[1]),
@@ -41,7 +62,11 @@ impl PreparedViewportSnapshot {
                     .unwrap_or_default(),
             };
         }
-        if self.map.gaps.iter().any(|(_, r)| rect_contains(*r, pos)) {
+        if self
+            .bands
+            .iter()
+            .any(|b| rect_contains(b.clipped_rect(), pos))
+        {
             return EditorViewHit::Outside;
         }
         let Some(s) = self.nearest(pos) else {
@@ -146,6 +171,10 @@ impl EditorView {
         });
         bounds
     }
+    /// Query the last frozen overlay targets without changing document state.
+    pub fn hit_test_overlay(&self, point: [f32; 2]) -> Option<OverlayHitRegion> {
+        self.snapshot().hit_test_overlay(point)
+    }
     /// Host pointer query.
     pub fn hit_test(&mut self, pos: [f32; 2], cache: &mut TextLayoutCache) -> EditorViewHit {
         self.ensure_frame(cache);
@@ -207,6 +236,52 @@ impl EditorView {
         word_range_at(&self.rope, byte)
             .unwrap_or(byte..next_grapheme_boundary_rope(&self.rope, byte))
     }
+    /// Route normalized wheel input through frozen popup geometry, then the
+    /// document. Return only the signed remainder available to ancestors.
+    pub fn scroll_at(&mut self, point: [f32; 2], delta: [f32; 2]) -> [f32; 2] {
+        let mut rest = delta.map(|d| if d.is_finite() { d } else { 0. });
+        if !self.is_attached() {
+            return rest;
+        }
+        if self.frame.completion.hit(point).is_some() {
+            if rest[1] != 0.
+                && let Some(session) = &mut self.ide.completion
+            {
+                let key = if rest[1] > 0. {
+                    IdeKey::Down
+                } else {
+                    IdeKey::Up
+                };
+                if session.navigate(key, 1) {
+                    self.ide.generations.completion_gen += 1;
+                    self.needs_layout = true;
+                    rest[1] = 0.;
+                }
+            }
+        } else if let Some(hit) = self.frame.hit_test_overlay(point)
+            && hit.attachment == self.input.session
+            && let Some((_, _, layer)) = self
+                .extensions
+                .layers
+                .iter_mut()
+                .find(|(id, _, _)| Some(*id) == hit.layer())
+        {
+            let offered = layer.wheel(hit, rest);
+            let remaining = std::array::from_fn(|i| {
+                if offered[i].is_finite() {
+                    offered[i].clamp(rest[i].min(0.), rest[i].max(0.))
+                } else {
+                    rest[i]
+                }
+            });
+            self.needs_layout |= remaining != rest;
+            rest = remaining;
+        }
+        let (x, y) = self.scroll_offset();
+        self.scroll_by(rest[0].into(), rest[1].into());
+        let moved = [(self.scroll_x - x) as f32, (self.scroll_y - y) as f32];
+        std::array::from_fn(|i| rest[i] - moved[i].clamp(rest[i].min(0.), rest[i].max(0.)))
+    }
     /// Handles pointer press: single click, double-click word, triple-click line, `Shift+Click`
     /// extend, `Ctrl/Cmd+Click` multi-cursor add/toggle, `Alt+Click` rectangular column anchor,
     /// gutter line select, gutter fold toggle, fold placeholder unfold, and minimap jump/scrub.
@@ -218,20 +293,43 @@ impl EditorView {
         now_ns: u64,
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
+        self.last_commit_result = None;
         self.ensure_frame(text_cache);
+        self.pointer.drag_mode = DragMode::None;
+        self.pointer.minimap_interaction.pointer_up();
         if let Some(row) = self.frame.completion.hit(pos)
             && let Some(session) = &mut self.ide.completion
-            && session.select_row(row)
+            && session.item(row).is_some()
         {
+            let selected = session.selected_index();
+            session.select_row(row);
             self.needs_layout = true;
-            let changed = self.commit_completion(now_ns / 1_000_000).unwrap_or(false);
+            let previous = self.input.selection_gen;
+            let _receipt = self.commit_completion_with_outcome(now_ns / 1_000_000);
+            if let Some(session) = &mut self.ide.completion {
+                session.select_row(selected);
+            }
+            let changed = self.input.selection_gen != previous;
             return EditorInputOutcome {
+                press_owner: PointerPressOwner::Completion,
                 handled: true,
                 needs_repaint: true,
                 selection_changed: changed,
                 ..Default::default()
             };
         }
+        if let Some(hit) = self.hit_test_overlay(pos) {
+            self.pointer.drag_mode = DragMode::Overlay(hit);
+            self.needs_layout |= self.pointer.minimap_interaction.is_hovered();
+            self.pointer.minimap_interaction = Default::default();
+            return EditorInputOutcome {
+                press_owner: PointerPressOwner::Overlay(hit.action()),
+                handled: true,
+                overlay_action: Some(hit.action()),
+                ..Default::default()
+            };
+        }
+        self.ide.generations.completion_gen += 1;
         self.ide.completion = None;
         self.ide.snippet = SnippetSession::default();
         self.pointer.last_pointer_pos = Some(pos);
@@ -258,22 +356,25 @@ impl EditorView {
                 self.pointer.drag_mode = DragMode::Minimap;
                 self.set_scroll(self.scroll_x, next_scroll);
                 return EditorInputOutcome {
+                    press_owner: PointerPressOwner::Minimap,
                     handled: true,
                     needs_repaint: true,
                     selection_changed: false,
                     scroll_changed: true,
+                    overlay_action: None,
                     folds_changed: false,
                 };
             }
         }
 
         let hit = self.hit_test(pos, text_cache);
-        for (column, rect) in self.extensions.columns.iter_mut().zip(&self.frame.columns) {
+        for ((_, column), rect) in self.extensions.columns.iter_mut().zip(&self.frame.columns) {
             if rect_contains(*rect, pos)
                 && let Some(s) = self.frame.nearest(pos)
                 && column.on_click(&self.frame, s.line, pos)
             {
                 return EditorInputOutcome {
+                    press_owner: PointerPressOwner::Gutter,
                     handled: true,
                     needs_repaint: true,
                     ..Default::default()
@@ -285,10 +386,12 @@ impl EditorView {
                 let toggled = self.toggle_fold_at(doc_line);
                 self.pointer.drag_mode = DragMode::None;
                 EditorInputOutcome {
+                    press_owner: PointerPressOwner::Gutter,
                     handled: true,
                     needs_repaint: toggled,
                     selection_changed: false,
                     scroll_changed: toggled,
+                    overlay_action: None,
                     folds_changed: toggled,
                 }
             }
@@ -296,10 +399,12 @@ impl EditorView {
                 let toggled = self.toggle_fold_at(doc_line);
                 self.pointer.drag_mode = DragMode::None;
                 EditorInputOutcome {
+                    press_owner: PointerPressOwner::Text,
                     handled: true,
                     needs_repaint: toggled,
                     selection_changed: false,
                     scroll_changed: toggled,
+                    overlay_action: None,
                     folds_changed: toggled,
                 }
             }
@@ -313,10 +418,12 @@ impl EditorView {
                         anchor_line: doc_line,
                     };
                     return EditorInputOutcome {
+                        press_owner: PointerPressOwner::Gutter,
                         handled: true,
                         needs_repaint: true,
                         selection_changed: true,
                         scroll_changed: false,
+                        overlay_action: None,
                         folds_changed: false,
                     };
                 }
@@ -408,14 +515,19 @@ impl EditorView {
                     self.pointer.drag_mode = DragMode::Char { anchor_byte: byte };
                 }
                 EditorInputOutcome {
+                    press_owner: PointerPressOwner::Text,
                     handled: true,
                     needs_repaint: true,
                     selection_changed: true,
                     scroll_changed: false,
+                    overlay_action: None,
                     folds_changed: false,
                 }
             }
-            EditorViewHit::Minimap { .. } | EditorViewHit::Outside => EditorInputOutcome::default(),
+            EditorViewHit::Completion(_)
+            | EditorViewHit::Overlay(_)
+            | EditorViewHit::Minimap { .. }
+            | EditorViewHit::Outside => EditorInputOutcome::default(),
         }
     }
 
@@ -426,10 +538,30 @@ impl EditorView {
         pos: [f32; 2],
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
+        self.last_commit_result = None;
         self.pointer.last_pointer_pos = Some(pos);
         self.ensure_frame(text_cache);
         let regions = self.frame.regions;
 
+        if let Some(r) = self.captured_overlay() {
+            return EditorInputOutcome {
+                handled: true,
+                overlay_action: Some(r.action()),
+                ..Default::default()
+            };
+        }
+        if self.pointer.drag_mode == DragMode::None
+            && (self.hit_test_overlay(pos).is_some() || self.frame.completion.hit(pos).is_some())
+        {
+            let hovered = self.pointer.minimap_interaction.is_hovered();
+            self.pointer.minimap_interaction = Default::default();
+            self.needs_layout |= hovered;
+            return EditorInputOutcome {
+                handled: true,
+                needs_repaint: hovered,
+                ..Default::default()
+            };
+        }
         if self.pointer.drag_mode == DragMode::Minimap {
             if let Some(next_scroll) = self
                 .pointer
@@ -442,6 +574,8 @@ impl EditorView {
                     needs_repaint: true,
                     selection_changed: false,
                     scroll_changed: true,
+                    press_owner: PointerPressOwner::None,
+                    overlay_action: None,
                     folds_changed: false,
                 };
             }
@@ -461,6 +595,8 @@ impl EditorView {
                     needs_repaint: true,
                     selection_changed: false,
                     scroll_changed: false,
+                    press_owner: PointerPressOwner::None,
+                    overlay_action: None,
                     folds_changed: false,
                 };
             }
@@ -489,6 +625,8 @@ impl EditorView {
             needs_repaint: selection_changed || scroll_changed,
             selection_changed,
             scroll_changed,
+            press_owner: PointerPressOwner::None,
+            overlay_action: None,
             folds_changed: false,
         }
     }
@@ -499,7 +637,7 @@ impl EditorView {
         dt_ms: f32,
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
-        if self.pointer.drag_mode == DragMode::None || self.pointer.drag_mode == DragMode::Minimap {
+        if !self.pointer.drag_mode.selecting() {
             return EditorInputOutcome::default();
         }
         let Some(pos) = self.pointer.last_pointer_pos else {
@@ -526,15 +664,35 @@ impl EditorView {
             needs_repaint: true,
             selection_changed,
             scroll_changed: true,
+            press_owner: PointerPressOwner::None,
+            overlay_action: None,
             folds_changed: false,
         }
     }
 
     /// Ends any active drag selection or minimap scrub.
     pub fn pointer_up(&mut self) {
+        self.release_pointer();
+    }
+    /// Release the current capture, returning the still live overlay action, if any.
+    pub fn release_pointer(&mut self) -> Option<OverlayHitRegion> {
+        let captured = self.captured_overlay();
+        self.last_commit_result = None;
         self.needs_layout |= self.pointer.drag_mode == DragMode::Minimap;
         self.pointer.drag_mode = DragMode::None;
         self.pointer.minimap_interaction.pointer_up();
+        captured
+    }
+    /// Current overlay drag owner, fenced to this attachment and publication.
+    pub fn captured_overlay(&self) -> Option<OverlayHitRegion> {
+        if let DragMode::Overlay(r) = self.pointer.drag_mode
+            && self.input.session == r.attachment
+            && self.snapshot().layout_generation() == r.generation
+        {
+            Some(r)
+        } else {
+            None
+        }
     }
 
     fn apply_drag_edge_scroll(&mut self, pos: [f32; 2], code_rect: Rect, dt_ms: f32) -> bool {
@@ -562,11 +720,12 @@ impl EditorView {
     }
 
     fn update_drag_selection(&mut self, pos: [f32; 2], text_cache: &mut TextLayoutCache) -> bool {
+        self.ensure_frame(text_cache);
         let prev = self.selection().clone();
         let regions = self.layout_regions();
         match self.pointer.drag_mode {
             DragMode::Char { anchor_byte } => {
-                if let EditorViewHit::Text { byte, affinity, .. } = self.hit_test(pos, text_cache) {
+                if let EditorViewHit::Text { byte, affinity, .. } = self.frame.document_hit(pos) {
                     self.set_selection(SelectionSet::single(
                         SelectionRange::new(anchor_byte, byte).with_affinity(affinity),
                     ));
@@ -576,7 +735,7 @@ impl EditorView {
                 anchor_start,
                 anchor_end,
             } => {
-                if let EditorViewHit::Text { byte, .. } = self.hit_test(pos, text_cache) {
+                if let EditorViewHit::Text { byte, .. } = self.frame.document_hit(pos) {
                     let word = self.word_range_at_byte(byte);
                     let range = if word.start < anchor_start {
                         SelectionRange::new(anchor_end, word.start)
@@ -588,7 +747,7 @@ impl EditorView {
             }
             DragMode::Line { anchor_line } => {
                 if let EditorViewHit::Text { doc_line, .. }
-                | EditorViewHit::GutterLineNumber { doc_line } = self.hit_test(pos, text_cache)
+                | EditorViewHit::GutterLineNumber { doc_line } = self.frame.document_hit(pos)
                 {
                     let (lo, hi) = if doc_line < anchor_line {
                         (doc_line, anchor_line)
@@ -808,6 +967,7 @@ impl EditorView {
     }
     /// Move by visual rows, retaining horizontal intent across folds and wraps.
     pub fn move_vertical(&mut self, delta: isize, extend: bool, cache: &mut TextLayoutCache) {
+        self.last_commit_result = None;
         if delta == 0 {
             return;
         }
@@ -833,6 +993,7 @@ impl EditorView {
     }
     /// Move by extended graphemes.
     pub fn move_horizontal(&mut self, forward: bool, extend: bool) {
+        self.last_commit_result = None;
         let movement = if forward {
             Movement::Right
         } else {
@@ -849,18 +1010,22 @@ impl EditorView {
     }
     /// Add the next occurrence.
     pub fn select_next_occurrence(&mut self) {
+        self.last_commit_result = None;
         self.set_selection(self.selection.select_next_occurrence(&self.rope));
     }
     /// Select all occurrences.
     pub fn select_all_occurrences(&mut self) {
+        self.last_commit_result = None;
         self.set_selection(self.selection.select_all_occurrences(&self.rope));
     }
     /// Remove secondary cursors.
     pub fn collapse_to_primary(&mut self) {
+        self.last_commit_result = None;
         self.set_selection(self.selection.collapse_to_primary());
     }
     /// Expand to the enclosing syntax unit.
     pub fn expand_selection(&mut self) {
+        self.last_commit_result = None;
         self.synchronize();
         let range = self.selection.primary().range();
         let r = if let Some(session) = &self.background.session {
@@ -876,6 +1041,7 @@ impl EditorView {
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum DragMode {
+    Overlay(OverlayHitRegion),
     None,
     Char {
         anchor_byte: usize,
@@ -892,6 +1058,11 @@ pub(super) enum DragMode {
         anchor: VisualRow,
     },
     Minimap,
+}
+impl DragMode {
+    pub(super) fn selecting(self) -> bool {
+        !matches!(self, Self::None | Self::Minimap | Self::Overlay(_))
+    }
 }
 fn rect_contains(rect: Rect, pos: [f32; 2]) -> bool {
     pos[0] >= rect.x

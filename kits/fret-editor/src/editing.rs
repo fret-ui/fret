@@ -1,6 +1,6 @@
 //! Single transaction boundary for host, gesture, command and IME edits.
 use super::*;
-use ide::EditMapping;
+use ide::{EditMapping, Pending, Transition};
 // If the log rolled over, recover the unchanged prefix and suffix from the two
 // persistent snapshots. The ambiguous middle is a replacement, never a guess
 // about which deleted spans might have survived.
@@ -42,6 +42,9 @@ impl EditorView {
             return;
         }
         self.detached = true;
+        self.pointer.drag_mode = DragMode::None;
+        self.ide.pending.clear();
+        self.ide.transition = None;
         self.input.session.session_gen = self.input.session.session_gen.wrapping_add(1);
         self.input.pending = None;
         self.input.ime_preedit = None;
@@ -66,23 +69,36 @@ impl EditorView {
         }
         Err(TransactionError::InvalidHandle)
     }
-    fn map_revision(
-        &mut self,
-        rope: Rope,
-        revision: u64,
-        desc: &ChangeDesc,
-        mapping: EditMapping<'_>,
-    ) {
+    fn map_revision(&mut self, rope: Rope, revision: u64, desc: &ChangeDesc, mapping: EditMapping) {
+        if let Some(folds) = self.input.ime_saved_folds.take() {
+            self.change_folds(|f| *f = folds);
+        }
+        let anchor = self.reading_anchor();
         let old = std::mem::replace(&mut self.rope, rope);
         self.revision = revision;
+        self.invalidate_overview_cache();
         self.pending_selection = false;
-        if let Some(folds) = self.input.ime_saved_folds.take() {
-            *self.viewport.folds_mut() = folds;
-        }
-        self.work.remap_spacers(&old, &self.rope, desc);
-        self.scroll_y += self
-            .viewport
-            .apply_change_desc(&old, &self.rope, desc, revision);
+        let recovered = if matches!(mapping, EditMapping::Endings(_)) {
+            None
+        } else {
+            ide::Boundaries::from_history(&old, &self.rope, desc)
+        };
+        let endings = matches!(mapping, EditMapping::Endings(_)) || recovered.is_some();
+        let mapping = match (mapping, recovered) {
+            (EditMapping::History, Some(boundaries)) => EditMapping::Endings(boundaries),
+            (mapping, _) => mapping,
+        };
+        self.work.bands.remap(
+            &mut self.viewport,
+            &old,
+            &self.rope,
+            desc,
+            revision,
+            endings,
+        );
+        let new = self.rope.clone();
+        let mut map = bands::line_mapper(&old, &new, desc, endings);
+        self.restore_anchor(anchor, |line| map(line).line);
         self.work.invalidate_chunks();
         self.max_content_width = 0.;
         self.needs_layout = true;
@@ -103,22 +119,47 @@ impl EditorView {
             self.pending_selection = false;
         }
         if !self.pending_selection && self.selection != *view.selection() {
+            if !changed {
+                self.ide.snippet.detach_mirrors();
+            }
             self.selection.clone_from(view.selection());
             self.input.selection_gen += 1;
             self.needs_layout = true;
         }
         if changed {
+            let settled = view.settled_proposal(d.revision());
+            let pending = settled
+                .and_then(|id| self.ide.pending.remove(&id))
+                .filter(|p| p.attachment == self.input.session);
+            if pending.is_none() {
+                self.ide.completion = None;
+                self.set_ghost_text("");
+            }
+            let approved = pending.filter(|p| {
+                view.approved_proposal(d.revision()).is_some() && self.selection == p.selection
+            });
+            let (mapping, transition) = match approved {
+                Some(p) => (p.mapping, p.transition.map(|t| (t, p.generations))),
+                None => (EditMapping::Ordinary, None),
+            };
             let rebase = d.revision_log().rebase_since(self.revision);
             let evicted = matches!(rebase, RebaseResult::Evicted { .. });
             let desc = match rebase {
                 RebaseResult::Composed(desc) => desc,
                 _ => recover_mapping(&self.rope, d.rope()),
             };
-            self.map_revision(d.rope().clone(), d.revision(), &desc, EditMapping::Ordinary);
+            self.map_revision(d.rope().clone(), d.revision(), &desc, mapping);
+            if let Some((t, generations)) = transition {
+                self.apply_transition(t, generations);
+            }
             if evicted {
                 self.schedule_background_work();
             }
         }
+        self.ide.pending.retain(|id, _| {
+            d.proposal(*id)
+                .is_some_and(|p| p.base_revision() == d.revision())
+        });
         let composition = view.composition();
         let import = changed || !self.matches_composition(composition);
         let clauses = if import
@@ -144,7 +185,7 @@ impl EditorView {
                 .all_collapsed_ranges_including_nested()
                 .eq(view.folds().all_collapsed_ranges_including_nested())
         {
-            *self.viewport.folds_mut() = view.folds().clone();
+            self.change_folds(|f| *f = view.folds().clone());
             self.needs_layout = true;
         }
         if import && let Some(c) = composition {
@@ -191,30 +232,126 @@ impl EditorView {
     }
     /// Replace cursors and retire any current composition.
     pub fn set_selection(&mut self, s: SelectionSet) {
+        self.last_commit_result = None;
         self.cancel_preedit();
         self.selection = s.normalize(&self.rope);
         self.selection_changed();
     }
     pub(super) fn selection_changed(&mut self) {
+        if !self.ide.snippet.linked(&self.selection) {
+            self.ide.snippet.detach_mirrors();
+        }
         self.input.selection_gen += 1;
         self.needs_layout = true;
         self.pending_selection = true;
         let _ = self.flush_selection();
     }
-    pub(super) fn finish(
+    /// Result of the current edit, including host correlation and reaction errors.
+    pub fn last_commit_result(&self) -> Option<&EditorCommitResult> {
+        self.last_commit_result.as_ref()
+    }
+    /// Consume the current result once.
+    pub fn take_last_commit_result(&mut self) -> Option<EditorCommitResult> {
+        self.last_commit_result.take()
+    }
+    fn record(&mut self, result: EditorCommitResult) -> EditorCommitResult {
+        self.last_commit_result = Some(result.clone());
+        result
+    }
+    pub(super) fn edit_operation(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<bool, TransactionError>,
+    ) -> Result<bool, TransactionError> {
+        self.last_commit_result = None;
+        let result = op(self);
+        self.ide.transition = None;
+        if self.last_commit_result.is_none() {
+            match &result {
+                Err(e) => {
+                    let _ = self.record(Err(e.clone()));
+                }
+                Ok(_) => {
+                    let _ = self.record(Ok(TransactionOutcome::Unchanged));
+                }
+            }
+        }
+        result
+    }
+    pub(super) fn reject_edit(&mut self) -> Result<bool, TransactionError> {
+        self.record(Ok(TransactionOutcome::Rejected))?;
+        Ok(false)
+    }
+    fn outcome_of(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<bool, TransactionError>,
+    ) -> EditorCommitResult {
+        op(self)?;
+        self.last_commit_result
+            .clone()
+            .unwrap_or(Ok(TransactionOutcome::Unchanged))
+    }
+    /// Insert and report the exact transaction receipt.
+    pub fn insert_text_with_outcome(
+        &mut self,
+        text: &str,
+        kind: BeforeInputKind,
+        time: u64,
+    ) -> EditorCommitResult {
+        self.outcome_of(|v| v.insert_text(text, kind, time))
+    }
+    /// Paste and report the exact transaction receipt.
+    pub fn paste_with_outcome(&mut self, text: &str, time: u64) -> EditorCommitResult {
+        self.outcome_of(|v| v.paste(text, time))
+    }
+    /// Execute a command and report the exact transaction receipt.
+    pub fn execute_command_with_outcome(
+        &mut self,
+        command: CommandId,
+        time: u64,
+    ) -> EditorCommitResult {
+        self.outcome_of(|v| v.execute_command(command, time))
+    }
+    /// Undo and report the exact transaction receipt.
+    pub fn undo_with_outcome(&mut self) -> EditorCommitResult {
+        self.execute_command_with_outcome(CommandId::Undo, 0)
+    }
+    /// Redo and report the exact transaction receipt.
+    pub fn redo_with_outcome(&mut self) -> EditorCommitResult {
+        self.execute_command_with_outcome(CommandId::Redo, 0)
+    }
+    /// Accept the selected completion and report the exact transaction receipt.
+    pub fn commit_completion_with_outcome(&mut self, time: u64) -> EditorCommitResult {
+        self.outcome_of(|v| v.commit_completion(time))
+    }
+    fn finish(
         &mut self,
         outcome: TransactionOutcome,
-        mapping: EditMapping<'_>,
+        mapping: EditMapping,
     ) -> Result<bool, TransactionError> {
-        let (delta, error) = match outcome {
-            TransactionOutcome::Committed(delta) => (delta, None),
-            TransactionOutcome::CommittedWithFollowUpError { delta, error, .. } => {
-                (delta, Some(error))
-            }
-            TransactionOutcome::Proposed(_) => return Ok(true),
-            TransactionOutcome::Unchanged => {
+        self.reflect_outcome(&outcome, mapping)?;
+        self.record_handled(outcome)
+    }
+    fn record_handled(&mut self, outcome: TransactionOutcome) -> Result<bool, TransactionError> {
+        let handled = matches!(
+            outcome,
+            TransactionOutcome::Committed(_)
+                | TransactionOutcome::CommittedWithFollowUpError { .. }
+                | TransactionOutcome::Proposed(_)
+        );
+        self.record(Ok(outcome))?;
+        Ok(handled)
+    }
+    fn reflect_outcome(
+        &mut self,
+        outcome: &TransactionOutcome,
+        mapping: EditMapping,
+    ) -> Result<(), TransactionError> {
+        let delta = match outcome {
+            TransactionOutcome::Committed(delta)
+            | TransactionOutcome::CommittedWithFollowUpError { delta, .. } => delta,
+            _ => {
                 self.synchronize();
-                return Ok(false);
+                return Ok(());
             }
         };
         let shared = self.store.clone();
@@ -229,6 +366,10 @@ impl EditorView {
                 .selection()
                 .clone();
             self.input.selection_gen += 1;
+            if self.ide.transition.is_none() {
+                self.ide.completion = None;
+                self.set_ghost_text("");
+            }
             self.map_revision(
                 doc.rope().clone(),
                 doc.revision(),
@@ -239,12 +380,10 @@ impl EditorView {
         drop(store);
         self.synchronize();
         self.clamp_scroll_to_extents();
-        if let Some(e) = error {
-            return Err(e);
-        }
-        Ok(true)
+        Ok(())
     }
-    /// Submit one atomic kernel transaction with a post-edit selection.
+    /// Reports whether the input was handled, including pending host proposals.
+    /// Use [`Self::apply_change_set_with_outcome`] to distinguish settlement states.
     pub fn apply_change_set(
         &mut self,
         changes: &ChangeSet,
@@ -252,17 +391,184 @@ impl EditorView {
         time_ms: u64,
         group: HistoryGroupKind,
     ) -> Result<bool, TransactionError> {
+        self.edit_operation(|view| {
+            if changes.is_empty() {
+                return view.submit(changes, selection, time_ms, group, EditMapping::Ordinary);
+            }
+            let outcome = view.apply_change_set_with_outcome(
+                changes,
+                selection,
+                time_ms,
+                EditOrigin::UserInput,
+                HistoryPolicy::Record(group),
+            )?;
+            Ok(matches!(
+                outcome,
+                TransactionOutcome::Committed(_)
+                    | TransactionOutcome::CommittedWithFollowUpError { .. }
+                    | TransactionOutcome::Proposed(_)
+            ))
+        })
+    }
+    /// Submit an edit with an explicit origin and undo policy, retaining the
+    /// proposal (including its ID) or the full primary commit receipt.
+    pub fn apply_change_set_with_outcome(
+        &mut self,
+        changes: &ChangeSet,
+        selection: SelectionSet,
+        time_ms: u64,
+        origin: EditOrigin,
+        policy: HistoryPolicy,
+    ) -> EditorCommitResult {
+        self.last_commit_result = None;
         if !changes.is_empty() {
             if changes.inserted_text().len() > self.config.max_paste_expanded_bytes {
-                return Ok(false);
+                return self.record(Ok(TransactionOutcome::Rejected));
             }
             let ranges: Vec<_> = changes.edits().map(|e| e.from..e.to).collect();
             let proposed: Vec<_> = changes.edits().map(|e| e.insert.to_owned()).collect();
             if !self.allow_exact_batch(&ranges, changes.inserted_text(), proposed) {
-                return Ok(false);
+                return self.record(Ok(TransactionOutcome::Rejected));
             }
         }
-        self.submit(changes, selection, time_ms, group, EditMapping::Ordinary)
+        self.cancel_preedit();
+        if let Err(e) = self.flush_selection() {
+            return self.record(Err(e));
+        }
+        self.dispatch_edit(
+            Transaction::new(changes.clone(), origin, time_ms)
+                .with_selection(selection)
+                .with_history(policy),
+            EditMapping::Ordinary,
+        )
+    }
+    /// Settle a host proposal and synchronize this view with the published state.
+    pub fn settle_host_proposal(
+        &mut self,
+        id: ProposalId,
+        decision: HostSettlementDecision,
+    ) -> EditorCommitResult {
+        self.last_commit_result = None;
+        if !self
+            .try_document()
+            .is_some_and(|d| d.proposal_source(id) == Some(self.key))
+        {
+            return self.record(Err(TransactionError::InvalidHandle));
+        }
+        let result = self.store.borrow_mut().settle_host_proposal(id, decision);
+        self.synchronize();
+        self.record(result)
+    }
+    pub(super) fn dispatch_edit(
+        &mut self,
+        mut tx: Transaction,
+        mapping: EditMapping,
+    ) -> EditorCommitResult {
+        if std::mem::take(&mut self.isolate)
+            && matches!(tx.history_policy(), HistoryPolicy::Record(_))
+        {
+            tx = tx.with_history(HistoryPolicy::RecordSeparate);
+        }
+        let expected = tx.changes().clone();
+        let selection = tx.selection().cloned();
+        let result = self.store.borrow_mut().dispatch_transaction(
+            self.doc,
+            Some(self.key),
+            tx.at_revision(self.revision),
+        );
+        if let Ok(outcome) = &result {
+            self.reflect_submission(outcome, &expected, selection, mapping)?;
+        }
+        self.record(result)
+    }
+    fn parallel_mapping(&self, ranges: &[Range<usize>], texts: &[String]) -> EditMapping {
+        if !self.ide.snippet.can_map_parallel(&self.selection)
+            || !self
+                .selection
+                .iter()
+                .map(|r| r.range())
+                .eq(ranges.iter().cloned())
+        {
+            return EditMapping::Ordinary;
+        }
+        let mut boundaries = ide::Boundaries::default();
+        for (range, text) in ranges.iter().zip(texts) {
+            boundaries.push(range.start, range.end, text.len());
+        }
+        EditMapping::Parallel(boundaries)
+    }
+    fn reflect_submission(
+        &mut self,
+        outcome: &TransactionOutcome,
+        expected: &ChangeSet,
+        selection: Option<SelectionSet>,
+        mapping: EditMapping,
+    ) -> Result<(), TransactionError> {
+        let generations = self.ide.generations;
+        let exact = match outcome {
+            TransactionOutcome::Committed(d)
+            | TransactionOutcome::CommittedWithFollowUpError { delta: d, .. } => {
+                let store = self.store.borrow();
+                d.transaction().changes() == expected
+                    && d.transaction().selection() == selection.as_ref()
+                    && store
+                        .document(self.doc)
+                        .is_some_and(|doc| doc.revision() == d.revision())
+                    && store.view(self.key).map(|v| v.selection()) == selection.as_ref()
+            }
+            TransactionOutcome::Proposed(p) => {
+                p.changes() == expected && Some(p.selection()) == selection.as_ref()
+            }
+            TransactionOutcome::Unchanged => expected.is_empty(),
+            _ => false,
+        };
+        let mapping = if exact {
+            mapping
+        } else {
+            EditMapping::Ordinary
+        };
+        let compatible = exact
+            && match &self.ide.transition {
+                Some(Transition::Typing(text)) => {
+                    expected.edits().all(|e| e.insert == text.as_str())
+                }
+                _ => true,
+            };
+        if let TransactionOutcome::Proposed(p) = outcome {
+            self.synchronize();
+            let transition = self.ide.transition.take();
+            if transition.is_none() && matches!(mapping, EditMapping::Ordinary) {
+                return Ok(());
+            }
+            // Bound both halves of the continuation. Supersede the oldest live proposal.
+            if self.ide.pending.len() >= 64
+                && let Some((&id, _)) = self.ide.pending.first_key_value()
+            {
+                self.store
+                    .borrow_mut()
+                    .settle_host_proposal(id, HostSettlementDecision::Superseded)?;
+                self.ide.pending.remove(&id);
+            }
+            self.ide.pending.insert(
+                p.proposal_id(),
+                Pending {
+                    attachment: self.input.session,
+                    transition: transition.filter(|_| compatible),
+                    generations,
+                    mapping,
+                    selection: p.selection().clone(),
+                },
+            );
+        } else {
+            self.reflect_outcome(outcome, mapping)?;
+            if let Some(t) = self.ide.transition.take()
+                && compatible
+                && selection.as_ref() == Some(&self.selection)
+            {
+                self.apply_transition(t, generations);
+            }
+        }
+        Ok(())
     }
     pub(super) fn submit(
         &mut self,
@@ -270,29 +576,27 @@ impl EditorView {
         selection: SelectionSet,
         time_ms: u64,
         group: HistoryGroupKind,
-        mapping: EditMapping<'_>,
+        mapping: EditMapping,
     ) -> Result<bool, TransactionError> {
         self.cancel_preedit();
         self.flush_selection()?;
         if changes.is_empty() {
             let changed = self.selection != selection;
-            self.set_selection(selection);
+            if changed {
+                self.set_selection(selection);
+            }
             return Ok(changed);
         }
-        let group = if std::mem::take(&mut self.isolate) {
-            HistoryGroupKind::Isolated
-        } else {
-            group
-        };
         let tx = Transaction::new(changes.clone(), EditOrigin::UserInput, time_ms)
             .with_selection(selection)
-            .at_revision(self.revision)
             .with_history(HistoryPolicy::Record(group));
-        let outcome = self
-            .store
-            .borrow_mut()
-            .dispatch_transaction(self.doc, Some(self.key), tx)?;
-        self.finish(outcome, mapping)
+        let outcome = self.dispatch_edit(tx, mapping)?;
+        Ok(matches!(
+            outcome,
+            TransactionOutcome::Committed(_)
+                | TransactionOutcome::CommittedWithFollowUpError { .. }
+                | TransactionOutcome::Proposed(_)
+        ))
     }
     /// Runs a platform-neutral kernel command.
     pub fn execute_command(
@@ -300,52 +604,56 @@ impl EditorView {
         command: CommandId,
         time_ms: u64,
     ) -> Result<bool, TransactionError> {
-        self.synchronize();
-        self.require_attachment()?;
-        let plan = plan_command_edit(
-            &self.rope,
-            &self.selection,
-            command,
-            self.config.max_paste_expanded_bytes,
-        );
-        match plan {
-            Err(ChangeError::ExpansionLimit) => return Ok(false),
-            Err(e) => return Err(e.into()),
-            Ok(Some(edit)) => {
-                use CommandId::*;
-                let (kind, group) = match command {
-                    DeleteBackward => (
-                        BeforeInputKind::DeleteContentBackward,
-                        HistoryGroupKind::DeleteBackward,
-                    ),
-                    DeleteForward => (
-                        BeforeInputKind::DeleteContentForward,
-                        HistoryGroupKind::DeleteForward,
-                    ),
-                    DeleteWordBackward | Outdent => (
-                        BeforeInputKind::DeleteContentBackward,
-                        HistoryGroupKind::Isolated,
-                    ),
-                    DeleteLine | DeleteWordForward => (
-                        BeforeInputKind::DeleteContentForward,
-                        HistoryGroupKind::Isolated,
-                    ),
-                    InsertNewline => (BeforeInputKind::InsertLineBreak, HistoryGroupKind::Isolated),
-                    _ => (BeforeInputKind::InsertText, HistoryGroupKind::Isolated),
-                };
-                return self.planned(edit, kind, group, time_ms);
+        self.edit_operation(|view| {
+            view.synchronize();
+            view.require_attachment()?;
+            let plan = plan_command_edit(
+                &view.rope,
+                &view.selection,
+                command,
+                view.config.max_paste_expanded_bytes,
+            );
+            match plan {
+                Err(ChangeError::ExpansionLimit) => return view.reject_edit(),
+                Err(e) => return Err(e.into()),
+                Ok(Some(edit)) => {
+                    use CommandId::*;
+                    let (kind, group) = match command {
+                        DeleteBackward => (
+                            BeforeInputKind::DeleteContentBackward,
+                            HistoryGroupKind::DeleteBackward,
+                        ),
+                        DeleteForward => (
+                            BeforeInputKind::DeleteContentForward,
+                            HistoryGroupKind::DeleteForward,
+                        ),
+                        DeleteWordBackward | Outdent => (
+                            BeforeInputKind::DeleteContentBackward,
+                            HistoryGroupKind::Isolated,
+                        ),
+                        DeleteLine | DeleteWordForward => (
+                            BeforeInputKind::DeleteContentForward,
+                            HistoryGroupKind::Isolated,
+                        ),
+                        InsertNewline => {
+                            (BeforeInputKind::InsertLineBreak, HistoryGroupKind::Isolated)
+                        }
+                        _ => (BeforeInputKind::InsertText, HistoryGroupKind::Isolated),
+                    };
+                    return view.planned(edit, kind, group, time_ms);
+                }
+                Ok(None) => (),
             }
-            Ok(None) => (),
-        }
-        self.cancel_preedit();
-        self.flush_selection()?;
-        let previous_generation = self.input.selection_gen;
-        let outcome = self
-            .store
-            .borrow_mut()
-            .execute_command(self.key, command, time_ms)?;
-        Ok(self.finish(outcome, EditMapping::History)?
-            || self.input.selection_gen != previous_generation)
+            view.cancel_preedit();
+            view.flush_selection()?;
+            let previous_generation = view.input.selection_gen;
+            let outcome = view
+                .store
+                .borrow_mut()
+                .execute_command(view.key, command, time_ms)?;
+            Ok(view.finish(outcome, EditMapping::History)?
+                || view.input.selection_gen != previous_generation)
+        })
     }
     /// Undo the latest history group.
     pub fn undo(&mut self) -> Result<bool, TransactionError> {
@@ -365,7 +673,7 @@ impl EditorView {
         self.require_attachment()?;
         let (changes, selection) = edit.into_parts();
         if changes.inserted_text().len() > self.config.max_paste_expanded_bytes {
-            return Ok(false);
+            return self.reject_edit();
         }
         if changes.is_empty() {
             return self.apply_change_set(&changes, selection, time, group);
@@ -374,10 +682,10 @@ impl EditorView {
         let mut texts: Vec<_> = changes.edits().map(|e| e.insert.to_owned()).collect();
         let mut rewritten = false;
         match self.evaluate_hook_decision(kind, changes.inserted_text(), &ranges, &texts) {
-            BeforeInputDecision::Reject => return Ok(false),
+            BeforeInputDecision::Reject => return self.reject_edit(),
             BeforeInputDecision::Replace(s) => {
                 if !self.within_expanded_byte_budget(s.as_str().len().checked_mul(texts.len())) {
-                    return Ok(false);
+                    return self.reject_edit();
                 }
                 texts.fill(s.as_str().to_owned());
                 rewritten = true
@@ -385,7 +693,7 @@ impl EditorView {
             _ => {}
         }
         let Some(final_texts) = self.enforce_policy_on_edits(kind, &ranges, texts) else {
-            return Ok(false);
+            return self.reject_edit();
         };
         if rewritten
             || !changes
@@ -400,35 +708,41 @@ impl EditorView {
             selection,
             time,
             group,
-            EditMapping::Parallel(&ranges, &final_texts),
+            self.parallel_mapping(&ranges, &final_texts),
         )
     }
     /// Delete previous graphemes.
     pub fn backspace(&mut self, time: u64) -> Result<bool, TransactionError> {
-        self.planned(
-            self.selection.build_backspace(&self.rope)?,
-            BeforeInputKind::DeleteContentBackward,
-            HistoryGroupKind::DeleteBackward,
-            time,
-        )
+        self.edit_operation(|view| {
+            view.planned(
+                view.selection.build_backspace(&view.rope)?,
+                BeforeInputKind::DeleteContentBackward,
+                HistoryGroupKind::DeleteBackward,
+                time,
+            )
+        })
     }
     /// Delete an adjacent empty pair as one step.
     pub fn smart_backspace(&mut self, time: u64) -> Result<bool, TransactionError> {
-        self.planned(
-            plan_smart_backspace(&self.rope, &self.selection)?,
-            BeforeInputKind::DeleteContentBackward,
-            HistoryGroupKind::DeleteBackward,
-            time,
-        )
+        self.edit_operation(|view| {
+            view.planned(
+                plan_smart_backspace(&view.rope, &view.selection)?,
+                BeforeInputKind::DeleteContentBackward,
+                HistoryGroupKind::DeleteBackward,
+                time,
+            )
+        })
     }
     /// Delete the next graphemes.
     pub fn delete_forward(&mut self, time: u64) -> Result<bool, TransactionError> {
-        self.planned(
-            self.selection.build_delete_forward(&self.rope)?,
-            BeforeInputKind::DeleteContentForward,
-            HistoryGroupKind::DeleteForward,
-            time,
-        )
+        self.edit_operation(|view| {
+            view.planned(
+                view.selection.build_delete_forward(&view.rope)?,
+                BeforeInputKind::DeleteContentForward,
+                HistoryGroupKind::DeleteForward,
+                time,
+            )
+        })
     }
     fn generated(
         &mut self,
@@ -437,59 +751,65 @@ impl EditorView {
         time: u64,
     ) -> Result<bool, TransactionError> {
         match plan {
-            Err(ChangeError::ExpansionLimit) => Ok(false),
+            Err(ChangeError::ExpansionLimit) => self.reject_edit(),
             Err(error) => Err(error.into()),
             Ok(edit) => self.planned(edit, kind, HistoryGroupKind::Isolated, time),
         }
     }
     /// Insert a language-aware pair or step past a closer.
     pub fn insert_pair_or_skip(&mut self, ch: char, time: u64) -> Result<bool, TransactionError> {
-        self.generated(
-            plan_insert_pair_or_skip_bounded(
-                &self.rope,
-                &self.selection,
-                ch,
-                self.config.max_paste_expanded_bytes,
-            ),
-            BeforeInputKind::InsertText,
-            time,
-        )
+        self.edit_operation(|view| {
+            view.generated(
+                plan_insert_pair_or_skip_bounded(
+                    &view.rope,
+                    &view.selection,
+                    ch,
+                    view.config.max_paste_expanded_bytes,
+                ),
+                BeforeInputKind::InsertText,
+                time,
+            )
+        })
     }
     /// Preserve line endings and indent the new line.
     pub fn smart_newline(&mut self, unit: &str, time: u64) -> Result<bool, TransactionError> {
-        if self.rope.line_count() == 1 && self.ide.preferred_eol != LineEnding::Lf {
-            return self.insert_text(
-                self.ide.preferred_eol.as_str(),
+        self.edit_operation(|view| {
+            if view.rope.line_count() == 1 && view.ide.preferred_eol != LineEnding::Lf {
+                return view.insert_text(
+                    view.ide.preferred_eol.as_str(),
+                    BeforeInputKind::InsertLineBreak,
+                    time,
+                );
+            }
+            view.generated(
+                plan_smart_newline_bounded(
+                    &view.rope,
+                    &view.selection,
+                    unit,
+                    view.config.max_paste_expanded_bytes,
+                ),
                 BeforeInputKind::InsertLineBreak,
                 time,
-            );
-        }
-        self.generated(
-            plan_smart_newline_bounded(
-                &self.rope,
-                &self.selection,
-                unit,
-                self.config.max_paste_expanded_bytes,
-            ),
-            BeforeInputKind::InsertLineBreak,
-            time,
-        )
+            )
+        })
     }
     /// Toggle the provider's line comment prefix.
     pub fn toggle_line_comment(&mut self, time: u64) -> Result<bool, TransactionError> {
-        let Some(prefix) = self.grammar.line_comment() else {
-            return Ok(false);
-        };
-        self.generated(
-            plan_toggle_line_comment_bounded(
-                &self.rope,
-                &self.selection,
-                prefix,
-                self.config.max_paste_expanded_bytes,
-            ),
-            BeforeInputKind::InsertReplacement,
-            time,
-        )
+        self.edit_operation(|view| {
+            let Some(prefix) = view.grammar.line_comment() else {
+                return Ok(false);
+            };
+            view.generated(
+                plan_toggle_line_comment_bounded(
+                    &view.rope,
+                    &view.selection,
+                    prefix,
+                    view.config.max_paste_expanded_bytes,
+                ),
+                BeforeInputKind::InsertReplacement,
+                time,
+            )
+        })
     }
     /// Insert at every cursor with batch policy validation and a checked expansion budget.
     pub fn insert_text(
@@ -498,48 +818,42 @@ impl EditorView {
         kind: BeforeInputKind,
         time: u64,
     ) -> Result<bool, TransactionError> {
-        if kind == BeforeInputKind::InsertFromComposition {
-            return self.ime_commit(text, time);
-        }
-        if kind == BeforeInputKind::InsertPaste {
-            return self.paste(text, time);
-        }
-        self.require_attachment()?;
-        if !self.within_expanded_byte_budget(text.len().checked_mul(self.selection.len())) {
-            return Ok(false);
-        }
-        let group = if kind == BeforeInputKind::InsertText
-            && !text.contains(['\r', '\n'])
-            && text.chars().count() == 1
-        {
-            HistoryGroupKind::Typing
-        } else {
-            HistoryGroupKind::Isolated
-        };
-        let mut completion = self.ide.completion.take();
-        let ghost = self.ide.ghost.strip_prefix(text).map(str::to_owned);
-        let outcome = self.insert_batch(text, kind, group, time);
-        if matches!(outcome, Ok(true)) {
-            if let Some(session) = completion.as_mut() {
-                let query = format!("{}{text}", session.query());
-                session.filter(&query);
+        self.edit_operation(|view| {
+            if kind == BeforeInputKind::InsertFromComposition {
+                return view.ime_commit(text, time);
             }
-            if let Some(suffix) = ghost {
-                self.set_ghost_text(suffix);
+            if kind == BeforeInputKind::InsertPaste {
+                return view.paste(text, time);
             }
-        }
-        self.ide.completion = completion;
-        outcome
+            view.require_attachment()?;
+            if !view.within_expanded_byte_budget(text.len().checked_mul(view.selection.len())) {
+                return view.reject_edit();
+            }
+            let group = if kind == BeforeInputKind::InsertText
+                && !text.contains(['\r', '\n'])
+                && text.chars().count() == 1
+            {
+                HistoryGroupKind::Typing
+            } else {
+                HistoryGroupKind::Isolated
+            };
+            if view.ide.completion.is_some() || !view.ide.ghost.is_empty() {
+                view.ide.transition = Some(Transition::Typing(text.to_owned()));
+            }
+            view.insert_batch(text, kind, group, time)
+        })
     }
     /// Distribute clipboard rows with the kernel's multi-cursor paste planner.
     pub fn paste(&mut self, text: &str, time: u64) -> Result<bool, TransactionError> {
-        self.require_attachment()?;
-        self.insert_batch(
-            text,
-            BeforeInputKind::InsertPaste,
-            HistoryGroupKind::Isolated,
-            time,
-        )
+        self.edit_operation(|view| {
+            view.require_attachment()?;
+            view.insert_batch(
+                text,
+                BeforeInputKind::InsertPaste,
+                HistoryGroupKind::Isolated,
+                time,
+            )
+        })
     }
     fn insert_batch(
         &mut self,
@@ -576,20 +890,20 @@ impl EditorView {
                 .then(|| vec![s.to_owned(); count])
         };
         let Some(mut proposed) = distribute(text) else {
-            return Ok(false);
+            return self.reject_edit();
         };
         match self.evaluate_hook_decision(kind, text, &ranges, &proposed) {
-            BeforeInputDecision::Reject => return Ok(false),
+            BeforeInputDecision::Reject => return self.reject_edit(),
             BeforeInputDecision::Replace(s) => {
                 let Some(v) = distribute(s.as_str()) else {
-                    return Ok(false);
+                    return self.reject_edit();
                 };
                 proposed = v;
             }
             _ => {}
         }
         let Some(texts) = self.enforce_policy_on_edits(kind, &ranges, proposed) else {
-            return Ok(false);
+            return self.reject_edit();
         };
         self.replace_many(&ranges, &texts, time, group)
     }
@@ -603,7 +917,7 @@ impl EditorView {
         if !self.within_expanded_byte_budget(
             texts.iter().try_fold(0usize, |n, s| n.checked_add(s.len())),
         ) {
-            return Ok(false);
+            return self.reject_edit();
         }
         let changes = ChangeSet::from_edits(
             self.rope.len_bytes(),
@@ -625,7 +939,7 @@ impl EditorView {
             selection,
             time,
             group,
-            EditMapping::Parallel(ranges, texts),
+            self.parallel_mapping(ranges, texts),
         )
     }
     pub(super) fn after(&self, changes: &ChangeSet) -> Result<Rope, ChangeError> {
@@ -649,7 +963,7 @@ impl EditorView {
         self.input.composition_gen += 1;
         self.needs_layout = true;
         if let Some(f) = self.input.ime_saved_folds.take() {
-            *self.viewport.folds_mut() = f;
+            self.change_folds(|folds| *folds = f);
         }
     }
     /// Updates the active composition without changing the document or its undo history.
@@ -658,6 +972,7 @@ impl EditorView {
         &mut self,
         preedit: Option<ActivePreedit>,
     ) -> Result<(), TransactionError> {
+        self.last_commit_result = None;
         self.require_attachment()?;
         let Some(pre) = preedit else {
             if self.input.ime_preedit.is_some() {
@@ -685,6 +1000,7 @@ impl EditorView {
     /// Starts or updates a composition, returning the token for its asynchronous commit.
     /// Empty preedit text keeps the composition live. Use `ime_set_preedit(None)` to cancel.
     pub fn ime_begin_or_update(&mut self, mut pre: ActivePreedit) -> Result<u64, TransactionError> {
+        self.last_commit_result = None;
         self.synchronize();
         self.flush_selection()?;
         let range = if pre.explicit_replace_range().is_none()
@@ -776,7 +1092,7 @@ impl EditorView {
             .is_none_or(|old| old.joins_base_break(&self.rope) != pre.joins_base_break(&self.rope))
         {
             if let Some(folds) = self.input.ime_saved_folds.take() {
-                *self.viewport.folds_mut() = folds;
+                self.change_folds(|f| *f = folds);
             }
             let range = pre.replace_range();
             let start =
@@ -784,7 +1100,7 @@ impl EditorView {
             let end = self.rope.byte_to_line(range.end);
             if start < end || self.viewport.folds().is_line_hidden(start) {
                 let original = self.viewport.folds().clone();
-                let delta = self.viewport.update_folds_anchored(|folds| {
+                self.change_folds(|folds| {
                     folds.fold_all(
                         original
                             .ranges()
@@ -793,7 +1109,6 @@ impl EditorView {
                     );
                 });
                 self.input.ime_saved_folds = Some(original);
-                self.scroll_y = (self.scroll_y + delta).max(0.0);
             }
         }
 
@@ -822,96 +1137,117 @@ impl EditorView {
         text: &str,
         time_ms: u64,
     ) -> Result<bool, TransactionError> {
-        self.require_attachment()?;
-        if self.input.ime_preedit.is_none() || self.composition_generation() != generation {
-            return Ok(false);
-        }
-        self.ime_commit(text, time_ms)
+        self.edit_operation(|view| {
+            view.require_attachment()?;
+            if view.input.ime_preedit.is_none() || view.composition_generation() != generation {
+                return Ok(false);
+            }
+            view.ime_commit(text, time_ms)
+        })
     }
 
     /// Commits finalized IME text at the verified preedit replacement anchor (never duplicating
     /// across unrelated secondary multi-cursors) through [`BeforeInputPolicy`], clearing active
     /// preedit state.
     pub fn ime_commit(&mut self, text: &str, time_ms: u64) -> Result<bool, TransactionError> {
-        self.require_attachment()?;
-        let expected = self.input.ime_preedit.as_ref().and(self.input.generation);
-        self.synchronize();
-        if expected != self.input.ime_preedit.as_ref().and(self.input.generation) {
-            return Err(TransactionError::InvalidComposition);
-        }
-        if self.input.ime_preedit.is_none() {
-            self.ime_begin_or_update(ActivePreedit::new(
-                self.selection.primary().from(),
-                "",
-                0..0,
-            ))?;
-        }
-        let target = self
-            .input
-            .ime_preedit
-            .as_ref()
-            .ok_or(TransactionError::InvalidComposition)?
-            .replace_range();
-        let linked = !self.input.linked.is_empty();
-        let mut ranges: Vec<_> = self
-            .input
-            .linked
-            .iter()
-            .map(|r| r.start.0..r.end.0)
-            .collect();
-        ranges.insert(ranges.partition_point(|r| r.start < target.start), target);
-        if !self.within_expanded_byte_budget(text.len().checked_mul(ranges.len())) {
-            return Ok(false);
-        }
-        let proposed_initial = vec![text.to_owned(); ranges.len()];
-        let effective = match self.evaluate_hook_decision(
-            BeforeInputKind::InsertFromComposition,
-            text,
-            &ranges,
-            &proposed_initial,
-        ) {
-            BeforeInputDecision::Accept => text.to_owned(),
-            BeforeInputDecision::Reject => return Ok(false),
-            BeforeInputDecision::Replace(rep) => {
-                if !self.within_expanded_byte_budget(rep.as_str().len().checked_mul(ranges.len())) {
-                    return Ok(false);
+        self.edit_operation(|view| {
+            view.require_attachment()?;
+            let expected = view.input.ime_preedit.as_ref().and(view.input.generation);
+            view.synchronize();
+            if expected != view.input.ime_preedit.as_ref().and(view.input.generation) {
+                return Err(TransactionError::InvalidComposition);
+            }
+            if view.input.ime_preedit.is_none() {
+                view.ime_begin_or_update(ActivePreedit::new(
+                    view.selection.primary().from(),
+                    "",
+                    0..0,
+                ))?;
+            }
+            let target = view
+                .input
+                .ime_preedit
+                .as_ref()
+                .ok_or(TransactionError::InvalidComposition)?
+                .replace_range();
+            let linked = !view.input.linked.is_empty();
+            let mut ranges: Vec<_> = view
+                .input
+                .linked
+                .iter()
+                .map(|r| r.start.0..r.end.0)
+                .collect();
+            ranges.insert(ranges.partition_point(|r| r.start < target.start), target);
+            if !view.within_expanded_byte_budget(text.len().checked_mul(ranges.len())) {
+                return view.reject_edit();
+            }
+            let proposed_initial = vec![text.to_owned(); ranges.len()];
+            let effective = match view.evaluate_hook_decision(
+                BeforeInputKind::InsertFromComposition,
+                text,
+                &ranges,
+                &proposed_initial,
+            ) {
+                BeforeInputDecision::Accept => text.to_owned(),
+                BeforeInputDecision::Reject => return view.reject_edit(),
+                BeforeInputDecision::Replace(rep) => {
+                    if !view
+                        .within_expanded_byte_budget(rep.as_str().len().checked_mul(ranges.len()))
+                    {
+                        return view.reject_edit();
+                    }
+                    rep.as_str().to_owned()
                 }
-                rep.as_str().to_owned()
+            };
+            if !view.within_expanded_byte_budget(effective.len().checked_mul(ranges.len())) {
+                return view.reject_edit();
             }
-        };
-        if !self.within_expanded_byte_budget(effective.len().checked_mul(ranges.len())) {
-            return Ok(false);
-        }
-        let Some(final_texts) = self.enforce_policy_on_edits(
-            BeforeInputKind::InsertFromComposition,
-            &ranges,
-            vec![effective; ranges.len()],
-        ) else {
-            return Ok(false);
-        };
-        if linked {
-            // A shared scalar limit may strip only the last mirror. Never split a linked edit.
-            if !final_texts.windows(2).all(|w| w[0] == w[1]) {
-                return Ok(false);
+            let Some(final_texts) = view.enforce_policy_on_edits(
+                BeforeInputKind::InsertFromComposition,
+                &ranges,
+                vec![effective; ranges.len()],
+            ) else {
+                return view.reject_edit();
+            };
+            if linked {
+                // A shared scalar limit may strip only the last mirror. Never split a linked edit.
+                if !final_texts.windows(2).all(|w| w[0] == w[1]) {
+                    return view.reject_edit();
+                }
             }
-        }
-        let mut store = self.store.borrow_mut();
-        if !self.matches_composition(
-            store
-                .view(self.key)
-                .ok_or(TransactionError::InvalidHandle)?
-                .composition(),
-        ) {
-            return Err(TransactionError::InvalidComposition);
-        }
-        let g = self
-            .input
-            .generation
-            .ok_or(TransactionError::InvalidComposition)?;
-        let outcome = store.commit_composition(self.key, g, &final_texts[0], time_ms)?;
-        drop(store);
-        self.restore_preedit();
-        self.finish(outcome, EditMapping::Parallel(&ranges, &final_texts))
+            let mut store = view.store.borrow_mut();
+            if !view.matches_composition(
+                store
+                    .view(view.key)
+                    .ok_or(TransactionError::InvalidHandle)?
+                    .composition(),
+            ) {
+                return Err(TransactionError::InvalidComposition);
+            }
+            let g = view
+                .input
+                .generation
+                .ok_or(TransactionError::InvalidComposition)?;
+            let mapping = view.parallel_mapping(&ranges, &final_texts);
+            let expected = if linked && matches!(mapping, EditMapping::Parallel(_)) {
+                Some(
+                    view.selection
+                        .build_insert_text(&view.rope, &final_texts[0])?
+                        .into_parts(),
+                )
+            } else {
+                None
+            };
+            let outcome = store.commit_composition(view.key, g, &final_texts[0], time_ms)?;
+            drop(store);
+            view.restore_preedit();
+            if let Some((changes, selection)) = expected {
+                view.reflect_submission(&outcome, &changes, Some(selection), mapping)?;
+                view.record_handled(outcome)
+            } else {
+                view.finish(outcome, EditMapping::Ordinary)
+            }
+        })
     }
     pub(super) fn within_expanded_byte_budget(&self, expanded_bytes: Option<usize>) -> bool {
         expanded_bytes.is_some_and(|n| n <= self.config.max_paste_expanded_bytes)

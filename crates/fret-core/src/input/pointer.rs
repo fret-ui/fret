@@ -25,6 +25,23 @@ use crate::{
 
 pub(super) use PointerPress as OutsidePress;
 
+/// Continuation of a normalized wheel sample along the routed ancestor path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WheelBubbleOutcome {
+    /// Hand this remainder to the named controller before continuing upstream.
+    Controller {
+        /// Next eligible strict ancestor.
+        node: NodeId,
+        /// Delta left by intervening scroll containers.
+        remaining: [f32; 2],
+    },
+    /// No further controller needs to run.
+    Settled {
+        /// A parent scrolled or a boundary consumed the sample.
+        consumed: bool,
+    },
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PinchSession {
     pub(super) surface: NodeId,
@@ -323,8 +340,8 @@ impl UiTree {
         }
         if let Some(boundary) = self.overlay_wheel_boundary(Some(target), None) {
             self.set_wheel_origin(root, id, None, Some(boundary));
-            self.refresh_smooth_wheel(root, id);
         }
+        self.refresh_smooth_wheel(root, id);
         self.remember_smooth_wheel_sample(root, id, point, raw_trackpad_delta(phase));
     }
 
@@ -2058,7 +2075,15 @@ impl UiTree {
                     }
                     self.set_wheel_origin(root, id, hit, boundary);
                 }
-                InputResponse::routed(None, shield.is_some() || boundary.is_some())
+                let child = hit.filter(|&node| {
+                    !control_wheel(phase)
+                        && self.claims_wheel(node)
+                        && self.can_interact_for_seat(root, seat, node, Interaction::Pointer)
+                });
+                if let Some(child) = child {
+                    self.defer_controller_sample(root, child);
+                }
+                InputResponse::routed(child, shield.is_some() || boundary.is_some())
                     .with_route_policy(policy)
             }
         };
@@ -2068,19 +2093,31 @@ impl UiTree {
         {
             self.refresh_overlay_wheel_boundary(root, id);
         }
+        let deferred =
+            response.target.is_some_and(|n| self.claims_wheel(n)) && !control_wheel(phase);
         match scroll_phase {
-            ScrollPhase::Ended => settled |= self.finish_smooth_wheel(root, id, true),
+            // Cleanup dispatch never invokes a host bridge. Terminate while the
+            // physical sample is still installed, even over a controller.
             ScrollPhase::Cancelled => settled |= self.cancel_scroll_phase(root, id),
+            ScrollPhase::Ended if !deferred => settled |= self.finish_smooth_wheel(root, id, true),
+            ScrollPhase::Started | ScrollPhase::Moved
+                if deferred
+                    || (self.routing_scroll_sample()
+                        && response.consumed
+                        && !control_wheel(phase)) =>
+            {
+                self.refresh_smooth_wheel(root, id)
+            }
             _ => {}
         }
         if !control_wheel(phase) {
             self.remember_smooth_wheel_sample(root, id, point, raw_delta);
         }
-        if settled && !response.consumed {
+        if settled && !response.consumed && !deferred {
             response = response.with_verdict(RoutingVerdict::CleanupOnly);
             response.consumed = true;
         }
-        if scroll_phase == ScrollPhase::Cancelled && response.consumed {
+        if scroll_phase == ScrollPhase::Cancelled && response.consumed && !deferred {
             response.verdict = RoutingVerdict::CleanupOnly;
         }
         response
@@ -2411,7 +2448,14 @@ impl UiTree {
                 }
                 return InputResponse::routed(None, true).with_verdict(RoutingVerdict::CleanupOnly);
             }
-            if let Some(origin) = origin {
+            if let Some(origin) = origin.filter(|&node| {
+                !self.claims_wheel(node)
+                    || self.can_interact_for_seat(root, seat, node, Interaction::Pointer)
+                        && shield.is_none_or(|layer| self.is_within(node, layer))
+                        && self
+                            .overlay_wheel_boundary(hit, shield)
+                            .is_none_or(|layer| self.is_within(node, layer))
+            }) {
                 hit = Some(origin);
                 shield = boundary;
             } else if let Some(boundary) = boundary
@@ -2811,6 +2855,27 @@ impl UiTree {
                     .with_verdict(RoutingVerdict::Capture);
             }
         }
+        if wheel_event
+            && !control_wheel(phase)
+            && let Some(index) = self.wheel_claim(path, true)
+        {
+            let child = path[index];
+            let delta = wheel.unwrap_or_default();
+            if smooth {
+                self.set_wheel_origin(root, id, Some(path[0]), wheel_boundary);
+            }
+            let remaining =
+                self.scroll_before_controller::<TRACE>(root, &path[..index], event, delta);
+            response.consumed |= remaining != delta;
+            if index > 0 && remaining == [0.; 2] {
+                response.target = Some(path[0]);
+                return response;
+            }
+            response.controller_delta = Some(remaining);
+            self.defer_controller_sample(root, child);
+            response.target = Some(child);
+            return response.with_verdict(RoutingVerdict::ControlDefault);
+        }
         if capture.is_none()
             && !wheel_requested_dismissal
             && matches!(
@@ -3095,6 +3160,141 @@ impl UiTree {
 
     fn wheel_hits_modal_scrim(&self, hit: Option<NodeId>, shield: Option<NodeId>) -> bool {
         hit.is_none() && shield.is_some_and(|root| self.is_modal_container(root))
+    }
+
+    /// Sanitize and normalize logical wheel axes once, including Shift scrolling.
+    pub fn normalize_wheel_delta(event: &InputEvent) -> Option<[f32; 2]> {
+        wheel_delta(event.pointer()?.phase)
+    }
+    fn wheel_claim(&self, path: &[NodeId], includes_hit: bool) -> Option<usize> {
+        for (index, &node) in path.iter().enumerate() {
+            if (includes_hit && index == 0 && self.claims_wheel(node))
+                || self.claims_descendant_wheel(node)
+            {
+                return Some(index);
+            }
+            if self.styles.flags[node].stops_scroll_bubble() {
+                break;
+            }
+        }
+        None
+    }
+    // A controller is a suspension point. Before it, normal nodes may consume
+    // part of either axis, but must never start a chain beyond that controller.
+    fn scroll_before_controller<const TRACE: bool>(
+        &mut self,
+        root: NodeId,
+        path: &[NodeId],
+        event: PointerInput<'_>,
+        mut delta: [f32; 2],
+    ) -> [f32; 2] {
+        for &hit in path {
+            let id = self.wheel_scroll_target(hit);
+            let axes = self.styles.flags[id].scroll_axes();
+            let attempted = std::array::from_fn(|axis| axes[axis] && delta[axis] != 0.);
+            let mut moved = false;
+            if attempted.contains(&true) {
+                let (changed, rest, contained) =
+                    if matches!(event.phase, PointerPhase::TrackpadScroll(..)) {
+                        self.step_smooth_before_controller::<TRACE>(root, event.id, id, delta)
+                    } else {
+                        self.step_wheel::<TRACE>(hit, id, delta, attempted)
+                    };
+                moved = changed || contained;
+                delta = rest;
+            }
+            if delta == [0.; 2]
+                || (!moved && self.trigger(hit, &EventKind::Wheel, event.id.source()))
+            {
+                return [0.; 2];
+            }
+        }
+        delta
+    }
+    /// Resume retained scrolling above a custom child using its already normalized remainder.
+    pub fn bubble_wheel_after(
+        &mut self,
+        root: NodeId,
+        device: InputDeviceId,
+        event: &InputEvent,
+        child: NodeId,
+        residual: [f32; 2],
+    ) -> WheelBubbleOutcome {
+        let Some(pointer) = event.pointer() else {
+            return WheelBubbleOutcome::Settled { consumed: false };
+        };
+        if !matches!(
+            pointer.phase,
+            PointerPhase::Wheel(..) | PointerPhase::TrackpadScroll(..)
+        ) || control_wheel(pointer.phase)
+            || !self.claims_wheel(child)
+            || !self.can_interact_for_seat(
+                root,
+                self.seat_for_input(event, device),
+                child,
+                Interaction::Pointer,
+            )
+        {
+            return WheelBubbleOutcome::Settled { consumed: false };
+        }
+        let seat = self.seat_for_input(event, device);
+        let sample = self.resume_controller_sample(root, child, device, pointer.id);
+        let previous = self.set_wheel_device(device);
+        let result = self.with_pointer_input_origin(root, seat, device, pointer.id, |tree| {
+            let flags = tree.styles.flags[child];
+            let mut residual = residual.map(|d| if d.is_finite() { d } else { 0. });
+            let contained = tree.contained_scroll_axes(child, residual);
+            for (d, trap) in residual.iter_mut().zip(contained) {
+                if trap {
+                    *d = 0.;
+                }
+            }
+            let mut consumed = flags.blocks_scroll() || contained.contains(&true);
+            let cancelled = matches!(
+                pointer.phase,
+                PointerPhase::TrackpadScroll(_, _, ScrollPhase::Cancelled)
+            );
+            if !cancelled && !flags.stops_scroll_bubble() && residual != [0.; 2] {
+                let mut path = std::mem::take(&mut tree.input.ancestor_path);
+                path.clear();
+                path.extend(tree.routed_ancestors(root, child).skip(1));
+                if let Some(index) = tree.wheel_claim(&path, false) {
+                    let remaining = tree.scroll_before_controller::<false>(
+                        root,
+                        &path[..index],
+                        pointer,
+                        residual,
+                    );
+                    if remaining != [0.; 2] {
+                        let node = path[index];
+                        tree.input.ancestor_path = path;
+                        tree.defer_controller_sample(root, node);
+                        return WheelBubbleOutcome::Controller { node, remaining };
+                    }
+                    consumed = true;
+                } else {
+                    consumed |= tree.route_wheel::<false>(root, pointer, &path, residual);
+                }
+                tree.input.ancestor_path = path;
+            }
+            if let PointerPhase::TrackpadScroll(_, _, phase) = pointer.phase {
+                match phase {
+                    ScrollPhase::Ended => {
+                        consumed |= tree.finish_smooth_wheel(root, pointer.id, true)
+                    }
+                    ScrollPhase::Cancelled => {
+                        consumed |= tree.cancel_scroll_phase(root, pointer.id)
+                    }
+                    // The deepest controller owns the next sample even when
+                    // an outer controller finished this one.
+                    _ => {}
+                }
+            }
+            WheelBubbleOutcome::Settled { consumed }
+        });
+        self.restore_scroll_sample(sample);
+        self.set_wheel_device(previous);
+        result
     }
 
     fn route_wheel<const TRACE: bool>(

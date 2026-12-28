@@ -2377,18 +2377,31 @@ fn mount_story_blueprint(
     )?;
     ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
     if story.header.id == "studio.compound-material-workbench" {
-        for (hint, name) in [
-            ("Ctrl+K Ctrl+B", "studio.material_workbench.bake"),
-            ("Ctrl+K Ctrl+R", "studio.material_workbench.reveal"),
+        let mac = ui.tree.shortcut_platform() == fret_core::ShortcutPlatform::MacOs;
+        for (hint, primary, name) in [
+            (
+                "Ctrl+K Ctrl+B",
+                "Primary+K Primary+B",
+                "studio.material_workbench.bake",
+            ),
+            (
+                "Ctrl+K Ctrl+R",
+                "Primary+K Primary+R",
+                "studio.material_workbench.reveal",
+            ),
         ] {
             let action = ui.store.action_interner_mut().intern(name);
-            let chord = fret_core::KeyChord::from_hint(hint).ok_or("invalid material shortcut")?;
             ui.tree
                 .commands_mut()
                 .register(fret_core::CommandDescriptor::new(action, name));
-            let mut binding = fret_core::KeyBinding::new(chord, action);
-            binding.allow_in_text_input = true;
-            ui.tree.keymap_mut().bind(binding);
+            // Preserve the advertised Control chord and accept Command on macOS.
+            for hint in std::iter::once(hint).chain(mac.then_some(primary)) {
+                let chord =
+                    fret_core::KeyChord::from_hint(hint).ok_or("invalid material shortcut")?;
+                let mut binding = fret_core::KeyBinding::new(chord, action);
+                binding.allow_in_text_input = true;
+                ui.tree.keymap_mut().bind(binding);
+            }
         }
     }
     if studio_workspace {

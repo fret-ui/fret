@@ -251,6 +251,10 @@ pub struct EditorLayoutRegions {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum EditorViewHit {
+    /// Built-in popup row, above all extension passes.
+    Completion(usize),
+    /// Topmost frozen interactive overlay.
+    Overlay(OverlayHitRegion),
     /// Point landed inside the gutter line-number column.
     GutterLineNumber {
         /// Zero-based document line index.
@@ -294,10 +298,32 @@ pub enum EditorViewHit {
     Outside,
 }
 
+/// Owner of the initial press. Only text can start a deferred column drag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PointerPressOwner {
+    /// No interactive hit.
+    #[default]
+    None,
+    /// Text body.
+    Text,
+    /// Completion menu.
+    Completion,
+    /// Registered overlay action.
+    Overlay(OverlayActionId),
+    /// Built-in or extension gutter.
+    Gutter,
+    /// Overview scrubber.
+    Minimap,
+}
+
 /// Outcome of a pointer or drag event handled by [`EditorView`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct EditorInputOutcome {
+    /// Owner assigned by pointer down.
+    pub press_owner: PointerPressOwner,
+    /// Host action consumed before changing editor state.
+    pub overlay_action: Option<OverlayActionId>,
     /// Whether the surface consumed the event.
     pub handled: bool,
     /// Whether visual state changed and requires repaint.

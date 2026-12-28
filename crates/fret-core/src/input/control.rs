@@ -52,10 +52,14 @@ bitflags! {
         const PAGE_DOWN = 1 << 19;
         /// Claims Backspace without Shift.
         const BACKSPACE = 1 << 20;
-        /// Restricts the claim to the focused node itself, excluding its descendants.
+        /// Restricts keyboard and wheel claims to the focused or hit node itself.
         const SELF_ONLY = 1 << 21;
         /// Claims Tab and Shift+Tab before default focus traversal.
         const TAB = 1 << 22;
+        /// Offer non-zoom wheel motion to this controller before scrolling its ancestors.
+        const WHEEL=1<<23;
+        /// Restrict keys to direct focus while accepting residual wheel input from children.
+        const FOCUSED_KEYS_ONLY = 1 << 24;
     }
 }
 
@@ -135,6 +139,9 @@ impl KeyCode {
 impl UiTree {
     /// Gives a retained controller first claim over the specified keys within this subtree.
     pub fn set_control_keys(&mut self, id: NodeId, keys: ControlKeys) {
+        if !keys.contains(ControlKeys::WHEEL) && self.claims_wheel(id) {
+            self.retire_wheel_targets_in(id, false);
+        }
         if let Some(node) = self.input_node(id, !keys.is_empty()) {
             node.control_keys = keys;
         }
@@ -152,6 +159,18 @@ impl UiTree {
         }
     }
 
+    pub(crate) fn claims_wheel(&self, id: NodeId) -> bool {
+        self.input
+            .nodes
+            .get(id)
+            .is_some_and(|node| node.control_keys.contains(ControlKeys::WHEEL))
+    }
+    pub(super) fn claims_descendant_wheel(&self, id: NodeId) -> bool {
+        self.input.nodes.get(id).is_some_and(|n| {
+            n.control_keys.contains(ControlKeys::WHEEL)
+                && !n.control_keys.contains(ControlKeys::SELF_ONLY)
+        })
+    }
     pub(super) fn has_control_keys(&self, id: NodeId) -> bool {
         self.input
             .nodes
@@ -177,7 +196,10 @@ impl UiTree {
         self.input.control_key = None;
         for &id in path {
             if self.input.nodes.get(id).is_some_and(|node| {
-                (!node.control_keys.contains(ControlKeys::SELF_ONLY) || path.first() == Some(&id))
+                (!node
+                    .control_keys
+                    .intersects(ControlKeys::SELF_ONLY | ControlKeys::FOCUSED_KEYS_ONLY)
+                    || path.first() == Some(&id))
                     && (keyboard || !node.control_keys.contains(ControlKeys::KEYBOARD_ONLY))
                     && (!editing || node.control_keys.contains(ControlKeys::EDITING))
                     && !(stroke.modifiers.shift

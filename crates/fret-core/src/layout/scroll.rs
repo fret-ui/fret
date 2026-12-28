@@ -658,6 +658,7 @@ struct ScrollSession {
     pan: Option<TouchPan>,
     lock: WheelLock,
     origin: Option<OccupantId>,
+    controllers: smallvec::SmallVec<[OccupantId; 2]>,
     boundary: Option<OccupantId>,
     sequence: WheelSequence,
     idle_left: f32,
@@ -677,6 +678,7 @@ impl ScrollSession {
             pan: None,
             lock: WheelLock::Unlocked,
             origin: None,
+            controllers: Default::default(),
             boundary: None,
             sequence,
             idle_left: sequence.timeout(),
@@ -720,12 +722,14 @@ impl ScrollSession {
         ]
         .into_iter()
         .flatten()
+        .chain(self.controllers.iter().copied())
     }
 
     fn retire_wheel(&mut self, target: NodeId) {
         self.state = ScrollSessionState::RetiredTail;
         self.lock = WheelLock::SwallowingUntilEnded(target);
         self.origin = None;
+        self.controllers.clear();
         self.boundary = None;
         self.axis_accum = [0.0; 2];
         self.axis_lock = None;
@@ -762,6 +766,7 @@ pub(crate) struct ScrollMotion {
     user_revisions: SparseSecondaryMap<NodeId, u64>,
     sessions: FxHashMap<ScrollOwner, ScrollSession>,
     sample: Option<ScrollSample>,
+    controller_sample: Option<(NodeId, OccupantId, ScrollSample)>,
     wheel_device: InputDeviceId,
     number_candidate: Option<(NodeId, OccupantId)>,
     number_sample: Option<(NodeId, OccupantId, SeatStamp)>,
@@ -974,6 +979,49 @@ impl UiTree {
         )
     }
 
+    // Native samples carry a physical sequence and timestamp absent from
+    // InputEvent. Retain them only until the controller resumes this dispatch.
+    pub(crate) fn defer_controller_sample(&mut self, root: NodeId, child: NodeId) {
+        self.scroll_motion.controller_sample = self
+            .occupant_id(child)
+            .zip(self.scroll_motion.sample)
+            .map(|(id, sample)| (root, id, sample));
+        // The pending callback changes at each handoff. Every participant
+        // remains a lifetime dependency of the physical sequence.
+        if let Some((_, id, sample)) = self.scroll_motion.controller_sample
+            && let Some(session) = self
+                .scroll_motion
+                .sessions
+                .get_mut(&ScrollOwner::physical(root, sample.source))
+            && !session.controllers.contains(&id)
+        {
+            session.controllers.push(id);
+        }
+    }
+    pub(crate) fn resume_controller_sample(
+        &mut self,
+        root: NodeId,
+        child: NodeId,
+        device: InputDeviceId,
+        pointer: PointerId,
+    ) -> Option<ScrollSample> {
+        let sample = self
+            .scroll_motion
+            .controller_sample
+            .take()
+            .filter(|(surface, id, s)| {
+                *surface == root
+                    && id.node == child
+                    && id.is_live_in(self)
+                    && s.source.device == device
+                    && s.source.pointer == pointer
+            })
+            .map(|(_, _, s)| s);
+        mem::replace(&mut self.scroll_motion.sample, sample)
+    }
+    pub(crate) fn restore_scroll_sample(&mut self, previous: Option<ScrollSample>) {
+        self.scroll_motion.sample = previous;
+    }
     pub(crate) fn routing_scroll_sample(&self) -> bool {
         self.scroll_motion.sample.is_some()
     }
@@ -2051,6 +2099,35 @@ impl UiTree {
         })
     }
 
+    // Step just this viewport. The caller walks the bounded path and offers
+    // any residual to the next controller before normal chaining resumes.
+    pub(crate) fn step_smooth_before_controller<const TRACE: bool>(
+        &mut self,
+        root: NodeId,
+        pointer: PointerId,
+        id: NodeId,
+        delta: [f32; 2],
+    ) -> (bool, [f32; 2], bool) {
+        if !self.valid_smooth_wheel_target(root, self.event_seat(), id) {
+            return (false, delta, false);
+        }
+        let owner = self.wheel_owner(root, pointer);
+        let axes = self.styles.flags[id].scroll_axes();
+        let session = self.wheel_session(owner, WheelSequence::Implied);
+        if axes[0] != axes[1] && session.axis_lock.is_none() {
+            session.axis_lock = crate::input::select_locked_axis(
+                delta,
+                crate::input::AxisLockConfig::trackpad_scroll(),
+            );
+        }
+        let delta = crate::input::restrict_to_locked_axis(delta, session.axis_lock);
+        let steps = self.scroll_steps(id, delta, Some(owner));
+        let contained = steps.map(|s| s.contains && s.residual != 0.);
+        let moved = self.apply_session_steps::<TRACE>(owner, id, delta, steps, contained, false);
+        let remaining = steps.map(|s| if s.contains { 0. } else { s.residual });
+        (moved, remaining, contained.contains(&true))
+    }
+
     pub(crate) fn route_smooth_wheel<const TRACE: bool>(
         &mut self,
         root: NodeId,
@@ -2452,6 +2529,14 @@ impl UiTree {
         }
         if gesture.expired(self.scroll_input_time()) {
             self.finish_smooth_wheel(root, pointer, false);
+            return None;
+        }
+        // Re-enter at the deepest hit even if an ancestor latched a residual.
+        if !gesture.controllers.is_empty()
+            || gesture
+                .origin
+                .is_some_and(|id| id.is_live_in(self) && self.claims_wheel(id.node))
+        {
             return None;
         }
         let (target, axis) = match gesture.lock {

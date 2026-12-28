@@ -17,6 +17,8 @@ use std::{
 };
 #[path = "background.rs"]
 mod background;
+#[path = "bands.rs"]
+mod bands;
 #[path = "editing.rs"]
 mod editing;
 #[path = "ide.rs"]
@@ -32,6 +34,18 @@ mod target;
 use background::Background;
 use input::DragMode;
 use layout::LayoutWork;
+
+/// Opaque registration returned by the view for later removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayerHandle(u64);
+/// Opaque registration returned by the view for later removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GutterColumnHandle(u64);
+/// Opaque registration returned by the view for later removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct OverviewContributorHandle(u64);
+/// Exact submission result. A follow-up error is part of a successful publication.
+pub type EditorCommitResult = Result<TransactionOutcome, TransactionError>;
 
 /// Shared single-writer store. Views release the borrow before shaping or painting.
 pub type SharedEditorStore = Rc<RefCell<EditorStore>>;
@@ -51,6 +65,7 @@ impl std::ops::Deref for Grammar {
 /// A view owns presentation, transient interactions and one generation-checked view handle.
 /// Document edits and undo history are shared through the kernel store.
 pub struct EditorView {
+    last_commit_result: Option<EditorCommitResult>,
     detached: bool,
     pending_selection: bool,
     isolate: bool,
@@ -183,6 +198,9 @@ impl EditorView {
                 protected: false,
             },
             ide: ide::IdeState {
+                generations: Default::default(),
+                pending: Default::default(),
+                transition: None,
                 completion: None,
                 snippet: Default::default(),
                 hints: Vec::new(),
@@ -196,6 +214,7 @@ impl EditorView {
                 saved: rope.clone(),
                 indent_label: format!("Spaces: {}", config.effective_tab_width()),
             },
+            last_commit_result: None,
             detached: false,
             pending_selection: false,
             isolate: false,
@@ -345,9 +364,7 @@ impl EditorView {
         if range.end_line >= self.rope.line_count() {
             return;
         }
-        self.scroll_y += self
-            .viewport
-            .update_folds_anchored(|f| f.toggle_fold(range));
+        self.change_folds(|f| f.toggle_fold(range));
         self.publish_folds();
         self.clamp_scroll_to_extents();
     }
@@ -397,6 +414,7 @@ impl EditorView {
     #[inline]
     pub fn search_mut(&mut self) -> &mut SearchSession {
         self.needs_layout = true;
+        self.invalidate_overview_cache();
         self.background.cancel_search();
         &mut self.search
     }
@@ -459,6 +477,7 @@ impl EditorView {
             self.work.invalidate_chunks();
         }
         self.needs_layout = true;
+        self.invalidate_overview_cache();
         self.ide.diagnostics = decorations;
         self.ide.overview_markers = overview_markers;
         self.ide.overview_markers.sort_by_key(|marker| marker.line);
@@ -470,6 +489,7 @@ impl EditorView {
         markers.sort_unstable_by_key(|m| m.line);
         markers.dedup_by_key(|m| m.line);
         self.needs_layout = true;
+        self.invalidate_overview_cache();
         self.ide.git_diffs = markers;
     }
 
@@ -556,8 +576,7 @@ impl EditorView {
         {
             return WakeDemand::ContinuousFrame;
         }
-        if self.pointer.drag_mode != DragMode::None
-            && self.pointer.drag_mode != DragMode::Minimap
+        if self.pointer.drag_mode.selecting()
             && let Some(pos) = self.pointer.last_pointer_pos
         {
             let regions = self.layout_regions();
@@ -676,11 +695,8 @@ impl EditorView {
         } else {
             self.scroll_x.clamp(0.0, max_x)
         };
-        self.scroll_y = if self.scroll_y.is_finite() {
-            self.scroll_y.clamp(0.0, max_y)
-        } else {
-            0.0
-        };
+        let next = self.scroll_y.clamp(0., max_y);
+        self.compensate_to(next);
     }
 
     /// Set a clamped document-space origin.
@@ -696,7 +712,9 @@ impl EditorView {
         } else {
             0.0
         };
+        let previous = self.work.compensation;
         self.clamp_scroll_to_extents();
+        self.work.compensation = previous;
     }
 
     /// Applies incremental wheel/trackpad scroll deltas `(delta_x, delta_y)`.
@@ -739,6 +757,7 @@ impl EditorView {
     pub fn set_search_query(&mut self, query: SearchQuery) -> Result<(), RegexError> {
         self.search.set_query(query)?;
         self.needs_layout = true;
+        self.invalidate_overview_cache();
         self.background.cancel_search();
         Ok(())
     }
@@ -768,11 +787,10 @@ impl EditorView {
         self.ide.completion = None;
         self.ide.snippet = SnippetSession::default();
         let rope_ref = self.rope().clone();
-        let delta = self.viewport.update_folds_anchored(|folds| {
+        self.change_folds(|folds| {
             folds.unfold_containing(&rope_ref, from);
             folds.unfold_containing(&rope_ref, to);
         });
-        self.scroll_y = (self.scroll_y + delta).max(0.0);
         self.publish_folds();
         self.clamp_scroll_to_extents();
         self.set_selection(SelectionSet::single(SelectionRange::new(from, to)));

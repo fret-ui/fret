@@ -62,6 +62,7 @@ impl EditorKeymap {
         action: ActionId,
         time: u64,
     ) -> Result<bool, TransactionError> {
+        view.take_last_commit_result();
         let Some((_, cmd)) = self.bindings.iter().find(|(b, _)| b.action == action) else {
             return Ok(false);
         };

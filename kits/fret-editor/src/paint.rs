@@ -1,28 +1,151 @@
 use super::*;
 use fret_core::paint::{EditorPaintContext, PaintOverlay, PaintOverlayContext};
 impl EditorView {
-    /// Register an ordered host pass.
-    pub fn add_layer(&mut self, layer: impl EditorLayer + 'static) {
-        self.extensions.layers.push(Box::new(layer));
+    /// Register an extension until its handle is removed.
+    pub fn add_layer(&mut self, extension: impl EditorLayer + 'static) -> LayerHandle {
+        let handle = LayerHandle(target::next_incarnation());
+        self.extensions
+            .layers
+            .push((handle, extension.pass(), Box::new(extension)));
+        self.needs_layout = true;
+        handle
     }
-    /// Append a column to the built-in gutter.
-    pub fn add_gutter_column(&mut self, column: impl GutterColumn + 'static) {
-        self.extensions.columns.push(Box::new(column));
+    /// Remove the registration, returning false for stale or foreign handles.
+    pub fn remove_layer(&mut self, handle: LayerHandle) -> bool {
+        let Some(i) = self
+            .extensions
+            .layers
+            .iter()
+            .position(|(h, ..)| *h == handle)
+        else {
+            return false;
+        };
+        self.extensions.layers.remove(i);
+        self.frame.hits.retain(|r| r.layer() != Some(handle));
+        if matches!(self.pointer.drag_mode,DragMode::Overlay(r) if r.layer()==Some(handle)) {
+            self.pointer.drag_mode = DragMode::None;
+        }
+        self.needs_layout = true;
+        true
+    }
+    /// Register an extension until its handle is removed.
+    pub fn add_gutter_column(
+        &mut self,
+        extension: impl GutterColumn + 'static,
+    ) -> GutterColumnHandle {
+        let handle = GutterColumnHandle(target::next_incarnation());
+        self.extensions.columns.push((handle, Box::new(extension)));
+        self.needs_layout = true;
+        handle
+    }
+    /// Remove the registration, returning false for stale or foreign handles.
+    pub fn remove_gutter_column(&mut self, handle: GutterColumnHandle) -> bool {
+        let Some(i) = self
+            .extensions
+            .columns
+            .iter()
+            .position(|(h, _)| *h == handle)
+        else {
+            return false;
+        };
+        self.extensions.columns.remove(i);
+        self.needs_layout = true;
+        true
+    }
+    /// Register an extension until its handle is removed.
+    pub fn add_overview_contributor(
+        &mut self,
+        extension: impl OverviewContributor + 'static,
+    ) -> OverviewContributorHandle {
+        let handle = OverviewContributorHandle(target::next_incarnation());
+        self.extensions
+            .contributors
+            .push((handle, Box::new(extension)));
+        self.invalidate_overview_cache();
+        handle
+    }
+    /// Remove the registration, returning false for stale or foreign handles.
+    pub fn remove_overview_contributor(&mut self, handle: OverviewContributorHandle) -> bool {
+        let Some(i) = self
+            .extensions
+            .contributors
+            .iter()
+            .position(|(h, _)| *h == handle)
+        else {
+            return false;
+        };
+        self.extensions.contributors.remove(i);
+        self.invalidate_overview_cache();
+        true
+    }
+    /// Mark externally supplied ruler data stale, even if the revision is unchanged.
+    pub fn invalidate_overview_cache(&mut self) {
+        self.extensions.overview_data_gen = self.extensions.overview_data_gen.wrapping_add(1);
         self.needs_layout = true;
     }
-    /// Add a source of overview ticks.
-    pub fn add_overview_contributor(&mut self, source: impl OverviewContributor + 'static) {
-        self.extensions.contributors.push(Box::new(source));
-        self.needs_layout = true;
+    pub(super) fn freeze_hits(&mut self) {
+        let mut hits = std::mem::take(&mut self.frame.hits);
+        hits.clear();
+        // Paint and hit testing share pass order and registration order. Only
+        // targets from one layer compete by local z and then emission order.
+        for pass in Extensions::PASSES {
+            for (handle, rank, layer) in &self.extensions.layers {
+                if *rank != pass {
+                    continue;
+                }
+                let start = hits.len();
+                layer.hit_regions(&self.frame, &mut hits);
+                for (emission, r) in hits[start..].iter_mut().enumerate() {
+                    r.attachment = self.input.session;
+                    r.layer = Some(*handle);
+                    r.generation = self.frame.layout_generation();
+                    r.emission = emission;
+                }
+                hits[start..].sort_unstable_by_key(|r| (r.z_order(), r.emission));
+            }
+        }
+        if let DragMode::Overlay(r) = self.pointer.drag_mode {
+            self.pointer.drag_mode = hits
+                .iter()
+                .find(|h| {
+                    h.attachment == r.attachment
+                        && h.layer == r.layer
+                        && h.id == r.id
+                        && h.action == r.action
+                })
+                .copied()
+                .map_or(DragMode::None, DragMode::Overlay);
+        }
+        self.frame.hits = hits;
+    }
+    fn refresh_overview(&mut self) {
+        let ext = &mut self.extensions;
+        let dirty = ext.overview_cached_gen != ext.overview_data_gen;
+        if dirty {
+            ext.overview_cached_gen = ext.overview_data_gen;
+            ext.static_markers.clear();
+            for (_, source) in &ext.contributors {
+                if !source.is_dynamic() {
+                    source.contribute(&self.frame, &mut ext.static_markers);
+                }
+            }
+        }
+        if dirty || ext.contributors.iter().any(|(_, c)| c.is_dynamic()) {
+            let mut markers = std::mem::take(&mut self.frame.overview);
+            markers.clone_from(&self.ide.overview_markers);
+            markers.extend_from_slice(&ext.static_markers);
+            for (_, source) in &ext.contributors {
+                if source.is_dynamic() {
+                    source.contribute(&self.frame, &mut markers);
+                }
+            }
+            markers.sort_unstable_by_key(|m| m.line);
+            self.frame.overview = markers;
+            self.work.minimap.invalidate_ticks();
+        }
     }
     pub(super) fn freeze_minimap(&mut self) {
-        let mut markers = std::mem::take(&mut self.frame.overview);
-        markers.clone_from(&self.ide.overview_markers);
-        for source in &self.extensions.contributors {
-            source.contribute(&self.frame, &mut markers);
-        }
-        markers.sort_unstable_by_key(|m| m.line);
-        self.frame.overview = markers;
+        self.refresh_overview();
         let mut bars = std::mem::take(&mut self.frame.bars);
         bars.clear();
         self.frame.minimap = self.minimap_bars(self.frame.regions.minimap_rect, &mut bars);
@@ -55,7 +178,7 @@ impl EditorView {
             .with_config(self.config.minimap)
             .with_theme(self.theme.minimap)
             .with_interaction(self.pointer.minimap_interaction);
-        self.work.minimap.prepare(input, bars)
+        self.work.minimap.prepare_cached(input, bars)
     }
     /// Paint a standalone overview at a host-selected location.
     pub fn paint_minimap(
@@ -67,9 +190,20 @@ impl EditorView {
         if !self.is_attached() {
             return Default::default();
         }
+        self.synchronize();
+        // A standalone minimap may be drawn between layout publications.
+        // Supply live scroll and caret inputs without moving the frozen pane.
+        let scroll = std::mem::replace(&mut self.frame.scroll, (self.scroll_x, self.scroll_y));
+        let active = std::mem::replace(
+            &mut self.frame.active_line,
+            self.rope.byte_to_line(self.selection.primary().head),
+        );
+        self.refresh_overview();
         let mut bars = std::mem::take(&mut self.work.standalone);
         bars.clear();
         let metrics = self.minimap_bars(bounds, &mut bars);
+        self.frame.scroll = scroll;
+        self.frame.active_line = active;
         let mut ctx = EditorPaintContext::new(out, self.frame.font_scope(), bounds, opacity);
         for &(r, c) in &bars {
             ctx.fill_rect(r, c);
@@ -90,7 +224,7 @@ impl EditorView {
     }
     /// Paint a frozen publication without eviction or layout.
     pub fn paint_prepared(&self, bounds: Rect, opacity: f32, out: &mut DrawList) {
-        if !self.is_attached() {
+        if !self.is_attached() || self.frame.layout_generation() == 0 {
             return;
         }
         let mut ctx = EditorPaintContext::new(out, self.frame.font_scope(), bounds, opacity);
@@ -111,7 +245,10 @@ impl PaintOverlay for EditorView {
         context: PaintOverlayContext,
         out: &mut DrawList,
     ) {
-        if self.node == Some(context.node) && self.is_attached() {
+        if self.node == Some(context.node)
+            && self.is_attached()
+            && self.frame.layout_generation() != 0
+        {
             let mut ctx = EditorPaintContext::from_overlay(out, context);
             self.extensions.paint(&self.frame, &mut ctx);
         }

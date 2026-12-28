@@ -48,7 +48,8 @@ impl ClipboardPort for ClipboardService {
 }
 
 fn editor_control_keys(claim_tab: bool) -> ControlKeys {
-    let base = ControlKeys::SELF_ONLY
+    let base = ControlKeys::FOCUSED_KEYS_ONLY
+        | ControlKeys::WHEEL
         | ControlKeys::HORIZONTAL
         | ControlKeys::VERTICAL
         | ControlKeys::EDGES
@@ -161,6 +162,28 @@ pub enum TextGesture<'a> {
     InputApplied,
 }
 
+/// Per-axis accounting for a wheel or trackpad gesture, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WheelOutcome {
+    bubble: fret_core::WheelBubbleOutcome,
+    consumed: [f32; 2],
+    remaining: [f32; 2],
+}
+impl WheelOutcome {
+    /// The next controller and its normalized remainder, or the final routing result.
+    pub fn bubble(self) -> fret_core::WheelBubbleOutcome {
+        self.bubble
+    }
+    /// Effective movement of the child.
+    pub fn consumed(self) -> [f32; 2] {
+        self.consumed
+    }
+    /// Delta to offer to the parent, including partially clamped axes.
+    pub fn remaining(self) -> [f32; 2] {
+        self.remaining
+    }
+}
+
 /// One bridge per retained slot. Stores no document text or editor references.
 #[derive(Debug)]
 pub struct TextSurfaceHostBridge {
@@ -252,6 +275,73 @@ impl TextSurfaceHostBridge {
             lease.release(tree);
         }
         self.alt = None;
+    }
+    /// An overlay claimed the press. Do not restart a column drag at slop.
+    pub fn cancel_deferred_alt(&mut self) {
+        self.alt = None;
+    }
+    /// Complete a routed `TextGesture::Scroll` using the actual before/after
+    /// offsets. Offer the remainder to the parent even on partial consumption.
+    pub fn finish_wheel(
+        &self,
+        ui: &mut HostedSurface,
+        event: &InputEvent,
+        response: &mut InputResponse,
+        delta: [f32; 2],
+        before: (f64, f64),
+        after: (f64, f64),
+    ) -> WheelOutcome {
+        let movement = [(after.0 - before.0) as f32, (after.1 - before.1) as f32];
+        let consumed: [f32; 2] =
+            std::array::from_fn(|i| movement[i].clamp(delta[i].min(0.), delta[i].max(0.)));
+        let remaining = std::array::from_fn(|i| delta[i] - consumed[i]);
+        self.finish_wheel_remainder(ui, event, response, delta, remaining)
+    }
+    /// Complete a controller dispatch including any movement consumed by its popups.
+    pub fn finish_wheel_remainder(
+        &self,
+        ui: &mut HostedSurface,
+        event: &InputEvent,
+        response: &mut InputResponse,
+        delta: [f32; 2],
+        remaining: [f32; 2],
+    ) -> WheelOutcome {
+        let consumed = std::array::from_fn(|i| delta[i] - remaining[i]);
+        let bubble = ui.tree.bubble_wheel_after(
+            ui.root,
+            response.pointer_device,
+            event,
+            self.node,
+            remaining,
+        );
+        response.resume_wheel(bubble);
+        response.consumed |= consumed != [0.; 2]
+            || match bubble {
+                fret_core::WheelBubbleOutcome::Settled { consumed } => consumed,
+                fret_core::WheelBubbleOutcome::Controller {
+                    remaining: rest, ..
+                } => rest != remaining,
+            };
+        WheelOutcome {
+            bubble,
+            consumed,
+            remaining,
+        }
+    }
+    /// Retire this bridge before reusing its node. Drop capture, wake and native
+    /// publications together. A replacement target supplies a fresh action incarnation.
+    pub fn teardown(
+        mut self,
+        ui: &mut HostedSurface,
+        accessibility: &mut Accessibility,
+        target: &mut dyn TextInputTarget,
+    ) {
+        ui.revoke_custom_ime(self.node, self.epoch);
+        accessibility.clear_custom_text(self.node);
+        ui.tree.set_control_keys(self.node, ControlKeys::default());
+        ui.tree.clear_focus_for_node(self.node);
+        self.detach(&mut ui.tree, target);
+        target.retire_surface();
     }
     pub fn detach(&mut self, tree: &mut UiTree, target: &mut dyn TextInputTarget) {
         self.release(tree);
@@ -628,8 +718,23 @@ impl TextSurfaceHostBridge {
                     column_start: None,
                 });
             }
-            InputEvent::Wheel { delta, .. } | InputEvent::TrackpadScroll { delta, .. } if hit => {
-                Scroll(delta)
+            InputEvent::Wheel { modifiers, .. } | InputEvent::TrackpadScroll { modifiers, .. }
+                if hit && !modifiers.ctrl =>
+            {
+                let delta = if matches!(
+                    event,
+                    InputEvent::TrackpadScroll {
+                        phase: fret_core::ScrollPhase::Cancelled,
+                        ..
+                    }
+                ) {
+                    [0.; 2]
+                } else {
+                    response
+                        .controller_delta()
+                        .or_else(|| UiTree::normalize_wheel_delta(event))?
+                };
+                return Some(Scroll(delta));
             }
             _ if !tree.window_has_focus(ui.root)
                 || tree.focused_for_seat(response.seat) != Some(self.node) =>

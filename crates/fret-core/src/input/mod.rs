@@ -65,7 +65,7 @@ pub use keymap::{
 pub use keys::{KeyCode, PhysicalKey, ShortcutPlatform};
 pub use lease::{KeyPressLease, PointerLease, PointerRoute, SlopDragLease};
 pub use pen::{PenDynamics, PenInput, PenPhase, PenSample};
-pub use pointer::{CaptureKind, CaptureRequest, FocusOnPointer};
+pub use pointer::{CaptureKind, CaptureRequest, FocusOnPointer, WheelBubbleOutcome};
 pub use submenu::{FloatingHoverRest, SafeCorridor};
 pub use trace::{
     RoutingEvent, RoutingOutcome, RoutingReason, RoutingTrace, RoutingTraceEntry,
@@ -645,6 +645,7 @@ records! {
         pub primary_paste: Option<NodeId>,
         /// A text editor requested standard clipboard I/O from the presenter.
         pub clipboard: Option<ClipboardRequest>,
+        pub(crate) controller_delta: Option<[f32; 2]>,
         pub(crate) released_capture: Option<ReleasedPointerCapture>,
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1871,6 +1872,18 @@ impl InputEvent {
 }
 
 impl InputResponse {
+    /// Normalized remainder for the selected wheel controller after descendants scrolled.
+    pub fn controller_delta(&self) -> Option<[f32; 2]> {
+        self.controller_delta
+    }
+
+    /// Continue this dispatch at the next controller, preserving device and seat.
+    pub fn resume_wheel(&mut self, bubble: WheelBubbleOutcome) {
+        if let WheelBubbleOutcome::Controller { node, remaining } = bubble {
+            self.target = Some(node);
+            self.controller_delta = Some(remaining);
+        }
+    }
     /// Configures a routing response synthesized by a host or an extension.
     #[must_use]
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {

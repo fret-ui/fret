@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 
 use crate::{
-    ChangeDesc, ChangeSpec, TrackedChannels,
+    BatchGroup, BatchGroupId, ChangeDesc, ChangeSpec, TrackedChannels,
     change::{ChangeError, ChangeSet},
     rope::Rope,
     selection::SelectionSet,
@@ -110,6 +110,7 @@ impl HistoryStep {
 
 #[derive(Debug, Clone)]
 struct HistoryEntry {
+    batch: Option<BatchGroup>,
     channels: TrackedChannels,
     /// Inverse change set:
     /// - On `undo_stack`: maps current document -> previous document.
@@ -134,6 +135,7 @@ impl HistoryEntry {
         let approx_bytes = estimate_entry_bytes(&changes, &before_selection, &after_selection)
             .saturating_add(channels.bytes);
         Self {
+            batch: None,
             channels,
             changes,
             before_selection,
@@ -370,6 +372,67 @@ impl UndoHistory {
     /// Redoes the nearest available entry.
     pub fn redo(&mut self, rope: &mut Rope) -> Result<Option<HistoryStep>, ChangeError> {
         self.step(rope, true)
+    }
+    pub(crate) fn tag_batch(&mut self, group: BatchGroup) {
+        self.undo_stack
+            .back_mut()
+            .expect("isolated recording")
+            .batch = Some(group);
+    }
+    pub(crate) fn find_batch(&self, id: BatchGroupId) -> Option<&BatchGroup> {
+        self.undo_stack
+            .iter()
+            .chain(&self.redo_stack)
+            .filter_map(|e| e.batch.as_ref())
+            .find(|g| g.id == id)
+    }
+    /// Batch at the top of the undo (`false`) or redo (`true`) stack.
+    pub fn top_batch(&self, redo: bool) -> Option<BatchGroupId> {
+        let stack = if redo {
+            &self.redo_stack
+        } else {
+            &self.undo_stack
+        };
+        Some(stack.back()?.batch.as_ref()?.id)
+    }
+    pub(crate) fn contains_batch(&self, id: BatchGroupId, redo: bool) -> bool {
+        let branch = if redo {
+            &self.redo_stack
+        } else {
+            &self.undo_stack
+        };
+        branch
+            .iter()
+            .any(|e| e.batch.as_ref().is_some_and(|b| b.id == id))
+    }
+    pub(crate) fn unlink_batch(&mut self, id: BatchGroupId) -> bool {
+        for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            if entry.batch.as_ref().is_some_and(|b| b.id == id) {
+                entry.batch = None;
+                return true;
+            }
+        }
+        false
+    }
+    pub(crate) fn retire_batch(&mut self, id: BatchGroupId, redo: bool) -> usize {
+        let branch = if redo {
+            &mut self.redo_stack
+        } else {
+            &mut self.undo_stack
+        };
+        let Some(i) = branch
+            .iter()
+            .position(|e| e.batch.as_ref().is_some_and(|b| b.id == id))
+        else {
+            return 0;
+        };
+        // The next step is at the back on both branches. Everything farther
+        // than the missing link depends on its coordinate space.
+        for entry in branch.drain(..=i) {
+            self.total_bytes -= entry.approx_bytes;
+        }
+        self.break_history_group();
+        i + 1
     }
     pub(crate) fn peek(&self, redo: bool) -> Option<(&ChangeSet, &SelectionSet)> {
         if redo {
