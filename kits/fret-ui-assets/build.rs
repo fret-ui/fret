@@ -81,7 +81,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/classification.rs");
     println!("cargo:rerun-if-changed=build/sha256.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_EMBEDDED_FONTS");
 
+    let embed_fonts = env::var_os("CARGO_FEATURE_EMBEDDED_FONTS").is_some();
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("missing crate directory")?);
     let output = PathBuf::from(env::var_os("OUT_DIR").ok_or("missing build output directory")?);
     let assets = root.join("assets");
@@ -111,6 +113,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let mut entries = Vec::with_capacity(files.len());
         for (relative, path) in files {
+            if !embed_fonts && is_embedded_font(&relative) {
+                continue;
+            }
             let bytes = fs::read(&path).map_err(|error| {
                 io::Error::new(error.kind(), format!("{}: {error}", path.display()))
             })?;
@@ -179,6 +184,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     fs::write(output.join("assets.bin"), payload)?;
     fs::write(output.join("assets.rs"), catalog)?;
     Ok(())
+}
+
+fn is_embedded_font(relative: &str) -> bool {
+    relative.starts_with("fonts/")
+        && Path::new(relative)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "ttf" | "otf" | "ttc" | "woff" | "woff2"
+                )
+            })
 }
 
 fn require_directory(path: &Path) -> io::Result<()> {

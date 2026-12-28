@@ -11,7 +11,8 @@ readme = "README.md"
 exclude = ["/tests/"]
 
 [features]
-default = ["manifest-json"]
+default = ["manifest-json", "embedded-fonts"]
+embedded-fonts = []
 source = ["fret-data/source"]
 app-core = ["dep:fret-base"]
 manifest-json = ["dep:serde", "dep:serde_json"]

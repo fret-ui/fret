@@ -3,8 +3,8 @@ use std::sync::Arc;
 use fret_data::{
     BlueprintError, SandboxPolicy, UiBlueprint, ValidationIssue,
     asset::{
-        AssetBytes, AssetUri, CompositeAssetProvider, LoadOutcome, MemoryAssetProvider,
-        load_blueprint_with_policy,
+        AssetBytes, AssetProvider, AssetUri, CompositeAssetProvider, LoadOutcome,
+        MemoryAssetProvider, load_blueprint_with_policy,
     },
 };
 use fret_syntax::ParseLimits;
@@ -53,7 +53,12 @@ impl From<ValidationIssue> for Diagnostic {
     }
 }
 
-pub(crate) fn read(code: &str, policy: &SandboxPolicy) -> Result<UiBlueprint, Vec<Diagnostic>> {
+pub(crate) fn read(
+    code: &str,
+    policy: &SandboxPolicy,
+    ui_font: &Arc<[u8]>,
+    mono_font: &Arc<[u8]>,
+) -> Result<UiBlueprint, Vec<Diagnostic>> {
     let parsed = fret_syntax::parse_with_limits(code, PARSE_LIMITS);
     if !parsed.is_ok() {
         return Err(parsed
@@ -72,12 +77,22 @@ pub(crate) fn read(code: &str, policy: &SandboxPolicy) -> Result<UiBlueprint, Ve
         let invalid_asset = |error: &dyn std::error::Error| {
             BlueprintError::new(Default::default(), error.to_string())
         };
-        let mut memory = MemoryAssetProvider::default();
+        let builtins = BuiltinAssetProvider::new();
+        let mut memory = MemoryAssetProvider::new(builtins.package_roots().clone());
         memory
             .insert(ENTRY, AssetBytes::Shared(Arc::from(code.as_bytes())))
             .map_err(|error| invalid_asset(&error))?;
-        let mut provider = CompositeAssetProvider::new(memory, BuiltinAssetProvider::new())
-            .map_err(|error| invalid_asset(&error))?;
+        for (uri, bytes) in [
+            ("@fret_ui/app/fonts/InterVariable.ttf", ui_font),
+            ("@fret_ui/studio/fonts/InterVariable.ttf", ui_font),
+            ("@fret_ui/app/fonts/JetBrainsMonoVariable.ttf", mono_font),
+        ] {
+            memory
+                .insert(uri, AssetBytes::Shared(Arc::clone(bytes)))
+                .map_err(|error| invalid_asset(&error))?;
+        }
+        let mut provider =
+            CompositeAssetProvider::new(memory, builtins).map_err(|error| invalid_asset(&error))?;
         let uri = AssetUri::new(ENTRY).map_err(|error| invalid_asset(&error))?;
         match load_blueprint_with_policy(&mut provider, &uri, policy)? {
             LoadOutcome::Ready(blueprint) => Ok(blueprint),
@@ -108,6 +123,7 @@ pub(crate) fn grant_assets(policy: &mut SandboxPolicy) {
         "@fret_ui/app/cues",
         "@fret_ui/app/fonts",
         "@fret_ui/app/locales",
+        "@fret_ui/studio/fonts",
         "@fret_ui/studio/locales",
         "@fret_ui/icons/assets",
         "@fret_ui/stories/assets",

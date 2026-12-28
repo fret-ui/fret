@@ -57,10 +57,13 @@ export component Main() {
 
 Enable `app-core` to use `fret_ui_assets::app_core::CONTROL_TAGS` for linking,
 `app_core::descriptor_catalog()` for authoring tools, and `app_core::BaseRuntime` for control
-attachment. The feature adds `fret-base` to the provider's dependencies.
+attachment. The feature adds `fret-base` to the provider's dependencies. `embedded-fonts` is
+enabled by default and bakes the bundled Inter and JetBrains Mono font files into the crate;
+hosts that supply those fonts externally (such as web bundles) can omit `embedded-fonts` via
+`default-features = false` and serve them through a `CompositeAssetProvider`.
 
 ```toml
-fret-ui-assets = { version = "0.1", default-features = false, features = ["app-core"] }
+fret-ui-assets = { version = "0.1", default-features = false, features = ["app-core", "embedded-fonts"] }
 ```
 
 ## Icons

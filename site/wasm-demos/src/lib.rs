@@ -18,7 +18,10 @@ mod session;
 mod source;
 
 #[cfg(target_arch = "wasm32")]
-use std::{fmt::Display, sync::atomic::Ordering::Relaxed};
+use std::{
+    fmt::Display,
+    sync::{Arc, atomic::Ordering::Relaxed},
+};
 
 #[cfg(target_arch = "wasm32")]
 use fret_core::{
@@ -47,6 +50,8 @@ fn error(message: impl Display) -> JsError {
 pub struct WebPlayer {
     session: Session,
     performance: Performance,
+    ui_font: Arc<[u8]>,
+    mono_font: Arc<[u8]>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -96,6 +101,8 @@ impl WebPlayer {
         Ok(Self {
             session: Session::new(text, mac_keys, trusted),
             performance,
+            ui_font: Arc::from(ui_font),
+            mono_font: Arc::from(mono_font),
         })
     }
 
@@ -137,7 +144,7 @@ impl WebPlayer {
             diagnostics: Vec::new(),
             survivors: None,
         };
-        match source::read(code, &self.session.policy) {
+        match source::read(code, &self.session.policy, &self.ui_font, &self.mono_font) {
             Ok(blueprint) => match self.session.reload(blueprint) {
                 Ok(survivors) => result.survivors = survivors,
                 Err(diagnostic) => result.diagnostics.push(diagnostic),
