@@ -320,10 +320,6 @@ impl LoadedCatalogs {
         self.catalogs.root_manifest_digest()
     }
 
-    pub(super) fn own_digest(&self, package: PackageId) -> Option<[u8; 32]> {
-        Some(self.catalogs.own_digest(*self.indices.get(&package)?))
-    }
-
     fn equivalent(&self, other: &Self) -> bool {
         self.indices == other.indices
             && self.indices.values().all(|&index| {
@@ -375,21 +371,42 @@ impl QueryDb {
         package_root: &str,
         workspace: Option<&WorkspaceManifest>,
     ) -> Result<LoadedProject, QueryError> {
-        let mut project =
-            PackageGraphLoader::new(fs, package_root, workspace, false)?.load(self, false)?;
+        self.load_graph(fs, package_root, workspace, false)
+    }
+
+    fn load_graph(
+        &mut self,
+        fs: &dyn PackageFs,
+        package_root: &str,
+        workspace: Option<&WorkspaceManifest>,
+        projected_entry: bool,
+    ) -> Result<LoadedProject, QueryError> {
+        let mut project = PackageGraphLoader::new(fs, package_root, workspace, false)?.load(
+            self,
+            false,
+            projected_entry,
+        )?;
         let (catalogs, diagnostics) = self.load_package_catalogs(fs, project.root)?;
         let saved_changed = self
             .catalogs
             .get(&project.root)
             .is_some_and(|saved| !catalogs.equivalent(saved));
-        let shared_pkg_catalog_changed = catalogs.indices.keys().any(|&pkg| {
-            let next = catalogs.own_digest(pkg);
+        // Replacing an entry spec drops its loaded catalogs. Keep the last input
+        // digest independently so a simultaneous dependency catalog edit is visible.
+        let mut changed = BTreeSet::new();
+        for (&pkg, &index) in &catalogs.indices {
+            let digest = catalogs.catalogs.own_digest(index);
+            if self
+                .catalog_digests
+                .insert(pkg, digest)
+                .is_some_and(|old| old != digest)
+            {
+                changed.insert(pkg);
+            }
+        }
+        if saved_changed || !changed.is_empty() {
             self.catalogs
-                .values()
-                .filter_map(|saved| saved.own_digest(pkg))
-                .any(|prev| Some(prev) != next)
-        });
-        if saved_changed || shared_pkg_catalog_changed {
+                .retain(|_, saved| !changed.iter().any(|&pkg| saved.contains(pkg)));
             self.revision += 1;
             self.control_catalog.1 = self.revision;
         }
@@ -417,14 +434,7 @@ impl QueryDb {
         self.set_pack_mod(pack_mod);
         self.set_control_catalog(catalog);
         self.set_host_tags(host_tags.iter().map(|tag| (*tag).to_owned()).collect());
-        let project = self.load_package_graph(fs, package_root, workspace)?;
-        if let Some(mut spec) = self.package_spec(project.root).cloned()
-            && spec.projected_library_entry != projected_library_entry
-        {
-            spec.projected_library_entry = projected_library_entry;
-            self.set_package(project.root, spec);
-        }
-        Ok(project)
+        self.load_graph(fs, package_root, workspace, projected_library_entry)
     }
 
     fn load_package_catalogs(
@@ -489,7 +499,7 @@ impl QueryDb {
         let mut db = Self::new(4096);
         let project = PackageGraphLoader::new(fs, package_root, None, false)
             .ok()?
-            .load(&mut db, true)
+            .load(&mut db, true, false)
             .ok()?;
         let mut inputs = Inputs::default();
         for &package in project.packages_by_root.values() {
@@ -1710,7 +1720,7 @@ impl<'a> PackageGraphLoader<'a> {
         ));
     }
 
-    fn check_package_cycles(&mut self) {
+    fn check_package_cycles(&mut self) -> Vec<usize> {
         let edges: Vec<Vec<_>> = self
             .dependencies
             .iter()
@@ -1723,24 +1733,35 @@ impl<'a> PackageGraphLoader<'a> {
                     .collect()
             })
             .collect();
-        if let Err((from, to)) = dependency_order(&edges, false) {
-            let package = &self.packages[from];
-            let target = &self.packages[to];
-            self.diagnostics.push(CompilerDiagnostic::error(
-                "E602",
-                join_path(&package.root, MANIFEST_FILENAME),
-                None,
-                format!(
-                    "cyclic dependency from package `{}` to `{}`",
-                    package.manifest.name, target.manifest.name
-                ),
-            ));
+        match dependency_order(&edges, false) {
+            Ok(order) => order,
+            Err((from, to)) => {
+                let package = &self.packages[from];
+                let target = &self.packages[to];
+                self.diagnostics.push(CompilerDiagnostic::error(
+                    "E602",
+                    join_path(&package.root, MANIFEST_FILENAME),
+                    None,
+                    format!(
+                        "cyclic dependency from package `{}` to `{}`",
+                        package.manifest.name, target.manifest.name
+                    ),
+                ));
+                Vec::new()
+            }
         }
     }
 
-    fn load(mut self, db: &mut QueryDb, editor: bool) -> Result<LoadedProject, QueryError> {
+    fn load(
+        mut self,
+        db: &mut QueryDb,
+        editor: bool,
+        projected_entry: bool,
+    ) -> Result<LoadedProject, QueryError> {
+        let before = db.revision;
+        let mut order = Vec::new();
         if !editor {
-            self.check_package_cycles();
+            order = self.check_package_cycles();
             if self
                 .diagnostics
                 .iter()
@@ -1778,6 +1799,8 @@ impl<'a> PackageGraphLoader<'a> {
         }
         project.root = project.packages_by_root[&self.packages[0].root];
 
+        specs[0].projected_library_entry = projected_entry;
+        let mut dirty = vec![false; self.packages.len()];
         for (index, package) in self.packages.iter().enumerate() {
             let spec = &mut specs[index];
             let id_for = |index: usize| project.packages_by_root[&self.packages[index].root];
@@ -1914,7 +1937,11 @@ impl<'a> PackageGraphLoader<'a> {
                     Err(diag) => self.diagnostics.push(diag),
                 }
             }
+            let prior = db.revision;
             db.set_manifest(file, Manifest::new(package_id, bindings));
+            dirty[index] |= prior != db.revision
+                || db.sources[&file].1 > before
+                || db.file_paths[&file].1 > before;
         }
 
         for (package, mut spec) in self.packages.iter().zip(specs) {
@@ -1929,6 +1956,27 @@ impl<'a> PackageGraphLoader<'a> {
                 .any(|diag| diag.severity == Severity::Error)
             {
                 return Err(QueryError::PackageLoad(self.diagnostics));
+            }
+            // Only advance queries verified immediately before this load, and only
+            // for libraries whose complete input closure was re-read unchanged.
+            // Later catalog changes advance the revision again before semantic use.
+            if before != db.revision && !db.memos.is_empty() {
+                let mut clean = BTreeSet::new();
+                for index in order {
+                    let package = &self.packages[index];
+                    let id = project.packages_by_root[&package.root];
+                    dirty[index] = dirty[index]
+                        || db.packages[&id].1 > before
+                        || self.dependencies[index]
+                            .values()
+                            .copied()
+                            .chain(package.target)
+                            .any(|dep| dirty[dep]);
+                    if !dirty[index] && package.manifest.role == PackageRole::Library {
+                        clean.insert(id);
+                    }
+                }
+                db.verify_unchanged_libraries(before, &clean);
             }
             self.check_surfaces(db, &project)?;
         }
@@ -2533,6 +2581,76 @@ mod tests {
             format!("{root}/src/main.fret"),
             "@fret(1)\nexport component Widget() { row }",
         );
+    }
+
+    #[test]
+    fn switching_preview_entries_cuts_off_unchanged_libraries_but_observes_transitive_edits() {
+        let mut fs = MemoryPackageFs::new();
+        library(
+            &mut fs,
+            "widgets",
+            "widgets",
+            "1.0.0",
+            "[dependencies]\nbase={path='../base'}",
+        );
+        library(&mut fs, "base", "base", "1.0.0", "");
+        fs.insert_text(
+            "widgets/src/main.fret",
+            "@fret(1)\nexport import { Widget } from \"base\"",
+        );
+        for entry in ["first", "second"] {
+            fs.insert_text(format!("demo/src/{entry}.fret"), format!("@fret(1)\nimport {{ Widget }} from \"widgets\"\nexport component Main() {{ col {{ Widget()\n text(\"{entry}\") }} }}"));
+        }
+        let options = crate::CompileOptions::default().with_projected_library_entry(true);
+        let mut db = QueryDb::new(4096);
+        let mut previous = None;
+        for (entry, changed) in [("first", 1), ("second", 1), ("second", 0)] {
+            fs.insert_text("demo/fret.toml", format!("[package]\nname='demo'\nrole='app'\nversion='1.0.0'\nentry='src/{entry}.fret'\n[dependencies]\nwidgets={{path='../widgets'}}"));
+            let before = db.revision();
+            db.reset_stats();
+            let output = db.compile_package_output(&fs, "demo", None, &options, None, &[], true);
+            assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+            let cold = QueryDb::new(4096).compile_package_output(
+                &fs,
+                "demo",
+                None,
+                &options,
+                None,
+                &[],
+                true,
+            );
+            assert_eq!(output.fretb, cold.fretb);
+            assert_eq!(output.diagnostics, cold.diagnostics);
+            if entry == "second" {
+                assert_eq!(previous != output.fretb, changed == 1);
+                assert_eq!(db.stats(Q::Parse).recomputes, changed);
+                assert_eq!(db.stats(Q::CompiledLibrary).recomputes, changed);
+                assert!(db.stats(Q::CompiledLibrary).hits >= 2);
+                assert_eq!(before == db.revision(), changed == 0);
+            }
+            previous = output.fretb;
+        }
+        for body in ["text(\"edited\")", "missing_widget", "row"] {
+            fs.insert_text(
+                "base/src/main.fret",
+                format!("@fret(1)\nexport component Widget() {{ {body} }}"),
+            );
+            let output = db.compile_package_output(&fs, "demo", None, &options, None, &[], true);
+            let cold = QueryDb::new(4096).compile_package_output(
+                &fs,
+                "demo",
+                None,
+                &options,
+                None,
+                &[],
+                true,
+            );
+            assert_eq!(output.fretb, cold.fretb);
+            assert_eq!(output.diagnostics, cold.diagnostics);
+            assert_eq!(output.fretb.is_none(), body == "missing_widget");
+            assert_ne!(previous, output.fretb);
+            previous = output.fretb;
+        }
     }
 
     #[test]

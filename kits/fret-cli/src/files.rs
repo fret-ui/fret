@@ -18,8 +18,8 @@ use fret_tooling::{
     Source,
     catalog::{ProjectCatalog, discover_project_manifest},
     project::{
-        PackageManifest, ProjectCompilation, ProjectFiles, enclosing_workspace, package_import,
-        read_manifest_with_workspace,
+        PackageManifest, ProjectCompilation, ProjectCompileSession, ProjectFiles,
+        enclosing_workspace, package_import, read_manifest_with_workspace,
     },
     registry_lock::FRET_LOCK_FILE,
 };
@@ -235,6 +235,7 @@ impl Sources {
         let catalog =
             ProjectCatalog::load(manifest.as_deref(), self.catalog.as_deref(), read_catalog)?;
         let files = Files {
+            session: ProjectCompileSession::default(),
             root,
             packages,
             roots,
@@ -250,6 +251,7 @@ impl Sources {
 }
 
 pub(super) struct Files {
+    session: ProjectCompileSession,
     root: DiskRoot,
     packages: BTreeMap<String, DiskRoot>,
     roots: PackageRoots,
@@ -431,7 +433,9 @@ impl Files {
             && self.builtin
             && !self.packages.contains_key(id)
         {
-            return builtin::compile(uri, edit, budget);
+            return builtin::packages(Path::new("registry"))?
+                .compile_entry_in(&self.session, uri, edit, budget)
+                .map_err(Into::into);
         }
         let package = match uris {
             [uri] if uri.package_id().is_some() => self
@@ -466,6 +470,7 @@ impl Files {
                 projections.contains_key(*id) && directory.directory.path() == package
             }) {
                 return installed::compile_with_overlay(
+                    &self.session,
                     id,
                     self.packages
                         .iter()
@@ -557,7 +562,7 @@ impl Files {
                     })
             },
         );
-        let mut compilation = fret_tooling::project::compile_project_with_source_budget(
+        let mut compilation = self.session.compile_with_options(
             &self.catalog.package_files(&fs, package),
             package,
             |path| {
@@ -571,6 +576,7 @@ impl Files {
                 )
             },
             budget,
+            Default::default(),
         )?;
         compilation.set_input_origins(origins.into_inner());
         Some(compilation)

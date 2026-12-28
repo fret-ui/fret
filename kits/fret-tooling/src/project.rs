@@ -3,12 +3,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Component, Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use fret_compiler::{
-    CompileOptions, CompileOutput, CompilerDiagnostic, ComponentContracts, PackageFs,
-    ResolvedLintConfig, SourceModuleLink,
+    CompileOutput, CompilerDiagnostic, ComponentContracts, PackageFs, ResolvedLintConfig,
+    SourceModuleLink,
 };
 use fret_data::{
     BlueprintError, UiBlueprint,
@@ -27,8 +27,8 @@ pub use embedded::EmbeddedPackages;
 pub use fret_compiler::diagnostics::{BUILTIN_LINT_RULES, LintLevel, find_lint_rule, suggest_lint};
 pub use fret_compiler::manifest::with_check_lints;
 pub use fret_compiler::{
-    AbiSnapshot, LibraryApiSnapshot, MANIFEST_FILENAME, MemoryPackageFs, PackageManifest,
-    PackageRole, WorkspaceManifest, blake3_64, diff_app_abi, diff_library_api,
+    AbiSnapshot, CompileOptions, LibraryApiSnapshot, MANIFEST_FILENAME, MemoryPackageFs,
+    PackageManifest, PackageRole, WorkspaceManifest, blake3_64, diff_app_abi, diff_library_api,
     normalize_contained_path, parse_manifest,
 };
 
@@ -767,7 +767,7 @@ pub fn compile_project_with_source_budget(
     source_uri: impl Fn(&Path) -> String,
     budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
 ) -> Option<ProjectCompilation> {
-    compile_project_with_source_budget_and_options(
+    ProjectCompileSession::default().compile_with_options(
         fs,
         package_root,
         source_uri,
@@ -776,7 +776,85 @@ pub fn compile_project_with_source_budget(
     )
 }
 
-pub(crate) fn compile_project_with_source_budget_and_options(
+/// Reusable compiler state for one workspace. Each call reads the current filesystem
+/// and applies its own budget. Concurrent calls borrow independent databases, so no
+/// lock is held during compilation or across host callbacks.
+#[derive(Debug, Default)]
+pub struct ProjectCompileSession {
+    idle: Mutex<Vec<CompilerState>>,
+}
+
+#[derive(Debug)]
+struct CompilerState {
+    root: PathBuf,
+    db: fret_compiler::query::QueryDb,
+    sources: BTreeMap<PathBuf, Source>,
+}
+
+impl CompilerState {
+    fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            db: fret_compiler::query::QueryDb::new(65_536),
+            sources: BTreeMap::new(),
+        }
+    }
+}
+
+impl ProjectCompileSession {
+    /// Compile using the default host policy.
+    pub fn compile(
+        &self,
+        fs: &impl PackageFs,
+        package_root: &Path,
+        source_uri: impl Fn(&Path) -> String,
+    ) -> Option<ProjectCompilation> {
+        self.compile_with_options(
+            fs,
+            package_root,
+            source_uri,
+            None,
+            CompileOptions::default(),
+        )
+    }
+
+    /// Compile with request-local admission limits and compiler options.
+    pub fn compile_with_options(
+        &self,
+        fs: &impl PackageFs,
+        package_root: &Path,
+        source_uri: impl Fn(&Path) -> String,
+        budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
+        options: CompileOptions,
+    ) -> Option<ProjectCompilation> {
+        // Resource indices follow package discovery order. A library projected as
+        // an App must get the same root ID as a fresh compilation, even when it
+        // was previously a dependency of a different App in this workspace.
+        let mut state = {
+            let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+            idle.iter()
+                .rposition(|state| state.root == package_root)
+                .map(|index| idle.remove(index))
+        }
+        .unwrap_or_else(|| CompilerState::new(package_root));
+        let project = compile_project_in(&mut state, fs, package_root, source_uri, budget, options);
+        let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
+        // Bound both parallel bursts and long-running editors cycling through
+        // distinct paths. No query IDs escape through ProjectCompilation.
+        const MAX_IDLE: usize = 8;
+        const MAX_RETAINED_INPUTS: usize = 4096;
+        if state.db.graph_input_count() <= MAX_RETAINED_INPUTS {
+            if idle.len() == MAX_IDLE {
+                idle.remove(0);
+            }
+            idle.push(state);
+        }
+        project
+    }
+}
+
+fn compile_project_in(
+    state: &mut CompilerState,
     fs: &impl PackageFs,
     package_root: &Path,
     source_uri: impl Fn(&Path) -> String,
@@ -811,9 +889,13 @@ pub(crate) fn compile_project_with_source_budget_and_options(
                     return None;
                 }
                 if let Ok(text) = std::str::from_utf8(&bytes) {
-                    sources
-                        .borrow_mut()
-                        .insert(physical, Source::new(uri, text));
+                    let source = state
+                        .sources
+                        .get(&physical)
+                        .filter(|source| source.text() == text && source.uri() == uri)
+                        .cloned()
+                        .unwrap_or_else(|| Source::new(uri, text));
+                    sources.borrow_mut().insert(physical, source);
                 }
             }
             files
@@ -842,9 +924,9 @@ pub(crate) fn compile_project_with_source_budget_and_options(
     let tags =
         fret_data::blueprint::host_tag_names(crate::catalog::ProjectCatalog::default().tags());
     let tags: Vec<_> = tags.iter().map(String::as_str).collect();
-    let mut compiler_output = fret_compiler::compile_package_with_host_contracts(
-        &fs, &package, None, &options, None, &tags,
-    );
+    let mut compiler_output = state
+        .db
+        .compile_package_output(&fs, &package, None, &options, None, &tags, true);
     compiler_output.fretpak = None;
     let manifest_uri = source_uri(&package_root.join(MANIFEST_FILENAME));
     let mut diagnostic_sources = BTreeMap::new();
@@ -932,6 +1014,7 @@ pub(crate) fn compile_project_with_source_budget_and_options(
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "/")
         });
+    state.sources = sources.borrow().clone();
     Some(ProjectCompilation {
         diagnostics,
         bundle,
@@ -967,6 +1050,75 @@ fn bundle_diagnostic(uri: &str, error: BundleError) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_rechecks_admission_lints_options_and_source_identity() {
+        use crate::sandbox::SourceBudget;
+        use std::cell::RefCell;
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<ProjectCompileSession>();
+        send_sync::<EmbeddedPackages>();
+        let mut fs = MemoryPackageFs::new();
+        fs.insert_text(
+            "app/fret.toml",
+            "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='src/main.fret'\n",
+        );
+        fs.insert_text(
+            "app/src/main.fret",
+            "@fret(1)\nimport { Widget } from \"./widget.fret\"\nexport component Main() { row }",
+        );
+        fs.insert_text(
+            "app/src/widget.fret",
+            "@fret(1)\nexport component Widget() { row }",
+        );
+        let session = ProjectCompileSession::default();
+        let run = |budget: Option<&RefCell<SourceBudget>>, options, prefix: &str| {
+            session
+                .compile_with_options(
+                    &fs,
+                    Path::new("app"),
+                    |path| format!("{prefix}/{}", path.display()),
+                    budget,
+                    options,
+                )
+                .unwrap()
+        };
+        let base = || run(None, CompileOptions::default(), "base");
+        let first = base();
+        assert!(first.fretb().is_some(), "{:?}", first.diagnostics);
+        let deny = with_check_lints(&[("unused_import".into(), LintLevel::Deny)], base);
+        assert!(
+            deny.fretb().is_none() && deny.diagnostics.iter().any(|d| d.code == "unused_import"),
+            "{:?}",
+            deny.diagnostics
+        );
+        let allowed = with_check_lints(&[("unused_import".into(), LintLevel::Allow)], base);
+        assert!(
+            !allowed
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "unused_import")
+        );
+        assert_eq!(first.fretb(), allowed.fretb());
+
+        let mut strict = CompileOptions::default();
+        strict.mount_profile.max_app_bundle_bytes = 1;
+        assert!(run(None, strict, "base").fretb().is_none());
+        let budget = RefCell::new(SourceBudget::default());
+        assert!(budget.borrow_mut().admit("previous", 64 * 1024 * 1024));
+        let denied = run(Some(&budget), CompileOptions::default(), "base");
+        assert!(denied.fretb().is_none());
+        assert_eq!(budget.borrow().error().unwrap().code, "E074_SANDBOX_SOURCE");
+        let renamed = run(None, CompileOptions::default(), "renamed");
+        assert!(
+            renamed
+                .sources
+                .values()
+                .all(|s| s.uri().starts_with("renamed/"))
+        );
+        assert_eq!(first.fretb(), renamed.fretb());
+        assert_eq!(first.diagnostics, base().diagnostics);
+    }
 
     #[test]
     fn many_diagnostics_reuse_the_compiler_source_snapshot() {

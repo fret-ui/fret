@@ -35,6 +35,7 @@ pub fn endpoint(ui: &FretTester, name: &str) -> fret_core::NodeId {
     node
 }
 
+/// One shared index and compilation session per test binary, including parallel scans.
 pub fn packages() -> &'static EmbeddedPackages {
     static PACKAGES: OnceLock<EmbeddedPackages> = OnceLock::new();
     PACKAGES.get_or_init(|| {
@@ -98,9 +99,18 @@ pub fn source(uri: &str) -> &'static str {
 }
 
 pub fn project(uri: &str, overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>) -> ProjectCompilation {
+    project_in(packages(), uri, overlay)
+}
+
+/// Allow isolation tests to run the same fixture in independent compiler sessions.
+pub fn project_in(
+    packages: &EmbeddedPackages,
+    uri: &str,
+    overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
+) -> ProjectCompilation {
     let provider = BuiltinAssetProvider::new();
     let uri = provider.package_roots().resolve(uri).unwrap();
-    packages()
+    packages
         .compile_entry(&uri, overlay)
         .unwrap()
         .unwrap_or_else(|| panic!("missing {uri}"))

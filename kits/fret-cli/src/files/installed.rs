@@ -4,7 +4,7 @@ use std::{
     path::Path,
 };
 
-use fret_tooling::project::{ProjectCompilation, ProjectFiles, compile_project_with_source_budget};
+use fret_tooling::project::{ProjectCompilation, ProjectCompileSession, ProjectFiles};
 
 use super::{PinnedDirectory, disk_origin, read_source};
 
@@ -15,10 +15,18 @@ pub(crate) fn compile<'a>(
     directories: impl IntoIterator<Item = (&'a str, &'a PinnedDirectory)>,
     staged: Option<&BTreeMap<String, Vec<u8>>>,
 ) -> Option<ProjectCompilation> {
-    compile_with_overlay(package, directories, staged, |_| None, None)
+    compile_with_overlay(
+        &ProjectCompileSession::default(),
+        package,
+        directories,
+        staged,
+        |_| None,
+        None,
+    )
 }
 
 pub(super) fn compile_with_overlay<'a>(
+    session: &ProjectCompileSession,
     package: &str,
     directories: impl IntoIterator<Item = (&'a str, &'a PinnedDirectory)>,
     staged: Option<&BTreeMap<String, Vec<u8>>>,
@@ -87,7 +95,7 @@ pub(super) fn compile_with_overlay<'a>(
                 })
         },
     );
-    let mut project = compile_project_with_source_budget(&fs, root, uri, budget)?;
+    let mut project = session.compile_with_options(&fs, root, uri, budget, Default::default())?;
     let origins = project
         .input_files()
         .filter_map(|(path, _)| {

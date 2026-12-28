@@ -22,8 +22,8 @@ use fret_tooling::{
     check_blueprint, check_error,
     diagnostics::{deprecation_diagnostics, distinct_compiler_diagnostics, projection_diagnostics},
     project::{
-        MANIFEST_FILENAME, MemoryPackageFs, ProjectCompilation, ProjectFiles, compile_project,
-        package_import, parse_manifest,
+        MANIFEST_FILENAME, MemoryPackageFs, ProjectCompilation, ProjectCompileSession,
+        ProjectFiles, package_import, parse_manifest,
     },
     registry_lock::FRET_LOCK_FILE,
     semantic::Location,
@@ -114,6 +114,7 @@ pub(crate) struct Project {
     catalog: ProjectCatalog,
     catalog_error: Option<ProjectCatalogError>,
     manifest: Option<PathBuf>,
+    session: ProjectCompileSession,
     compilation: Option<ProjectCompilation>,
     root_interfaces: RefCell<BTreeMap<Option<AssetUri>, RootInterfaces>>,
 }
@@ -273,6 +274,7 @@ impl Project {
             catalog,
             catalog_error,
             manifest,
+            session: ProjectCompileSession::default(),
             compilation: None,
             root_interfaces: RefCell::default(),
         }
@@ -644,7 +646,12 @@ impl Project {
                 .files
                 .embedded_packages(Path::new("registry"))
                 .and_then(|assets| {
-                    assets.compile_entry(entry, |uri| self.overlay_bytes(uri, overlays))
+                    assets.compile_entry_in(
+                        &self.session,
+                        entry,
+                        |uri| self.overlay_bytes(uri, overlays),
+                        None,
+                    )
                 });
             match &embedded {
                 Ok(compilation) => compilation.as_ref(),
@@ -876,16 +883,17 @@ impl Project {
             },
             |path: &Path| package_path_escapes(boundary, &embedded, path),
         );
-        compile_project(&self.catalog.package_files(&fs, package), package, |path| {
-            self.files
-                .logical(path)
-                .filter(|_| {
-                    embedded.uri(path).is_none()
-                        || eligible(path) && (path.is_file() || overlays.contains_key(path))
-                })
-                .or_else(|| embedded.uri(path).cloned())
-                .map_or_else(|| path.display().to_string(), |uri| uri.to_string())
-        })
+        self.session
+            .compile(&self.catalog.package_files(&fs, package), package, |path| {
+                self.files
+                    .logical(path)
+                    .filter(|_| {
+                        embedded.uri(path).is_none()
+                            || eligible(path) && (path.is_file() || overlays.contains_key(path))
+                    })
+                    .or_else(|| embedded.uri(path).cloned())
+                    .map_or_else(|| path.display().to_string(), |uri| uri.to_string())
+            })
     }
 
     fn overlay_bytes(&self, uri: &AssetUri, overlays: &Overlays<'_>) -> Option<Vec<u8>> {

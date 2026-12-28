@@ -6,13 +6,14 @@ use std::{
 
 use fret_data::asset::{AssetBytes, AssetProvider, AssetStatus, AssetUri};
 
-use super::{MANIFEST_FILENAME, ProjectCompilation, ProjectFiles};
+use super::{MANIFEST_FILENAME, ProjectCompilation, ProjectCompileSession, ProjectFiles};
 
 /// The compiler filesystem projection of host-provided embedded packages.
 #[derive(Debug)]
 pub struct EmbeddedPackages {
     parent: PathBuf,
     index: Arc<EmbeddedIndex>,
+    session: ProjectCompileSession,
 }
 
 #[derive(Debug)]
@@ -84,6 +85,7 @@ impl EmbeddedPackages {
         }
         Ok(Self {
             parent: parent.to_owned(),
+            session: ProjectCompileSession::default(),
             index: Arc::new(EmbeddedIndex { assets, children }),
         })
     }
@@ -92,6 +94,7 @@ impl EmbeddedPackages {
     pub fn at(&self, parent: &Path) -> Self {
         Self {
             parent: parent.to_owned(),
+            session: ProjectCompileSession::default(),
             index: Arc::clone(&self.index),
         }
     }
@@ -132,6 +135,17 @@ impl EmbeddedPackages {
     /// Compiles an embedded entry with the same raw source budget as other package inputs.
     pub fn compile_entry_with_source_budget(
         &self,
+        uri: &AssetUri,
+        overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
+        budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
+    ) -> Result<Option<ProjectCompilation>, String> {
+        self.compile_entry_in(&self.session, uri, overlay, budget)
+    }
+
+    /// Use a caller-owned session across short-lived filesystem projections.
+    pub fn compile_entry_in(
+        &self,
+        session: &ProjectCompileSession,
         uri: &AssetUri,
         overlay: impl Fn(&AssetUri) -> Option<Vec<u8>>,
         budget: Option<&std::cell::RefCell<crate::sandbox::SourceBudget>>,
@@ -204,7 +218,7 @@ impl EmbeddedPackages {
             |directory: &Path| Some(self.list(directory).cloned().collect()),
             |_| false,
         );
-        let mut project = super::compile_project_with_source_budget_and_options(
+        let mut project = session.compile_with_options(
             &fs,
             &root,
             |source| {

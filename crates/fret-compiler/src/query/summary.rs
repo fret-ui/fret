@@ -717,6 +717,17 @@ impl QueryDb {
             if graph.contains_key(&c) {
                 continue;
             }
+            // A verified non-generic callee already supplies both facts any caller
+            // can consume. Generic instantiation also needs its children's contracts.
+            if let Some(Value::CompContract(contract)) =
+                self.current(MemoKey::ItemInCtx(Q::ComponentContract, c, ctx))
+                && contract.type_parameters.is_empty()
+                && self
+                    .current(MemoKey::ItemInCtx(Q::ComponentSummary, c, ctx))
+                    .is_some()
+            {
+                continue;
+            }
             let _ = self.item_body_inner(c)?;
             let tree = self.items(c.file)?;
             let hir = self.bodies(c.file)?;

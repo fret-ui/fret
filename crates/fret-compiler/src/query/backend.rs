@@ -48,12 +48,6 @@ impl Inputs {
     }
 }
 
-fn push_unique(edges: &mut Vec<MemoKey>, key: MemoKey) {
-    if !edges.contains(&key) {
-        edges.push(key);
-    }
-}
-
 pub(crate) fn collect_binding_owners(
     binding: &crate::sema::ResolvedBinding,
     out: &mut Vec<OwnerId>,
@@ -140,20 +134,16 @@ impl QueryDb {
             &mut data.lint_edges,
             &mut data.rom_edges,
         ] {
-            push_unique(target, MemoKey::Package(Q::Package, root));
+            target.push(MemoKey::Package(Q::Package, root));
         }
-        push_unique(
-            &mut data.lint_edges,
-            MemoKey::PackageInCtx(Q::CompiledLibrary, root, ctx),
-        );
-        push_unique(
-            &mut data.rom_edges,
-            MemoKey::PackageInCtx(Q::CompiledLibrary, root, ctx),
-        );
-        push_unique(&mut data.rom_edges, MemoKey::Global(Q::MountProfile));
+        data.lint_edges
+            .push(MemoKey::PackageInCtx(Q::CompiledLibrary, root, ctx));
+        data.rom_edges
+            .push(MemoKey::PackageInCtx(Q::CompiledLibrary, root, ctx));
+        data.rom_edges.push(MemoKey::Global(Q::MountProfile));
         for key in [Q::ControlCatalog, Q::HostTags] {
-            push_unique(&mut data.lint_edges, MemoKey::Global(key));
-            push_unique(&mut data.rom_edges, MemoKey::Global(key));
+            data.lint_edges.push(MemoKey::Global(key));
+            data.rom_edges.push(MemoKey::Global(key));
         }
 
         for &file in &reachable_files {
@@ -177,14 +167,14 @@ impl QueryDb {
                     Q::ModuleScope,
                     Q::ModuleItemTable,
                 ] {
-                    push_unique(&mut data.lut_edges, MemoKey::File(k, file));
-                    push_unique(&mut data.lint_edges, MemoKey::File(k, file));
-                    push_unique(&mut data.rom_edges, MemoKey::File(k, file));
+                    data.lut_edges.push(MemoKey::File(k, file));
+                    data.lint_edges.push(MemoKey::File(k, file));
+                    data.rom_edges.push(MemoKey::File(k, file));
                 }
                 let sema_key = MemoKey::FileInCtx(Q::ModuleSemantics, file, ctx);
-                push_unique(&mut data.lut_edges, sema_key);
-                push_unique(&mut data.lint_edges, sema_key);
-                push_unique(&mut data.rom_edges, sema_key);
+                data.lut_edges.push(sema_key);
+                data.lint_edges.push(sema_key);
+                data.rom_edges.push(sema_key);
             } else {
                 // Scoped dependency file edges: exclude Q::Hir, Q::ModuleSemantics, and
                 // Q::CompiledLibrary so private/unimported body edits cut off early!
@@ -195,7 +185,7 @@ impl QueryDb {
                     &mut data.lint_edges,
                     &mut data.rom_edges,
                 ] {
-                    push_unique(target, MemoKey::Package(Q::Package, pkg));
+                    target.push(MemoKey::Package(Q::Package, pkg));
                     for k in [
                         Q::FilePath,
                         Q::ItemTree,
@@ -203,7 +193,7 @@ impl QueryDb {
                         Q::ModuleScope,
                         Q::ModuleItemTable,
                     ] {
-                        push_unique(target, MemoKey::File(k, file));
+                        target.push(MemoKey::File(k, file));
                     }
                 }
             }
@@ -281,10 +271,10 @@ impl QueryDb {
                                 && !data.contracts.contains_key(&owner)
                             {
                                 let key = MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx);
-                                push_unique(&mut data.lut_edges, key);
+                                data.lut_edges.push(key);
                                 let cc = self.component_contract_inner(owner, ctx)?;
                                 data.contracts.insert(owner, cc);
-                                push_unique(&mut data.rom_edges, key);
+                                data.rom_edges.push(key);
                             }
                         }
                     }
@@ -297,10 +287,10 @@ impl QueryDb {
                                 data.contracts.entry(owner)
                             {
                                 let key = MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx);
-                                push_unique(&mut data.lut_edges, key);
+                                data.lut_edges.push(key);
                                 let cc = self.component_contract_inner(owner, ctx)?;
                                 e.insert(cc);
-                                push_unique(&mut data.rom_edges, key);
+                                data.rom_edges.push(key);
                             }
                         }
                     }
@@ -336,7 +326,7 @@ impl QueryDb {
                     )
                 {
                     data.dependency_lint_owners.insert(owner);
-                    push_unique(&mut data.lint_edges, MemoKey::Item(Q::ItemBody, owner));
+                    data.lint_edges.push(MemoKey::Item(Q::ItemBody, owner));
                 }
                 match owner.local.kind {
                     ItemKind::Component => {
@@ -348,20 +338,18 @@ impl QueryDb {
                             &mut data.lint_edges,
                             &mut data.rom_edges,
                         ] {
-                            push_unique(
-                                target,
-                                MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx),
-                            );
+                            target.push(MemoKey::ItemInCtx(Q::ComponentContract, owner, ctx));
                         }
                         if root_spec.role != PackageRole::Mod {
                             let _ = self.item_body_inner(owner)?;
                             let _ = self.component_summary_inner(owner, ctx)?;
-                            push_unique(&mut data.lut_edges, MemoKey::Item(Q::ItemBody, owner));
-                            push_unique(&mut data.rom_edges, MemoKey::Item(Q::ItemBody, owner));
-                            push_unique(
-                                &mut data.rom_edges,
-                                MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx),
-                            );
+                            data.lut_edges.push(MemoKey::Item(Q::ItemBody, owner));
+                            data.rom_edges.push(MemoKey::Item(Q::ItemBody, owner));
+                            data.rom_edges.push(MemoKey::ItemInCtx(
+                                Q::ComponentSummary,
+                                owner,
+                                ctx,
+                            ));
                         }
                         item_queue.extend(callees);
                     }
@@ -372,7 +360,7 @@ impl QueryDb {
                             &mut data.lint_edges,
                             &mut data.rom_edges,
                         ] {
-                            push_unique(target, MemoKey::Item(Q::ItemBody, owner));
+                            target.push(MemoKey::Item(Q::ItemBody, owner));
                         }
                     }
                     ItemKind::Keyframes
@@ -388,9 +376,9 @@ impl QueryDb {
                             owner.local.kind,
                             ItemKind::Const | ItemKind::PureAlias | ItemKind::Fn
                         ) {
-                            push_unique(&mut data.lut_edges, MemoKey::Item(Q::ItemBody, owner));
+                            data.lut_edges.push(MemoKey::Item(Q::ItemBody, owner));
                         }
-                        push_unique(&mut data.rom_edges, MemoKey::Item(Q::ItemBody, owner));
+                        data.rom_edges.push(MemoKey::Item(Q::ItemBody, owner));
                     }
                     _ => {}
                 }
@@ -409,10 +397,8 @@ impl QueryDb {
             {
                 data.summaries
                     .insert(owner, self.component_summary_inner(owner, ctx)?);
-                push_unique(
-                    &mut data.lint_edges,
-                    MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx),
-                );
+                data.lint_edges
+                    .push(MemoKey::ItemInCtx(Q::ComponentSummary, owner, ctx));
             }
             if is_dep
                 && owner.local.kind == ItemKind::Component
@@ -496,6 +482,16 @@ impl QueryDb {
                     .map(|(&id, body)| (id, Arc::clone(body))),
             );
         }
+        // Files and reachable owners can contribute the same edge. Canonicalize
+        // once, avoiding a linear membership scan for every edge in a large catalog.
+        for edges in [
+            &mut data.lut_edges,
+            &mut data.lint_edges,
+            &mut data.rom_edges,
+        ] {
+            edges.sort_unstable();
+            edges.dedup();
+        }
         Ok(data)
     }
 
@@ -563,7 +559,7 @@ impl QueryDb {
             return Ok(extract!(v, Report));
         }
         let mut edges = inputs.lint_edges.clone();
-        push_unique(&mut edges, MemoKey::Package(Q::ThemeSkinLut, pkg));
+        edges.push(MemoKey::Package(Q::ThemeSkinLut, pkg));
         let v = self.stage(key, &edges, |_| {
             let mut report = crate::hir_lint::check(pkg, inputs, lut);
             // The wrapper itself may be empty while its trigger supplies the
@@ -624,10 +620,6 @@ impl QueryDb {
         let dep_packages = inputs.dep_packages.clone();
         for dep_pkg in dep_packages {
             let dep_errors = self.package_errors_inner(dep_pkg, ctx)?;
-            push_unique(
-                &mut inputs.rom_edges,
-                MemoKey::PackageInCtx(Q::PackageErrors, dep_pkg, ctx),
-            );
             errors.extend(dep_errors.iter().cloned());
         }
         if !errors.is_empty() {
@@ -635,19 +627,38 @@ impl QueryDb {
             return Err(QueryError::PackageLoad(errors));
         }
 
-        push_unique(
-            &mut inputs.rom_edges,
-            MemoKey::Package(Q::ThemeSkinLut, pkg),
-        );
-        push_unique(&mut inputs.rom_edges, MemoKey::Package(Q::LintPackage, pkg));
+        self.rom_from_inputs(pkg, &mut inputs, &lut)
+    }
+
+    /// Both callers have checked the lint report and each dependency's error
+    /// projection. Reuse that exact graph instead of assembling it a second time.
+    pub(super) fn rom_from_inputs(
+        &mut self,
+        pkg: PackageId,
+        inputs: &mut Inputs,
+        lut: &ThemeSkinLut<u32>,
+    ) -> Result<Arc<crate::hir_emit::Product>, QueryError> {
+        let key = MemoKey::Package(Q::EmitPackageRom, pkg);
+        let ctx = self.catalog_ctx_for_root(pkg);
+        for &dep_pkg in &inputs.dep_packages {
+            inputs
+                .rom_edges
+                .push(MemoKey::PackageInCtx(Q::PackageErrors, dep_pkg, ctx));
+        }
+        inputs
+            .rom_edges
+            .push(MemoKey::Package(Q::ThemeSkinLut, pkg));
+        inputs.rom_edges.push(MemoKey::Package(Q::LintPackage, pkg));
 
         let mut precomputed = None;
         if self.needs_compute(key, &inputs.rom_edges)? {
-            self.populate_dep_rom_data(pkg, &mut inputs)?;
+            if inputs.libraries.len() != inputs.specs.len() {
+                self.populate_dep_rom_data(pkg, inputs)?;
+            }
             precomputed = Some(Arc::new(crate::hir_emit::encode(
                 pkg,
-                &inputs,
-                &lut.freeze_a(&inputs)?,
+                inputs,
+                &lut.freeze_a(inputs)?,
             )?));
         }
         let v = self.stage(key, &inputs.rom_edges, |_| {

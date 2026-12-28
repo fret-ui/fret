@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use fret_data::asset::PackageRoots;
 use fret_tooling::{
     catalog::ProjectCatalog,
-    project::{MANIFEST_FILENAME, MemoryPackageFs, compile_project, read_manifest},
+    project::{MANIFEST_FILENAME, MemoryPackageFs, ProjectCompileSession, read_manifest},
     sha256,
 };
 use toml::{Table, Value};
@@ -47,17 +47,19 @@ impl Project {
         for package in self.packages.keys() {
             roots.insert(package)?;
         }
+        let session = ProjectCompileSession::default();
         for (id, directory) in &self.packages {
-            let compilation = compile_project(&fs, Path::new(directory), |path| {
-                self.packages
-                    .iter()
-                    .find_map(|(package, dir)| {
-                        let relative = path.strip_prefix(dir).ok()?.to_str()?;
-                        Some(format!("{package}/{relative}"))
-                    })
-                    .unwrap_or_else(|| path.display().to_string())
-            })
-            .ok_or_else(|| format!("cannot compile registry package {id}"))?;
+            let compilation = session
+                .compile(&fs, Path::new(directory), |path| {
+                    self.packages
+                        .iter()
+                        .find_map(|(package, dir)| {
+                            let relative = path.strip_prefix(dir).ok()?.to_str()?;
+                            Some(format!("{package}/{relative}"))
+                        })
+                        .unwrap_or_else(|| path.display().to_string())
+                })
+                .ok_or_else(|| format!("cannot compile registry package {id}"))?;
             if let Some(issue) = crate::check::project_errors(&compilation, &roots, catalog)
                 .into_iter()
                 .next()

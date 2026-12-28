@@ -356,6 +356,7 @@ pub struct QueryDb {
     control_catalog: (Option<crate::catalog::ControlCatalog>, Revision),
     host_tags: (Arc<[String]>, Revision),
     catalogs: BTreeMap<PackageId, library::LoadedCatalogs>,
+    catalog_digests: BTreeMap<PackageId, [u8; 32]>,
     package_ids: BTreeMap<String, PackageId>,
     file_ids: BTreeMap<String, FileId>,
     next_pkg: u32,
@@ -404,6 +405,7 @@ impl QueryDb {
             control_catalog: (None, 0),
             host_tags: (Arc::default(), 0),
             catalogs: BTreeMap::new(),
+            catalog_digests: BTreeMap::new(),
             package_ids: BTreeMap::new(),
             file_ids: BTreeMap::new(),
             next_pkg: 0,
@@ -590,6 +592,12 @@ impl QueryDb {
         self.memos.len()
     }
 
+    /// Number of persistent input identities allocated by the graph loader. Unlike
+    /// derived queries these cannot be evicted while callers retain file IDs.
+    pub fn graph_input_count(&self) -> usize {
+        self.file_ids.len() + self.package_ids.len() + self.catalog_ctx_ids.len()
+    }
+
     /// Inspect one family of query counters.
     pub fn stats(&self, kind: QueryKind) -> QueryStats {
         self.stats.get(&kind).copied().unwrap_or_default()
@@ -632,6 +640,33 @@ impl QueryDb {
             self.evict_lru(self.capacity);
         }
         result
+    }
+
+    fn verify_unchanged_libraries(&mut self, before: Revision, clean: &BTreeSet<PackageId>) {
+        if clean.is_empty() {
+            return;
+        }
+        for (&key, memo) in &mut self.memos {
+            if memo.verified_at != before {
+                continue;
+            }
+            let package = match key {
+                MemoKey::PackageInCtx(_, package, _) => package,
+                MemoKey::File(_, file)
+                | MemoKey::FileInCtx(_, file, _)
+                | MemoKey::Item(_, OwnerId { file, .. })
+                | MemoKey::ItemInCtx(_, OwnerId { file, .. }, _) => {
+                    let Some(manifest) = self.manifests.get(&file) else {
+                        continue;
+                    };
+                    manifest.package()
+                }
+                MemoKey::Global(_) | MemoKey::Package(_, _) => continue,
+            };
+            if clean.contains(&package) {
+                memo.verified_at = self.revision;
+            }
+        }
     }
 
     fn touch(&mut self, key: MemoKey) {
@@ -770,6 +805,9 @@ impl QueryDb {
     }
 
     fn lower(&mut self, file: FileId) -> Result<Arc<Lowered>, QueryError> {
+        if let Some(Value::Lower(lowered, _)) = self.current(MemoKey::File(Q::Lower, file)) {
+            return Ok(lowered);
+        }
         let snap = self.snapshot(file)?;
         let status = snap.status();
         if status != FrontendStatus::Valid {
@@ -832,6 +870,11 @@ impl QueryDb {
         &mut self,
         file: FileId,
     ) -> Result<(PackageId, Arc<[FileId]>), QueryError> {
+        if let Some(Value::Bindings(package, targets)) =
+            self.current(MemoKey::File(Q::Manifest, file))
+        {
+            return Ok((package, targets));
+        }
         let tree = self.items(file)?;
         let pkg = self.package(file);
         let edges = tree

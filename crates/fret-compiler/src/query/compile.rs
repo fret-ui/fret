@@ -284,7 +284,7 @@ impl QueryDb {
 
         // App or Mod: run/reuse memoized position-independent `Product`.
         let product = match if inputs.extra_assets.is_empty() && inputs.asset_paths.is_empty() {
-            self.request(|db| db.rom(root))
+            self.request(|db| db.rom_from_inputs(root, &mut inputs, &lut))
         } else {
             lut.freeze_a(&inputs)
                 .and_then(|legacy| crate::hir_emit::encode(root, &inputs, &legacy))

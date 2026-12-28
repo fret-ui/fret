@@ -426,6 +426,106 @@ fn check_story_batch(batch: usize, batches: usize) {
 
 story_batches::story_batches!(check_story_batch);
 
+/// Run with --ignored --nocapture to isolate project compilation from the
+/// source-backed blueprint adapter exercised by the executable story batches.
+#[test]
+#[ignore = "wall-clock comparison of fresh and shared sessions over the entire catalog"]
+fn compare_story_compile_sessions() {
+    let packages = package_fixtures::packages();
+    let entries: Vec<_> = BuiltinAssetProvider::new().story_sources().collect();
+    let compile = |shared: bool| {
+        let session = packages.at(Path::new("registry"));
+        let start = std::time::Instant::now();
+        let outputs = entries
+            .iter()
+            .map(|(uri, _)| {
+                let fresh;
+                let packages = if shared {
+                    &session
+                } else {
+                    fresh = packages.at(Path::new("registry"));
+                    &fresh
+                };
+                let project = packages.compile_entry(uri, |_| None).unwrap().unwrap();
+                (project.fretb().unwrap().to_vec(), project.diagnostics)
+            })
+            .collect::<Vec<_>>();
+        (outputs, start.elapsed())
+    };
+    let (cold, cold_time) = compile(false);
+    let (warm, warm_time) = compile(true);
+    for ((uri, _), (fresh, reused)) in entries.iter().zip(cold.iter().zip(&warm)) {
+        assert_eq!(fresh.1, reused.1, "{uri}");
+        assert!(fresh.0 == reused.0, "different bytes for {uri}");
+    }
+    eprintln!(
+        "{} stories, fresh {cold_time:?}, shared {warm_time:?}",
+        entries.len()
+    );
+}
+
+#[test]
+fn embedded_session_matches_cold_entries_overlays_and_projections() {
+    use package_fixtures::project_in;
+    let packages = package_fixtures::packages();
+    let warm = packages.at(Path::new("registry"));
+    let game = "@fret_ui/stories/src/game/pause_menu.fret";
+    let edited = package_fixtures::source(game).replace("Mission paused", "Paused in preview");
+    let mut original = None;
+    for (entry, replacement) in [
+        (game, None),
+        ("@fret_ui/stories/src/studio/tools.fret", None),
+        ("@fret_ui/stories/src/app/controls.fret", None),
+        (game, Some(edited.as_str())),
+        (
+            game,
+            Some("@fret(1) export component Story() { missing_widget }"),
+        ),
+        ("@fret_ui/stories/src/app/controls.fret", None),
+        (game, None),
+    ] {
+        let overlay = |file: &fret_data::asset::AssetUri| {
+            replacement
+                .filter(|_| file.as_str() == game)
+                .map(|s| s.as_bytes().to_vec())
+        };
+        let cold = project_in(&packages.at(Path::new("registry")), entry, overlay);
+        let reused = project_in(&warm, entry, overlay);
+        assert_eq!(cold.diagnostics, reused.diagnostics, "{entry}");
+        assert!(
+            cold.fretb() == reused.fretb(),
+            "different bytes for {entry}"
+        );
+        if replacement.is_none() {
+            let bytes = reused.fretb().expect("valid base story");
+            if entry == game {
+                assert!(original.get_or_insert_with(|| bytes.to_vec()) == bytes);
+            }
+        } else if replacement == Some(edited.as_str()) {
+            assert!(reused.fretb().is_some() && reused.fretb() != original.as_deref());
+        } else {
+            assert!(reused.fretb().is_none() && !reused.diagnostics.is_empty());
+        }
+    }
+    let other = warm.at(Path::new("other"));
+    let project = project_in(&other, game, |_| None);
+    assert!(project.fretb() == original.as_deref());
+    assert!(project.sources.keys().all(|path| path.starts_with("other")));
+    for entry in [
+        "@fret_ui/app/src/core.fret",
+        "@fret_ui/studio/src/index.fret",
+        "@fret_ui/game/src/index.fret",
+    ] {
+        let reused = project_in(&warm, entry, |_| None);
+        let cold = project_in(&packages.at(Path::new("registry")), entry, |_| None);
+        assert_eq!(cold.diagnostics, reused.diagnostics, "{entry}");
+        assert!(
+            cold.fretb().is_some() && cold.fretb() == reused.fretb(),
+            "{entry}"
+        );
+    }
+}
+
 #[test]
 fn story_palettes_follow_the_host_environment_without_remounting() {
     let source = r#"@fret(1)
