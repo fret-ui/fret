@@ -44,7 +44,7 @@ pub(super) struct ImeRange {
 /// The editor occupant, focus generation, IME epoch, and document range of an in-flight commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImeCommitStamp {
-    input: super::TextInputStamp,
+    input: super::SessionInputStamp,
     range: ImeRange,
 }
 
@@ -258,6 +258,7 @@ impl TextEditState {
         let mut composition = self.document.composition.take().unwrap_or_else(|| {
             self.document.history.stop_coalescing();
             Composition {
+                base_revision: self.content_revision(),
                 owned: self.stamp_ime_range(span.clone()),
                 replaced: self.draft()[span.clone()].into(),
                 selection: self.selection_state(),
@@ -292,6 +293,7 @@ impl TextEditState {
         };
         let changed = self.document.replace(range, &mark.replaced);
         self.apply_document(changed, mark.selection);
+        self.flush_deferred(None);
         self.document.history.stop_coalescing();
         true
     }
@@ -304,6 +306,22 @@ impl TextEditState {
     ) -> Option<bool> {
         let range = self.marked_range()?;
         let mark = self.document.composition.take()?;
+        if self.has_deferred() {
+            let candidate;
+            let text = match text {
+                Some(text) => text,
+                None => {
+                    candidate = super::buffer::EditBuffer::from(&self.draft()[range.clone()]);
+                    self.limit_replacement(&range, candidate.as_str())
+                }
+            };
+            self.document.selection = mark.selection;
+
+            // Restore the base so external replacement and canonicalization use the
+            // same byte coordinates, even when preedit changed the marked length.
+            self.document.replace(range.clone(), &mark.replaced);
+            return self.flush_deferred(Some((text, time_ns, selection)));
+        }
         let start = range.start;
         let len = text.map_or(range.len(), str::len);
         let content_changed = text.is_some_and(|text| self.document.replace(range, text));
@@ -794,7 +812,7 @@ impl UiTree {
             let raw_end_u16 = prefix_u16 + raw_len_u16;
             let eff_end_u16 = prefix_u16 + eff_len_u16;
             let policy = edit.before_input.as_ref();
-            let draft = edit.draft();
+            let (draft, policy_range) = edit.replacement_base(&bytes);
             let map_endpoint = |pos: usize| -> usize {
                 if pos <= prefix_u16 {
                     pos
@@ -804,7 +822,13 @@ impl UiTree {
                     let raw_rel = pos - prefix_u16;
                     let mapped_rel = policy
                         .and_then(|p| {
-                            p.map_strip_utf16_offset(draft, &bytes, text, raw_rel, eff_len_u16)
+                            p.map_strip_utf16_offset(
+                                &draft,
+                                policy_range,
+                                text,
+                                raw_rel,
+                                eff_len_u16,
+                            )
                         })
                         .unwrap_or_else(|| raw_rel.min(eff_len_u16));
                     prefix_u16 + mapped_rel

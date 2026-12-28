@@ -9,6 +9,9 @@ use fret_data::{
 use super::{row_pool::RowHost, *};
 use crate::controls::props::{length_px_or_scalar, scaled_pixels};
 
+#[cfg(test)]
+thread_local! { pub(in crate::runtime) static FAIL_POOL_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
 fn pool_admission_error(error: VirtualRowPoolError) -> BlueprintError {
     error.into()
 }
@@ -416,6 +419,10 @@ impl BaseRuntime {
         mount: &MountedBlueprint,
         plans: TreeViewPoolMounts,
     ) -> Result<(), BlueprintError> {
+        #[cfg(test)]
+        if FAIL_POOL_PUBLISH.replace(false) {
+            return Err(BlueprintError::new(Default::default(), "tree pool"));
+        }
         for TreeViewPoolMount {
             anchor,
             previous,

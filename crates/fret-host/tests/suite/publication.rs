@@ -719,3 +719,66 @@ fn default_policy_uses_only_compiled_font_sources() {
         cfg!(feature = "bundled-fonts")
     );
 }
+
+#[test]
+fn acknowledge_port_settles_native_text_without_a_controller_key() {
+    use fret_core::{
+        CommitPolicy, FocusMode, NodeKind, NodeStyle, TextSettlementStatus, WriteBinding,
+        text::TextEditConfig,
+    };
+    use fret_data::SettleBackend;
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("caption");
+    let id = tree.spawn(
+        NodeKind::Text(Default::default()),
+        NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+    );
+    tree.set_text_input(id, Some(TextEditConfig::default()));
+    tree.set_write_bindings(
+        id,
+        &[(
+            "value".into(),
+            WriteBinding {
+                path,
+                commit: CommitPolicy::Change,
+            },
+        )],
+    );
+    assert!(tree.set_focus_in(id, id));
+    let mut surface = HostedSurface::new(tree, store, BaseRuntime::default(), id);
+    for accept in [true, false] {
+        assert!(
+            surface
+                .tree
+                .paste_text(id, " proposed ", ChangeSource::Keyboard)
+        );
+        let action = surface
+            .store
+            .publish_frame(&mut surface.tree, [])
+            .unwrap()
+            .actions
+            .remove(0)
+            .action;
+        assert!(surface.controls.edit_key_for_action(&action).is_none());
+        let expected = if accept {
+            assert!(surface.store.set(path, "proposed".into()));
+            let revision = surface.store.revision(path).unwrap();
+            surface.acknowledge_port(&action, Ok(("proposed".into(), revision)));
+            assert_eq!(surface.tree.text_edit(id).unwrap().draft(), "proposed");
+            TextSettlementStatus::Applied {
+                accepted_rev: revision,
+            }
+        } else {
+            surface.acknowledge_port(
+                &action,
+                Err(fret_data::WriteRejection {
+                    code: "invalid".into(),
+                    message: "Invalid caption".into(),
+                }),
+            );
+            TextSettlementStatus::Rejected
+        };
+        assert_eq!(surface.tree.pending_text_edits(id).len(), 0);
+        assert_eq!(surface.tree.last_text_settlement(id).unwrap().2, expected);
+    }
+}

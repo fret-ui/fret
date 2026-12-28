@@ -270,14 +270,6 @@ impl MountCommitPipeline {
                     replacement.then(|| std::mem::take(&mut plan.choreography)),
                 )?;
                 mount.start_closing_rows(previous, std::mem::take(&mut plan.closing), tree, store);
-                if plan.window_nodes.is_none() {
-                    if plan.mode == super::ReconcileMode::Streaming {
-                        mount.publish_streaming_nodes(tree, store, &plan.previous)?;
-                    } else {
-                        mount.publish_nodes(tree, store)?;
-                    }
-                    mount.queries.record_projected_layout(tree);
-                }
                 let prior = PriorState::borrow(previous, &plan.indices);
                 (
                     EventSurvivors::reload(previous, prior),
@@ -324,6 +316,14 @@ impl MountCommitPipeline {
                 query_hosts,
                 ..
             } => {
+                if plan.window_nodes.is_none() {
+                    if plan.mode == super::ReconcileMode::Streaming {
+                        mount.publish_streaming_nodes(tree, store, &plan.previous)?;
+                    } else {
+                        mount.publish_nodes(tree, store)?;
+                    }
+                    mount.queries.record_projected_layout(tree);
+                }
                 if let Some(nodes) = plan.window_nodes.take() {
                     mount.bind_invalidation(tree, store);
                     if let Some(dirty) = &mut mount.invalidation {

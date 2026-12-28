@@ -177,3 +177,45 @@ fn secret_string_channel_caches_ui_value_on_demand_and_invalidates_on_write() {
             .has_cached_ui_value()
     );
 }
+
+#[test]
+fn retiring_a_live_mount_or_pool_cancels_its_native_session() {
+    use fret_core::{
+        ChangeSource, CommitPolicy, FocusMode, NodeStyle, TextSettlementStatus, WriteBinding,
+        text::TextEditConfig,
+    };
+    for pooled in [false, true] {
+        let (mut store, mut tree) = (DataStore::new(), UiTree::new());
+        let path = store.path_with_origin("draft", Local);
+        assert!(store.set(path, "".into()));
+        let id = tree.spawn(
+            NodeKind::Text(Default::default()),
+            NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+        );
+        tree.set_text_input(id, Some(TextEditConfig::default()));
+        tree.set_write_bindings(
+            id,
+            &[(
+                "value".into(),
+                WriteBinding {
+                    path,
+                    commit: CommitPolicy::Session,
+                },
+            )],
+        );
+        assert!(tree.set_focus_in(id, id));
+        assert!(tree.paste_text(id, "pending", ChangeSource::Keyboard));
+        store.publish_frame(&mut tree, []).unwrap();
+        let last = tree.pending_text_edits(id).next_back().unwrap();
+        if pooled {
+            store.retire_pooled_edits(&mut tree, [path]);
+        } else {
+            store.cancel_mount_edits(&mut tree, |source| source == id);
+        }
+        assert_eq!(tree.pending_text_edits(id).len(), 0);
+        assert_eq!(
+            tree.last_text_settlement(id),
+            Some((last.seq(), last.tx(), TextSettlementStatus::Cancelled))
+        );
+    }
+}

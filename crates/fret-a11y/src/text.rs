@@ -1,11 +1,15 @@
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::HashMap, ops::Range};
 
-use accesskit::{Node, NodeId as AccessId, Role, TextPosition, TextSelection};
+use accesskit::{
+    Action, ActionData, ActionRequest, Node, NodeId as AccessId, Role, TextPosition, TextSelection,
+    TreeId,
+};
 use fret_core::{
     NodeId, UiTree,
     text::{
-        Affinity, Caret, DocRevision, SemanticRunStamp, SemanticTextRun, TextDirection,
-        TextEditState,
+        Affinity, Caret, DocRevision, SemanticRunStamp, SemanticTextRun, TextA11yAction,
+        TextA11yProjectionMeta, TextA11ySelection, TextA11ySource, TextDirection, TextEditState,
+        TextInputError, TextInputOutcome,
     },
 };
 
@@ -128,25 +132,14 @@ impl PublishedText {
                 })
             });
             let id = old.map_or_else(|| synthetic_id(next_id), |old| old.id);
-            let mut node = Node::new(Role::TextRun);
             let text = &value[span.bytes.clone()];
-            if text.contains('\u{fffc}') {
-                // U+200B preserves both UTF-8 and UTF-16 offsets for run geometry and selection.
-                node.set_value(text.replace('\u{fffc}', "\u{200b}"));
-            } else {
-                node.set_value(text);
-            }
-            node.set_bounds(bounds(span.bounds));
-            node.set_text_direction(match span.direction {
-                TextDirection::Rtl => accesskit::TextDirection::RightToLeft,
-                _ => accesskit::TextDirection::LeftToRight,
-            });
+            let mut node = run_node(text, &span);
             node.set_character_lengths(span.lengths);
             node.set_character_positions(span.positions);
             node.set_character_widths(span.widths);
             node.set_word_starts(span.word_starts);
             if let Some((mut previous, old)) = last.take() {
-                if previous.line == span.line {
+                if previous.line == span.line && !previous.hard_break {
                     previous.node.set_next_on_line(id);
                     node.set_previous_on_line(previous.id);
                 }
@@ -243,5 +236,609 @@ impl PublishedText {
                     .count(),
             affinity,
         ))
+    }
+}
+
+fn run_node(text: &str, span: &SemanticTextRun) -> Node {
+    let mut node = Node::new(Role::TextRun);
+    if text.contains('\u{fffc}') {
+        // U+200B preserves both UTF-8 and UTF-16 offsets for run geometry and selection.
+        node.set_value(text.replace('\u{fffc}', "\u{200b}"));
+    } else {
+        node.set_value(text);
+    }
+    node.set_bounds(bounds(span.bounds));
+    node.set_text_direction(match span.direction {
+        TextDirection::Rtl => accesskit::TextDirection::RightToLeft,
+        _ => accesskit::TextDirection::LeftToRight,
+    });
+    node
+}
+
+/// A parent and its text children, ready to move into a host's tree update.
+#[derive(Debug)]
+pub struct WindowedTextProjection {
+    parent: AccessId,
+    nodes: Nodes,
+}
+impl WindowedTextProjection {
+    /// Published action target. Update the enclosing child list when this rotates.
+    pub fn parent_id(&self) -> AccessId {
+        self.parent
+    }
+    /// Parent first, followed by the logical sequence of runs.
+    pub fn nodes(&self) -> &[(AccessId, Node)] {
+        &self.nodes
+    }
+    /// Moves the projection into a single tree update without cloning nodes.
+    pub fn into_nodes(self) -> Vec<(AccessId, Node)> {
+        self.nodes
+    }
+}
+
+#[derive(Debug)]
+struct Publication {
+    parent: AccessId,
+    meta: TextA11yProjectionMeta,
+    runs: HashMap<u64, (AccessId, usize)>,
+}
+impl Publication {
+    fn same_authority(&self, meta: TextA11yProjectionMeta) -> bool {
+        let old = self.meta;
+        old.target_stamp() == meta.target_stamp()
+            && old.content_stamp() == meta.content_stamp()
+            && old.composition_stamp() == meta.composition_stamp()
+            && old.action_incarnation() == meta.action_incarnation()
+            && old.is_protected() == meta.is_protected()
+            && old.is_windowed() == meta.is_windowed()
+            && old.is_readonly() == meta.is_readonly()
+            && old.allows_set_value() == meta.allows_set_value()
+    }
+    fn position(&self, (key, index): (u64, usize)) -> Result<TextPosition, TextInputError> {
+        let &(node, len) = self.runs.get(&key).ok_or(TextInputError::OutOfWindow)?;
+        if index > len {
+            return Err(TextInputError::InvalidBoundary);
+        }
+        Ok(TextPosition {
+            node,
+            character_index: index,
+        })
+    }
+    fn endpoint(&self, p: TextPosition) -> Result<(u64, usize), TextInputError> {
+        let (&key, _) = self
+            .runs
+            .iter()
+            .find(|(_, (id, _))| *id == p.node)
+            .ok_or(TextInputError::OutOfWindow)?;
+        self.position((key, p.character_index))?;
+        Ok((key, p.character_index))
+    }
+}
+
+/// Per-editor bridge. Run IDs follow logical keys while parent IDs fence queued actions.
+/// Only identities and character counts survive publication, never the window text.
+#[derive(Debug)]
+pub struct TextA11yAdapter {
+    tree: TreeId,
+    published: Option<Publication>,
+}
+impl Default for TextA11yAdapter {
+    fn default() -> Self {
+        Self::new(TreeId::ROOT)
+    }
+}
+impl TextA11yAdapter {
+    /// Creates an adapter bound to a single AccessKit tree.
+    pub fn new(tree: TreeId) -> Self {
+        Self {
+            tree,
+            published: None,
+        }
+    }
+
+    /// Builds a fresh window, keeping only continuously exposed logical IDs.
+    /// An invalid publication revokes the previous action credentials.
+    pub fn publish(
+        &mut self,
+        source: &dyn TextA11ySource,
+    ) -> Result<WindowedTextProjection, TextInputError> {
+        let meta = source.a11y_meta();
+        let previous = self.published.take();
+        let parent = previous
+            .as_ref()
+            .filter(|old| old.same_authority(meta))
+            .map_or_else(crate::next_exposure, |old| old.parent);
+        let previous = previous.filter(|old| {
+            old.meta.target_stamp() == meta.target_stamp()
+                && old.meta.content_stamp().doc_id == meta.content_stamp().doc_id
+        });
+        let mut publication = Publication {
+            meta,
+            parent,
+            runs: HashMap::new(),
+        };
+        let role = if meta.is_protected() {
+            Role::PasswordInput
+        } else if meta.is_multiline() {
+            Role::MultilineTextInput
+        } else {
+            Role::TextInput
+        };
+        let mut nodes = vec![(parent, Node::new(role))];
+        let node = &mut nodes[0].1;
+        node.set_bounds(bounds(meta.bounds()));
+        if meta.is_readonly() {
+            node.set_read_only();
+        }
+        if !meta.is_protected() {
+            node.add_action(Action::SetTextSelection);
+            if !meta.is_readonly() {
+                node.add_action(Action::ReplaceSelectedText);
+            }
+            if meta.allows_set_value() {
+                node.add_action(Action::SetValue);
+            }
+            let mut last_line = None;
+            let mut valid = true;
+            source.visit_a11y_runs(&mut |item| {
+                let key = item.run_key();
+                let text = item.text();
+                let span = item.run();
+                let n = span.lengths.len();
+                let mut byte = 0;
+                valid &= span.lengths.iter().all(|&len| {
+                    byte += usize::from(len);
+                    len != 0 && text.is_char_boundary(byte)
+                }) && byte == text.len()
+                    && n == span.positions.len()
+                    && n == span.widths.len()
+                    && span.word_starts.iter().all(|&i| usize::from(i) < n);
+                if !valid {
+                    return;
+                }
+                let id = previous
+                    .as_ref()
+                    .and_then(|old| old.runs.get(&key))
+                    .map_or_else(crate::next_exposure, |&(id, _)| id);
+                if publication.runs.insert(key, (id, n)).is_some() {
+                    valid = false;
+                    return;
+                }
+                let mut run = run_node(text, span);
+                run.set_character_lengths(span.lengths.as_slice());
+                run.set_character_positions(span.positions.as_slice());
+                run.set_character_widths(span.widths.as_slice());
+                run.set_word_starts(span.word_starts.as_slice());
+                if last_line == Some(span.line)
+                    && let Some((prior_id, prior)) = nodes.last_mut()
+                {
+                    prior.set_next_on_line(id);
+                    run.set_previous_on_line(*prior_id);
+                }
+                last_line =
+                    (!span.hard_break && !text.ends_with(['\n', '\r'])).then_some(span.line);
+                nodes[0].1.push_child(id);
+                nodes.push((id, run));
+            });
+            if !valid {
+                return Err(TextInputError::InvalidBoundary);
+            }
+            if let Some(selection) = source.a11y_selection() {
+                nodes[0].1.set_text_selection(TextSelection {
+                    anchor: publication.position(selection.anchor)?,
+                    focus: publication.position(selection.focus)?,
+                });
+            }
+        }
+        self.published = Some(publication);
+        Ok(WindowedTextProjection { parent, nodes })
+    }
+
+    /// Decodes only actions addressed to the currently published exposure and live runs.
+    pub fn translate(&self, request: ActionRequest) -> Result<TextA11yAction, TextInputError> {
+        use TextInputError::*;
+        let current = self.published.as_ref().ok_or(Unavailable)?;
+        if request.target_tree != self.tree || request.target_node != current.parent {
+            return Err(StaleSession);
+        }
+        if current.meta.is_protected() {
+            return Err(Protected);
+        }
+        let expected_action_incarnation = current.meta.action_incarnation();
+        match (request.action, request.data) {
+            (Action::SetTextSelection, Some(ActionData::SetTextSelection(s))) => {
+                Ok(TextA11yAction::SetSelection {
+                    expected_action_incarnation,
+                    selection: TextA11ySelection::new(
+                        current.endpoint(s.anchor)?,
+                        current.endpoint(s.focus)?,
+                    ),
+                })
+            }
+            (Action::ReplaceSelectedText | Action::SetValue, _) if current.meta.is_readonly() => {
+                Err(ReadOnly)
+            }
+            (Action::ReplaceSelectedText, Some(ActionData::Value(value))) => {
+                Ok(TextA11yAction::ReplaceSelectedText {
+                    expected_action_incarnation,
+                    text: value.as_ref().into(),
+                })
+            }
+            (Action::SetValue, Some(ActionData::Value(value)))
+                if current.meta.allows_set_value() =>
+            {
+                Ok(TextA11yAction::SetValue {
+                    expected_action_incarnation,
+                    text: value.as_ref().into(),
+                })
+            }
+            _ => Err(Rejected),
+        }
+    }
+
+    /// Rechecks the live source before handing off a stamped action for final validation.
+    pub fn apply(
+        &self,
+        source: &mut dyn TextA11ySource,
+        request: ActionRequest,
+    ) -> Result<TextInputOutcome, TextInputError> {
+        let meta = source.a11y_meta();
+        if meta.is_protected() {
+            return Err(TextInputError::Protected);
+        }
+        if !self
+            .published
+            .as_ref()
+            .is_some_and(|p| p.same_authority(meta))
+        {
+            return Err(TextInputError::StaleSession);
+        }
+        source.apply_a11y_action(self.translate(request)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use accesskit::{TreeInfo, TreeUpdate};
+    use accesskit_consumer::{NodeRef, Tree, TreeChangeHandler};
+    use fret_core::Rect;
+    use fret_core::{
+        TextInputStamp,
+        text::{
+            ParagraphShapeRequest, ShapedParagraph, TextA11yRunRef, TextLayoutCache, TextStyle,
+        },
+    };
+
+    struct Source {
+        meta: TextA11yProjectionMeta,
+        text: String,
+        runs: Vec<SemanticTextRun>,
+        first: u64,
+        selection: Option<TextA11ySelection>,
+        accepted: Option<TextA11yAction>,
+    }
+    impl Source {
+        fn new(text: String) -> Self {
+            let mut cache = TextLayoutCache::new();
+            cache.register_font_bytes(ttf_noto_sans::REGULAR);
+            let mut p = ShapedParagraph::default();
+            cache.shape_paragraph(
+                &ParagraphShapeRequest::new(&text, TextStyle::default()),
+                &mut p,
+            );
+            let mut runs = Vec::new();
+            p.collect_semantic_runs([0.0; 2], &mut runs);
+            Self {
+                meta: TextA11yProjectionMeta::new(
+                    TextInputStamp::default(),
+                    1,
+                    Rect::new(0.0, 0.0, p.width(), p.height()),
+                )
+                .with_multiline(true),
+                text,
+                runs,
+                first: 0,
+                selection: None,
+                accepted: None,
+            }
+        }
+        fn scroll(&mut self, first: u64) {
+            self.first = first;
+            let mut stamp = TextInputStamp::default();
+            stamp.content.window_origin_byte = first as usize * 2;
+            self.meta = TextA11yProjectionMeta::new(
+                stamp,
+                self.meta.action_incarnation() + 1,
+                self.meta.bounds(),
+            )
+            .with_windowed(true)
+            .with_set_value(true);
+        }
+    }
+    impl TextA11ySource for Source {
+        fn a11y_meta(&self) -> TextA11yProjectionMeta {
+            self.meta
+        }
+        fn visit_a11y_runs(&self, visit: &mut dyn FnMut(TextA11yRunRef<'_>)) {
+            assert!(!self.meta.is_protected());
+            for (i, r) in self.runs.iter().enumerate() {
+                visit(TextA11yRunRef::new(
+                    self.first + i as u64,
+                    &self.text[r.bytes.clone()],
+                    r,
+                ));
+            }
+        }
+        fn a11y_selection(&self) -> Option<TextA11ySelection> {
+            assert!(!self.meta.is_protected());
+            self.selection
+        }
+        fn apply_a11y_action(
+            &mut self,
+            action: TextA11yAction,
+        ) -> Result<TextInputOutcome, TextInputError> {
+            if self.meta.action_incarnation() != action.expected_action_incarnation() {
+                return Err(TextInputError::StaleSession);
+            }
+            self.accepted = Some(action);
+            Ok(TextInputOutcome::Applied)
+        }
+    }
+    fn request(id: AccessId, action: Action, data: ActionData) -> ActionRequest {
+        ActionRequest {
+            target_tree: TreeId::ROOT,
+            target_node: id,
+            action,
+            data: Some(data),
+        }
+    }
+    fn value(id: AccessId, action: Action) -> ActionRequest {
+        request(id, action, ActionData::Value("value".into()))
+    }
+    fn selection(id: AccessId, s: TextSelection) -> ActionRequest {
+        request(
+            id,
+            Action::SetTextSelection,
+            ActionData::SetTextSelection(s),
+        )
+    }
+
+    #[test]
+    fn stacked_paragraphs_and_hard_breaks_never_link_visual_lines() {
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        let mut source = Source::new("ab".into());
+        source.runs.clear();
+        for (i, text) in ["a", "b"].into_iter().enumerate() {
+            let mut p = ShapedParagraph::default();
+            cache.shape_paragraph(
+                &ParagraphShapeRequest::new(text, TextStyle::default()),
+                &mut p,
+            );
+            p.collect_semantic_runs([0., i as f32 * 20.], &mut source.runs);
+            source.runs[i].bytes = i..i + 1;
+        }
+        assert_eq!(source.runs[1].line, 1);
+        let mut adapter = TextA11yAdapter::default();
+        for mut window in [source, Source::new("a\nb".into())] {
+            if window.text.contains('\n') {
+                for run in &mut window.runs {
+                    run.line = 0;
+                }
+            }
+            let result = adapter.publish(&window).unwrap();
+            assert_eq!(result.nodes().len(), 3);
+            assert_eq!(result.nodes()[1].1.next_on_line(), None);
+            assert_eq!(result.nodes()[2].1.previous_on_line(), None);
+        }
+    }
+
+    #[test]
+    fn sliding_window_keeps_logical_run_and_fences_old_actions() {
+        let mut adapter = TextA11yAdapter::default();
+        let mut source = Source::new("x\nx\nx".into());
+        source.scroll(40_000);
+        source.selection = Some(TextA11ySelection::new((40_001, 1), (40_001, 0)));
+        let old = adapter.publish(&source).unwrap();
+        let parent = &old.nodes()[0].1;
+        let old_selection = *parent.text_selection().unwrap();
+        let evicted = parent.children()[0];
+        assert!(!parent.supports_action(Action::SetValue));
+        assert_eq!(
+            adapter.translate(value(old.parent_id(), Action::SetValue)),
+            Err(TextInputError::Rejected)
+        );
+        let queued = adapter
+            .translate(value(old.parent_id(), Action::ReplaceSelectedText))
+            .unwrap();
+        source.scroll(40_001);
+        assert_eq!(
+            source.apply_a11y_action(queued),
+            Err(TextInputError::StaleSession)
+        );
+        assert_eq!(
+            adapter.apply(
+                &mut source,
+                value(old.parent_id(), Action::ReplaceSelectedText)
+            ),
+            Err(TextInputError::StaleSession)
+        );
+        let new = adapter.publish(&source).unwrap();
+        assert_ne!(new.parent_id(), old.parent_id());
+        let id = new.parent_id();
+        assert_eq!(new.nodes()[0].1.text_selection(), Some(&old_selection));
+        assert_eq!(new.nodes()[0].1.children()[0], old_selection.focus.node);
+        assert_eq!(
+            adapter.translate(selection(old.parent_id(), old_selection)),
+            Err(TextInputError::StaleSession)
+        );
+        let mut invalid = old_selection;
+        invalid.focus.node = evicted;
+        assert_eq!(
+            adapter.translate(selection(id, invalid)),
+            Err(TextInputError::OutOfWindow)
+        );
+        invalid = old_selection;
+        invalid.anchor.character_index = usize::MAX;
+        assert_eq!(
+            adapter.translate(selection(id, invalid)),
+            Err(TextInputError::InvalidBoundary)
+        );
+        assert_eq!(
+            adapter.apply(&mut source, selection(id, old_selection)),
+            Ok(TextInputOutcome::Applied)
+        );
+        assert_eq!(
+            source.accepted,
+            Some(TextA11yAction::SetSelection {
+                expected_action_incarnation: source.meta.action_incarnation(),
+                selection: source.selection.unwrap()
+            })
+        );
+        assert!(
+            adapter
+                .apply(&mut source, value(id, Action::ReplaceSelectedText))
+                .is_ok()
+        );
+        assert!(matches!(
+            source.accepted,
+            Some(TextA11yAction::ReplaceSelectedText { .. })
+        ));
+    }
+
+    #[test]
+    fn consumer_keeps_caret_run_when_reparented_in_one_update() {
+        struct Changes;
+        impl TreeChangeHandler for Changes {
+            fn node_added(&mut self, _: &NodeRef) {}
+            fn node_removed(&mut self, _: &NodeRef) {}
+            fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+            fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+        }
+
+        let host = crate::next_exposure();
+        let update = |projection: WindowedTextProjection, initial: bool| {
+            let mut root = Node::new(Role::Window);
+            let focus = projection.parent_id();
+            root.push_child(focus);
+            let mut nodes = vec![(host, root)];
+            nodes.extend(projection.into_nodes());
+            TreeUpdate {
+                nodes,
+                tree: initial.then(|| TreeInfo::new(host)),
+                tree_id: TreeId::ROOT,
+                focus,
+            }
+        };
+        let mut adapter = TextA11yAdapter::default();
+        let mut source = Source::new("x\nx\nx".into());
+        source.scroll(40_000);
+        source.selection = Some(TextA11ySelection::new((40_001, 1), (40_001, 0)));
+        let mut tree = Tree::new(update(adapter.publish(&source).unwrap(), true), true);
+        let selection = *tree.state().focus_in_tree().raw_text_selection().unwrap();
+        for first in [40_001, 40_000, 39_999] {
+            source.scroll(first);
+            tree.update_and_process_changes(
+                update(adapter.publish(&source).unwrap(), false),
+                &mut Changes,
+            );
+            let editor = tree.state().focus_in_tree();
+            assert_eq!(editor.raw_text_selection(), Some(&selection));
+            assert_eq!(editor.text_selection().unwrap().text(), "x");
+        }
+    }
+
+    #[test]
+    fn malformed_publication_revokes_previous_actions() {
+        let mut adapter = TextA11yAdapter::default();
+        let mut source = Source::new("é".into());
+        let original = adapter.publish(&source).unwrap();
+        source.runs[0].lengths[0] = 1;
+        assert_eq!(
+            adapter.publish(&source).unwrap_err(),
+            TextInputError::InvalidBoundary
+        );
+        assert_eq!(
+            adapter.translate(value(original.parent_id(), Action::SetValue)),
+            Err(TextInputError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn privacy_short_circuits_visitors_and_readonly_blocks_replacement() {
+        let mut adapter = TextA11yAdapter::default();
+        let mut source = Source::new("secret".into());
+        let full = adapter.publish(&source).unwrap();
+        assert!(full.nodes()[0].1.supports_action(Action::SetValue));
+        assert!(
+            adapter
+                .apply(&mut source, value(full.parent_id(), Action::SetValue))
+                .is_ok()
+        );
+        source.meta = source.meta.with_readonly(true);
+        let readonly = adapter.publish(&source).unwrap();
+        assert!(
+            !readonly.nodes()[0]
+                .1
+                .supports_action(Action::ReplaceSelectedText)
+        );
+        assert_eq!(
+            adapter.translate(value(readonly.parent_id(), Action::SetValue)),
+            Err(TextInputError::ReadOnly)
+        );
+        source.meta = source.meta.with_protected(true);
+        let hidden = adapter.publish(&source).unwrap();
+        let node = &hidden.nodes()[0].1;
+        assert_eq!(hidden.nodes().len(), 1);
+        assert!(
+            node.children().is_empty() && node.value().is_none() && node.text_selection().is_none()
+        );
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert!(!node.supports_action(Action::SetTextSelection));
+        assert_eq!(
+            adapter.translate(value(hidden.parent_id(), Action::ReplaceSelectedText)),
+            Err(TextInputError::Protected)
+        );
+    }
+
+    #[test]
+    fn consumer_round_trips_scalar_split_graphemes_and_directed_selection() {
+        for len in [257, 601] {
+            let mut source = Source::new(format!("a{}", "\u{301}".repeat(len / 2)));
+            let mut adapter = TextA11yAdapter::default();
+            let last = source.runs.last().unwrap();
+            source.selection = Some(TextA11ySelection::new(
+                ((source.runs.len() - 1) as u64, last.lengths.len()),
+                (0, 0),
+            ));
+            let window = adapter.publish(&source).unwrap();
+            assert_eq!(window.nodes().len(), if len == 257 { 2 } else { 3 });
+            let id = window.parent_id();
+            let tree = accesskit_consumer::Tree::new(
+                TreeUpdate {
+                    nodes: window.into_nodes(),
+                    tree: Some(TreeInfo::new(id)),
+                    tree_id: TreeId::ROOT,
+                    focus: id,
+                },
+                true,
+            );
+            let root = tree.state().root();
+            assert_eq!(root.document_range().text(), source.text);
+            assert_eq!(root.text_selection().unwrap().text(), source.text);
+            assert_eq!(
+                root.text_selection_anchor()
+                    .unwrap()
+                    .to_global_utf16_index(),
+                source.text.encode_utf16().count()
+            );
+            assert_eq!(
+                root.text_selection_focus().unwrap().to_global_utf16_index(),
+                0
+            );
+            let endpoints = root.text_selection().unwrap().to_text_selection();
+            assert!(adapter.apply(&mut source, selection(id, endpoints)).is_ok());
+        }
     }
 }

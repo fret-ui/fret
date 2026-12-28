@@ -575,6 +575,7 @@ impl DataStore {
             }
         }
         for group in &mut *groups {
+            group.tree.begin_editor_publication();
             group.tree.begin_style_reconciliation();
         }
         let projection = (|| -> Checked<()> {
@@ -644,6 +645,7 @@ impl DataStore {
         }
         if let Err(error) = projection {
             for group in &mut *groups {
+                group.tree.finish_editor_publication(false);
                 if let Some(input) = group.input.take() {
                     group.tree.restore_published_input(input);
                 }
@@ -671,6 +673,12 @@ impl DataStore {
         }
         for group in &mut *groups {
             group.tree.defer_observer_invalidations(|tree| {
+                for settlement in &group.actions.settlements {
+                    if let Some(receipt) = settlement.text_receipt(tree) {
+                        tree.settle_text_edit(receipt);
+                    }
+                }
+                tree.finish_editor_publication(true);
                 store.flush(tree);
                 if batch.frame.metrics.is_none() && !batch.layout_feedback {
                     store.settle_focus_requests(tree, None);

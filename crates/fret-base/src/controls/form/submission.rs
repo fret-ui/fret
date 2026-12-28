@@ -694,6 +694,25 @@ impl BaseRuntime {
         tx: TransactionId,
         outcome: SettlementOutcome,
     ) -> bool {
+        let settlement = fret_data::frame::EditSettlement {
+            occupant: editor,
+            tx,
+            outcome,
+        };
+        if let Some(receipt) = settlement.text_receipt(tree) {
+            tree.settle_text_edit(receipt);
+        }
+        self.settle_native_form_submission(tree, editor, tx, outcome)
+    }
+
+    /// Updates Form bookkeeping when the publication or host owns the text receipt.
+    pub fn settle_native_form_submission(
+        &mut self,
+        tree: &mut UiTree,
+        editor: OccupantId,
+        tx: TransactionId,
+        outcome: SettlementOutcome,
+    ) -> bool {
         if self.owner.is_none_or(|owner| owner.0 != tree.id()) || editor.tree != tree.id() {
             return false;
         }

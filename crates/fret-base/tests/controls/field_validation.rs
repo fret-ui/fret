@@ -1402,3 +1402,50 @@ fn feedback_keeps_submit_in_place_while_pressed() {
     ui.dispatch(InputEvent::PointerUp { id, button, point });
     assert_eq!(ui.submit_actions(), 1);
 }
+
+#[test]
+fn native_settlement_without_a_form_still_delivers_the_editor_receipt() {
+    use fret_core::{
+        CommitPolicy, FocusMode, NodeKind, NodeStyle, PathId, TextSettlementStatus, WriteBinding,
+        text::TextEditConfig,
+    };
+    let (mut runtime, mut tree) = (BaseRuntime::default(), UiTree::new());
+    let id = tree.spawn(
+        NodeKind::Text(Default::default()),
+        NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+    );
+    tree.set_text_input(id, Some(TextEditConfig::default()));
+    tree.set_write_bindings(
+        id,
+        &[(
+            "value".into(),
+            WriteBinding {
+                path: PathId(1),
+                commit: CommitPolicy::Change,
+            },
+        )],
+    );
+    assert!(tree.set_focus_in(id, id));
+    let editor = tree.occupant_id(id).unwrap();
+    for (outcome, expected) in [
+        (
+            SettlementOutcome::Applied { revision: 4 },
+            TextSettlementStatus::Applied { accepted_rev: 4 },
+        ),
+        (SettlementOutcome::Rejected, TextSettlementStatus::Rejected),
+        (
+            SettlementOutcome::Superseded,
+            TextSettlementStatus::Superseded,
+        ),
+        (SettlementOutcome::Retired, TextSettlementStatus::Cancelled),
+    ] {
+        assert!(tree.paste_text(id, "x", ChangeSource::Keyboard));
+        let edit = tree.pending_text_edits(id).next().unwrap();
+        assert!(!runtime.settle_native_text_commit(&mut tree, editor, edit.tx(), outcome));
+        assert_eq!(
+            tree.last_text_settlement(id),
+            Some((edit.seq(), edit.tx(), expected))
+        );
+        assert_eq!(tree.pending_text_edits(id).len(), 0);
+    }
+}

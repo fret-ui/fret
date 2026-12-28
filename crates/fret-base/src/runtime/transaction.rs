@@ -1335,7 +1335,7 @@ impl BaseRuntime {
             }
             let Some(id) = self.mount_control(mount.root_instance(), occupant.node) else {
                 if mount.is_live_node(occupant.node)
-                    && self.settle_native_text_commit(tree, occupant, tx, outcome)
+                    && self.settle_native_form_submission(tree, occupant, tx, outcome)
                 {
                     let _ = store.take_edit_settlement_for(occupant, tx);
                 }

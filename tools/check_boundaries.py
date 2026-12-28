@@ -127,7 +127,7 @@ ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-inspector": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-devtools": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-wgpu": {"fret-render"},
-    "fret-a11y": {"fret-core", "fret-render"},
+    "fret-a11y": {"fret-core"},
     "fret-driver": {"fret-base", "fret-core", "fret-cpu", "fret-data", "fret-render", "fret-wgpu"},
     "fret-platform-windows": set(),
     "fret-host": {
@@ -1948,6 +1948,9 @@ FIXED_RECORDS = {
     },
     "crates/fret-core/src/text/mod.rs": {
         "DocRevision": "u64",
+    },
+    "crates/fret-core/src/text/settlement.rs": {
+        "TextEditSeq": "u64",
     },
     "crates/fret-core/src/value.rs": {
         "PathId": "u32",
@@ -4067,7 +4070,7 @@ DEFAULT_SEAMS = ("Options", "Config", "Settings", "Decoration", "Tokens", "Limit
 
 def check_public_structs(sources: dict[Path, str], errors: list[str]) -> None:
     for label, count, ceiling in (
-        ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 116),
+        ("fixed ABI", sum(map(len, FIXED_RECORDS.values())), 117),
         ("evolution debt", sum(map(len, EXISTING_LITERAL_SEAMS.values())), 635),
         ("non-defaultable", len(NON_DEFAULTABLE), 2),
     ):
@@ -4160,6 +4163,51 @@ class SourceFiles:
             yield from self._roots[root]
 
 
+# Native docking is the existing runtime bridge. Gallery examples and host
+# integration tests exercise these kits through dev dependencies only.
+HOST_EXAMPLE_KITS = {
+    "fret-datetime", "fret-dopesheet", "fret-editor", "fret-game", "fret-graph",
+    "fret-grid", "fret-table", "fret-tooling",
+}
+
+
+def normal_closure(start: str, packages: Mapping[str, dict]) -> set[str]:
+    pending = [start]
+    seen = set()
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        pending.extend(edge["name"] for edge in packages.get(name, {}).get("dependencies", [])
+                       if edge.get("kind") != "dev")
+    return seen
+
+
+def check_workspace_edges(package: dict, errors: list[str], packages: Mapping[str, dict] | None = None) -> None:
+    if not Path(package["manifest_path"]).is_relative_to(ROOT / "crates"):
+        return
+    owner = package["name"]
+    for edge in package["dependencies"]:
+        dep = edge["name"]
+        forbidden = {
+            "fret-core": {"fret-a11y", "fret-base", "fret-data", "fret-host"},
+            "fret-a11y": {"fret-host"},
+        }.get(owner)
+        if forbidden and edge.get("kind") == "dev":
+            reached = normal_closure(dep, packages or {}) & forbidden
+            if reached:
+                errors.append(f"{owner}: forbidden test dependency on {dep} via {sorted(reached)}")
+        if dep not in KIT_DEPS and not Path(edge.get("path") or "").is_relative_to(ROOT / "kits"):
+            continue
+        if owner == "fret-host" and (
+            (dep == "fret-dockspace" and edge.get("kind") is None)
+            or (dep in HOST_EXAMPLE_KITS and edge.get("kind") == "dev")
+        ):
+            continue
+        errors.append(f"{owner}: forbidden dependency on kit {dep} ({edge.get('kind') or 'normal'})")
+
+
 def check_workspace(
     cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str],
     files: SourceFiles | None = None,
@@ -4216,9 +4264,11 @@ def check_workspace(
     if missing:
         errors.append(f"{manifest}: registered crate(s) missing from workspace {missing}")
 
+    graph = {pkg["name"]: pkg for pkg in meta["packages"] if pkg.get("source") is None}
     for name, pkg in sorted(packages.items()):
         error_count = len(errors)
         check_facade(pkg, errors)
+        check_workspace_edges(pkg, errors, graph)
         path = Path(pkg["manifest_path"])
         relative = path.relative_to(ROOT)
         declared = {dep["name"] for dep in pkg["dependencies"]}
@@ -5900,7 +5950,48 @@ def check_compiler_cst(sources: Mapping[Path, str], errors: list[str]) -> None:
             errors.append(f"{path.relative_to(ROOT)}:{line}: G02 compiler CST leak: {token}")
 
 
+EDITOR_CONTRACTS = {
+    "TextInputTarget": "trait", "TextA11ySource": "trait", "EditorPaintContext": "struct",
+    "ShapedParagraph": "struct", "TextEditReceipt": "struct",
+}
+
+
+def check_editor_contracts(sources: Mapping[Path, str], errors: list[str]) -> None:
+    def declaration(_path, tokens, _groups, index):
+        if index + 2 < len(tokens) and tokens[index] == "pub":
+            kind, name = tokens[index + 1:index + 3]
+            if EDITOR_CONTRACTS.get(name) == kind:
+                return name
+        return None
+
+    core = ROOT / "crates/fret-core/src"
+    pending = [core / "lib.rs"]
+    reached = set()
+    found = set()
+    while pending:
+        path = pending.pop()
+        if path in reached or path not in sources:
+            continue
+        reached.add(path)
+        declarations, edges = scan_production_rust_file(path, sources[path], sources, declaration)
+        pending.extend(child for child, test_only in edges if not test_only)
+        for line, name in declarations:
+            if name in found:
+                errors.append(f"{path.relative_to(ROOT)}:{line}: duplicate editor contract {name}")
+            found.add(name)
+    missing = set(EDITOR_CONTRACTS) - found
+    if missing:
+        errors.append(f"fret-core: missing editor contracts {sorted(missing)}")
+
+    others = {path: source for path, source in sources.items()
+              if not path.is_relative_to(core) and "src" in path.parts
+              and not {"repo-ref", "tests", "target"}.intersection(path.relative_to(ROOT).parts)}
+    for path, line, name in production_rust_violations(others, declaration, markers=tuple(EDITOR_CONTRACTS)):
+        errors.append(f"{path.relative_to(ROOT)}:{line}: {name} must be owned by fret-core")
+
+
 def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
+    check_editor_contracts({**files.rust_sources(ROOT / "crates"), **files.rust_sources(ROOT / "kits")}, errors)
     check_compiler_cst(files.rust_sources(ROOT / "crates/fret-compiler/src"), errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))
     host_sources = files.rust_sources(ROOT / "crates/fret-host/src")

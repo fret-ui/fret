@@ -181,6 +181,23 @@ pub struct EditSettlement {
     pub outcome: SettlementOutcome,
 }
 
+impl EditSettlement {
+    /// Resolves the terminal text phase, if this transaction belongs to a native editor.
+    pub fn text_receipt(self, tree: &UiTree) -> Option<fret_core::TextEditReceipt> {
+        use fret_core::TextSettlementStatus;
+        let pending = tree.pending_text_proposal(self.occupant.node, self.tx, None)?;
+        let status = match self.outcome {
+            SettlementOutcome::Applied { revision } => TextSettlementStatus::Applied {
+                accepted_rev: revision,
+            },
+            SettlementOutcome::Rejected => TextSettlementStatus::Rejected,
+            SettlementOutcome::Superseded => TextSettlementStatus::Superseded,
+            SettlementOutcome::Retired => TextSettlementStatus::Cancelled,
+        };
+        Some(pending.receipt(self.occupant, status))
+    }
+}
+
 /// An action and the authored event edit that caused it, when present.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishedAction {
@@ -199,6 +216,11 @@ pub struct PublishedAction {
 }
 
 impl PublishedAction {
+    /// Native editor identity frozen before publication and path routing.
+    pub fn text_proposal(&self) -> Option<fret_core::PendingTextEdit> {
+        self.stamp.as_ref()?.text_proposal()
+    }
+
     /// Returns the edit phase stored in the action or its authored metadata.
     pub fn edit_phase(&self) -> Option<EditPhase> {
         self.edit

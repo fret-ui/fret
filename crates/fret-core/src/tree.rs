@@ -796,6 +796,7 @@ tree_columns! {
     }
     sets { pub(crate) pseudo_dirty, pub(crate) state_attr_dirty, pub(crate) finished_editing, pub(crate) text_effect_nodes, pub(crate) text_selection_scopes, pub(crate) control_suppress_default_click, pub(crate) control_debug_overlay, anim_frame_requests, }
     fields {
+        pub(crate) editor_readbacks: crate::text::EditorReadbacks,
         pub(crate) source_revision: u64,
         pub(crate) document_selections: Vec<crate::text::ActiveDocument>,
         pub(crate) scroll_changes: crate::layout::scroll::ScrollChanges,
@@ -1145,8 +1146,8 @@ impl UiTree {
                 if self.kinds[id].text_content().is_some() {
                     let secret = self.text_presentation(id).is_masked();
                     let has_edit = self.text_edits.contains_key(id);
+                    self.transition_text_privacy(id, secret);
                     if let Some(edit) = self.text_edits.get_mut(id) {
-                        if secret { edit.protect_shared_text(); }
                         edit.invalidate_geometry();
                     }
                     if has_edit {
@@ -1957,6 +1958,9 @@ impl UiTree {
     pub(crate) fn set_kind(&mut self, id: NodeId, kind: NodeKind) -> Result<(), TreeError> {
         self.refresh_text_occupant(id);
         if let NodeKind::Text(text) = &kind {
+            if self.stage_authoritative_text(id, text) {
+                return Ok(());
+            }
             if self.text_edits.contains_key(id) && self.secret_text(id) {
                 self.kinds.clear_cached_text(id);
                 if let Some(NodeKind::Text(current)) = self.kinds.get_mut(id)
@@ -2283,43 +2287,15 @@ impl UiTree {
     }
 
     fn apply_live_text_value(&mut self, id: NodeId, value: &UiValue) -> bool {
-        let edit = &self.text_edits[id];
-        let accepts_update = self.write_binding(id, "value").map_or_else(
-            || edit.config().is_some() && !edit.composing() && edit.is_draft_unmodified(),
-            |binding| binding.commit == crate::CommitPolicy::Change,
-        );
-        if !accepts_update {
-            return false;
-        }
-        if self.secret_text(id)
-            && let UiValue::Str(text) = value
-        {
-            let edit = &mut self.text_edits[id];
-            if edit.consume_controlled_text_echo(text) {
-                return false;
-            }
-            edit.sync_external_authoritative_str(text);
-            self.sync_text_draft(id);
-            return true;
+        if let UiValue::Str(text) = value {
+            return self.set_secret_editor_text(id, text).unwrap_or(false);
         }
         let mut next = NodeKind::Text(SmolStr::default());
         let _ = next.update_property("value", value);
         let NodeKind::Text(next) = next else {
             return false;
         };
-        let secret = self.secret_text(id);
-        let edit = &mut self.text_edits[id];
-        if edit.consume_controlled_text_echo(&next) {
-            return false;
-        }
-        if secret {
-            edit.sync_external_authoritative_str(&next);
-            self.sync_text_draft(id);
-        } else {
-            edit.sync_external_authoritative(next.clone());
-            self.sync_text_draft_from(id, Some(&next));
-        }
-        true
+        self.set_secret_editor_text(id, &next).unwrap_or(false)
     }
 
     /// Applies a declarative property with exact invalidation and respects deferred text edits.
@@ -2355,23 +2331,12 @@ impl UiTree {
         }
         if prop == "value" {
             self.refresh_text_occupant(id);
-            if self.is_text_editing(id) {
+            if self.text_edits.contains_key(id)
+                && (self.is_text_editing(id)
+                    || self.secret_text(id)
+                    || self.pending_text_edits(id).len() != 0)
+            {
                 return self.apply_live_text_value(id, value);
-            }
-            if self.text_edits.contains_key(id) && self.secret_text(id) {
-                return match value {
-                    UiValue::Str(text) => self.set_secret_editor_text(id, text).unwrap_or(false),
-                    _ => {
-                        let mut next = NodeKind::Text(SmolStr::default());
-                        if next.update_property("value", value).is_none() {
-                            return false;
-                        }
-                        let NodeKind::Text(next) = next else {
-                            return false;
-                        };
-                        self.set_secret_editor_text(id, &next).unwrap_or(false)
-                    }
-                };
             }
         }
         if prop == "material"

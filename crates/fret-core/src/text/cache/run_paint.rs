@@ -31,6 +31,16 @@ pub(super) fn push_span_metrics(
         if let Some(size) = span.size {
             budget.push(builder, StyleProperty::FontSize(size), range.clone());
         }
+        if let Some(width) = span.font_width {
+            budget.push(
+                builder,
+                StyleProperty::FontWidth(parley::FontWidth::from_ratio(width)),
+                range.clone(),
+            );
+        }
+        if let Some(spacing) = span.word_spacing {
+            budget.push(builder, StyleProperty::WordSpacing(spacing), range.clone());
+        }
         if let Some(spacing) = span.letter_spacing {
             budget.push(
                 builder,
@@ -262,15 +272,7 @@ impl GlyphRunPaint {
             for &(line, is_underline) in &self.marks {
                 if let Some(mut line) = restrict_x(line, x) {
                     if is_underline && underline_style != TextDecorationStyle::Solid {
-                        let thickness = line.height.max(1.0);
-                        line.height = match underline_style {
-                            TextDecorationStyle::Wavy => (thickness * 3.0).max(3.5),
-                            TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => {
-                                (thickness * 1.5).max(2.0)
-                            }
-                            TextDecorationStyle::Solid => thickness,
-                        };
-                        let pattern = underline_style.to_quad_pattern(None, Some(thickness));
+                        let pattern = underline_style.pattern_for_line(&mut line);
                         out.push_underline_quad(
                             line.translated(origin),
                             base_color,

@@ -1,4 +1,4 @@
-use crate::{NodeId, UiTree, behaviors::Interaction, text::TextInputStamp};
+use crate::{NodeId, UiTree, behaviors::Interaction, text::SessionInputStamp};
 
 use super::{ChangeSource, InputResponse, KeyStroke};
 
@@ -17,7 +17,7 @@ pub enum ClipboardIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClipboardRequest {
     intent: ClipboardIntent,
-    input: TextInputStamp,
+    input: SessionInputStamp,
 }
 
 impl ClipboardRequest {

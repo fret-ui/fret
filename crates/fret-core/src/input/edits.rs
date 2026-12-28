@@ -311,6 +311,7 @@ impl AuthoredEvent {
             tx: Some(self.tx),
             edit: self.edit.clone(),
             dependency: self.dependency,
+            text: None,
             session_commit: false,
         }
     }
@@ -385,6 +386,7 @@ pub struct AuthoredActionStamp {
     /// Original edit proposal for delayed validation and settlement.
     pub edit: Option<CoreEditProposal>,
     pub(super) dependency: Option<EditDependencyStamp>,
+    pub(super) text: Option<crate::PendingTextEdit>,
     pub(super) session_commit: bool,
 }
 
@@ -402,10 +404,18 @@ fn source_is_current(
 }
 
 impl AuthoredActionStamp {
+    /// Frozen native text proposal, including its sequence and binding generation.
+    pub fn text_proposal(&self) -> Option<crate::PendingTextEdit> {
+        self.text
+    }
+
     /// Verifies recorded occupant credentials, allowing a natural completion after
     /// removal. The data owner also checks the transition and mount generations.
     pub fn occupants_are_current(&self, tree: &UiTree) -> bool {
-        self.occupant.is_none_or(|occupant| {
+        self.text.is_none_or(|p| {
+            tree.text_value_binding_generation(self.node) == Some(p.binding_generation())
+                && tree.is_seat_stamp_live(p.seat())
+        }) && self.occupant.is_none_or(|occupant| {
             source_is_current(tree, occupant, self.transition_epoch, self.edit.as_ref())
         }) && self
             .origin_occupant
@@ -557,6 +567,7 @@ impl UiTree {
                 tx: action_transaction(action),
                 edit: None,
                 dependency: None,
+                text: None,
                 session_commit: false,
             };
             self.input.handlers.stamps.push(stamp);
@@ -729,6 +740,18 @@ impl UiTree {
         source_kind: ChangeSource,
         reason: ChangeReason,
     ) {
+        self.emit_path_edit_returning_tx(source, path, mode, phase, source_kind, reason);
+    }
+
+    pub(crate) fn emit_path_edit_returning_tx(
+        &mut self,
+        source: NodeId,
+        path: PathId,
+        mode: EditMode,
+        phase: EditPhase,
+        source_kind: ChangeSource,
+        reason: ChangeReason,
+    ) -> Option<TransactionId> {
         let seat = self.event_seat();
         let active = match phase {
             EditPhase::Begin | EditPhase::Live => {
@@ -744,13 +767,22 @@ impl UiTree {
                 .map(|edit| edit.origin),
         };
         if phase == EditPhase::Begin && active.is_some() {
-            return;
+            return None;
         }
         if phase == EditPhase::Cancel && active.is_none() {
-            return;
+            return None;
         }
         let origin = active.unwrap_or_else(|| {
             let (surface, tx) = self.trigger_origin(source);
+            let tx = if phase == EditPhase::Commit
+                && self
+                    .text_value_binding(source)
+                    .is_some_and(|b| b.path == path && b.commit == crate::CommitPolicy::Change)
+            {
+                TransactionId::allocate()
+            } else {
+                tx
+            };
             EditOrigin {
                 path,
                 seat,
@@ -777,6 +809,7 @@ impl UiTree {
             });
             self.pin_capture_edit_begin(source, origin, pointer);
         }
+        (self.input.actions.len() != previous).then_some(origin.tx)
     }
 
     fn emit_edit_from(
@@ -807,6 +840,38 @@ impl UiTree {
             tx,
             channel: None,
         });
+    }
+
+    pub(crate) fn stamp_text_action(&mut self, node: NodeId, pending: crate::PendingTextEdit) {
+        let offset = self.input.actions.len() - 1;
+        let occupant = self.occupant_id(node);
+        let surface_occupant = self.occupant_id(self.input.actions[offset].surface().root);
+        self.input.handlers.stamps.push(AuthoredActionStamp {
+            offset,
+            node,
+            occupant,
+            origin_occupant: occupant,
+            surface_occupant,
+            tx: Some(pending.tx()),
+            text: Some(pending),
+            dependency: None,
+            edit: None,
+            transition_epoch: None,
+            session_commit: false,
+        });
+    }
+
+    pub(crate) fn cancel_text_path(&mut self, source: NodeId, path: PathId) {
+        if let Some(edit) = self.finish_path_edit(source, |origin| origin.path == path) {
+            self.emit_edit_from(
+                source,
+                edit.origin,
+                edit.baseline,
+                EditPhase::Cancel,
+                edit.origin.source_kind,
+                ChangeReason::Programmatic,
+            );
+        }
     }
 
     /// Ends active edits before their node or write binding is retired.
@@ -1441,6 +1506,7 @@ impl UiTree {
                         tx,
                         edit: original.and_then(|stamp| stamp.edit.clone()),
                         dependency: original.and_then(|stamp| stamp.dependency),
+                        text: original.and_then(|stamp| stamp.text),
                         session_commit: original.is_some_and(|stamp| stamp.session_commit),
                     }
                 })

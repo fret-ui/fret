@@ -49,6 +49,7 @@ pub struct BeforeInputEvent<'a> {
     range: Range<usize>,
     data: &'a str,
     draft: Option<&'a str>,
+    context: Option<&'a dyn InputTextContext>,
     is_secret: bool,
     current_len_bytes: usize,
     current_len_scalars: usize,
@@ -76,7 +77,7 @@ impl<'a> BeforeInputEvent<'a> {
         kind: BeforeInputKind,
         range: Range<usize>,
         data: &'a str,
-        draft: &'a str,
+        draft: &'a dyn InputTextContext,
         is_secret: bool,
         current_len_scalars: usize,
         replaced_scalars: usize,
@@ -85,9 +86,14 @@ impl<'a> BeforeInputEvent<'a> {
             kind,
             range,
             data,
-            draft: (!is_secret).then_some(draft),
+            draft: if is_secret {
+                None
+            } else {
+                draft.as_contiguous()
+            },
+            context: (!is_secret).then_some(draft),
             is_secret,
-            current_len_bytes: draft.len(),
+            current_len_bytes: draft.len_bytes(),
             current_len_scalars,
             replaced_scalars,
             inserted_scalars: data.chars().count(),
@@ -115,11 +121,22 @@ impl<'a> BeforeInputEvent<'a> {
         self.data
     }
 
-    /// Current draft text for public editors, or `None` for secret editors.
+    /// Contiguous draft for public editors. Fragmented drafts and secrets return `None`.
+    /// Use [`Self::slice_around`] for bounded access across chunks.
     #[inline]
     #[must_use]
     pub const fn draft(&self) -> Option<&'a str> {
         self.draft
+    }
+
+    /// Reads a bounded slice of public text even when the draft is fragmented.
+    pub fn slice_around(
+        &self,
+        range: Range<usize>,
+        max_bytes: usize,
+        out: &mut String,
+    ) -> Option<Range<usize>> {
+        self.context?.slice_around(range, max_bytes, out)
     }
 
     /// Whether the target editor is protected by `SemanticsFlags::SECRET`.
@@ -363,7 +380,7 @@ impl BeforeInputPolicy {
     pub(super) fn evaluate(
         &self,
         event: &BeforeInputEvent<'_>,
-        full_draft: &str,
+        draft: &dyn InputTextContext,
     ) -> BeforeInputDecision {
         match self {
             Self::AllowAll => BeforeInputDecision::Accept,
@@ -372,7 +389,7 @@ impl BeforeInputPolicy {
                 charset,
                 mode,
                 max_scalars,
-            } => evaluate_charset_policy(*charset, *mode, *max_scalars, event, full_draft),
+            } => evaluate_charset_policy(*charset, *mode, *max_scalars, event, draft),
         }
     }
 
@@ -380,7 +397,7 @@ impl BeforeInputPolicy {
     /// stripped output for [`FilterMode::Strip`] policies (zero heap allocation).
     pub(super) fn map_strip_utf16_offset(
         &self,
-        full_draft: &str,
+        draft: &dyn InputTextContext,
         range: &Range<usize>,
         raw_text: &str,
         raw_rel_u16: usize,
@@ -394,9 +411,7 @@ impl BeforeInputPolicy {
         else {
             return None;
         };
-        let prefix = &full_draft[..range.start];
-        let suffix = &full_draft[range.end..];
-        let mut state = CharsetState::new(*charset, prefix, suffix);
+        let mut state = CharsetState::new(*charset, draft, range);
         let mut raw_u16 = 0usize;
         let mut kept_u16 = 0usize;
         let mut kept_scalars = 0usize;
@@ -414,6 +429,7 @@ impl BeforeInputPolicy {
     }
 }
 
+#[derive(Clone, Copy)]
 struct CharsetState {
     charset: InputCharset,
     allow_leading_minus: bool,
@@ -423,15 +439,19 @@ struct CharsetState {
 }
 
 impl CharsetState {
-    fn new(charset: InputCharset, prefix: &str, suffix: &str) -> Self {
-        let is_signed = matches!(charset, InputCharset::Integer | InputCharset::Decimal);
+    fn new(charset: InputCharset, draft: &dyn InputTextContext, range: &Range<usize>) -> Self {
+        let signed = matches!(charset, InputCharset::Integer | InputCharset::Decimal);
+        let trailing_minus = signed
+            && range.end < draft.len_bytes()
+            && draft.is_char_boundary(range.end + 1)
+            && draft.chunk_before(range.end + 1).ends_with('-');
         Self {
             charset,
-            allow_leading_minus: prefix.is_empty() && !suffix.starts_with('-'),
-            // Inserting any character before an existing leading `-` would push `-` into the middle.
-            blocked_by_trailing_minus: is_signed && suffix.starts_with('-'),
+            allow_leading_minus: range.start == 0 && !trailing_minus,
+            blocked_by_trailing_minus: trailing_minus,
             has_dot: matches!(charset, InputCharset::Decimal)
-                && (prefix.contains('.') || suffix.contains('.')),
+                && (contains_dot(draft, 0..range.start)
+                    || contains_dot(draft, range.end..draft.len_bytes())),
             seen_minus: false,
         }
     }
@@ -479,7 +499,7 @@ fn evaluate_charset_policy(
     mode: FilterMode,
     max_scalars: Option<usize>,
     event: &BeforeInputEvent<'_>,
-    full_draft: &str,
+    draft: &dyn InputTextContext,
 ) -> BeforeInputDecision {
     // Pure deletions always succeed under declarative charset/length policies so users can
     // always backspace out of an over-budget or externally seeded value.
@@ -487,14 +507,13 @@ fn evaluate_charset_policy(
         return BeforeInputDecision::Accept;
     }
 
-    let prefix = &full_draft[..event.range.start];
-    let suffix = &full_draft[event.range.end..];
     let retained_scalars = event
         .current_len_scalars
         .saturating_sub(event.replaced_scalars);
     let remaining_budget = max_scalars.map(|max| max.saturating_sub(retained_scalars));
 
-    let mut check_state = CharsetState::new(charset, prefix, suffix);
+    let mut strip_state = CharsetState::new(charset, draft, &event.range);
+    let mut check_state = strip_state;
     let mut all_valid = true;
 
     for (accepted_chars, ch) in event.data.chars().enumerate() {
@@ -515,7 +534,6 @@ fn evaluate_charset_policy(
 
     // FilterMode::Strip: collect charset-valid scalars into a zeroizing `EditBuffer`, then
     // enforce `max_scalars` with real left-context `GraphemeCursor` truncation (e.g. RI flags).
-    let mut strip_state = CharsetState::new(charset, prefix, suffix);
     let mut out = EditBuffer::default();
     let mut kept_scalars = 0usize;
     let mut buf = [0u8; 4];
@@ -531,8 +549,7 @@ fn evaluate_charset_policy(
     if let Some(budget) = remaining_budget
         && kept_scalars > budget
     {
-        let keep_len =
-            limit_to_scalar_budget(full_draft, event.range.start, out.as_str(), budget).len();
+        let keep_len = limit_to_scalar_budget(draft, event.range.start, out.as_str(), budget).len();
         let len = out.len();
         if keep_len < len {
             out.replace(keep_len..len, "");
@@ -543,6 +560,396 @@ fn evaluate_charset_policy(
         return BeforeInputDecision::Reject;
     }
     BeforeInputDecision::Replace(BeforeInputText(out))
+}
+
+/// A borrowed UTF-8 draft. Ropes can expose their existing leaf slices directly.
+pub trait InputTextContext {
+    /// Total byte length.
+    fn len_bytes(&self) -> usize;
+    /// Whether `byte` is a valid UTF-8 boundary, including the end.
+    fn is_char_boundary(&self, byte: usize) -> bool;
+    /// A nonempty contiguous suffix ending at the requested valid boundary.
+    /// Only byte zero returns the empty string.
+    fn chunk_before(&self, end: usize) -> &str;
+    /// Full borrowed draft when already contiguous.
+    fn as_contiguous(&self) -> Option<&str> {
+        None
+    }
+    /// Counts scalars in a validated range. Indexed documents can use their summaries.
+    fn count_scalars(&self, range: Range<usize>) -> usize {
+        chunks(self, range).map(|s| s.chars().count()).sum()
+    }
+    /// Copies a window containing `range`, expanding around it up to `max_bytes`.
+    /// Returns its absolute range, or `None` for invalid or over-budget requests.
+    fn slice_around(
+        &self,
+        range: Range<usize>,
+        max_bytes: usize,
+        out: &mut String,
+    ) -> Option<Range<usize>> {
+        if range.start > range.end
+            || range.len() > max_bytes
+            || !self.is_char_boundary(range.start)
+            || !self.is_char_boundary(range.end)
+        {
+            return None;
+        }
+        let mut start = range.start.saturating_sub((max_bytes - range.len()) / 2);
+        let mut end = start.saturating_add(max_bytes).min(self.len_bytes());
+        start = end.saturating_sub(max_bytes);
+        while !self.is_char_boundary(start) {
+            start += 1;
+        }
+        while !self.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.clear();
+        if let Some(text) = self.as_contiguous() {
+            out.push_str(&text[start..end]);
+        } else {
+            let parts: smallvec::SmallVec<[&str; 4]> = chunks(self, start..end).collect();
+            out.extend(parts.into_iter().rev());
+        }
+        Some(start..end)
+    }
+}
+
+fn chunks<C: InputTextContext + ?Sized>(
+    draft: &C,
+    mut range: Range<usize>,
+) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if range.is_empty() {
+            return None;
+        }
+        let chunk = draft.chunk_before(range.end);
+        let len = chunk.len().min(range.len());
+        if len == 0 {
+            return None;
+        }
+        range.end -= len;
+        Some(&chunk[chunk.len() - len..])
+    })
+}
+
+fn contains_dot(draft: &dyn InputTextContext, range: Range<usize>) -> bool {
+    chunks(draft, range).any(|s| s.contains('.'))
+}
+
+impl InputTextContext for &str {
+    fn len_bytes(&self) -> usize {
+        self.len()
+    }
+    fn is_char_boundary(&self, byte: usize) -> bool {
+        str::is_char_boundary(self, byte)
+    }
+    fn chunk_before(&self, end: usize) -> &str {
+        &self[..end]
+    }
+    fn as_contiguous(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+/// A replacement in pre-transaction UTF-8 coordinates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InputEdit {
+    /// Half-open source range.
+    pub range: Range<usize>,
+    /// Incoming replacement, scrubbed on drop.
+    pub text: BeforeInputText,
+}
+
+impl InputEdit {
+    /// Creates a replacement or deletion.
+    pub fn new(range: Range<usize>, text: impl Into<BeforeInputText>) -> Self {
+        Self {
+            range,
+            text: text.into(),
+        }
+    }
+}
+
+/// A batch of ordered disjoint replacements against one frozen draft.
+pub struct InputTransformation<'a> {
+    context: &'a dyn InputTextContext,
+    edits: &'a [InputEdit],
+    kind: BeforeInputKind,
+    is_composing: bool,
+    secret: bool,
+}
+
+impl fmt::Debug for InputTransformation<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InputTransformation")
+            .field("kind", &self.kind)
+            .field("is_composing", &self.is_composing)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> InputTransformation<'a> {
+    /// Checks source boundaries and ordering before calling any filter.
+    pub fn new(
+        context: &'a dyn InputTextContext,
+        edits: &'a [InputEdit],
+        kind: BeforeInputKind,
+        is_composing: bool,
+    ) -> Result<Self, InputRejection> {
+        let mut end = 0;
+        for edit in edits {
+            let r = &edit.range;
+            if r.start < end
+                || r.start > r.end
+                || !context.is_char_boundary(r.start)
+                || !context.is_char_boundary(r.end)
+            {
+                return Err(InputRejection::InvalidRange);
+            }
+            end = r.end;
+        }
+        Ok(Self {
+            context,
+            edits,
+            kind,
+            is_composing,
+            secret: false,
+        })
+    }
+    /// Hides existing text from custom hooks and public context accessors.
+    #[must_use]
+    pub fn with_secret(mut self, secret: bool) -> Self {
+        self.secret = secret;
+        self
+    }
+    /// Public draft before the proposed edits. Protected drafts expose no text.
+    pub fn context(&self) -> Option<&dyn InputTextContext> {
+        (!self.secret).then_some(self.context)
+    }
+    /// Atomic edits in source order.
+    pub fn edits(&self) -> &[InputEdit] {
+        self.edits
+    }
+    /// Input origin.
+    pub fn kind(&self) -> BeforeInputKind {
+        self.kind
+    }
+    /// Whether this is a provisional preedit rather than its final commit.
+    pub fn is_composing(&self) -> bool {
+        self.is_composing
+    }
+}
+
+/// Reason a filter refused a transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InputRejection {
+    /// Overlapping, unordered or invalid UTF-8 ranges.
+    #[error("invalid input range")]
+    InvalidRange,
+    /// A declarative or custom filter declined the edit.
+    #[error("rejected by input policy")]
+    Policy,
+    /// A change requires the rewrite phase and cannot be applied verbatim.
+    #[error("input requires rewriting")]
+    RequiresRewrite,
+}
+
+/// Rewritten edits with one directed post-transaction UTF-8 selection per replacement.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InputRewrite {
+    /// Replacements in original document coordinates.
+    pub edits: Vec<InputEdit>,
+    /// Mapped anchor and focus pairs in the resulting document.
+    pub selections: Vec<[usize; 2]>,
+}
+
+/// Read-only phase. Successful validation permits applying the edits verbatim.
+pub trait InputValidator {
+    /// Accepts the complete transaction or rejects it with a reason.
+    fn validate(&self, input: &InputTransformation<'_>) -> Result<(), InputRejection>;
+}
+
+/// Mutating phase. Produces a complete candidate without changing the live document.
+pub trait InputRewriter {
+    /// Returns edits and explicit final selections, or rejects the whole batch.
+    fn rewrite(&self, input: &InputTransformation<'_>) -> Result<InputRewrite, InputRejection>;
+}
+
+// The edited prefix is a list of borrowed source gaps and accepted replacements.
+// Earlier cursors participate in subsequent numeric, length and grapheme checks.
+struct Candidate<'a> {
+    source: &'a dyn InputTextContext,
+    edits: &'a [InputEdit],
+    ends: &'a [[usize; 2]],
+    deletions: &'a [InputEdit],
+    deleted_bytes: usize,
+}
+
+impl Candidate<'_> {
+    fn suffix(&self) -> (usize, usize) {
+        (
+            self.edits.last().map_or(0, |e| e.range.end),
+            self.ends.last().map_or(0, |e| e[1]),
+        )
+    }
+    fn prefix_chunk(&self, byte: usize) -> Option<&str> {
+        if byte > self.len_bytes() {
+            return None;
+        }
+        let index = self.ends.partition_point(|e| e[1] < byte);
+        let (original, changed) = if index == 0 {
+            (0, 0)
+        } else {
+            (self.edits[index - 1].range.end, self.ends[index - 1][1])
+        };
+        if let Some(edit) = self.edits.get(index) {
+            let start = self.ends[index][1] - edit.text.len();
+            if byte > start {
+                return edit.text.get(..byte - start);
+            }
+        }
+        // Walk the retained gaps after the accepted prefix, skipping future deletions.
+        let mut end = original + (byte - changed);
+        let mut floor = original;
+        for edit in self.deletions {
+            if end <= edit.range.start {
+                break;
+            }
+            end += edit.range.len();
+            floor = edit.range.end;
+        }
+        if !self.source.is_char_boundary(end) {
+            return None;
+        }
+        let chunk = self.source.chunk_before(end);
+        let len = chunk.len().min(end - floor);
+        chunk.get(chunk.len() - len..)
+    }
+}
+
+impl InputTextContext for Candidate<'_> {
+    fn len_bytes(&self) -> usize {
+        let (old, new) = self.suffix();
+        new + (self.source.len_bytes() - old - self.deleted_bytes)
+    }
+    fn is_char_boundary(&self, byte: usize) -> bool {
+        self.prefix_chunk(byte).is_some()
+    }
+    fn chunk_before(&self, end: usize) -> &str {
+        self.prefix_chunk(end).unwrap_or_default()
+    }
+    fn as_contiguous(&self) -> Option<&str> {
+        if self.edits.is_empty() && self.deleted_bytes == 0 {
+            self.source.as_contiguous()
+        } else {
+            None
+        }
+    }
+}
+
+impl BeforeInputPolicy {
+    fn transform(
+        &self,
+        input: &InputTransformation<'_>,
+        rewrite: bool,
+    ) -> Result<InputRewrite, InputRejection> {
+        let mut edits = Vec::new();
+        let mut selections = smallvec::SmallVec::<[[usize; 2]; 4]>::new();
+        let needs_counts = matches!(
+            self,
+            Self::Custom(_)
+                | Self::Charset {
+                    max_scalars: Some(_),
+                    ..
+                }
+        ) && !input.is_composing;
+        let mut scalars = if needs_counts {
+            input.context.count_scalars(0..input.context.len_bytes())
+        } else {
+            0
+        };
+        let mut deleted_bytes = input.edits.iter().map(|e| e.range.len()).sum::<usize>();
+        if needs_counts {
+            scalars -= input
+                .edits
+                .iter()
+                .map(|e| input.context.count_scalars(e.range.clone()))
+                .sum::<usize>();
+        }
+        for (i, edit) in input.edits.iter().enumerate() {
+            deleted_bytes -= edit.range.len();
+            let draft = Candidate {
+                source: input.context,
+                edits: if rewrite { &edits } else { &input.edits[..i] },
+                ends: &selections,
+                deletions: &input.edits[i + 1..],
+                deleted_bytes,
+            };
+            let (old, new) = draft.suffix();
+            let start = new + (edit.range.start - old);
+            let replaced = if needs_counts {
+                input.context.count_scalars(edit.range.clone())
+            } else {
+                0
+            };
+            let decision = if input.is_composing {
+                BeforeInputDecision::Accept
+            } else {
+                let event = BeforeInputEvent::new(
+                    input.kind,
+                    start..start + edit.range.len(),
+                    &edit.text,
+                    &draft,
+                    input.secret,
+                    scalars + replaced,
+                    replaced,
+                );
+                self.evaluate(&event, &draft)
+            };
+            let replacement = match decision {
+                BeforeInputDecision::Reject => return Err(InputRejection::Policy),
+                BeforeInputDecision::Replace(_) if !rewrite => {
+                    return Err(InputRejection::RequiresRewrite);
+                }
+                BeforeInputDecision::Replace(text) => Some(text),
+                BeforeInputDecision::Accept => None,
+            };
+            let text = replacement.as_ref().unwrap_or(&edit.text);
+            if needs_counts {
+                scalars += text.chars().count();
+            }
+            selections.push([start + text.len(); 2]);
+            if rewrite {
+                edits.push(InputEdit::new(
+                    edit.range.clone(),
+                    replacement.unwrap_or_else(|| edit.text.clone()),
+                ));
+            }
+        }
+        Ok(InputRewrite {
+            edits,
+            selections: if rewrite {
+                selections.into_vec()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+}
+
+impl InputValidator for BeforeInputPolicy {
+    fn validate(&self, input: &InputTransformation<'_>) -> Result<(), InputRejection> {
+        self.transform(input, false).map(drop)
+    }
+}
+
+impl InputRewriter for BeforeInputPolicy {
+    fn rewrite(&self, input: &InputTransformation<'_>) -> Result<InputRewrite, InputRejection> {
+        self.transform(input, true)
+    }
 }
 
 #[cfg(test)]
@@ -649,6 +1056,10 @@ mod tests {
                 SemanticsNode::default().with(|n| n.flags = SemanticsFlags::SECRET),
             ))
             .unwrap();
+        assert!(tree.text_edit(id).unwrap().draft().is_empty());
+        let seed = "initial-secret-value-over-24-bytes";
+        tree.set_text_authoritative_str(id, seed).unwrap();
+        assert!(tree.set_text_selection_utf16(id, [seed.len(); 2]));
 
         let observed_secret = Arc::new(AtomicUsize::new(0));
         let observed_clone = Arc::clone(&observed_secret);

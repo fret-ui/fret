@@ -129,6 +129,7 @@ impl PinInput {
         projector: &ControlProjector,
         tree: &mut UiTree,
         control: &ControlState,
+        candidate: Option<&str>,
     ) {
         let private = self.is_private(tree, control);
         let input = self.input(tree);
@@ -144,9 +145,17 @@ impl PinInput {
         let edit = input
             .filter(|_| !private)
             .and_then(|node| tree.text_edit(node));
-        let text = edit.map_or("", |edit| edit.draft());
-        let selection = edit.map_or(0..0, |edit| edit.selection());
+        // An authoritative editor update may still be staged for frame admission.
+        // Derive slot text from that same value, keeping live marks on ordinary input.
+        let candidate = candidate.filter(|text| edit.is_some_and(|edit| edit.draft() != *text));
+        let text = candidate.unwrap_or_else(|| edit.map_or("", |edit| edit.draft()));
         let caret = edit.map_or(0, |edit| edit.caret());
+        let caret = text.floor_char_boundary(caret.min(text.len()));
+        let selection = if candidate.is_some() {
+            caret..caret
+        } else {
+            edit.map_or(0..0, |edit| edit.selection())
+        };
         let caret_slot = self
             .pattern
             .slots(&text[..caret])
@@ -196,7 +205,7 @@ impl PinInput {
                         let Some(edit) = input.and_then(|id| tree.text_edit(id)) else {
                             continue;
                         };
-                        let value = &edit.draft()[start..start + len];
+                        let value = &candidate.unwrap_or_else(|| edit.draft())[start..start + len];
                         if matches!(tree.text_content(target), Some(TextContent::Plain(old)) if old == value)
                         {
                             continue;
@@ -486,6 +495,10 @@ impl BaseRuntime {
                     .or_else(|| mount.active_prop(store, root, "default-value"))
                 && let Some(value) = value.as_str()
             {
+                // Establish privacy before projecting the authorized initial PIN.
+                if !tree.secret_text(input) {
+                    set_pin_secret(tree, input, true);
+                }
                 set_pin_text(tree, input, &pin.normalized(value));
             }
         }
@@ -622,6 +635,7 @@ impl BaseRuntime {
         let root = control.root;
         tree.set_control_focus_mode(root, Some(FocusMode::None));
         projector.project(tree, control.spec, root, None, Projection::default());
+        let mut candidate = None;
         if let Some(editor) = pin
             .editor
             .as_mut()
@@ -653,8 +667,10 @@ impl BaseRuntime {
                 let text = pin.normalized(value.as_str().unwrap_or_default());
                 if composing && pin.last_accepted != accepted {
                     let _ = tree.set_text_authoritative(input, text.as_ref());
+                    candidate = Some(text);
                 } else if !composing {
                     set_pin_text(tree, input, &text);
+                    candidate = Some(text);
                 }
             }
             if tree.focused() == Some(input)
@@ -668,7 +684,7 @@ impl BaseRuntime {
         pin.last_accepted = accepted;
         let control = &self.controls[id];
         if let Some(pin) = self.pin_input(id) {
-            pin.project_slots(projector, tree, control);
+            pin.project_slots(projector, tree, control, candidate.as_deref());
         }
     }
 
@@ -812,7 +828,7 @@ impl BaseRuntime {
             && let Some(id) = node.and_then(|node| self.pin_input_at(tree, node))
             && let Some(pin) = self.pin_input(id)
         {
-            pin.project_slots(projector, tree, &self.controls[id]);
+            pin.project_slots(projector, tree, &self.controls[id], None);
         }
     }
 

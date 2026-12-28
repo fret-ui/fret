@@ -4,7 +4,7 @@ use fret_base::{BaseRuntime, WriteOutcome};
 use fret_core::{FrameStage, UiAction, UiTree, text::TextLayoutCache};
 use fret_data::{
     DataStore, HostBindableMount, UiValue,
-    frame::{FrameEnvironment, PublishedBatch, SurfaceFrameInput},
+    frame::{FrameEnvironment, PublishedBatch, SettlementOutcome, SurfaceFrameInput},
     patch::MountedBlueprint,
     runtime::{BundleError, MountedBundle},
     settle::{
@@ -299,6 +299,24 @@ fn acknowledge(
             }
         };
         controls.acknowledge_write(tree, store, key, outcome);
+    } else if let UiAction::SetPath {
+        source,
+        tx,
+        surface,
+        ..
+    } = *action
+        && surface.tree == tree.id()
+        && let Some(editor) = tree.occupant_id(source)
+    {
+        let result = match &outcome {
+            Ok((_, revision)) => SettlementOutcome::Applied {
+                revision: *revision,
+            },
+            Err(_) => SettlementOutcome::Rejected,
+        };
+        if store.acknowledge_text_edit(tree, action, outcome) {
+            controls.settle_native_form_submission(tree, editor, tx, result);
+        }
     }
 }
 

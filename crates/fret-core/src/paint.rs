@@ -625,6 +625,294 @@ pub struct PaintOverlayContext {
     pub opacity: f32,
 }
 
+/// Append-only drawing surface for editor layers. Coordinates and damage are relative
+/// to the enclosing overlay, before any transforms already on the host's stack.
+pub struct EditorPaintContext<'a> {
+    out: &'a mut DrawList,
+    scope: fret_render::FontScope,
+    state: EditorPaintState,
+    footprint: Option<Rect>,
+    parent_footprint: Option<&'a mut Option<Rect>>,
+}
+
+#[derive(Clone, Copy)]
+struct EditorPaintState {
+    clip: Rect,
+    opacity: f32,
+    transform: Affine2d,
+}
+
+struct EditorPaintGuard<'a> {
+    out: &'a mut DrawList,
+    pop: Option<DrawCmd>,
+}
+
+impl Drop for EditorPaintGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(pop) = self.pop.take() {
+            self.out.push(pop);
+        }
+    }
+}
+
+impl Drop for EditorPaintContext<'_> {
+    fn drop(&mut self) {
+        if let Some(parent) = self.parent_footprint.take() {
+            *parent = self.footprint;
+        } else {
+            self.out.push(PopClip);
+        }
+    }
+}
+
+impl<'a> EditorPaintContext<'a> {
+    /// Installs a mandatory outer clip. An empty list adopts the supplied scope.
+    /// A populated list keeps its scope and rejects incompatible text.
+    pub fn new(
+        out: &'a mut DrawList,
+        font_scope: fret_render::FontScope,
+        clip_bounds: Rect,
+        opacity: f32,
+    ) -> Self {
+        if out.commands().is_empty() && out.glyphs().is_empty() {
+            out.set_font_scope(font_scope);
+        }
+        let clip = if isolation::has_area(clip_bounds) {
+            clip_bounds
+        } else {
+            Rect::default()
+        };
+        out.push(PushClip(ClipShape::Box(ClipBox::rect(clip))));
+        Self {
+            out,
+            scope: font_scope,
+            state: EditorPaintState {
+                clip,
+                opacity: paint_opacity(opacity),
+                transform: Affine2d::IDENTITY,
+            },
+            footprint: None,
+            parent_footprint: None,
+        }
+    }
+
+    /// Inherits the active list's font scope and the overlay's bounds and folded opacity.
+    pub fn from_overlay(out: &'a mut DrawList, overlay: PaintOverlayContext) -> Self {
+        Self::new(out, out.font_scope(), overlay.bounds, overlay.opacity)
+    }
+
+    /// Union of visible primitive bounds in the outer coordinate system.
+    pub fn footprint(&self) -> Option<Rect> {
+        self.footprint
+    }
+
+    fn record(&mut self, bounds: Rect, alpha: f32) -> bool {
+        if self.state.opacity <= 0.0 || alpha <= 0.0 || !isolation::has_area(bounds) {
+            return false;
+        }
+        let Some(area) = self
+            .state
+            .clip
+            .intersection(self.state.transform.bounds(bounds))
+        else {
+            return false;
+        };
+        self.footprint = Some(
+            self.footprint
+                .and_then(|r| r.bounding_union(area))
+                .unwrap_or(area),
+        );
+        true
+    }
+
+    /// Fills a rectangle.
+    pub fn fill_rect(&mut self, rect: Rect, color: Color) {
+        self.rounded_rect(rect, 0.0, color);
+    }
+
+    /// Fills a rectangle with uniform corner radii.
+    pub fn rounded_rect(&mut self, rect: Rect, radius: f32, color: Color) {
+        if self.record(rect, color.a) {
+            self.out.push_quad(
+                rect,
+                color,
+                BorderWidths::default(),
+                self.state.opacity,
+                QuadPaint::default().with(|p| p.corners = Corners::all(radius.max(0.0))),
+            );
+        }
+    }
+
+    /// Strokes the inside of a rectangle.
+    pub fn stroke_rect(&mut self, rect: Rect, width: f32, color: Color) {
+        if width.is_finite() && width > 0.0 && self.record(rect, color.a) {
+            self.out.push_quad(
+                rect,
+                Color::TRANSPARENT,
+                BorderWidths::all(width),
+                self.state.opacity,
+                QuadPaint::default().with(|p| p.border_color = color),
+            );
+        }
+    }
+
+    /// Draws a text underline using the shared procedural quad patterns.
+    /// The input height is the stroke thickness before pattern expansion.
+    pub fn decoration_underline(
+        &mut self,
+        mut rect: Rect,
+        color: Color,
+        style: crate::TextDecorationStyle,
+    ) {
+        if rect.height <= 0.0 {
+            return;
+        }
+        if style == crate::TextDecorationStyle::Solid {
+            return self.fill_rect(rect, color);
+        }
+        let pattern = style.pattern_for_line(&mut rect);
+        if self.record(rect, color.a) {
+            self.out
+                .push_underline_quad(rect, color, self.state.opacity, pattern);
+        }
+    }
+
+    pub(crate) fn check_scope(
+        &self,
+        scope: fret_render::FontScope,
+    ) -> Result<(), crate::text::ParagraphPaintError> {
+        if scope != self.scope || scope != self.out.font_scope() {
+            return Err(crate::text::ParagraphPaintError::FontScopeMismatch);
+        }
+        Ok(())
+    }
+
+    /// Appends glyphs after checking both the layer and list font namespaces and revisions.
+    /// Without access to raster ink bounds, glyph damage conservatively covers the active clip.
+    pub fn push_glyph_run_checked(
+        &mut self,
+        scope: fret_render::FontScope,
+        glyphs: &[fret_render::PositionedGlyph],
+        origin: [f32; 2],
+        color: Color,
+        is_private: bool,
+    ) -> Result<(), crate::text::ParagraphPaintError> {
+        use fret_render::GlyphRunSource;
+        self.check_scope(scope)?;
+        let clip = self.state.clip;
+        if glyphs.is_empty() || !isolation::has_area(clip) || color.a * self.state.opacity <= 0.0 {
+            return Ok(());
+        }
+        let source = self.out.append_glyphs_at(glyphs, origin);
+        let source = match source {
+            GlyphRunSource::Text { start, count } if is_private => {
+                GlyphRunSource::PrivateText { start, count }
+            }
+            other => other,
+        };
+        self.out.push_glyph_pass(
+            source,
+            color.modulate_alpha(self.state.opacity),
+            [0.0; 2],
+            0.0,
+        );
+        self.footprint = Some(
+            self.footprint
+                .and_then(|r| r.bounding_union(clip))
+                .unwrap_or(clip),
+        );
+        Ok(())
+    }
+
+    /// Appends a vector icon fitted to its bounds.
+    pub fn push_icon(&mut self, icon: &Icon, bounds: Rect, color: Color) {
+        if self.record(icon.paint_bounds(bounds, None), color.a) {
+            self.out
+                .push_icon(icon, bounds, color.modulate_alpha(self.state.opacity));
+        }
+    }
+
+    fn scoped<R>(
+        &mut self,
+        state: EditorPaintState,
+        pop: Option<DrawCmd>,
+        draw: impl FnOnce(&mut EditorPaintContext<'_>) -> R,
+    ) -> R {
+        let guard = EditorPaintGuard { out: self.out, pop };
+        let mut inner = EditorPaintContext {
+            out: guard.out,
+            scope: self.scope,
+            state,
+            footprint: self.footprint,
+            parent_footprint: Some(&mut self.footprint),
+        };
+        draw(&mut inner)
+    }
+
+    /// Intersects the current clip with a local rounded rectangle until the callback exits.
+    pub fn with_clip<R>(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        draw: impl FnOnce(&mut EditorPaintContext<'_>) -> R,
+    ) -> R {
+        let rect = if isolation::has_area(rect) {
+            rect
+        } else {
+            Rect::default()
+        };
+        let clip = self
+            .state
+            .clip
+            .intersection(self.state.transform.bounds(rect))
+            .unwrap_or_default();
+        self.out.push(PushClip(ClipShape::Box(ClipBox::new(
+            rect,
+            Corners::all(radius.max(0.0)),
+        ))));
+        self.scoped(EditorPaintState { clip, ..self.state }, Some(PopClip), draw)
+    }
+
+    /// Appends a local transform for the duration of the callback.
+    pub fn with_transform<R>(
+        &mut self,
+        transform: Affine2d,
+        draw: impl FnOnce(&mut EditorPaintContext<'_>) -> R,
+    ) -> R {
+        let state = EditorPaintState {
+            transform: self.state.transform.compose(transform),
+            ..self.state
+        };
+        self.out.push_transform(transform.matrix());
+        self.scoped(state, Some(PopTransform), draw)
+    }
+
+    /// Multiplies per-primitive opacity until the callback exits, without isolating a layer.
+    pub fn with_opacity<R>(
+        &mut self,
+        alpha: f32,
+        draw: impl FnOnce(&mut EditorPaintContext<'_>) -> R,
+    ) -> R {
+        let opacity = self.state.opacity * paint_opacity(alpha);
+        self.scoped(
+            EditorPaintState {
+                opacity,
+                ..self.state
+            },
+            None,
+            draw,
+        )
+    }
+}
+impl std::fmt::Debug for EditorPaintContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditorPaintContext")
+            .field("scope", &self.scope)
+            .field("footprint", &self.footprint)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Extracts and observes a draw list inside an optional profiling scope.
 pub fn extract_profiled(
     tree: &UiTree,

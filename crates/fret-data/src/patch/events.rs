@@ -941,7 +941,15 @@ impl DataStore {
         {
             action.writer = Some(self.writer_authority(*path));
         }
-        if let UiAction::SetPath { phase, .. } = &action.action {
+        if let UiAction::SetPath {
+            phase,
+            path,
+            tx,
+            mode,
+            reason,
+            ..
+        } = &action.action
+        {
             let valid_cancel = *phase == EditPhase::Cancel;
             if !valid_cancel && !action.is_live(tree) {
                 return;
@@ -951,21 +959,41 @@ impl DataStore {
                 &action,
                 action.stamp.as_ref().and_then(|stamp| stamp.edit.as_ref()),
             );
-            if let Some(outcome) = outcome
-                && let (Some(tx), Some(occupant)) = (action.tx(), action.occupant)
-            {
-                staged.push_settlement(
-                    EditSettlement {
+            if let (Some(tx), Some(occupant)) = (action.tx(), action.occupant) {
+                let cancelled = valid_cancel
+                    && tree
+                        .pending_text_proposal(occupant.node, tx, None)
+                        .is_some();
+                if let Some(outcome) =
+                    outcome.or_else(|| cancelled.then_some(SettlementOutcome::Retired))
+                {
+                    let settlement = EditSettlement {
                         tx,
                         occupant,
                         outcome,
-                    },
-                    action.stamp.as_ref(),
-                );
+                    };
+                    self.stage_text_write(tree, *path, settlement);
+                    staged.push_settlement(settlement, action.stamp.as_ref());
+                }
             }
             let Some(routed) = routed else {
                 return;
             };
+            // Native editors have no authored event stamp. Preserve the scalar
+            // proposal when a host record lens rewrites the wire action to its root.
+            if action.edit.is_none()
+                && matches!(&routed, UiAction::SetPath { path: root, .. } if root != path)
+                && action
+                    .text_proposal()
+                    .is_some_and(|edit| edit.tx() == *tx && edit.path() == *path)
+            {
+                action.edit = Some(AuthoredEdit {
+                    mode: mode.clone(),
+                    phase: *phase,
+                    reason: *reason,
+                    tx: *tx,
+                });
+            }
             action.action = routed;
         }
         staged.actions.push(action);

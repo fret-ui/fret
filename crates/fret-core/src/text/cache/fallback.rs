@@ -329,6 +329,7 @@ impl TextShaper {
         style: ResolvedTextStyle<'_>,
         scale: f32,
         regions: &[FontRange<'_>],
+        quantize: bool,
         budget: &mut StyleBudget,
     ) -> RangedBuilder<'a, Brush> {
         let language = style.locale.and_then(|tag| tag.parse::<Language>().ok());
@@ -373,7 +374,7 @@ impl TextShaper {
         };
         let mut builder = self
             .scratch
-            .ranged_builder(&mut self.fonts, text, scale, true);
+            .ranged_builder(&mut self.fonts, text, scale, quantize);
         if let Some(provider) = self.dictionary_provider.as_deref() {
             builder.set_dictionary_provider(Some(provider));
         }

@@ -1,6 +1,8 @@
 //! Local controller edits and settlement.
 
 use super::*;
+use crate::frame::EditSettlement;
+use fret_core::TextSettlementStatus;
 
 pub(super) type LocalAddress = (PathId, Option<VectorChannel>);
 
@@ -22,7 +24,146 @@ pub(super) struct LocalEdit {
     current: UiValue,
 }
 
+impl LocalEdit {
+    fn cancel_text(&self, tree: &mut UiTree) {
+        if let Some(occupant) = self.occupant.filter(|id| id.is_live_in(tree)) {
+            let pending = tree
+                .pending_text_proposal(occupant.node, self.owner.tx, Some(EditPhase::Live))
+                .or_else(|| {
+                    tree.pending_text_proposal(occupant.node, self.owner.tx, Some(EditPhase::Begin))
+                });
+            if let Some(pending) = pending {
+                tree.settle_text_edit(pending.receipt(occupant, TextSettlementStatus::Cancelled));
+            }
+        }
+    }
+}
+
 impl DataStore {
+    /// Applies a host answer to the native editor that emitted the action. The host owns
+    /// the write itself and supplies the resulting revision even for an equal value.
+    pub fn acknowledge_text_edit(
+        &mut self,
+        tree: &mut UiTree,
+        action: &UiAction,
+        outcome: crate::WriteReceipt,
+    ) -> bool {
+        if !matches!(
+            action,
+            UiAction::SetPath {
+                phase: EditPhase::Commit | EditPhase::Cancel,
+                ..
+            }
+        ) {
+            return false;
+        }
+        self.acknowledge_proposal(tree, action, None, outcome)
+    }
+
+    /// Applies a receipt only to the exact proposal captured at publication.
+    pub fn acknowledge_published_text_edit(
+        &mut self,
+        tree: &mut UiTree,
+        published: &PublishedAction,
+        outcome: crate::WriteReceipt,
+    ) -> bool {
+        let Some(pending) = published.text_proposal() else {
+            return false;
+        };
+        if !published.is_live(tree)
+            || published.occupant != published.stamp.as_ref().and_then(|s| s.occupant)
+        {
+            return false;
+        }
+        self.acknowledge_proposal(tree, &published.action, Some(pending), outcome)
+    }
+
+    fn acknowledge_proposal(
+        &mut self,
+        tree: &mut UiTree,
+        action: &UiAction,
+        frozen: Option<fret_core::PendingTextEdit>,
+        outcome: crate::WriteReceipt,
+    ) -> bool {
+        let UiAction::SetPath {
+            source,
+            path,
+            tx,
+            seat,
+            surface,
+            phase,
+            ..
+        } = *action
+        else {
+            return false;
+        };
+        if surface.tree != tree.id() {
+            return false;
+        }
+        let Some(occupant) = tree.occupant_id(source) else {
+            return false;
+        };
+        let Some(pending) = tree.pending_text_proposal(source, tx, Some(phase)) else {
+            return false;
+        };
+        if frozen.is_some_and(|p| p != pending) {
+            return false;
+        }
+        if pending.seat() != tree.seat_stamp(seat)
+            || (pending.path() != path && self.row_source_path(pending.path()) != path)
+        {
+            return false;
+        }
+        let status = match &outcome {
+            _ if phase == EditPhase::Cancel => TextSettlementStatus::Cancelled,
+            Ok((_, revision)) => TextSettlementStatus::Applied {
+                accepted_rev: self.text_write_revision(pending.path(), *revision),
+            },
+            Err(_) => TextSettlementStatus::Rejected,
+        };
+        let mut receipt = pending.receipt(occupant, status);
+        if let Ok((UiValue::Str(text), _)) = outcome
+            && tree.pending_text_edits(source).next_back() == Some(pending)
+            && !tree.secret_text(source)
+            && self.privacy(pending.path()) != Some(PathPrivacy::Secret)
+        {
+            receipt = receipt.with_canonical(text.as_ref());
+        }
+        if !tree.settle_text_edit(receipt) {
+            return false;
+        }
+        if let TextSettlementStatus::Applied { accepted_rev } = status {
+            self.settled_text_writes
+                .insert(pending.path(), (accepted_rev, tx));
+        }
+        true
+    }
+
+    fn text_write_revision(&self, path: PathId, writer_revision: u64) -> u64 {
+        Self::text_binding_revision(&self.state, &self.value_lenses, path, Some(writer_revision))
+            .unwrap_or(writer_revision)
+    }
+
+    // Projection can evaluate a bundle before publication commits. Keep the candidate
+    // provenance in its existing batch so rejecting admission also rolls it back.
+    pub(crate) fn stage_text_write(
+        &mut self,
+        tree: &UiTree,
+        path: PathId,
+        settlement: EditSettlement,
+    ) {
+        if let SettlementOutcome::Applied { revision } = settlement.outcome
+            && tree
+                .pending_text_proposal(settlement.occupant.node, settlement.tx, None)
+                .is_some_and(|edit| edit.path() == path)
+        {
+            let revision = self.text_write_revision(path, revision);
+            if let Some(batch) = &mut self.batch {
+                batch.text_writes.insert(path, (revision, settlement.tx));
+            }
+        }
+    }
+
     pub(crate) fn pool_defaults(&mut self, token: MountToken) -> Option<Box<[(PathId, UiValue)]>> {
         if self.has_structural_reads(token) {
             return None;
@@ -50,14 +191,25 @@ impl DataStore {
         }
         let state = &self.state;
         let belongs = |path| retired.contains(&state.row_source_path(path));
-        self.local_edits.retain(|&(path, _), _| !belongs(path));
+        self.local_edits.retain(|&(path, _), edit| {
+            if !belongs(path) {
+                return true;
+            }
+            edit.cancel_text(tree);
+            false
+        });
         tree.retire_queued_path_edits(|_, path| belongs(path));
     }
 
     pub(crate) fn cancel_mount_edits(&mut self, tree: &mut UiTree, owns: impl Fn(NodeId) -> bool) {
         let tree_id = tree.id();
-        self.local_edits
-            .retain(|_, edit| edit.owner.tree != tree_id || !owns(edit.owner.source));
+        self.local_edits.retain(|_, edit| {
+            if edit.owner.tree != tree_id || !owns(edit.owner.source) {
+                return true;
+            }
+            edit.cancel_text(tree);
+            false
+        });
         tree.retire_queued_path_edits(|source, _| owns(source));
     }
 
@@ -76,9 +228,9 @@ impl DataStore {
         )
     }
 
-    pub(crate) fn retire_local_edit_occupants(&mut self, tree: &UiTree) {
+    pub(crate) fn retire_local_edit_occupants(&mut self, tree: &mut UiTree) {
         self.local_edits.retain(|_, edit| {
-            edit.owner.tree != tree.id()
+            let keep = edit.owner.tree != tree.id()
                 || edit
                     .occupant
                     .is_none_or(|occupant| occupant.is_live_in(tree))
@@ -86,7 +238,11 @@ impl DataStore {
                     matches!(action, UiAction::SetPath {
                         source, seat, tx, phase: EditPhase::Cancel, ..
                     } if (*source, *seat, *tx) == (edit.owner.source, edit.owner.seat, edit.owner.tx))
-                })
+                });
+            if !keep {
+                edit.cancel_text(tree);
+            }
+            keep
         });
     }
 

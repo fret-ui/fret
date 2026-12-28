@@ -491,6 +491,10 @@ fn enabling_secret_mid_session_scrubs_undo_and_redo_on_window_blur() {
         ))
         .unwrap();
     undo(&mut tree, id);
+    assert_eq!(draft(&tree, id), "");
+    tree.set_text_authoritative_str(id, "baseé").unwrap();
+    assert!(tree.paste_text(id, "🔒", ChangeSource::Keyboard));
+    undo(&mut tree, id);
     assert_eq!(draft(&tree, id), "baseé");
     assert!(tree.begin_undo_group(id));
     let _ = tree.dispatch(id, InputEvent::WindowFocus(false), Default::default());
@@ -1129,6 +1133,8 @@ fn secret_range_reads_word_keys_and_undo_do_not_expose_history() {
             ))
         })
         .unwrap();
+    assert!(tree.text_edit(field).unwrap().draft().is_empty());
+    tree.set_text_authoritative_str(field, "abc def").unwrap();
     assert!(tree.set_focus_in(field, field));
     assert_eq!(
         tree.text_for_range_utf16(field, Utf16Range::new(0, 3)),
@@ -1178,6 +1184,8 @@ fn enter_clears_secret_undo_and_redo_without_discarding_the_draft() {
                 ))
             })
             .unwrap();
+        assert!(tree.text_edit(field).unwrap().draft().is_empty());
+        tree.set_text_authoritative_str(field, "a").unwrap();
         bind(&mut tree, field, policy);
         assert!(tree.set_focus_in(field, field));
         commit(&mut tree, field, "b");
@@ -1283,6 +1291,8 @@ fn secret_revision_and_baseline_track_equal_length_edits_and_history() {
             SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
         ))
         .unwrap();
+    assert!(tree.text_edit(id).unwrap().draft().is_empty());
+    tree.set_text_authoritative_str(id, "abc").unwrap();
     assert!(tree.set_focus_in(id, id));
     assert!(tree.mark_secret_baseline(id));
     let initial = tree.text_edit(id).unwrap().content_revision();
@@ -2086,3 +2096,5 @@ fn revision_and_epoch_guard_a_deferred_commit() {
     assert!(!tree.commit_ime_text(id, fresh, "again", ChangeSource::Keyboard));
     assert_eq!(tree.text_edit(id).unwrap().draft(), "n新x😀y");
 }
+
+mod settlement;

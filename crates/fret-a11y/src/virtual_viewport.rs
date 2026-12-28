@@ -24,7 +24,7 @@ pub struct VirtualItem {
     /// Current retained semantic row, a descendant of the container, if mounted.
     pub node: Option<NodeId>,
     /// Optional estimated or measured logical bounds in the container's content coordinates.
-    pub estimated_bounds: Option<fret_render::Rect>,
+    pub estimated_bounds: Option<fret_core::Rect>,
     estimated_bounds_f64: Option<[f64; 4]>,
 }
 
@@ -41,7 +41,7 @@ impl VirtualItem {
 
     /// Attaches estimated or measured logical bounds for unrealized stub projection.
     #[must_use]
-    pub fn with_estimated_bounds(mut self, bounds: fret_render::Rect) -> Self {
+    pub fn with_estimated_bounds(mut self, bounds: fret_core::Rect) -> Self {
         self.estimated_bounds = Some(bounds);
         self.estimated_bounds_f64 = None;
         self
@@ -52,7 +52,7 @@ impl VirtualItem {
     #[must_use]
     pub fn with_estimated_bounds_f64(mut self, x0: f64, y0: f64, x1: f64, y1: f64) -> Self {
         self.estimated_bounds_f64 = Some([x0, y0, x1, y1]);
-        self.estimated_bounds = Some(fret_render::Rect::new(
+        self.estimated_bounds = Some(fret_core::Rect::new(
             x0 as f32,
             y0 as f32,
             (x1 - x0) as f32,
@@ -121,10 +121,7 @@ pub(super) struct WindowItem {
     pub(super) revoked: bool,
 }
 
-fn encode_bounds(
-    rect: Option<fret_render::Rect>,
-    bounds_f64: Option<[f64; 4]>,
-) -> Option<[u64; 4]> {
+fn encode_bounds(rect: Option<fret_core::Rect>, bounds_f64: Option<[f64; 4]>) -> Option<[u64; 4]> {
     let [x0, y0, x1, y1] = if let Some(bounds) = bounds_f64 {
         bounds
     } else {

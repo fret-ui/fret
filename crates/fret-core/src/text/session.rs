@@ -7,7 +7,6 @@ pub(super) struct EditorOwner {
     pub seat: SeatStamp,
 }
 
-#[derive(Debug)]
 pub(super) struct EditorSession {
     pub owner: EditorOwner,
     pub baseline: EditBuffer,
@@ -15,10 +14,11 @@ pub(super) struct EditorSession {
 
 /// Credentials for a deferred input operation against the current document and seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TextInputStamp {
+pub(crate) struct SessionInputStamp {
     pub occupant: OccupantId,
     pub surface: OccupantId,
     pub seat: SeatStamp,
+    binding_generation: u64,
     focus_revision: u64,
     doc_revision: DocRevision,
 }
@@ -87,11 +87,12 @@ impl UiTree {
         root: NodeId,
         seat: SeatId,
         id: NodeId,
-    ) -> Option<TextInputStamp> {
-        Some(TextInputStamp {
+    ) -> Option<SessionInputStamp> {
+        Some(SessionInputStamp {
             occupant: self.occupant_id(id)?,
             surface: self.occupant_id(root)?,
             seat: self.seat_stamp(seat),
+            binding_generation: self.text_value_binding_generation(id)?,
             focus_revision: self.focus_revision_for_seat(seat),
             doc_revision: self.current_text_edit(id)?.doc_revision(),
         })

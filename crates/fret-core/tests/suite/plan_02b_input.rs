@@ -1227,6 +1227,8 @@ fn hostless_clipboard_validates_ime_readonly_secrets_and_the_request_editor() {
                 |node| node.flags = fret_core::semantics::SemanticsFlags::SECRET,
             )))
             .unwrap();
+        assert!(tree.text_edit(root).unwrap().draft().is_empty());
+        tree.set_text_authoritative_str(root, "copy").unwrap();
         assert!(tree.set_text_selection_utf16(root, [0, 4]));
         assert!(key(&mut tree, "C", false).clipboard.is_none());
         assert!(key(&mut tree, "X", false).clipboard.is_none());

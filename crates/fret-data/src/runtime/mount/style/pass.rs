@@ -437,21 +437,30 @@ impl MountedBundle {
                 Some(StagedEditorText::Public(text)) => {
                     let reference = fret_core::runtime::StrRef::from_rom(0, text.len() as u32)
                         .ok_or(rom::INVALID)?;
-                    tree.set_node_text_from_str_ref(id, text.as_bytes(), reference);
+                    if let Some(origin) = store.mounted_text_origin(tree, id) {
+                        tree.apply_bound_editor_text(id, &text, origin);
+                    } else {
+                        if tree.text_edit(id).is_some() {
+                            paint::set_secret_editor_text(tree, id, &text)?;
+                        } else {
+                            tree.set_node_text_from_str_ref(id, text.as_bytes(), reference);
+                        }
+                    }
                 }
                 Some(StagedEditorText::Secret(text)) => {
-                    let (hash, changed) = paint::secret_editor_text_changed(
-                        tree,
-                        id,
-                        &text,
-                        node.projected_text_hash,
-                    );
-                    if changed {
-                        if paint::set_secret_editor_text(tree, id, &text)? {
+                    if let Some(origin) = store.mounted_text_origin(tree, id) {
+                        tree.apply_bound_editor_text(id, &text, origin);
+                        node.projected_text_hash = None;
+                    } else {
+                        let (hash, changed) = paint::secret_editor_text_changed(
+                            tree,
+                            id,
+                            &text,
+                            node.projected_text_hash,
+                        );
+                        if !changed || paint::set_secret_editor_text(tree, id, &text)? {
                             node.projected_text_hash = Some(hash);
                         }
-                    } else {
-                        node.projected_text_hash = Some(hash);
                     }
                 }
                 None => {}
@@ -2118,6 +2127,20 @@ impl<'a> Projection<'a> {
                             else {
                                 return Ok(());
                             };
+                            if let Some(origin) =
+                                input.store.mounted_text_origin(tree.tree(), node.node)
+                            {
+                                if tree.tree().accepted_text_revision(node.node)
+                                    != Some(origin.revision())
+                                {
+                                    let owned = zeroize::Zeroizing::new(resolved.to_owned());
+                                    tree.live()
+                                        .ok_or(rom::INVALID)?
+                                        .apply_bound_editor_text(node.node, &owned, origin);
+                                }
+                                next_hash = None;
+                                return Ok(());
+                            }
                             let (hash, changed) = paint::secret_editor_text_changed(
                                 tree.tree(),
                                 node.node,
@@ -2284,12 +2307,13 @@ impl<'a> Projection<'a> {
                 }
                 return Ok(());
             }
+            let origin = input.store.mounted_text_origin(tree.tree(), node.node);
             return paint::set_text(
                 tree.live().ok_or(rom::INVALID)?,
                 node.node,
                 bundle,
                 value,
-                self.editor.is_some(),
+                (self.editor.is_some(), origin),
                 (node.projected_text_hash, &mut self.projected_text_hash),
                 self.units,
             );

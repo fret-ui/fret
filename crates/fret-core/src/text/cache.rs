@@ -79,7 +79,7 @@ type WidthKey = Option<u32>;
 // adding and subtracting padding and borders. Keep the actual cache key exact.
 const LAYOUT_WIDTH_FLOAT_TOLERANCE: f32 = 1e-3;
 
-fn logical_measure_width(physical: f32, scale: f32) -> f32 {
+pub(super) fn logical_measure_width(physical: f32, scale: f32) -> f32 {
     let logical = physical / scale;
     if logical.is_finite() && scale.is_finite() && scale > 0.0 && logical * scale < physical {
         logical.next_up()
@@ -88,7 +88,7 @@ fn logical_measure_width(physical: f32, scale: f32) -> f32 {
     }
 }
 
-fn break_text_lines(layout: &mut TextLayout, width: WidthKey) {
+pub(super) fn break_text_lines(layout: &mut TextLayout, width: WidthKey) {
     let Some(width) = width.map(f32::from_bits) else {
         layout.break_all_lines(None);
         return;
@@ -129,6 +129,24 @@ const DEFAULT_LAYOUT_BUDGET: usize = 8 * 1024 * 1024;
 const MAX_PLACEHOLDER_BUDGET: usize = 256 * 1024;
 const MEASURE_SCRATCH_BUDGET: usize = 32 * 1024;
 const ELLIPSIS: &str = "…";
+
+pub(super) fn positioned_glyph(
+    glyph: parley::layout::Glyph,
+    font_id: u32,
+    size_px_q4: u16,
+    [dx, dy]: [f32; 2],
+    scale: f32,
+) -> PositionedGlyph {
+    PositionedGlyph {
+        key: GlyphKey {
+            font_id,
+            glyph_id: u16::try_from(glyph.id).unwrap_or(0),
+            size_px_q4,
+        },
+        x: (glyph.x + dx) / scale,
+        y: (glyph.y + dy) / scale,
+    }
+}
 
 fn is_single_line_ellipsis(style: ResolvedTextStyle<'_>) -> bool {
     style.text_overflow.is_ellipsis() && style.max_lines.is_some_and(|lines| lines.get() == 1)
@@ -854,6 +872,16 @@ struct ReshapeTrace {
     overflowed: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ShapeSource<'a> {
+    text: &'a str,
+    spans: &'a [LayoutSpan<'a>],
+    inline_boxes: &'a [super::InlineBox],
+    original: Option<&'a str>,
+    map: Option<&'a DisplayMap>,
+    quantize: bool,
+}
+
 struct TextShaper {
     shape_count: u64,
     #[cfg(test)]
@@ -1080,11 +1108,12 @@ impl TextShaper {
         style: ResolvedTextStyle<'_>,
         scale: f32,
         regions: &[FontRange<'_>],
+        quantize: bool,
         budget: &mut StyleBudget,
     ) -> RangedBuilder<'a, Brush> {
         // Parley quantizes vertical metrics. Glyph advances and pen x remain fractional
         // for the renderer's quarter-pixel x masks, including at fractional surface scales.
-        let mut builder = self.font_builder(text, style, scale, regions, budget);
+        let mut builder = self.font_builder(text, style, scale, regions, quantize, budget);
         builder.set_base_direction(match style.direction {
             TextDirection::Auto | TextDirection::Inherit => BaseDirection::Auto,
             TextDirection::Ltr => BaseDirection::Ltr,
@@ -1396,7 +1425,36 @@ impl TextShaper {
             .into_iter()
             .flat_map(|rich| rich.layout_spans(map, text.len()))
             .collect();
-        let regions = FontRange::for_text(text.len(), &spans);
+        self.build_source(
+            layout,
+            ShapeSource {
+                text,
+                spans: &spans,
+                original: rich.map(|r| r.text.as_str()),
+                inline_boxes: rich.map_or(&[], |r| &r.inline_boxes),
+                map,
+                quantize: true,
+            },
+            style,
+            scale,
+        );
+    }
+
+    fn build_source(
+        &mut self,
+        layout: &mut TextLayout,
+        source: ShapeSource<'_>,
+        style: ResolvedTextStyle<'_>,
+        scale: f32,
+    ) {
+        let ShapeSource {
+            text,
+            spans,
+            inline_boxes,
+            quantize,
+            ..
+        } = source;
+        let regions = FontRange::for_text(text.len(), spans);
         let mut features: SmallVec<[features::FeatureRange; 4]> = regions
             .iter()
             .map(|region| {
@@ -1405,9 +1463,10 @@ impl TextShaper {
                 })
             })
             .collect();
-        let optical_cap_height = rich
-            .filter(|rich| rich.inline_boxes.iter().any(|slot| slot.baseline.is_none()))
-            .map(|_| {
+        let optical_cap_height = inline_boxes
+            .iter()
+            .any(|slot| slot.baseline.is_none())
+            .then(|| {
                 let primary = self.primary_family(style).map(|(font, _)| font);
                 let ratio = primary.and_then(|font| {
                     let face = FontRef::from_index(font.blob.as_ref(), font.index).ok()?;
@@ -1423,18 +1482,12 @@ impl TextShaper {
         for pass in 0..2 {
             self.shape_count = self.shape_count.wrapping_add(1);
             let mut budget = StyleBudget(MAX_STYLE_PUSHES);
-            let mut builder = self.builder(text, style, scale, &regions, &mut budget);
+            let mut builder = self.builder(text, style, scale, &regions, quantize, &mut budget);
             for features in &features {
                 features.apply(&mut builder, &mut budget);
             }
-            run_paint::push_span_metrics(&mut builder, &spans, &mut budget);
-            Self::build_layout(
-                builder,
-                layout,
-                (text, rich, map),
-                (style, scale),
-                optical_cap_height,
-            );
+            run_paint::push_span_metrics(&mut builder, spans, &mut budget);
+            Self::build_layout(builder, layout, source, (style, scale), optical_cap_height);
             if pass != 0
                 || !features::exclude_fallbacks(layout, &mut features, &mut self.fonts.source_cache)
             {
@@ -1446,24 +1499,30 @@ impl TextShaper {
     fn build_layout(
         mut builder: RangedBuilder<'_, Brush>,
         layout: &mut TextLayout,
-        (text, rich, map): (&str, Option<&RichText>, Option<&DisplayMap>),
+        source: ShapeSource<'_>,
         (style, scale): (ResolvedTextStyle<'_>, f32),
         optical_cap_height: Option<f32>,
     ) {
+        let ShapeSource {
+            text,
+            original,
+            inline_boxes,
+            map,
+            ..
+        } = source;
         if let Some(direction) = map.and_then(DisplayMap::base_direction) {
             builder.set_base_direction(direction);
         }
-        if let Some(rich) = rich {
-            if rich.text.contains(RichToken::JOINER) {
-                builder.set_line_break_override(Some(&|context| {
-                    (context.before == RichToken::JOINER || context.after == RichToken::JOINER)
-                        .then_some(false)
-                }));
-            }
+        if original.is_some_and(|text| text.contains(RichToken::JOINER)) {
+            builder.set_line_break_override(Some(&|context| {
+                (context.before == RichToken::JOINER || context.after == RichToken::JOINER)
+                    .then_some(false)
+            }));
+        }
+        if let Some(original) = original.filter(|_| !inline_boxes.is_empty()) {
             let mut inserted = SmallVec::<[usize; 4]>::new();
-            for slot in &rich.inline_boxes {
-                let valid = rich
-                    .text
+            for slot in inline_boxes {
+                let valid = original
                     .get(slot.index..)
                     .is_some_and(|s| s.starts_with('\u{fffc}'))
                     && [slot.width, slot.height]
@@ -1717,6 +1776,7 @@ pub struct TextLayoutCache {
     shared_budget: usize,
     trees: FxHashMap<TreeId, TreeTextInput>,
     font_namespace: u64,
+    dictionary_revision: u64,
 }
 
 /// Full text metrics at the node's laid-out width, before display clipping and elision.
@@ -1822,7 +1882,43 @@ impl TextLayoutCache {
             shared_budget,
             trees: FxHashMap::default(),
             font_namespace: fret_render::next_font_namespace(),
+            dictionary_revision: 0,
         }
+    }
+
+    /// Dictionary generation, also covered by the combined font scope revision.
+    pub fn dictionary_revision(&self) -> u64 {
+        self.dictionary_revision
+    }
+
+    /// Shapes into caller-owned storage with the same fallbacks and feature resolution as retained text.
+    pub fn shape_paragraph(
+        &mut self,
+        request: &super::ParagraphShapeRequest<'_>,
+        out: &mut super::ShapedParagraph,
+    ) {
+        let spans: SmallVec<[LayoutSpan<'_>; 4]> = request.layout_spans().collect();
+        let boxes: SmallVec<[super::InlineBox; 4]> = request.boxes().collect();
+        let style = request
+            .style
+            .resolve(crate::Direction::Ltr, None, DEFAULT_ROOT_FONT_SIZE);
+        out.map = display_map(request.text, style, &[], out.map.take());
+        let source = ShapeSource {
+            text: out.map.as_deref().map_or(request.text, DisplayMap::text),
+            original: Some(request.text),
+            spans: &spans,
+            inline_boxes: &boxes,
+            map: out.map.as_deref(),
+            quantize: request.quantize,
+        };
+        self.shaper
+            .build_source(&mut out.layout, source, style, request.scale_factor);
+        out.install(
+            request,
+            self.font_scope(),
+            self.dictionary_revision,
+            |run| self.shaper.intern(run),
+        );
     }
 
     fn entry_budget(&self) -> usize {
@@ -1873,6 +1969,7 @@ impl TextLayoutCache {
         provider: Option<Arc<dyn DictionaryProvider + Send + Sync>>,
     ) {
         self.shaper.dictionary_provider = provider;
+        self.dictionary_revision += 1;
         self.clear();
         self.bump_font_revision();
     }
@@ -3088,15 +3185,7 @@ impl TextLayoutCache {
                     .glyphs
                     .extend(glyphs.by_ref().take(count).map(|glyph| {
                         advance += glyph.advance;
-                        PositionedGlyph {
-                            key: GlyphKey {
-                                font_id,
-                                glyph_id: u16::try_from(glyph.id).unwrap_or(0),
-                                size_px_q4,
-                            },
-                            x: (glyph.x + dx) / scale,
-                            y: (glyph.y + dy) / scale,
-                        }
+                        positioned_glyph(glyph, font_id, size_px_q4, [dx, dy], scale)
                     }));
                 if styled && first < entry.glyphs.len() {
                     entry.runs.push(GlyphRunPaint::new(
@@ -3933,6 +4022,8 @@ mod tests {
             cache.refresh_editor(&mut tree, id, id).unwrap();
             let edit = tree.text_edit(id).unwrap();
             assert_eq!(edit.draft(), password);
+            assert!(!format!("{edit:?}").contains(password));
+            assert!(!format!("{edit:#?}").contains(password));
             assert_eq!(edit.selection(), 0..password.len());
             if reveal {
                 revealed_layout = edit
@@ -3988,6 +4079,66 @@ mod tests {
                 cache
                     .visit_grapheme_carets(&tree, id, |_, _, _, _| panic!())
                     .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_geometry_matches_retained_spaces_bidi_and_hard_breaks() {
+        use crate::text::{
+            Affinity, ParagraphShapeRequest, ShapedParagraph, TextDirection, WhiteSpace,
+        };
+        let mut tree = UiTree::new();
+        let key = (tree.id(), tree.spawn(NodeKind::Box, NodeStyle::default()));
+        let mut cache = TextLayoutCache::new();
+        cache.register_font_bytes(ttf_noto_sans::REGULAR);
+        cache.register_font_bytes(font_test_data::NOTOSERIFHEBREW_AUTOHINT_METRICS);
+        for text in ["a  b", "אב\nג", "אב\n", "אב 123 abc"] {
+            let style = TextStyle::default().with(|s| {
+                if text.starts_with('a') {
+                    s.white_space = WhiteSpace::Normal;
+                } else {
+                    s.direction = TextDirection::Rtl;
+                    s.white_space = WhiteSpace::PreWrap;
+                }
+            });
+            let mut p = ShapedParagraph::default();
+            cache.shape_paragraph(
+                &ParagraphShapeRequest::new(text, style.clone()).with_max_width(Some(96.)),
+                &mut p,
+            );
+            let entry = cache.shape(
+                key,
+                text.into(),
+                style.resolved(16.),
+                (Some(96.), 1.),
+                TextPresentation::default(),
+                (ShapePurpose::Edit, false),
+            );
+            let geometry = entry.edit_geometry(Rect::new(0., 0., 96., 96.));
+            assert_eq!(
+                p.width(),
+                logical_measure_width(geometry.layout.width(), 1.)
+            );
+            assert_eq!(p.visual_lines().len(), geometry.layout.len());
+            for byte in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+                for affinity in [Affinity::Upstream, Affinity::Downstream] {
+                    let cursor = geometry.selection([byte; 2], [affinity; 2]).focus();
+                    let rect = geometry.caret_rect(cursor);
+                    assert_eq!(p.caret_rect(byte, affinity), Some(rect), "{text:?} {byte}");
+                    let hit = parley::Cursor::from_point(&geometry.layout, rect.x, rect.y + 1.);
+                    assert_eq!(
+                        p.hit_test_point(rect.x, rect.y + 1., false)
+                            .unwrap()
+                            .byte_offset,
+                        geometry.logical(hit).byte
+                    );
+                }
+            }
+            assert_eq!(
+                allocation_counter::measure(|| p.selection_rects(0..text.len(), |_| {}))
+                    .bytes_total,
+                0
             );
         }
     }

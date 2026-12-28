@@ -74,6 +74,16 @@ pub enum TextDecorationStyle {
 }
 
 impl TextDecorationStyle {
+    pub(crate) fn pattern_for_line(self, line: &mut fret_render::Rect) -> fret_render::QuadPattern {
+        let thickness = line.height.max(1.0);
+        line.height = match self {
+            TextDecorationStyle::Wavy => (thickness * 3.0).max(3.5),
+            TextDecorationStyle::Dotted | TextDecorationStyle::Dashed => (thickness * 1.5).max(2.0),
+            TextDecorationStyle::Solid => thickness,
+        };
+        self.to_quad_pattern(None, Some(thickness))
+    }
+
     /// Converts this underline style into a backend-neutral [`fret_render::QuadPattern`].
     #[must_use]
     pub fn to_quad_pattern(

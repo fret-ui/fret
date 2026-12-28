@@ -13,13 +13,31 @@ mod gestures;
 mod history;
 mod ime;
 mod offsets;
+mod paragraph;
+pub use paragraph::*;
 mod pin;
 pub use pin::PinPattern;
 mod reveal;
 mod rich;
 mod semantics;
 mod session;
+mod settlement;
+pub(crate) use settlement::EditorReadbacks;
+pub use settlement::{
+    PendingTextEdit, TextEditReceipt, TextEditSeq, TextReadSource, TextSettlementStatus,
+    TextValueOrigin,
+};
+pub use target::TextInputStamp;
 mod style;
+pub mod target;
+pub use target::{
+    MarkedRange, PreeditClause, PreeditClauseStyle, ProtectedTextInputProjection,
+    ProtectedTextPurpose, PublicTextInputProjection, TextA11yAction, TextA11yProjectionMeta,
+    TextA11yRunRef, TextA11ySelection, TextA11ySource, TextCompositionStamp, TextContentStamp,
+    TextGeometryPrecision, TextGeometryStamp, TextHitPosition, TextInputError, TextInputOutcome,
+    TextInputProjection, TextInputRequest, TextInputTarget, TextInputWindowSlice, TextRangeBounds,
+    TextRedactionPolicy, TextTargetStamp,
+};
 mod typography;
 mod whitespace;
 
@@ -33,7 +51,8 @@ pub use edit::{grapheme_ceil, grapheme_floor, next_grapheme_boundary, prev_graph
 pub use effect::{TextEffect, TextModifierRange, TextModifierUnit};
 pub use filter::{
     BeforeInputDecision, BeforeInputEvent, BeforeInputHook, BeforeInputKind, BeforeInputPolicy,
-    BeforeInputText, FilterMode, InputCharset,
+    BeforeInputText, FilterMode, InputCharset, InputEdit, InputRejection, InputRewrite,
+    InputRewriter, InputTextContext, InputTransformation, InputValidator,
 };
 pub use geometry::Caret;
 pub use ime::{EnterKeyHint, ImeCommitStamp, ImePurpose, ImeQuery, InputMode, Utf16Range};
@@ -68,7 +87,7 @@ pub use parley::{
     Affinity, Alignment, DictionaryProvider, FontData, FontStyle, FontWeight, GenericFamily,
     InlineBox, LineHeight, OverflowWrap, VerticalAlign, WordBreak,
 };
-pub(crate) use session::TextInputStamp;
+pub(crate) use session::SessionInputStamp;
 pub use typography::{TextOverflow, WhiteSpace};
 
 #[derive(Clone, Copy, Debug)]
@@ -487,27 +506,62 @@ records! {
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct RevisionRange { editor_incarnation: u64, doc_revision: DocRevision, start: usize, end: usize }
-    #[derive()]
-    struct Composition { owned: ime::ImeRange, replaced: buffer::EditBuffer, selection: history::EditSelection }
-    #[derive()]
-    struct TextDocument {
-        offsets: offsets::Offsets, draft: buffer::EditBuffer, selection: history::EditSelection, revision: DocRevision,
-        content_revision: u64, composition: Option<Composition>, history: history::EditHistory,
-        share_source: bool,
-    }
-    #[derive()]
-    /// Sparse editor state. Offsets in the draft are UTF-8 byte indices.
-    pub struct TextEditState {
-        document: TextDocument, occupant_epoch: OccupantEpoch, editor_incarnation: u64,
-        config: Option<TextEditConfig>, session: Option<session::EditorSession>, caret_elapsed: f32,
-        pending_change_echoes: std::collections::VecDeque<buffer::EditBuffer>,
-        selectable: bool, selection_gesture: Option<SelectionGesture>,
-        preferred_x: Option<f32>, published: bool, viewport: EditViewport,
-        ime_commit: ime::ImeCommitState, ime_epoch: u64, text_run_epoch: u64,
-        secret_baseline: Option<buffer::EditBuffer>,
-        before_input: Option<filter::BeforeInputPolicy>,
-    }
 }
+struct Composition {
+    base_revision: u64,
+    owned: ime::ImeRange,
+    replaced: buffer::EditBuffer,
+    selection: history::EditSelection,
+}
+struct TextDocument {
+    offsets: offsets::Offsets,
+    draft: buffer::EditBuffer,
+    selection: history::EditSelection,
+    revision: DocRevision,
+    content_revision: u64,
+    composition: Option<Composition>,
+    history: history::EditHistory,
+    share_source: bool,
+}
+/// Sparse editor state. Offsets in the draft are UTF-8 byte indices.
+pub struct TextEditState {
+    document: TextDocument,
+    occupant_epoch: OccupantEpoch,
+    editor_incarnation: u64,
+    config: Option<TextEditConfig>,
+    session: Option<session::EditorSession>,
+    caret_elapsed: f32,
+    privacy_epoch: u64,
+    protected_state: bool,
+    session_incarnation: u64,
+    settlement: settlement::TextSettlementState,
+    selectable: bool,
+    selection_gesture: Option<SelectionGesture>,
+    preferred_x: Option<f32>,
+    published: bool,
+    viewport: EditViewport,
+    ime_commit: ime::ImeCommitState,
+    ime_epoch: u64,
+    text_run_epoch: u64,
+    secret_baseline: Option<buffer::EditBuffer>,
+    before_input: Option<filter::BeforeInputPolicy>,
+}
+macro_rules! redacted_debug {
+    ($($ty:ty),*) => {$(
+        impl std::fmt::Debug for $ty {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($ty)).finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+redacted_debug!(
+    Composition,
+    TextDocument,
+    TextEditState,
+    session::EditorSession,
+    geometry::EditGeometry
+);
 
 impl Default for TextEditConfig {
     fn default() -> Self {

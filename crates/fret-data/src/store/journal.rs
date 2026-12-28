@@ -46,6 +46,7 @@ pub(super) struct PublicationBatch {
     pub(super) inputs_committed: bool,
     pub(super) new_mounts: FxHashSet<MountToken>,
     checkpoints: Vec<Journal>,
+    pub(super) text_writes: FxHashMap<PathId, (u64, TransactionId)>,
     pub(super) notifications: MountNotifications,
     pub(super) changed_at: FxHashMap<PathId, u64>,
     pub(super) revision: u64,
@@ -91,6 +92,7 @@ impl Default for PublicationBatch {
             inputs_committed: false,
             new_mounts: FxHashSet::default(),
             checkpoints: Vec::new(),
+            text_writes: FxHashMap::default(),
             notifications: FxHashMap::default(),
             changed_at: FxHashMap::default(),
             revision: 0,
@@ -418,6 +420,7 @@ impl DataStore {
     pub(crate) fn commit_publication_inputs(&mut self) {
         let Some(batch) = &mut self.batch else { return };
         batch.inputs_committed = true;
+        self.settled_text_writes.extend(batch.text_writes.drain());
         let mut checkpoints = mem::take(&mut batch.checkpoints);
         let mut notifications = mem::take(&mut batch.notifications);
         for checkpoint in checkpoints.drain(..) {
@@ -512,6 +515,7 @@ impl DataStore {
     }
 
     fn recycle_batch(&mut self, mut batch: PublicationBatch) {
+        batch.text_writes.clear();
         batch.notifications.clear();
         batch.changed_at.clear();
         batch.gpu.clear();

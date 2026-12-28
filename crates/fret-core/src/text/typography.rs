@@ -367,6 +367,12 @@ pub(super) struct VisualGroup {
 
 /// Walk shaped clusters in visual order, keeping each ligature together.
 pub(super) fn visual_groups(line: Line<'_, Brush>) -> impl Iterator<Item = VisualGroup> + '_ {
+    visual_groups_with_runs(line).map(|(group, _)| group)
+}
+
+pub(super) fn visual_groups_with_runs(
+    line: Line<'_, Brush>,
+) -> impl Iterator<Item = (VisualGroup, parley::Run<'_, Brush>)> + '_ {
     let mut x = line.metrics().inline_min_coord + line.metrics().offset;
     let mut glyphs = 0;
     line.runs()
@@ -396,18 +402,18 @@ pub(super) fn visual_groups(line: Line<'_, Brush>) -> impl Iterator<Item = Visua
                     let bytes = cluster.text_range();
                     text = text.start.min(bytes.start)..text.end.max(bytes.end);
                 }
-                Some((advance, count, text, rtl))
+                Some((advance, count, text, run))
             })
         })
-        .map(move |(advance, count, text, is_rtl)| {
+        .map(move |(advance, count, text, run)| {
             let group = VisualGroup {
                 x: x..x + advance,
                 glyphs: glyphs..glyphs + count,
                 text,
-                is_rtl,
+                is_rtl: run.is_rtl(),
             };
             x += advance;
             glyphs += count;
-            group
+            (group, run)
         })
 }

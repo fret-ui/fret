@@ -519,6 +519,8 @@ fn password_editor_does_not_mirror_or_copy_its_draft() {
         .unwrap()
         .set_semantics(Some(semantics))
         .unwrap();
+    assert!(tree.text_edit(editor).unwrap().draft().is_empty());
+    tree.set_text_authoritative_str(editor, "private").unwrap();
     let mut browser = BrowserInput::default();
     assert!(tree.set_text_selection_utf16(editor, [0, 7]));
     let proxy = browser

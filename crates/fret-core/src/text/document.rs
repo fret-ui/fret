@@ -3,7 +3,7 @@ use std::{iter, ops::Range, sync::OnceLock};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use super::{TextInputStamp, edit::adjacent_boundary, grapheme_floor};
+use super::{SessionInputStamp, edit::adjacent_boundary, grapheme_floor};
 use crate::{
     DirtyFlags, NodeId, OccupantEpoch, OccupantId, SeatId, UiTree, semantics::SemanticsFlags,
 };
@@ -110,7 +110,7 @@ struct DocumentSpan {
 
 #[derive(Debug)]
 pub(crate) struct ActiveDocument {
-    input: TextInputStamp,
+    input: SessionInputStamp,
     selection: DocumentSelection,
     span: DocumentSpan,
 }

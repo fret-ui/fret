@@ -826,6 +826,8 @@ fn secret_editor_uses_password_ime_and_only_accepts_clipboard_input() {
             })))
         })
         .unwrap();
+    assert!(tree.text_edit(id).unwrap().draft().is_empty());
+    tree.set_text_authoritative_str(id, "secret").unwrap();
     assert_eq!(
         tree.ime_query(id, &mut TextLayoutCache::new())
             .unwrap()

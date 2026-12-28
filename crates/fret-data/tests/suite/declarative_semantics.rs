@@ -612,10 +612,9 @@ export component Main() { text &editor(value <=> draft using .change, w: 140px, 
     assert_eq!(tree.text_edit(entry).unwrap().draft(), "界");
     assert_eq!(store.get(draft).and_then(UiValue::as_str), Some("old"));
 
+    let stamp = tree.capture_ime_commit(entry).unwrap();
     assert!(store.set(draft, "new from host".into()));
     mounted.flush(&mut tree, &mut store).unwrap();
-    assert_eq!(tree.text_edit(entry).unwrap().draft(), "new from host");
-    assert_eq!(tree.marked_range_utf16(entry), None);
     assert!(
         !tree
             .dispatch(
@@ -625,6 +624,11 @@ export component Main() { text &editor(value <=> draft using .change, w: 140px, 
             )
             .consumed
     );
+    assert!(!tree.has_deferred_text_update(entry));
+    assert_eq!(tree.text_edit(entry).unwrap().draft(), "new from host");
+    assert_eq!(tree.marked_range_utf16(entry), None);
+    assert!(!tree.commit_ime_text(root, stamp, "遅", fret_core::ChangeSource::Keyboard));
+    assert_eq!(tree.text_edit(entry).unwrap().draft(), "new from host");
 }
 
 #[test]

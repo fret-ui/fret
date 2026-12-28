@@ -1968,6 +1968,7 @@ impl UiTree {
                 surface_occupant,
                 tx: Some(proposal.tx),
                 dependency: None,
+                text: None,
                 session_commit: began_session && proposal.phase == EditPhase::Commit,
                 edit: Some(proposal),
             });
@@ -1986,6 +1987,15 @@ impl UiTree {
                 .any(|(_, transfer)| transfer.root == root))
             && self.has_edge_scroll_work_on(root)
             || self.has_gamepad_work_on(root)
+    }
+
+    fn editor_bindings(&self, id: NodeId) -> &[(SmolStr, WriteBinding)] {
+        self.staged_editor_bindings(id).unwrap_or_else(|| {
+            self.input
+                .nodes
+                .get(id)
+                .map_or(&[], |node| node.bindings.as_slice())
+        })
     }
 
     fn input_node(&mut self, id: NodeId, create: bool) -> Option<&mut NodeInput> {
@@ -2114,14 +2124,17 @@ impl UiTree {
         pub fn take_pointer_lock_request(&mut self) -> Option<bool> = self.input.pointer_lock.take();
         /// Replaces this node's two-way property bindings.
         pub fn set_write_bindings(&mut self, id: NodeId, bindings: &[(SmolStr, WriteBinding)]) -> () = {
-            if self
-                .input
-                .nodes
-                .get(id)
-                .map_or(&[][..], |node| node.bindings.as_slice())
-                == bindings
-            {
+            let current = self.editor_bindings(id);
+            if current == bindings {
                 return;
+            }
+            let next = find_write_binding(bindings, "value");
+            let changed = find_write_binding(current, "value") != next;
+            if self.stage_editor_bindings(id, bindings, changed) {
+                return;
+            }
+            if changed {
+                self.rebind_text_value(id, next);
             }
             if let Some(node) = self.input_node(id, !bindings.is_empty()) {
                 if find_write_binding(&node.bindings, "open") != find_write_binding(bindings, "open") {
@@ -2228,7 +2241,7 @@ impl UiTree {
         pub(crate) fn event_action(&self, id: NodeId, event: &EventKind) -> Option<ActionId> =
             Some(self.input.nodes.get(id)?.actions.iter().find(|(name, _)| name == event)?.1);
         pub(crate) fn write_binding(&self, id: NodeId, property: &str) -> Option<WriteBinding> =
-            find_write_binding(&self.input.nodes.get(id)?.bindings, property);
+            find_write_binding(self.editor_bindings(id), property);
         pub(crate) fn open_binding_with_generation(&self, id: NodeId) -> Option<(WriteBinding, u64)> = {
             let node = self.input.nodes.get(id)?;
             Some((find_write_binding(&node.bindings, "open")?, node.open_binding_generation))
@@ -2617,6 +2630,7 @@ impl UiTree {
     /// Advances the seat generation so deferred deliveries can detect the retired session.
     pub fn retire_input_seat(&mut self, seat: SeatId) {
         self.cancel_text_sessions_for_seat(seat);
+        self.retire_text_proposals(seat);
         self.retire_ime_seat(seat);
         let generation = self.input.seat_generations.entry(seat).or_default();
         *generation = generation.wrapping_add(1);

@@ -18,6 +18,70 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
 
 
+class EditorContractTests(unittest.TestCase):
+    def test_core_owns_editor_contracts(self):
+        root = check_boundaries.ROOT / "crates"
+        errors = []
+        check_boundaries.check_editor_contracts({
+            root / "fret-core/src/text.rs": "// pub struct TextEditReceipt {}",
+            root / "fret-host/src/text.rs": "pub trait TextInputTarget {}",
+        }, errors)
+        self.assertTrue(any("TextInputTarget must be owned by fret-core" in e for e in errors))
+        self.assertTrue(any("missing editor contracts" in e and "TextEditReceipt" in e for e in errors))
+        self.assertEqual(check_boundaries.ALLOWED_INTERNAL_DEPS["fret-core"], {"fret-render"})
+        self.assertEqual(check_boundaries.ALLOWED_INTERNAL_DEPS["fret-a11y"], {"fret-core"})
+
+    def test_editor_test_dependencies_cannot_pull_in_higher_layers(self):
+        for owner, dep in (("fret-a11y", "fret-host"), ("fret-core", "fret-data")):
+            errors = []
+            check_boundaries.check_workspace_edges({
+                "name": owner,
+                "manifest_path": check_boundaries.ROOT / "crates" / owner / "Cargo.toml",
+                "dependencies": [{"name": dep, "kind": "dev"}],
+            }, errors)
+            self.assertEqual(len(errors), 1)
+
+    def test_production_editor_reachability_and_kit_duplicates(self):
+        root = check_boundaries.ROOT
+        core = root / "crates/fret-core/src"
+        contracts = "\n".join(f"pub {kind} {name} {{}}" for name, kind in check_boundaries.EDITOR_CONTRACTS.items())
+        for declaration in ["", "#[cfg(test)] mod editor;", "mod editor;"]:
+            errors = []
+            sources = {core / "lib.rs": declaration, core / "editor.rs": contracts}
+            check_boundaries.check_editor_contracts(sources, errors)
+            self.assertEqual(bool(errors), declaration != "mod editor;")
+        for prefix in ["#[cfg(test)] ", ""]:
+            errors = []
+            sources[core / "editor.rs"] = prefix + contracts
+            sources[root / "kits/widget/src/lib.rs"] = "pub trait TextInputTarget {}"
+            check_boundaries.check_editor_contracts(sources, errors)
+            self.assertTrue(any("kits/widget" in error for error in errors))
+            self.assertEqual(any("missing editor" in error for error in errors), bool(prefix))
+
+    def test_indirect_dev_edges_follow_only_production_dependencies(self):
+        package = {"name": "fret-core", "manifest_path": check_boundaries.ROOT / "crates/fret-core/Cargo.toml",
+                   "dependencies": [{"name": "fret-driver", "kind": "dev"}]}
+        for kind in [None, "dev"]:
+            errors = []
+            graph = {"fret-driver": {"dependencies": [{"name": "fret-data", "kind": kind}]}}
+            check_boundaries.check_workspace_edges(package, errors, graph)
+            self.assertEqual(bool(errors), kind is None)
+
+    def test_kit_edges_include_renames_build_and_test_targets(self):
+        for name in ("fret-core", "fret-a11y", "fret-host"):
+            errors = []
+            check_boundaries.check_workspace_edges({
+                "name": name,
+                "manifest_path": check_boundaries.ROOT / "crates" / name / "Cargo.toml",
+                "dependencies": [
+                    {"name": "fret-editor", "rename": "editor", "kind": None},
+                    {"name": "fret-editor", "kind": "build", "target": "cfg(windows)"},
+                    {"name": "arbitrary", "kind": "dev", "path": str(check_boundaries.ROOT / "kits/arbitrary")},
+                ],
+            }, errors)
+            self.assertEqual(len(errors), 3)
+
+
 class CompilerCstTests(unittest.TestCase):
     base = check_boundaries.ROOT / "crates/fret-compiler/src"
 

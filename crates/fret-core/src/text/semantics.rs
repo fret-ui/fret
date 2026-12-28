@@ -239,7 +239,7 @@ impl LineRuns {
     }
 }
 
-fn direction(rtl: bool) -> TextDirection {
+pub(super) fn direction(rtl: bool) -> TextDirection {
     if rtl {
         TextDirection::Rtl
     } else {
@@ -254,12 +254,25 @@ pub(super) fn shape_runs(
     map: Option<&DisplayMap>,
     editor_vertical: Option<[f32; 2]>,
 ) -> Vec<SemanticTextRun> {
+    let mut output = Vec::new();
+    collect_runs(value, layout, origin, map, editor_vertical, &mut output);
+    output
+}
+
+pub(super) fn collect_runs(
+    value: &str,
+    layout: &TextLayout,
+    origin: Rect,
+    map: Option<&DisplayMap>,
+    editor_vertical: Option<[f32; 2]>,
+    output: &mut Vec<SemanticTextRun>,
+) {
+    let first = output.len();
     let scale = layout.scale();
     let mut words = value
         .unicode_word_indices()
         .map(|(byte, _)| byte)
         .peekable();
-    let mut output = Vec::new();
     let mut visual_runs = Vec::new();
     let mut byte = 0;
     for (index, line) in layout.lines().enumerate() {
@@ -306,11 +319,11 @@ pub(super) fn shape_runs(
                     .get(range.clone())
                     .filter(|cluster| !cluster.is_empty())
                 {
-                    spans.fill_gap(&mut output, value, range.start, &mut words);
+                    spans.fill_gap(output, value, range.start, &mut words);
                     if std::mem::take(&mut split) {
-                        spans.split(&mut output, direction);
+                        spans.split(output, direction);
                     }
-                    spans.push(&mut output, cluster, direction, edges, &mut words);
+                    spans.push(output, cluster, direction, edges, &mut words);
                     previous_visual = Some(visual_index);
                 }
                 pen = next;
@@ -322,15 +335,14 @@ pub(super) fn shape_runs(
             let end = line.text_range().end;
             map.map_or(end, |map| map.source_byte(end))
         };
-        spans.fill_gap(&mut output, value, end, &mut words);
+        spans.fill_gap(output, value, end, &mut words);
         byte = spans.run.bytes.end;
         output.push(spans.finish(line.break_reason() == BreakReason::Explicit));
     }
-    if output.is_empty() {
+    if output.len() == first {
         let bounds = Rect::new(origin.x, origin.y, 0.0, origin.height);
         let mut spans = LineRuns::new(0, 0, bounds, direction(layout.is_rtl()));
-        spans.fill_gap(&mut output, value, value.len(), &mut words);
+        spans.fill_gap(output, value, value.len(), &mut words);
         output.push(spans.finish(false));
     }
-    output
 }

@@ -281,18 +281,35 @@ impl PublishedAction {
     /// backend for dispatch when several entries share a surface.
     pub fn resolve_write(&self, tree: &UiTree, store: &DataStore) -> Option<UiAction> {
         let UiAction::SetPath {
-            path, phase, tx, ..
+            source,
+            path,
+            phase,
+            tx,
+            ..
         } = self.action
         else {
             return None;
         };
-        let Some(WriterAuthority::HostPath(bound)) = self.writer else {
-            return None;
+        let writer = self.writer?;
+        let bound = match writer {
+            WriterAuthority::HostPath(bound) => bound,
+            WriterAuthority::ProjectedHostPath { local, host }
+                if store.row_source_path(local) == host
+                    && self.occupant == tree.occupant_id(source)
+                    && self.occupant.is_some()
+                    && self.text_proposal().is_none_or(|p| {
+                        p.path() == local && p.tx() == tx && p.phase() == phase
+                    })
+                    && self.is_live(tree)
+                    && store.writer_authority(local) == writer =>
+            {
+                local
+            }
+            _ => return None,
         };
         if self.action.surface().tree != tree.id()
             || !self.is_deliverable_in(tree)
-            || (phase != EditPhase::Cancel
-                && store.writer_authority(bound) != WriterAuthority::HostPath(bound))
+            || (phase != EditPhase::Cancel && store.writer_authority(bound) != writer)
         {
             return None;
         }

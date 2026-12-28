@@ -1017,3 +1017,131 @@ impl MountPublication for BasePublication<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod text_publication_tests {
+    use super::*;
+    use fret_core::{ChangeSource, InputEvent, KeyCode, KeyStroke, TextValueOrigin};
+    use fret_data::{MountId, parse_blueprint, patch::MountOptions};
+
+    struct FailingPublication<'a> {
+        base: BasePublication<'a>,
+        commits: usize,
+        fail_pool: bool,
+        editor: NodeId,
+    }
+
+    impl MountPublication for FailingPublication<'_> {
+        fn try_commit(
+            &mut self,
+            tree: &mut UiTree,
+            store: &mut DataStore,
+            mount: &mut MountedBlueprint,
+            presence: &[NodeId],
+            receipts: &[EditSettlement],
+        ) -> Result<(), BlueprintError> {
+            self.commits += 1;
+            if self.commits == 2 {
+                return Err(BlueprintError::new(Default::default(), "second mount"));
+            }
+            let path = tree.text_value_binding(self.editor).unwrap().path;
+            assert!(!receipts.is_empty());
+            tree.apply_bound_editor_text(self.editor, "external", TextValueOrigin::new(path, 99));
+            if self.fail_pool {
+                self.base
+                    .replacement_pools
+                    .push((mount.root_instance(), Default::default()));
+                super::super::tree_view::pool_reload::FAIL_POOL_PUBLISH.set(true);
+            }
+            self.base.try_commit(tree, store, mount, presence, receipts)
+        }
+    }
+
+    #[test]
+    fn failed_second_mount_or_pool_publish_keeps_native_editor_and_undo() {
+        for fail_pool in [false, true] {
+            let mut tree = UiTree::new();
+            let mut store = DataStore::new();
+            let mut controls = BaseRuntime::default();
+            let mut mount = |name: &str| {
+                controls
+                    .mount(
+                        &mut tree,
+                        &mut store,
+                        parse_blueprint(
+                            r#"@fret(1)
+export component Main(inout caption: String = state("seed")) {
+    text_input &editor(value <=>? caption using .change)
+}"#,
+                        )
+                        .unwrap(),
+                        "Main",
+                        MountOptions {
+                            namespace: Some(MountId(name.into())),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
+            };
+            let mut first = mount("one");
+            let mut second = mount("two");
+            let root = first.root();
+            let editor = tree.children(root)[0];
+            assert!(tree.set_focus_in(root, editor));
+            assert!(tree.set_text_selection_utf16(editor, [4, 4]));
+            assert!(tree.paste_text(root, "!", ChangeSource::Keyboard));
+            let revision = tree.accepted_text_revision(editor);
+            let doc = tree.text_edit(editor).unwrap().doc_revision();
+            let proposals = tree.pending_text_edits(editor).collect::<Vec<_>>();
+            assert_eq!(proposals.len(), 1);
+            let mut controller = FailingPublication {
+                base: BasePublication::new(&mut controls),
+                commits: 0,
+                fail_pool,
+                editor,
+            };
+            let error = store
+                .publish_mounts_with(
+                    &mut tree,
+                    [&mut first, &mut second],
+                    None,
+                    true,
+                    &mut controller,
+                )
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(if fail_pool {
+                    "tree pool"
+                } else {
+                    "second mount"
+                }),
+                "{error}"
+            );
+            assert_eq!(controller.commits, if fail_pool { 1 } else { 2 });
+            assert_eq!(tree.text_edit(editor).unwrap().draft(), "seed!");
+            assert_eq!(tree.text_edit(editor).unwrap().doc_revision(), doc);
+            assert_eq!(tree.accepted_text_revision(editor), revision);
+            assert_eq!(
+                tree.pending_text_edits(editor).collect::<Vec<_>>(),
+                proposals
+            );
+            assert!(tree.last_text_settlement(editor).is_none());
+            let stroke = KeyStroke::logical(
+                KeyCode::Character("z".into()),
+                tree.shortcut_platform().primary_modifiers(),
+            );
+            assert!(
+                tree.dispatch(
+                    root,
+                    InputEvent::KeyDown {
+                        stroke,
+                        repeat: false
+                    },
+                    Default::default()
+                )
+                .consumed
+            );
+            assert_eq!(tree.text_edit(editor).unwrap().draft(), "seed");
+        }
+    }
+}

@@ -453,7 +453,6 @@ pub struct Caret {
     pub affinity: Affinity,
 }
 
-#[derive(Debug)]
 pub(super) struct EditGeometry {
     pub(super) layout: Arc<TextLayout>,
     pub(super) size: [f32; 2],
@@ -526,40 +525,14 @@ impl EditGeometry {
     }
 
     pub(super) fn caret_rect(&self, cursor: Cursor) -> Rect {
-        // Attach to the logical neighbor directly. Following a visual
-        // neighbor can jump across an explicit break in an RTL paragraph.
-        let [before, after] = cursor.logical_clusters(&self.layout);
-        let before = before.filter(|cluster| !cluster.is_hard_line_break());
-        let upstream =
-            before.is_some() && (after.is_none() || cursor.affinity() == Affinity::Upstream);
-        if let Some(cluster) = if upstream { before } else { after } {
-            let mut x = cluster
-                .visual_offset()
-                .unwrap_or(cluster.line().metrics().offset);
-            if upstream != cluster.is_rtl() {
-                x += cluster.advance();
-            }
-            return self.line_caret(cluster.line().metrics(), x);
-        }
-        if let Some(line) = self.layout.get(self.layout.len().saturating_sub(1)) {
-            return self.line_caret(line.metrics(), line.metrics().offset);
-        }
-        first_line_caret(Rect::default(), self.font_size)
+        logical_caret(&self.layout, cursor, |metrics, x| {
+            self.line_caret(metrics, x)
+        })
+        .unwrap_or_else(|| first_line_caret(Rect::default(), self.font_size))
     }
 
     pub(super) fn line_caret(&self, metrics: &parley::layout::LineMetrics, x: f32) -> Rect {
-        let r = self.rect(BoundingBox::new(
-            x.into(),
-            metrics
-                .block_min_coord
-                .min(metrics.content_block_min_coord)
-                .into(),
-            (x + self.layout.scale()).into(),
-            metrics
-                .block_max_coord
-                .max(metrics.content_block_max_coord)
-                .into(),
-        ));
+        let r = self.rect(caret_box(metrics, x, self.layout.scale()));
         if r.width > 0.0 {
             Rect {
                 height: positive_or(r.height, self.font_size),
@@ -623,4 +596,43 @@ impl EditGeometry {
             offset.clamp(lo.min(start).min(0.0), (hi.max(end) - view).max(0.0))
         })
     }
+}
+pub(super) fn logical_caret(
+    layout: &TextLayout,
+    cursor: Cursor,
+    line_caret: impl FnOnce(&parley::layout::LineMetrics, f32) -> Rect,
+) -> Option<Rect> {
+    // Attach to the logical neighbor directly. Following a visual
+    // neighbor can jump across an explicit break in an RTL paragraph.
+    let [before, after] = cursor.logical_clusters(layout);
+    let before = before.filter(|cluster| !cluster.is_hard_line_break());
+    let upstream = before.is_some() && (after.is_none() || cursor.affinity() == Affinity::Upstream);
+    if let Some(cluster) = if upstream { before } else { after } {
+        let mut x = cluster
+            .visual_offset()
+            .unwrap_or(cluster.line().metrics().offset);
+        if upstream != cluster.is_rtl() {
+            x += cluster.advance();
+        }
+        return Some(line_caret(cluster.line().metrics(), x));
+    }
+    if let Some(line) = layout.get(layout.len().saturating_sub(1)) {
+        return Some(line_caret(line.metrics(), line.metrics().offset));
+    }
+    None
+}
+
+pub(super) fn caret_box(metrics: &parley::layout::LineMetrics, x: f32, scale: f32) -> BoundingBox {
+    BoundingBox::new(
+        x.into(),
+        metrics
+            .block_min_coord
+            .min(metrics.content_block_min_coord)
+            .into(),
+        (x + scale).into(),
+        metrics
+            .block_max_coord
+            .max(metrics.content_block_max_coord)
+            .into(),
+    )
 }

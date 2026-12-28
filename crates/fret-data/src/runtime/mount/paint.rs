@@ -332,35 +332,42 @@ pub(super) fn set_text(
     node: NodeId,
     bundle: &FretBundle,
     value: vm::ValueRef<'_>,
-    is_editor: bool,
+    (is_editor, origin): (bool, Option<fret_core::TextValueOrigin>),
     (previous_hash, projected_hash): (Option<u64>, &mut Option<u64>),
     units: PixelUnits,
 ) -> Result<(), BundleError> {
     if let Some(text) = value.as_text() {
         if is_editor || tree.text_edit(node).is_some() {
             if let Some(resolved) = text.resolve(tree, bundle.text_bytes()) {
-                let (hash, changed) =
-                    secret_editor_text_changed(tree, node, resolved, previous_hash);
-                if changed {
-                    // Adapter strings live outside tree scratch. Borrow them directly
-                    // when rebinding a selectable label to its next occupant.
-                    let accepted = match text {
-                        vm::Text::Shared(s) | vm::Text::InlineShared { text: s, .. } => {
-                            set_secret_editor_text(tree, node, s)?
-                        }
-                        vm::Text::Borrowed(s) | vm::Text::InlineBorrowed { text: s, .. } => {
-                            set_secret_editor_text(tree, node, s)?
-                        }
-                        vm::Text::Ref(_) | vm::Text::InlineRef { .. } => {
-                            let owned = zeroize::Zeroizing::new(resolved.to_owned());
-                            set_secret_editor_text(tree, node, &owned)?
-                        }
-                    };
-                    if accepted {
+                // Versioned editors must see independent writes even when their bytes
+                // equal a previous projection. Unbound display leaves retain hash caching.
+                let hash = if origin.is_none() {
+                    let (hash, changed) =
+                        secret_editor_text_changed(tree, node, resolved, previous_hash);
+                    if !changed {
                         *projected_hash = Some(hash);
+                        return Ok(());
                     }
+                    Some(hash)
                 } else {
-                    *projected_hash = Some(hash);
+                    None
+                };
+                let apply = |tree: &mut UiTree, text: &str| match origin {
+                    Some(origin) => Ok(tree.apply_bound_editor_text(node, text, origin)),
+                    None => set_secret_editor_text(tree, node, text),
+                };
+                let accepted = match text {
+                    vm::Text::Shared(s) | vm::Text::InlineShared { text: s, .. } => apply(tree, s)?,
+                    vm::Text::Borrowed(s) | vm::Text::InlineBorrowed { text: s, .. } => {
+                        apply(tree, s)?
+                    }
+                    vm::Text::Ref(_) | vm::Text::InlineRef { .. } => {
+                        let owned = zeroize::Zeroizing::new(resolved.to_owned());
+                        apply(tree, &owned)?
+                    }
+                };
+                if accepted {
+                    *projected_hash = hash;
                 }
             }
             return Ok(());

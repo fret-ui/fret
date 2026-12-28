@@ -93,6 +93,7 @@ mod slot_delegation;
 mod streaming_reload;
 #[cfg(feature = "hot-reload")]
 mod surfaces;
+mod text_settlement;
 #[cfg(feature = "hot-reload")]
 mod wave5c_plan22b;
 #[cfg(feature = "hot-reload")]

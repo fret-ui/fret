@@ -46,7 +46,7 @@ impl TextDocument {
 
 impl Default for TextEditState {
     fn default() -> Self {
-        Self::new(OccupantEpoch::INITIAL, SmolStr::default(), false)
+        Self::new(OccupantEpoch::INITIAL, SmolStr::default(), true)
     }
 }
 
@@ -85,10 +85,13 @@ impl TextEditState {
             },
             occupant_epoch,
             editor_incarnation: identity,
+            privacy_epoch: identity,
+            protected_state: !share_source,
+            session_incarnation: 0,
             config: None,
             session: None,
             caret_elapsed: 0.0,
-            pending_change_echoes: std::collections::VecDeque::new(),
+            settlement: Default::default(),
             selectable: false,
             selection_gesture: None,
             preferred_x: None,
@@ -111,6 +114,7 @@ impl TextEditState {
             let len = self.draft().len();
             self.document.draft.replace(0..len, text.as_str())
         };
+        self.settlement.clear_pending();
         self.sync_authoritative(changed);
     }
 
@@ -119,6 +123,7 @@ impl TextEditState {
         self.document.draft.protect();
         let len = self.draft().len();
         let changed = self.document.draft.replace(0..len, text);
+        self.settlement.clear_pending();
         self.sync_authoritative(changed);
     }
 
@@ -134,7 +139,7 @@ impl TextEditState {
         }
     }
 
-    fn reset_document(&mut self, changed: bool) {
+    pub(super) fn reset_document(&mut self, changed: bool) {
         if changed {
             self.document.offsets = Offsets::new(self.draft());
         }
@@ -155,7 +160,6 @@ impl TextEditState {
             EditSelection::at(text.len())
         };
         self.document.history.clear();
-        self.pending_change_echoes.clear();
         self.apply_document(changed, selection);
         if !changed {
             self.invalidate_geometry();
@@ -170,45 +174,13 @@ impl TextEditState {
         });
         self.reset_document(changed);
         self.advance_ime_epoch(ImeCommitState::Retired);
+        self.settlement = Default::default();
         self.occupant_epoch = occupant_epoch;
         self.editor_incarnation = self.doc_revision().0;
         self.secret_baseline = None;
         self.published = false;
         self.viewport = EditViewport::default();
         self.caret_elapsed = 0.0;
-    }
-
-    fn record_change_echo(&mut self, draft: EditBuffer) {
-        const MAX_PENDING_ECHOES: usize = 64;
-        if self.pending_change_echoes.len() >= MAX_PENDING_ECHOES {
-            self.pending_change_echoes.pop_front();
-        }
-        self.pending_change_echoes.push_back(draft);
-    }
-
-    pub(crate) fn protect_shared_text(&mut self) {
-        self.document.share_source = false;
-        self.document.draft.protect();
-        if let Some(session) = &mut self.session {
-            session.baseline.protect();
-        }
-    }
-
-    pub(crate) fn consume_controlled_text_echo(&mut self, text: &str) -> bool {
-        if !self.is_editing() {
-            return false;
-        }
-        if let Some(pos) = self
-            .pending_change_echoes
-            .iter()
-            .position(|entry| entry.as_str() == text)
-        {
-            self.pending_change_echoes.drain(..=pos);
-            return true;
-        }
-        self.session
-            .as_ref()
-            .is_some_and(|session| session.baseline.as_str() == text)
     }
 
     accessors! {
@@ -332,7 +304,7 @@ impl TextEditState {
         }
     }
 
-    fn replace_recorded(
+    pub(super) fn replace_recorded(
         &mut self,
         range: Range<usize>,
         text: &str,
@@ -373,10 +345,16 @@ impl TextEditState {
         if text.is_empty() {
             return text;
         }
-        let count = |byte| self.document.offsets.scalars(self.draft(), byte);
-        let retained =
-            (count(range.start) + (count(self.draft().len()) - count(range.end))).min(maximum);
-        limit_to_scalar_budget(self.draft(), range.start, text, maximum - retained)
+        let (draft, range) = self.replacement_base(range);
+        let count = |byte| {
+            if self.has_deferred() {
+                draft[..byte].chars().count()
+            } else {
+                self.document.offsets.scalars(draft, byte)
+            }
+        };
+        let retained = (count(range.start) + (count(draft.len()) - count(range.end))).min(maximum);
+        limit_to_scalar_budget(&draft, range.start, text, maximum - retained)
     }
 
     fn replay_history(&mut self, direction: HistoryDirection) -> Option<bool> {
@@ -589,7 +567,7 @@ impl UiTree {
             {
                 *authored = SmolStr::default();
             }
-            Some(self.text_edits.entry(id)?.or_insert_with(|| TextEditState::new(epoch, initial, share_source)))
+            Some(self.text_edits.entry(id)?.or_insert_with(|| if secret { TextEditState::new_secret(epoch, &initial) } else { TextEditState::new(epoch, initial, share_source) }))
         };
         pub(crate) fn current_text_edit(&self, id: NodeId) -> Option<&TextEditState> = {
             let edit = self.text_edit(id)?;
@@ -810,6 +788,9 @@ impl UiTree {
             }
         }
         let edit = &mut self.text_edits[id];
+        if discard && edit.has_deferred() && edit.clear_mark() {
+            edit.advance_ime_epoch(ImeCommitState::Superseded);
+        }
         let Some(session) = edit.session.take() else {
             return false;
         };
@@ -823,12 +804,6 @@ impl UiTree {
             edit.retire_pending_ime();
         }
         edit.document.history.finish_groups();
-        if discard
-            || binding.is_none_or(|b| b.commit != CommitPolicy::Change)
-            || commit == Some(CommitPolicy::Blur)
-        {
-            edit.pending_change_echoes.clear();
-        }
         edit.reset_reveal();
         let enabled = edit.config.is_some() || edit.selectable;
         let published = std::mem::take(&mut edit.published);
@@ -994,15 +969,40 @@ impl UiTree {
             let owner = EditorOwner { surface, seat: self.seat_stamp(seat) };
             let Some(edit) = self.text_state_mut(id) else { return false; };
             if edit.selectable && edit.config.is_none() { return false; }
+            edit.session_incarnation = next_identity();
             edit.session = Some(EditorSession { owner, baseline: edit.document.draft.clone() });
             edit.reset_reveal();
             edit.caret_elapsed = 0.0;
             self.mark_dirty(id, DirtyFlags::PAINT | DirtyFlags::A11Y);
             true
         };
-        fn text_action(&mut self, id: NodeId, binding: crate::WriteBinding, phase: EditPhase, source: ChangeSource, reason: ChangeReason, text: SmolStr) -> () =
-            self.emit_path_edit_with_reason(id, binding.path, EditMode::Absolute(UiValue::Str(text.into())), phase, source, reason);
     }
+
+    fn text_action(
+        &mut self,
+        id: NodeId,
+        binding: crate::WriteBinding,
+        phase: EditPhase,
+        source: ChangeSource,
+        reason: ChangeReason,
+        text: SmolStr,
+    ) {
+        let seat = self.seat_stamp(self.event_seat());
+        let fingerprint = self.text_edits[id].settlement.standalone_key(&text);
+        if let Some(tx) = self.emit_path_edit_returning_tx(
+            id,
+            binding.path,
+            EditMode::Absolute(UiValue::Str(text.into())),
+            phase,
+            source,
+            reason,
+        ) {
+            let pending =
+                self.text_edits[id].record_proposal(binding, seat, tx, phase, fingerprint);
+            self.stamp_text_action(id, pending);
+        }
+    }
+
     fn publish_text_change(
         &mut self,
         id: NodeId,
@@ -1016,20 +1016,12 @@ impl UiTree {
             let edit = &mut self.text_edits[id];
             match binding.commit {
                 Change => {
-                    let draft = edit.document.draft.clone();
                     if let Some(session) = &mut edit.session {
-                        session.baseline = draft.clone();
+                        session.baseline.clone_from(&edit.document.draft);
                     }
-                    edit.record_change_echo(draft.clone());
                     if !secret {
-                        self.text_action(
-                            id,
-                            binding,
-                            EditPhase::Commit,
-                            source,
-                            reason,
-                            draft.as_str().into(),
-                        );
+                        let draft = edit.draft().into();
+                        self.text_action(id, binding, EditPhase::Commit, source, reason, draft);
                     }
                 }
                 Session if !secret => {
@@ -1137,6 +1129,9 @@ impl UiTree {
         text: &str,
     ) -> Result<(), crate::TreeError> {
         self.links.get(id).ok_or(crate::TreeError::MissingNode)?;
+        if self.stage_authoritative_text(id, text) {
+            return Ok(());
+        }
         self.refresh_text_occupant(id);
         if self.secret_text(id) && matches!(self.kinds.get(id), Some(NodeKind::Text(_))) {
             self.kinds.clear_cached_text(id);
@@ -1192,26 +1187,19 @@ impl UiTree {
             self.set_text_authoritative(id, text)?;
             return Ok(true);
         }
-        let editing = self.text_edits[id].is_editing();
-        if !editing {
-            if self.text_edits[id].draft() == text {
-                if self.secret_text(id) {
-                    self.sync_text_draft(id);
-                }
-                return Ok(false);
+        if self.stage_editor_readback(id, text, None) {
+            return Ok(false);
+        }
+        let binding = self.write_binding(id, "value");
+        let edit = &mut self.text_edits[id];
+        if !edit.accepts_readback(binding) || edit.consume_standalone_echo(text) {
+            return Ok(false);
+        }
+        if !edit.is_editing() && edit.draft() == text {
+            if self.secret_text(id) {
+                self.sync_text_draft(id);
             }
-        } else {
-            let edit = &self.text_edits[id];
-            let accepts_update = self.write_binding(id, "value").map_or_else(
-                || edit.config().is_some() && !edit.composing() && edit.is_draft_unmodified(),
-                |binding| binding.commit == crate::CommitPolicy::Change,
-            );
-            if !accepts_update {
-                return Ok(false);
-            }
-            if self.text_edits[id].consume_controlled_text_echo(text) {
-                return Ok(false);
-            }
+            return Ok(false);
         }
         let secret = self.secret_text(id);
         let edit = &mut self.text_edits[id];
@@ -1259,21 +1247,26 @@ impl UiTree {
         let Some(policy) = edit.before_input.as_ref() else {
             return BeforeInputDecision::Accept;
         };
-        let draft = edit.draft();
-        let total_scalars = edit.document.offsets.scalars(draft, draft.len());
-        let start_scalars = edit.document.offsets.scalars(draft, range.start);
-        let end_scalars = edit.document.offsets.scalars(draft, range.end);
-        let replaced_scalars = end_scalars.saturating_sub(start_scalars);
+        let (draft, range) = edit.replacement_base(range);
+        let count = |byte| {
+            if edit.has_deferred() {
+                draft[..byte].chars().count()
+            } else {
+                edit.document.offsets.scalars(draft, byte)
+            }
+        };
+        let total_scalars = count(draft.len());
+        let replaced_scalars = count(range.end) - count(range.start);
         let event = BeforeInputEvent::new(
             input_kind,
             range.clone(),
             candidate,
-            draft,
+            &draft,
             self.secret_text(id),
             total_scalars,
             replaced_scalars,
         );
-        policy.evaluate(&event, draft)
+        policy.evaluate(&event, &draft)
     }
 
     pub(super) fn replace_draft(
@@ -1316,8 +1309,7 @@ impl UiTree {
             return false;
         }
         let time_ns = self.frame_monotonic_ns();
-        let secret = self.secret_text(id);
-        let Some(edit) = self.text_edit_mut(id).filter(|edit| edit.is_editing()) else {
+        let Some(edit) = self.active_text_edit(id) else {
             return false;
         };
         if edit.draft().get(range.clone()).is_none() {
@@ -1325,22 +1317,8 @@ impl UiTree {
         }
         let normalized = single_line_text(edit, text);
         let candidate = normalized.as_deref().unwrap_or(text);
-        let filtered_owned: Option<EditBuffer> = if let Some(policy) = edit.before_input.as_ref() {
-            let draft = edit.draft();
-            let total_scalars = edit.document.offsets.scalars(draft, draft.len());
-            let start_scalars = edit.document.offsets.scalars(draft, range.start);
-            let end_scalars = edit.document.offsets.scalars(draft, range.end);
-            let replaced_scalars = end_scalars.saturating_sub(start_scalars);
-            let event = BeforeInputEvent::new(
-                input_kind,
-                range.clone(),
-                candidate,
-                draft,
-                secret,
-                total_scalars,
-                replaced_scalars,
-            );
-            match policy.evaluate(&event, draft) {
+        let filtered_owned =
+            match self.evaluate_before_input(id, edit, &range, candidate, input_kind) {
                 BeforeInputDecision::Accept => None,
                 BeforeInputDecision::Reject => {
                     if reason == ChangeReason::ImeCommit {
@@ -1350,13 +1328,9 @@ impl UiTree {
                 }
                 BeforeInputDecision::Replace(replacement) => {
                     let buf = replacement.into_buffer();
-                    let sanitized = single_line_text(edit, buf.as_str()).unwrap_or(buf);
-                    Some(sanitized)
+                    Some(single_line_text(edit, buf.as_str()).unwrap_or(buf))
                 }
-            }
-        } else {
-            None
-        };
+            };
         let filtered = filtered_owned.as_deref().unwrap_or(candidate);
         let text = edit.limit_replacement(&range, filtered);
         self.apply_validated_draft_with_selection(
@@ -1419,7 +1393,8 @@ impl UiTree {
         pub(super) fn active_text_edit(&self, id: NodeId) -> Option<&TextEditState> = self.current_text_edit(id).filter(|edit| edit.is_editing());
         pub(crate) fn selection_edit(&self, id: NodeId) -> Option<&TextEditState> = self.current_text_edit(id).filter(|edit|
             edit.is_editing() || edit.selectable || edit.config.is_some() && self.has_presentation_flag(id, SemanticsFlags::READ_ONLY));
-        pub(crate) fn secret_text(&self, id: NodeId) -> bool = self.display_presentation(id).is_private();
+        /// Whether text from this node must stay out of public actions and receipts.
+        pub fn secret_text(&self, id: NodeId) -> bool = self.display_presentation(id).is_private();
         fn clipboard_selection(&self, root: NodeId, seat: SeatId) -> Option<(NodeId, Range<usize>, &str)> = {
             let id = self.focused_for_seat(seat)?;
             if self.visible_text_seat(root, id) != Some(seat) { return None; }
@@ -2171,7 +2146,7 @@ pub fn next_grapheme_boundary(text: &str, index: usize) -> usize {
 /// Shortens `text` inserted at `range_start` inside `draft` to at most `budget` Unicode scalars
 /// without splitting an extended grapheme cluster (supplying real left context from `draft`).
 pub(super) fn limit_to_scalar_budget<'a>(
-    draft: &str,
+    draft: &dyn super::InputTextContext,
     range_start: usize,
     text: &'a str,
     budget: usize,
@@ -2189,11 +2164,15 @@ pub(super) fn limit_to_scalar_budget<'a>(
     // Regional indicators and combining sequences can join text already in the draft.
     // Supply the real left context on demand without materializing a candidate draft.
     let mut cursor = GraphemeCursor::new(range_start + end, range_start + text.len(), true);
+    let provide = |cursor: &mut GraphemeCursor, at: usize| {
+        let chunk = draft.chunk_before(at);
+        cursor.provide_context(chunk, at - chunk.len());
+    };
     loop {
         match cursor.is_boundary(text, range_start) {
             Ok(true) => return &text[..end],
             Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
-                cursor.provide_context(&draft[..at], 0)
+                provide(&mut cursor, at)
             }
             _ => break,
         }
@@ -2202,7 +2181,7 @@ pub(super) fn limit_to_scalar_budget<'a>(
         match cursor.prev_boundary(text, range_start) {
             Ok(Some(at)) => return &text[..at - range_start],
             Err(unicode_segmentation::GraphemeIncomplete::PreContext(at)) => {
-                cursor.provide_context(&draft[..at], 0)
+                provide(&mut cursor, at)
             }
             _ => return "",
         }
@@ -2305,6 +2284,8 @@ pub(super) mod tests {
                 node.flags = SemanticsFlags::SECRET;
             })))
             .unwrap();
+        assert!(tree.text_edit(first).unwrap().draft().is_empty());
+        tree.set_text_authoritative_str(first, &text).unwrap();
         assert_eq!(tree.text_edit(first).unwrap().draft(), text.as_str());
         assert_ne!(
             tree.text_edit(first).unwrap().draft().as_ptr(),
@@ -2336,6 +2317,9 @@ pub(super) mod tests {
                 SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
             ))
             .unwrap();
+        assert!(tree.text_edit(id).unwrap().draft().is_empty());
+        tree.set_text_authoritative_str(id, baseline).unwrap();
+        assert!(tree.set_text_selection_utf16(id, [baseline.len(); 2]));
         assert!(tree.insert_text(id, id, " with uncommitted edits", ChangeSource::Keyboard));
         let address = tree.text_edit(id).unwrap().draft().as_ptr();
         assert_erased(address, || assert!(tree.cancel_text_editing(id)));
@@ -2370,10 +2354,13 @@ pub(super) mod tests {
                 SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
             ))
             .unwrap();
+        assert!(tree.text_edit(id).unwrap().draft().is_empty());
+        tree.set_text_authoritative_str(id, &source).unwrap();
         let owned = tree.text_edit(id).unwrap().draft().as_ptr();
         assert_ne!(owned, source.as_ptr());
-        tree.node_mut(id).unwrap().set_semantics(None).unwrap();
-        assert_erased(owned, || tree.set_text_authoritative(id, "").unwrap());
+        assert_erased(owned, || {
+            tree.node_mut(id).unwrap().set_semantics(None).unwrap()
+        });
         assert!(tree.text_edit(id).unwrap().draft().is_empty());
     }
 
@@ -2432,6 +2419,10 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(tree.kind(id), Some(&NodeKind::Text(SmolStr::default())));
         assert_eq!(tree.text_content(id).map(|c| c.as_str()), Some(""));
+        assert!(tree.text_edit(id).unwrap().draft().is_empty());
+        let seed = "initial-secret-plaintext-123456";
+        tree.set_text_authoritative_str(id, seed).unwrap();
+        assert!(tree.set_text_selection_utf16(id, [seed.len(); 2]));
         assert_eq!(
             tree.shaping_text_content(id).map(|c| c.as_str()),
             Some("initial-secret-plaintext-123456")

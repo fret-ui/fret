@@ -54,7 +54,7 @@ pub use behaviors::{
     SelectionDelta, TransactionSink, TransactionTargetStatus, WriterAuthority,
 };
 pub use eligibility::NodeEligibility;
-pub use fret_render::SurfaceMapping;
+pub use fret_render::{Rect, SurfaceMapping};
 pub use input::{
     ActionId, ActionInterner, ActiveInputDevice, ActiveTransferDrag, ArenaCandidateId,
     AuthoredEvent, AxisLockConfig, AxisSettings, CandidateState, CaptureIntercept, CaptureRule,
@@ -94,6 +94,7 @@ pub use input::{
 pub use layout::Direction;
 pub use layout::scroll::{OverscanPrewarmBudget, project_fling_snap_target};
 pub use motion_api::{ClockDomain, FlipMode, MotionSampleLease, ValueSmoother};
+pub use paint::EditorPaintContext;
 pub use removals::{RemovalCursor, RemovalLagged};
 pub use resource::{
     AtlasRegion, MaterialPaintLease, ResourceStatus, TextureResolution, TextureResource,
@@ -109,6 +110,10 @@ pub use text::{
     LineDecoration, MarkDecoration, MirrorPolicy, RichSpan, RichSpanHit, RichToken, RichTokenPaint,
     RichTokenVisual, TextDecorationOverlay, TextDecorationStyle, TextModifierRange,
     TextModifierUnit, Utf16Range,
+};
+pub use text::{
+    PendingTextEdit, TextEditReceipt, TextEditSeq, TextInputStamp, TextReadSource,
+    TextSettlementStatus, TextValueOrigin,
 };
 pub use tree::{
     ClipPath, CornerRadiusMode, DirtyFlags, FocusMode, HitMode, ModFrameDiagnostic, ModFrameUsage,

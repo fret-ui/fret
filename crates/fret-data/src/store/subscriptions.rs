@@ -1,6 +1,94 @@
 //! Binding subscriptions, layout feedback, and structural readers.
 
 use super::*;
+use fret_core::TextValueOrigin;
+
+struct TextOrigins<'a> {
+    lenses: &'a FxHashMap<PathId, ValueLens>,
+    writes: &'a FxHashMap<PathId, (u64, TransactionId)>,
+    batch: Option<&'a PublicationBatch>,
+}
+
+impl TextOrigins<'_> {
+    fn origin(
+        &self,
+        state: &StoreState,
+        tree: &UiTree,
+        node: NodeId,
+        path: PathId,
+    ) -> Option<TextValueOrigin> {
+        let revision = DataStore::text_binding_revision(state, self.lenses, path, None)?;
+        let mut origin = TextValueOrigin::new(path, revision);
+        if let Some(generation) = tree.text_value_binding_generation(node) {
+            origin = origin.with_binding_generation(generation);
+        }
+        // A different revision invalidates provenance even for ingress and nested
+        // writes. Comparing at consumption also handles a rolled-back publication.
+        if let Some(&(rev, tx)) = self
+            .batch
+            .and_then(|b| b.text_writes.get(&path))
+            .or_else(|| self.writes.get(&path))
+            && rev == revision
+        {
+            origin = origin.with_settled_tx(tx);
+        }
+        Some(origin)
+    }
+
+    fn apply(
+        &self,
+        state: &StoreState,
+        tree: &mut UiTree,
+        binding: &Binding,
+        value: &UiValue,
+    ) -> bool {
+        let id = binding.node;
+        if binding.prop == "value" && matches!(tree.kind(id), Some(NodeKind::Text(_))) {
+            let origin = if let Some(path) = binding.expr.direct_path() {
+                let Some(origin) = self.origin(state, tree, id, path) else {
+                    return false;
+                };
+                origin
+            } else {
+                TextValueOrigin::expression(binding.expression_id, binding.expression_revision)
+            };
+            return tree.apply_bound_text_value(id, value, origin);
+        }
+        tree.node_mut(id)
+            .is_ok_and(|mut node| node.apply_property(&binding.prop, value))
+    }
+}
+
+impl DataStore {
+    // String lenses share the containing record's clock. A row leaf has its own
+    // revision even when its host writer reports the enclosing list's revision.
+    pub(super) fn text_binding_revision(
+        state: &StoreState,
+        lenses: &FxHashMap<PathId, ValueLens>,
+        path: PathId,
+        writer_revision: Option<u64>,
+    ) -> Option<u64> {
+        let base = lenses.get(&path).map_or(path, |lens| lens.base);
+        if !state.projections.contains_key(&base) && writer_revision.is_some() {
+            return writer_revision;
+        }
+        Some(state.paths.get(state.interner.index(base)?)?.revision)
+    }
+
+    pub(crate) fn mounted_text_origin(
+        &self,
+        tree: &UiTree,
+        node: NodeId,
+    ) -> Option<TextValueOrigin> {
+        let path = tree.text_value_binding(node)?.path;
+        TextOrigins {
+            lenses: &self.value_lenses,
+            writes: &self.settled_text_writes,
+            batch: self.batch.as_ref(),
+        }
+        .origin(&self.state, tree, node, path)
+    }
+}
 
 new_key_type! { pub(super) struct BindingId; }
 type BindingInput<E = BindingExpr> = (SmolStr, E, Option<UiValue>);
@@ -23,7 +111,7 @@ data_records! {
         pub(super) node: NodeId, pub(super) prop: SmolStr, pub(super) expr: BindingExpr,
         // Reverse indices in the same order as the expression's static dependencies.
         readers: SmallVec<[usize; 2]>,
-        previous: Option<UiValue>, privacy_generation: u64, pending: Option<Pending>, pub(super) owner: MountToken,
+        expression_id: u64, expression_revision: u64, previous: Option<UiValue>, privacy_generation: u64, pending: Option<Pending>, pub(super) owner: MountToken,
     }
     [] pub(super) struct TreeSubscriptions {
         pub(super) nodes: SparseSecondaryMap<NodeId, NodeSubscriptions>, pub(super) subs: Subscriptions, pub(super) removed: RemovalCursor,
@@ -149,13 +237,14 @@ impl Subscriptions {
                 node,
                 prop,
                 expr,
-                readers: SmallVec::new(),
+                expression_id: 0, expression_revision: 0, readers: SmallVec::new(),
                 previous: None,
                 privacy_generation,
                 pending: None,
                 owner,
             });
             let binding = &mut self.bindings[id];
+            binding.expression_id = slotmap::Key::data(&id).as_ffi();
             binding.readers = binding
                 .expr.dependencies()
                 .enumerate()
@@ -290,6 +379,9 @@ impl DataStore {
                     .or_insert_with(|| (old.cloned().unwrap_or(Null), rows_changed));
                 return;
             }
+            if self.settled_text_writes.get(&path).is_some_and(|(rev, _)| self.revision(path) != Some(*rev)) {
+                self.settled_text_writes.remove(&path);
+            }
             self.trees.retain(|_, tree| {
                 let live = tree.removed.is_live();
                 if live { tree.subs.changed(path); }
@@ -311,6 +403,7 @@ impl DataStore {
         };
         pub(crate) fn flush_bindings(&mut self, tree: &mut UiTree, derived_evaluated: usize, owner: Option<MountToken>) -> (FlushStats, bool) = {
             let mut stats = FlushStats { derived_evaluated, ..FlushStats::default() };
+            let text_origins = TextOrigins { lenses: &self.value_lenses, writes: &self.settled_text_writes, batch: self.batch.as_ref() };
             let closing = self.batch.as_ref().map_or(&[][..], |batch| &batch.closing_layers);
             let Some(bindings) = self.trees.get_mut(&tree.id()) else { return (stats, false) };
             bindings.prune(tree);
@@ -329,7 +422,9 @@ impl DataStore {
                     let binding = &mut subs.bindings[id];
                     match (binding.prop.as_str(), binding.pending, &binding.previous) {
                         ("value", None | Some(Pending::Seeded), Some(value)) if !in_closing_layer(tree, binding.node, closing) && binding_can_run(tree, binding, &self.mounts) => {
-                            let patched = tree.node_mut(binding.node).is_ok_and(|mut node| node.apply_property("value", value));
+                            // A cached seed predates a pending host write, including blur/enter.
+                            if tree.pending_text_edits(binding.node).len() != 0 { continue; }
+                            let patched = text_origins.apply(&self.state, tree, binding, value);
                             stats.bindings_patched += usize::from(patched);
                         }
                         ("value", ..) => binding.enqueue(id, &mut subs.work),
@@ -367,13 +462,16 @@ impl DataStore {
                         }
                         Err(_) => return false,
                     };
+                    if binding.prop == "value" && binding.expr.direct_path().is_none() && previous.is_none_or(|old| !values_equal(old,&value)) {
+                        binding.expression_revision += 1;
+                    }
                     binding.privacy_generation = self.privacy_generation;
                     let introduces_material = binding.prop == "material"
                         && !matches!(tree.kind(binding.node), Some(NodeKind::Custom { .. }));
                     let was_hidden = matches!(binding.prop.as_str(), "display" | "aria-hidden")
                         && !tree.eligibility(binding.node).is_painted();
                     let patched = crate::asset::patch_texture_resource_binding(tree, binding.node, &binding.prop, &value)
-                        .unwrap_or_else(|| tree.node_mut(binding.node).is_ok_and(|mut node| node.apply_property(&binding.prop, &value)));
+                        .unwrap_or_else(|| text_origins.apply(&self.state, tree, binding, &value));
                     stats.bindings_patched += usize::from(patched);
                     // A reader earlier in the work queue may have parked before its branch opened.
                     revealed |= was_hidden && patched && tree.eligibility(binding.node).is_painted();
@@ -532,6 +630,13 @@ impl DataStore {
                 if let Some(id) = old {
                     subs.remove_binding(id);
                 }
+                // A new editor source must publish its identity even when the seed
+                // matches the previous source byte for byte.
+                let seed = if property == "value" && tree.text_edit(node).is_some() {
+                    None
+                } else {
+                    seed
+                };
                 subs.insert(
                     node,
                     links.owner,

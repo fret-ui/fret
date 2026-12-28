@@ -6,6 +6,7 @@
 pub use accesskit;
 pub use presentation::{SemanticFocus, SemanticPresentation, SemanticTarget};
 pub use scheduler::{A11yFrame, A11yScrollFrame, A11yValueUpdate};
+pub use text::{TextA11yAdapter, WindowedTextProjection};
 pub use virtual_viewport::{VirtualItem, VirtualReveal, VirtualViewport, VirtualWindows};
 
 mod presentation;
@@ -26,6 +27,7 @@ use accesskit::{
     Action, ActionData, ActionRequest, Affine, Node, NodeId as AccessId, Role, ScrollHint, Toggled,
     TreeId, TreeInfo, TreeUpdate,
 };
+use fret_core::Rect;
 use fret_core::{
     NodeEligibility, NodeId, OccupantId, UiTree,
     behaviors::{Interaction, OpeningId},
@@ -37,7 +39,6 @@ use fret_core::{
     },
     text::{TextContent, TextLayoutCache},
 };
-use fret_render::Rect;
 use scheduler::{A11yThrottleScheduler, ScheduledAnnouncement};
 use text::{EditorRevision, PublishedText, without_inline_objects};
 use virtual_viewport::{RevealTarget, Window};
@@ -2505,3 +2506,18 @@ const BOOL_FIELDS: [BoolField; 3] = [
 fn table_like(role: Role) -> bool {
     matches!(role, Role::Table | Role::Grid | Role::TreeGrid)
 }
+
+// Keep the editor seams usable by an ordinary production dependency.
+const _: () = {
+    use fret_core::{
+        EditorPaintContext, TextEditReceipt,
+        text::{ShapedParagraph, TextA11ySource, TextInputTarget},
+    };
+    const _: fn(
+        &mut dyn TextInputTarget,
+        &dyn TextA11ySource,
+        &mut EditorPaintContext<'_>,
+        &ShapedParagraph,
+        TextEditReceipt,
+    ) = |_, _, _, _, _| {};
+};

@@ -209,7 +209,6 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "fret-core",
- "fret-render",
 ]
 
 [[package]]

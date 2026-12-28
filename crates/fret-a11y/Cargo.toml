@@ -20,9 +20,9 @@ workspace = true
 [dependencies]
 accesskit = { workspace = true }
 fret-core = { workspace = true }
-fret-render = { workspace = true }
 
 [dev-dependencies]
+fret-render = { workspace = true }
 accesskit_consumer = { workspace = true }
 fret-base = { workspace = true }
 fret-data = { workspace = true, features = ["source"] }

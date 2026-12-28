@@ -1314,21 +1314,16 @@ export component Row() wraps headless::TreeView::Item {
     );
     ui.tree.release_scroll_write_lease(lease);
 
-    // P1-7: Measuring Tall r12 must NOT wipe offscreen Disabled eligibility for r0; Ctrl+A excludes r0!
+    // Select All must still exclude disabled r0 after measuring the taller r12.
     let control_node = ui.control_node();
     assert!(ui.tree.set_focus_in(root, control_node));
+    let primary = ui.tree.shortcut_platform().primary_modifiers();
     ui.base.dispatch(
         &mut ui.tree,
         &mut ui.store,
         root,
         InputEvent::KeyDown {
-            stroke: KeyStroke::logical(
-                KeyCode::Character("a".into()),
-                fret_core::Modifiers {
-                    ctrl: true,
-                    ..Default::default()
-                },
-            ),
+            stroke: KeyStroke::logical(KeyCode::Character("a".into()), primary),
             repeat: false,
         },
         Default::default(),
@@ -1339,11 +1334,11 @@ export component Row() wraps headless::TreeView::Item {
         .expect("multiple-selection tree accepted list");
     assert!(
         !selected.iter().any(|v| *v == RowKey::from("r0").to_value()),
-        "Ctrl+A must NOT select offscreen template-disabled row r0 after variable measurement: {selected:?}"
+        "Select All must not select offscreen template-disabled row r0 after variable measurement: {selected:?}"
     );
     assert!(
         selected.len() >= 18,
-        "expected enabled rows selected by Ctrl+A, got {}",
+        "expected enabled rows selected by Select All, got {}",
         selected.len()
     );
 }
