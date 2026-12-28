@@ -279,6 +279,18 @@ pub(crate) fn encode(
         .libraries
         .values()
         .flat_map(|lib| &lib.diagnostics)
+        .chain(
+            i.summaries
+                .values()
+                .flat_map(|summary| &summary.diagnostics),
+        )
+        .chain(i.scopes.values().flat_map(|scope| &scope.diagnostics))
+        .chain(i.tables.values().flat_map(|table| &table.diagnostics))
+        .chain(
+            i.typed
+                .values()
+                .filter_map(|body| body.emission_error.as_deref()),
+        )
         .filter(|d| d.severity == crate::Severity::Error)
         .cloned()
         .collect();
@@ -1507,4 +1519,31 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
         asset_paths,
         icon_assets,
     })
+}
+
+#[test]
+fn encode_rejects_failed_sema_before_building_an_image() {
+    let mut inputs = Inputs::default();
+    let diagnostic = CompilerDiagnostic::error("E205", "broken.fret", None, "invalid operand");
+    let owner = OwnerId::new(
+        crate::query::FileId::new(1),
+        LocalDefId {
+            kind: ItemKind::Fn,
+            canonical_name: 1,
+            disambiguator: 0,
+        },
+    );
+    inputs.typed.insert(
+        owner,
+        std::sync::Arc::new(sema::expr::TypedBody {
+            emission_error: Some(Box::new(diagnostic.clone())),
+            ..Default::default()
+        }),
+    );
+    // No snapshots or image tables are supplied. The original error must
+    // return before even the first section can be constructed.
+    assert!(
+        matches!(encode(PackageId::new(1),&inputs,&ThemeSkinLut::default()),
+        Err(QueryError::PackageLoad(errors)) if errors == [diagnostic])
+    );
 }

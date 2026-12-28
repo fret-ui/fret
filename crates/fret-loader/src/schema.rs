@@ -32,547 +32,295 @@ pub const CAP_CONTROL: u8 = CAP_SURFACE | CAP_A11Y | CAP_HIT;
 pub const MOD_ALLOWED_CAPS: u8 =
     CAP_PAINT | CAP_COMPOSITE | CAP_TYPOGRAPHY | CAP_TRANSFORM | CAP_MOTION;
 
-/// Closed set of all built-in `@fret(1)` common, element-specific, and `style` properties.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum BuiltinProp {
-    // ── Common: Layout & geometry ──────────────────────────────────────────────
-    /// Width (`w`).
-    W,
-    /// Height (`h`).
-    H,
-    /// Shorthand for equal width and height (`size`).
+/// Source domain with an optional default ABI scalar. Composite expressions
+/// and tag-dependent payloads derive their concrete layout from the typed HIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertyDomain {
+    /// Size.
     Size,
-    /// Minimum width/height layout bound or controller lower bound (`min`).
-    Min,
-    /// Maximum width/height layout bound or controller upper bound (`max`).
-    Max,
-    /// Layout participation mode (`display`).
-    Display,
-    /// Preferred aspect ratio (`aspect_ratio`).
-    AspectRatio,
-    /// Overflow behavior on both axes (`overflow`).
-    Overflow,
-    /// Horizontal overflow behavior (`overflow_x`).
-    OverflowX,
-    /// Vertical overflow behavior (`overflow_y`).
-    OverflowY,
-    /// Scroll overscroll chaining policy (`overscroll`).
-    Overscroll,
-    /// Nullable scroll overshoot and rebound settings (`scroll_bounce`).
-    ScrollBounce,
-    /// Text and logical layout direction (`direction`).
-    Direction,
-    /// Flex line wrapping (`wrap`).
-    Wrap,
-    /// Sibling stacking order (`z_index`).
-    ZIndex,
-    /// Cross-axis alignment (`align`).
-    Align,
-    /// Horizontal alignment (`align_x`).
-    AlignX,
-    /// Vertical alignment (`align_y`).
-    AlignY,
-    /// Main-axis distribution (`distribute`).
-    Distribute,
-    /// Cross-axis stretch toggle (`cross_stretch`).
-    CrossStretch,
-    /// Self cross-axis alignment (`self_align`).
-    SelfAlign,
-    /// Self horizontal alignment (`self_align_x`).
-    SelfAlignX,
-    /// Self vertical alignment (`self_align_y`).
-    SelfAlignY,
-    /// Self cross-axis alignment alias (`self_cross_align`).
-    SelfCrossAlign,
-    /// Stack/frame anchor placement (`anchor`).
-    Anchor,
-    /// Inline offset inside stack/frame (`offset_x`).
-    OffsetX,
-    /// Block offset inside stack/frame (`offset_y`).
-    OffsetY,
-    /// Grid column placement (`grid_col`).
-    GridCol,
-    /// Grid row placement (`grid_row`).
-    GridRow,
-    /// Grid column span (`col_span`).
-    ColSpan,
-    /// Grid row span (`row_span`).
-    RowSpan,
-    /// Split-pane layout configuration (`split_scope`).
-    SplitScope,
-    /// Padding shorthand (`pad`).
-    Pad,
-    /// Padding shorthand alias (`padding`).
-    Padding,
-    /// Horizontal padding (`pad_x`).
-    PadX,
-    /// Vertical padding (`pad_y`).
-    PadY,
-    /// Logical inline-start padding (`pad_start`).
-    PadStart,
-    /// Logical inline-end padding (`pad_end`).
-    PadEnd,
-    /// Top padding (`pad_top`).
-    PadTop,
-    /// Bottom padding (`pad_bottom`).
-    PadBottom,
-    /// Margin shorthand (`margin`).
-    Margin,
-    /// Horizontal margin (`margin_x`).
-    MarginX,
-    /// Vertical margin (`margin_y`).
-    MarginY,
-    /// Logical inline-start margin (`margin_start`).
-    MarginStart,
-    /// Logical inline-end margin (`margin_end`).
-    MarginEnd,
-    /// Top margin (`margin_top`).
-    MarginTop,
-    /// Bottom margin (`margin_bottom`).
-    MarginBottom,
-    /// Positioned inset shorthand (`inset`).
-    Inset,
-    /// Logical inline-start inset (`inset_start`).
-    InsetStart,
-    /// Logical inline-end inset (`inset_end`).
-    InsetEnd,
-    /// Top inset (`inset_top`).
-    InsetTop,
-    /// Bottom inset (`inset_bottom`).
-    InsetBottom,
-    /// Gap shorthand (`gap`).
-    Gap,
-    /// Horizontal gap (`gap_x`).
-    GapX,
-    /// Vertical gap (`gap_y`).
-    GapY,
-    /// Grid/flex row gap (`row_gap`).
-    RowGap,
-    /// Grid/flex column gap (`column_gap`).
-    ColumnGap,
-
-    // ── Common: Paint, compositing & transforms ────────────────────────────────
-    /// Static skin attachment (`skin`).
-    Skin,
-    /// Background color or gradient (`bg`).
-    Bg,
-    /// Background clip box (`bg_clip`).
-    BgClip,
-    /// Background image (`bg_image`).
-    BgImage,
-    /// Focus/selection outer ring (`outline`).
-    Outline,
-    /// Node opacity (`opacity`).
-    Opacity,
-    /// Per-node pixel snapping toggle (`pixel_snap`).
-    PixelSnap,
-    /// Texture tint multiplier (`tint`).
-    Tint,
-    /// Paint visibility toggle (`visible`).
-    Visible,
-    /// Uniform border shorthand (`border`).
-    Border,
-    /// Logical inline-start border shorthand (`border_start`).
-    BorderStart,
-    /// Logical inline-end border shorthand (`border_end`).
-    BorderEnd,
-    /// Top border shorthand (`border_top`).
-    BorderTop,
-    /// Bottom border shorthand (`border_bottom`).
-    BorderBottom,
-    /// Uniform border color (`border_color`).
-    BorderColor,
-    /// Gradient filling the painted border (`border_gradient`).
-    BorderGradient,
-    /// Border stroke style (`border_style`).
-    BorderStyle,
-    /// Uniform border width (`border_width`).
-    BorderWidth,
-    /// Horizontal border width (`border_x_width`).
-    BorderXWidth,
-    /// Vertical border width (`border_y_width`).
-    BorderYWidth,
-    /// Logical inline-start border width (`border_start_width`).
-    BorderStartWidth,
-    /// Logical inline-end border width (`border_end_width`).
-    BorderEndWidth,
-    /// Physical left border width (`border_left_width`).
-    BorderLeftWidth,
-    /// Physical right border width (`border_right_width`).
-    BorderRightWidth,
-    /// Top border width (`border_top_width`).
-    BorderTopWidth,
-    /// Bottom border width (`border_bottom_width`).
-    BorderBottomWidth,
-    /// Logical inline-start border color (`border_start_color`).
-    BorderStartColor,
-    /// Logical inline-end border color (`border_end_color`).
-    BorderEndColor,
-    /// Physical left border color (`border_left_color`).
-    BorderLeftColor,
-    /// Physical right border color (`border_right_color`).
-    BorderRightColor,
-    /// Top border color (`border_top_color`).
-    BorderTopColor,
-    /// Bottom border color (`border_bottom_color`).
-    BorderBottomColor,
-    /// Uniform corner radius (`radius`).
+    /// Length or the unbounded upper sentinel.
+    UpperBound,
+    /// Keyword.
+    Keyword,
+    /// Length or a relative corner policy.
     Radius,
-    /// Continuous corner curvature (`corner_smoothing`).
-    CornerSmoothing,
-    /// Logical top-start corner radius (`radius_top_start`).
-    RadiusTopStart,
-    /// Logical top-end corner radius (`radius_top_end`).
-    RadiusTopEnd,
-    /// Logical bottom-start corner radius (`radius_bottom_start`).
-    RadiusBottomStart,
-    /// Logical bottom-end corner radius (`radius_bottom_end`).
-    RadiusBottomEnd,
-    /// Backdrop blur radius (`backdrop_blur`).
-    BackdropBlur,
-    /// Declarative alpha mask (`mask`).
-    Mask,
-    /// Foreground Gaussian blur (`filter_blur`).
-    FilterBlur,
-    /// Alpha-contour subtree shadow (`drop_shadow`).
-    DropShadow,
-    /// Backdrop saturation multiplier (`backdrop_saturation`).
-    BackdropSaturation,
-    /// Outer/inset box shadows (`box_shadow`).
-    BoxShadow,
-    /// Clip polygon path (`clip_path`).
-    ClipPath,
-    /// Layer compositing blend mode (`blend_mode`).
-    BlendMode,
-    /// Layer isolation policy (`isolation`).
-    Isolation,
-    /// 4x5 color filter matrix (`color_matrix`).
-    ColorMatrix,
-    /// Filter shorthand (`filter`).
-    Filter,
-    /// Composite visual transform (`transform`).
-    Transform,
-    /// Visual X translation (`x`).
-    X,
-    /// Visual Y translation (`y`).
-    Y,
-    /// In-plane rotation (`rotate`).
-    Rotate,
-    /// Uniform visual scale (`scale`).
-    Scale,
-    /// Horizontal visual scale (`scale_x`).
-    ScaleX,
-    /// Vertical visual scale (`scale_y`).
-    ScaleY,
-    /// Transform pivot tuple (`pivot`).
-    Pivot,
-    /// Horizontal transform origin (`origin_x`).
-    OriginX,
-    /// Vertical transform origin (`origin_y`).
-    OriginY,
-    /// Horizontal RTL mirror toggle (`mirror_rtl`).
-    MirrorRtl,
-
-    // ── Common: Typography & text reveal ───────────────────────────────────────
-    /// Foreground text/icon color (`color`).
-    Color,
-    /// Font family name (`font_family`).
-    FontFamily,
-    /// Font size (`font_size`).
-    FontSize,
-    /// Font weight (`font_weight`).
-    FontWeight,
-    /// Line height (`line_height`).
-    LineHeight,
-    /// Text horizontal alignment (`text_align`).
-    TextAlign,
-    /// Font slant style (`font_style`).
-    FontStyle,
-    /// Numeric glyph figures (`font_numeric`).
-    FontNumeric,
-    /// Letter tracking (`letter_spacing`).
-    LetterSpacing,
-    /// BCP-47 language tag (`lang`).
-    Lang,
-    /// Overflow word wrapping (`overflow_wrap`).
-    OverflowWrap,
-    /// Named text style composite (`text_style`).
-    TextStyle,
-    /// Maximum line clamp (`max_lines`).
-    MaxLines,
-    /// Text truncation policy (`truncate`).
-    Truncate,
-    /// Text outline stroke (`text_outline`).
-    TextOutline,
-    /// Text drop shadow (`text_shadow`).
-    TextShadow,
-    /// Gradient filling text glyphs (`text_gradient`).
-    TextGradient,
-    /// Typography inheritance boundary (`typography_boundary`).
-    TypographyBoundary,
-    /// Fractional text reveal (`visible_ratio`).
-    VisibleRatio,
-    /// Character-count text reveal (`visible_chars`).
-    VisibleChars,
-    /// Shaping vs post-shaping reveal mode (`visible_chars_mode`).
-    VisibleCharsMode,
-    /// Animated text glyph effect (`text_effect`).
-    TextEffect,
-
-    // ── Common: Accessibility, interaction & metadata ──────────────────────────
-    /// Accessibility participation mode (`a11y`).
-    A11y,
-    /// Accessibility label (`a11y_label`).
-    A11yLabel,
-    /// Accessibility role (`a11y_role`).
-    A11yRole,
-    /// Live region politeness (`a11y_live`).
-    A11yLive,
-    /// Invalid state (`a11y_invalid`).
-    A11yInvalid,
-    /// Accessibility description (`a11y_description`).
-    A11yDescription,
-    /// Keyboard shortcut hint (`a11y_keyshortcuts`).
-    A11yKeyshortcuts,
-    /// Accessibility role shorthand (`role`).
-    Role,
-    /// Tab traversal index (`tab_index`).
-    TabIndex,
-    /// Label target handle (`labelled_by`).
-    LabelledBy,
-    /// Description target handle (`described_by`).
-    DescribedBy,
-    /// Accessibility description shorthand (`description`).
-    Description,
-    /// ARIA label (`aria_label`).
-    AriaLabel,
-    /// ARIA labelled-by handle (`aria_labelled_by`).
-    AriaLabelledBy,
-    /// ARIA described-by handle (`aria_described_by`).
-    AriaDescribedBy,
-    /// ARIA labelledby alias (`aria_labelledby`).
-    AriaLabelledby,
-    /// ARIA describedby alias (`aria_describedby`).
-    AriaDescribedby,
-    /// ARIA hidden flag (`aria_hidden`).
-    AriaHidden,
-    /// ARIA invalid state (`aria_invalid`).
-    AriaInvalid,
-    /// ARIA busy state (`aria_busy`).
-    AriaBusy,
-    /// ARIA expanded state (`aria_expanded`).
-    AriaExpanded,
-    /// ARIA required state (`aria_required`).
-    AriaRequired,
-    /// ARIA error-message handle (`aria_errormessage`).
-    AriaErrormessage,
-    /// ARIA keyboard shortcuts (`aria_keyshortcuts`).
-    AriaKeyshortcuts,
-    /// ARIA value text (`aria_valuetext`).
-    AriaValuetext,
-    /// ARIA numeric value (`aria_valuenow`).
-    AriaValuenow,
-    /// ARIA minimum value (`aria_valuemin`).
-    AriaValuemin,
-    /// ARIA maximum value (`aria_valuemax`).
-    AriaValuemax,
-    /// ARIA live politeness (`aria_live`).
-    AriaLive,
-    /// ARIA orientation (`aria_orientation`).
-    AriaOrientation,
-    /// ARIA sort order (`aria_sort`).
-    AriaSort,
-    /// ARIA current token (`aria_current`).
-    AriaCurrent,
-    /// ARIA role description (`aria_roledescription`).
-    AriaRoledescription,
-    /// Pointer hit-test mode (`hit`).
-    Hit,
-    /// Hit-test expansion slop (`hit_slop`).
-    HitSlop,
-    /// Pointer cursor icon or asset (`cursor`).
-    Cursor,
-    /// Focusability policy (`focusable`).
-    Focusable,
-    /// Focusability policy alias (`focus_mode`).
-    FocusMode,
-    /// Autofocus request (`autofocus`).
-    Autofocus,
-    /// Forward focus to target handle (`forward_focus`).
-    ForwardFocus,
-    /// Clear text target handle (`clear_text`).
-    ClearText,
-    /// Stop event propagation (`stop_propagation`).
-    StopPropagation,
-    /// Touch panning policy (`touch_action`).
-    TouchAction,
-    /// Disabled interaction state (`disabled`).
-    Disabled,
-    /// Read-only state (`read_only`).
-    ReadOnly,
-    /// Read-only state alias (`readonly`).
-    Readonly,
-    /// Reconciliation key (`key`).
-    Key,
-    /// Collection row/item key (`item_key`).
-    ItemKey,
-    /// Author-assigned test identifier (`test_id`).
-    TestId,
-    /// Control label metadata (`label`).
-    Label,
-    /// Placeholder text metadata (`placeholder`).
-    Placeholder,
-    /// Inspector row metadata (`inspector_row`).
-    InspectorRow,
-    /// Overlay/disclosure open flag (`open`).
-    Open,
-    /// Selection flag (`selected`).
-    Selected,
-    /// Checked flag (`checked`).
-    Checked,
-    /// Closable flag (`closable`).
-    Closable,
-    /// Dirty state flag (`dirty`).
-    Dirty,
-    /// Expanded state flag (`expanded`).
-    Expanded,
-    /// Floating layer kind (`layer`).
-    Layer,
-    /// Dismiss overlay on Escape (`dismiss_on_escape`).
-    DismissOnEscape,
-    /// Dismiss overlay on backdrop press (`dismiss_on_backdrop`).
-    DismissOnBackdrop,
-    /// Dismiss overlay on focus blur (`dismiss_on_blur`).
-    DismissOnBlur,
-    /// Dismiss overlay on scroll wheel (`dismiss_on_wheel`).
-    DismissOnWheel,
-    /// Enable the hover corridor between a portal panel and its anchor (`safe_corridor`).
-    SafeCorridor,
-    /// Draggable flag (`draggable`).
-    Draggable,
-    /// Drag kind identifier (`drag_kind`).
-    DragKind,
-    /// Drag handle flag (`drag_handle`).
-    DragHandle,
-    /// Drag effect mode (`drag_effect`).
-    DragEffect,
-    /// Drag preview mode (`drag_preview`).
-    DragPreview,
-    /// Accepted drop kinds (`drop_kinds`).
-    DropKinds,
-    /// Drop zone geometry mode (`drop_zones`).
-    DropZones,
-    /// Allow dropping onto UI descendant (`drop_allow_ui_descendant`).
-    DropAllowUiDescendant,
-
-    // ── Element-specific properties ────────────────────────────────────────────
-    /// Flow container direction (`dir`).
-    Dir,
-    /// Flow or scroll axis (`axis`).
-    Axis,
-    /// Flow reverse direction flag (`reverse`).
-    Reverse,
-    /// HUD layer safe-area preset (`safe_area`).
-    SafeArea,
-    /// Grid/virtual column tracks (`cols`).
-    Cols,
-    /// Grid/virtual row tracks (`rows`).
-    Rows,
-    /// Spacer length (`len`).
-    Len,
-    /// Scroll view target key to reveal (`ensure_visible_key`).
-    EnsureVisibleKey,
-    /// Text leaf content (`text`).
-    Text,
-    /// Text/control value (`value`).
-    Value,
-    /// Text content alias (`content`).
-    Content,
-    /// Text selection flag (`selectable`).
-    Selectable,
-    /// Rich text spans (`rich_text`).
+    /// Length or infinite lane tolerance.
+    Tolerance,
+    /// Length or an edge record.
+    Insets,
+    /// Ratio expressed as a numeric paint channel.
+    Opacity,
+    /// RatioScale.
+    RatioScale,
+    /// AssetIcon.
+    AssetIcon,
+    /// AssetImage.
+    AssetImage,
+    /// RichText.
     RichText,
-    /// Rich text spans shorthand (`rich`).
-    Rich,
-    /// Image source asset (`src`).
-    Src,
-    /// Image asset alias (`image`).
-    Image,
-    /// Icon asset (`icon`).
-    Icon,
-    /// Inline vector icon SVG path (`path`).
-    Path,
-    /// Vector icon view box (`view_box`).
-    ViewBox,
-    /// Vector icon fill color (`fill`).
-    Fill,
-    /// Vector icon stroke width (`stroke_width`).
-    StrokeWidth,
-    /// Vector icon fill rule (`fill_rule`).
-    FillRule,
-    /// Vector icon stroke line cap (`stroke_linecap`).
-    StrokeLinecap,
-    /// Vector icon stroke line join (`stroke_linejoin`).
-    StrokeLinejoin,
-    /// Media fit mode (`fit`).
-    Fit,
-    /// Media texture sampling filter (`sampling`).
-    Sampling,
-    /// Sprite/viewport texture handle (`texture`).
-    Texture,
-    /// Sprite/viewport fallback texture handle (`fallback_texture`).
-    FallbackTexture,
-    /// Sprite/viewport fallback color (`fallback_color`).
-    FallbackColor,
-    /// Sprite/viewport UV rect (`uv`).
-    Uv,
-    /// Nine-slice insets (`nine_slice`).
-    NineSlice,
-    /// Nine-slice inset scale (`inset_scale`).
-    InsetScale,
-    /// Nine-slice horizontal stretch mode (`nine_slice_x`).
-    NineSliceX,
-    /// Nine-slice vertical stretch mode (`nine_slice_y`).
-    NineSliceY,
-    /// Nine-slice center omission flag (`omit_center`).
-    OmitCenter,
-    /// Sprite radial fill ratio (`radial_fill`).
-    RadialFill,
-    /// Sprite radial fill start angle (`radial_start_angle`).
-    RadialStartAngle,
-    /// Sprite radial fill direction (`radial_clockwise`).
-    RadialClockwise,
-    /// Viewport interactive pointer flag (`interactive`).
-    Interactive,
-    /// Viewport stretch-shrink flag (`stretch_shrink`).
-    StretchShrink,
-    /// Render slot identifier (`id`).
-    Id,
-
-    // ── Style-block / text-editor paint properties ─────────────────────────────
-    /// Text editor caret color (`caret_color`).
-    CaretColor,
-    /// Text editor selection highlight color (`selection_color`).
-    SelectionColor,
-    /// Text editor placeholder color (`placeholder_color`).
-    PlaceholderColor,
-    /// Explicit toggle state of a button (`aria_pressed`).
-    AriaPressed,
-    /// Backfill holes in masonry lanes.
-    Dense,
-    /// Threshold for tied lanes.
-    FitTolerance,
-    /// Minimum number of wrapped flex lines.
-    MinLines,
+    /// Bool.
+    Bool,
+    /// Int.
+    Int,
+    /// U64.
+    U64,
+    /// Number.
+    Number,
+    /// Ratio.
+    Ratio,
+    /// Color.
+    Color,
+    /// Gradient.
+    Gradient,
+    /// Length.
+    Length,
+    /// String.
+    String,
+    /// Angle.
+    Angle,
+    /// Duration.
+    Duration,
+    /// Structured fields with property-specific validation.
+    Record,
+    /// Grid track list.
+    Tracks,
+    /// Box shadow list.
+    Shadows,
+    /// Opaque typography token.
+    TextStyle,
+    /// Skin application.
+    Skin,
+    /// Color or gradient.
+    Paint,
+    /// Tag-specific payload.
+    Contextual,
+    /// Accessibility references.
+    References,
+    /// Stable string or numeric identity.
+    Key,
+    /// Boolean or keyword.
+    Toggle,
+    /// Keyword or cursor asset.
+    Cursor,
 }
+impl PropertyDomain {
+    /// Default scalar encoding. Structured and policy alternatives lower separately.
+    pub const fn abi_type(self) -> Option<u16> {
+        match self {
+            Self::Size => Some(crate::TY_SIZE_SPEC_ID),
+            Self::UpperBound | Self::Radius | Self::Tolerance | Self::Insets | Self::Length => {
+                Some(crate::TY_LENGTH_ID)
+            }
+            Self::Keyword | Self::U64 => Some(crate::TY_U64_ID),
+            Self::Opacity | Self::Number => Some(crate::TY_NUMBER_ID),
+            Self::RatioScale => Some(crate::TY_RATIO_SCALE_ID),
+            Self::AssetIcon => Some(crate::TY_ASSET_ICON_ID),
+            Self::AssetImage => Some(crate::TY_ASSET_IMAGE_ID),
+            Self::RichText => Some(crate::TY_RICH_TEXT_ID),
+            Self::Bool => Some(crate::TY_BOOL_ID),
+            Self::Int => Some(crate::TY_INT_ID),
+            Self::Ratio => Some(crate::TY_RATIO_ID),
+            Self::Color => Some(crate::TY_COLOR_ID),
+            Self::Gradient => Some(crate::TY_GRADIENT_ID),
+            Self::String => Some(crate::TY_STRING_ID),
+            Self::Angle => Some(crate::TY_ANGLE_ID),
+            Self::Duration => Some(crate::TY_DURATION_ID),
+            Self::Record
+            | Self::Tracks
+            | Self::Shadows
+            | Self::TextStyle
+            | Self::Skin
+            | Self::Paint
+            | Self::Contextual
+            | Self::References
+            | Self::Key
+            | Self::Toggle
+            | Self::Cursor => None,
+        }
+    }
+}
+
+const ROLE_CASES: &[&str] = &[
+    "auto",
+    "box",
+    "text",
+    "textbox",
+    "textarea",
+    "button",
+    "img",
+    "viewport",
+    "custom",
+    "scroll_view",
+    "checkbox",
+    "combobox",
+    "switch",
+    "slider",
+    "separator",
+    "splitter",
+    "scrollbar",
+    "radio",
+    "radiogroup",
+    "radio_group",
+    "listbox",
+    "option",
+    "menu",
+    "menubar",
+    "menu_bar",
+    "menuitem",
+    "menu_item",
+    "menuitemcheckbox",
+    "menu_item_checkbox",
+    "menuitemradio",
+    "menu_item_radio",
+    "toolbar",
+    "tooltip",
+    "meter",
+    "form",
+    "heading",
+    "link",
+    "list",
+    "listitem",
+    "list_item",
+    "grid",
+    "gridcell",
+    "grid_cell",
+    "navigation",
+    "main",
+    "region",
+    "group",
+    "tree",
+    "treeitem",
+    "tree_item",
+    "tablist",
+    "tab_list",
+    "tab",
+    "tabpanel",
+    "tab_panel",
+    "spinbutton",
+    "spin_button",
+    "dialog",
+    "alertdialog",
+    "alert_dialog",
+    "progressbar",
+    "progress_bar",
+    "table",
+    "row",
+    "cell",
+    "columnheader",
+    "column_header",
+    "alert",
+    "status",
+];
+const CURSOR_CASES: &[&str] = &[
+    "auto",
+    "default",
+    "none",
+    "pointer",
+    "text",
+    "crosshair",
+    "grab",
+    "grabbing",
+    "ew_resize",
+    "ns_resize",
+    "nesw_resize",
+    "nwse_resize",
+    "col_resize",
+    "row_resize",
+    "nw_resize",
+    "ne_resize",
+    "sw_resize",
+    "se_resize",
+    "n_resize",
+    "s_resize",
+    "e_resize",
+    "w_resize",
+    "move",
+    "not_allowed",
+    "wait",
+    "progress",
+    "help",
+    "cell",
+    "alias",
+    "copy",
+    "no_drop",
+    "context_menu",
+    "all_scroll",
+    "zoom_in",
+    "zoom_out",
+];
 
 macro_rules! impl_builtin_props {
     (
-        common: [$(($c_var:ident, $c_name:literal)),* $(,)?],
-        element: [$(($e_var:ident, $e_name:literal)),* $(,)?],
-        style_extra: [$(($s_var:ident, $s_name:literal)),* $(,)?],
+        common: [$(($c_var:ident, $c_name:literal, $c_domain:ident, $c_null:literal, $c_cap:expr, $c_hot:literal, $c_doc:literal $(, $c_keywords:expr)?)),* $(,)?],
+        element: [$(($e_var:ident, $e_name:literal, $e_domain:ident, $e_null:literal, $e_cap:expr, $e_hot:literal, $e_doc:literal $(, $e_keywords:expr)?)),* $(,)?],
+        style_extra: [$(($s_var:ident, $s_name:literal, $s_domain:ident, $s_null:literal, $s_cap:expr, $s_hot:literal, $s_doc:literal $(, $s_keywords:expr)?)),* $(,)?],
     ) => {
+        /// Closed set of intrinsic property identities.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum BuiltinProp {
+            $(#[doc = $c_doc] $c_var,)*
+            $(#[doc = $e_doc] $e_var,)*
+            $(#[doc = $s_doc] $s_var,)*
+        }
+        /// Keyword domains shared by semantic checking and authoring tools.
+        pub const BUILTIN_PROPERTY_KEYWORDS: &[(&str, &[&str])] = &[
+            $($(($c_name, $c_keywords),)?)*
+            $($(($e_name, $e_keywords),)?)*
+            $($(($s_name, $s_keywords),)?)*
+            ("ime_purpose", &["normal", "password", "number", "decimal", "email", "url", "phone", "search"]),
+            ("input_mode", &["text", "numeric", "decimal", "search", "email", "url", "none"]),
+            ("enter_key_hint", &["enter", "done", "go", "next", "search", "send"]),
+        ];
         impl BuiltinProp {
+            /// Authored value domain.
+            pub const fn domain(self) -> PropertyDomain {
+                match self {
+                    $(Self::$c_var => PropertyDomain::$c_domain,)*
+                    $(Self::$e_var => PropertyDomain::$e_domain,)*
+                    $(Self::$s_var => PropertyDomain::$s_domain,)*
+                }
+            }
+            /// Whether the wire value can be absent, including structured payloads.
+            pub const fn nullable(self) -> bool {
+                match self {
+                    $(Self::$c_var => $c_null,)*
+                    $(Self::$e_var => $e_null,)*
+                    $(Self::$s_var => $s_null,)*
+                }
+            }
+            /// Capabilities required by a skin or Mod override.
+            pub const fn mod_caps(self) -> u8 {
+                match self {
+                    $(Self::$c_var => $c_cap,)*
+                    $(Self::$e_var => $e_cap,)*
+                    $(Self::$s_var => $s_cap,)*
+                }
+            }
+            /// Whether reload can update presentation in place.
+            pub const fn is_presentation_only(self) -> bool {
+                match self {
+                    $(Self::$c_var => $c_hot,)*
+                    $(Self::$e_var => $e_hot,)*
+                    $(Self::$s_var => $s_hot,)*
+                }
+            }
+            /// Concise authoring documentation.
+            pub const fn summary(self) -> &'static str {
+                match self {
+                    $(Self::$c_var => $c_doc,)*
+                    $(Self::$e_var => $e_doc,)*
+                    $(Self::$s_var => $s_doc,)*
+                }
+            }
+            /// Source domain label for tooling.
+            pub const fn domain_name(self) -> &'static str {
+                match self {
+                    $(Self::$c_var => stringify!($c_domain),)*
+                    $(Self::$e_var => stringify!($e_domain),)*
+                    $(Self::$s_var => stringify!($s_domain),)*
+                }
+            }
+
             /// All built-in properties across common, element-specific, and `style` blocks.
             pub const ALL: &'static [Self] = &[
                 $(Self::$c_var,)*
@@ -621,271 +369,272 @@ macro_rules! impl_builtin_props {
     };
 }
 
+// Identity, spelling, domain, nullable, capabilities, in-place reload, summary, optional keywords.
 impl_builtin_props! {
     common: [
-        (W, "w"),
-        (H, "h"),
-        (Size, "size"),
-        (Min, "min"),
-        (Max, "max"),
-        (Display, "display"),
-        (AspectRatio, "aspect_ratio"),
-        (Overflow, "overflow"),
-        (OverflowX, "overflow_x"),
-        (OverflowY, "overflow_y"),
-        (Overscroll, "overscroll"),
-        (ScrollBounce, "scroll_bounce"),
-        (Direction, "direction"),
-        (Wrap, "wrap"),
-        (ZIndex, "z_index"),
-        (Align, "align"),
-        (AlignX, "align_x"),
-        (AlignY, "align_y"),
-        (Distribute, "distribute"),
-        (CrossStretch, "cross_stretch"),
-        (SelfAlign, "self_align"),
-        (SelfAlignX, "self_align_x"),
-        (SelfAlignY, "self_align_y"),
-        (SelfCrossAlign, "self_cross_align"),
-        (Anchor, "anchor"),
-        (OffsetX, "offset_x"),
-        (OffsetY, "offset_y"),
-        (GridCol, "grid_col"),
-        (GridRow, "grid_row"),
-        (ColSpan, "col_span"),
-        (RowSpan, "row_span"),
-        (SplitScope, "split_scope"),
-        (Pad, "pad"),
-        (Padding, "padding"),
-        (PadX, "pad_x"),
-        (PadY, "pad_y"),
-        (PadStart, "pad_start"),
-        (PadEnd, "pad_end"),
-        (PadTop, "pad_top"),
-        (PadBottom, "pad_bottom"),
-        (Margin, "margin"),
-        (MarginX, "margin_x"),
-        (MarginY, "margin_y"),
-        (MarginStart, "margin_start"),
-        (MarginEnd, "margin_end"),
-        (MarginTop, "margin_top"),
-        (MarginBottom, "margin_bottom"),
-        (Inset, "inset"),
-        (InsetStart, "inset_start"),
-        (InsetEnd, "inset_end"),
-        (InsetTop, "inset_top"),
-        (InsetBottom, "inset_bottom"),
-        (Gap, "gap"),
-        (GapX, "gap_x"),
-        (GapY, "gap_y"),
-        (RowGap, "row_gap"),
-        (ColumnGap, "column_gap"),
-        (Skin, "skin"),
-        (Bg, "bg"),
-        (BgClip, "bg_clip"),
-        (BgImage, "bg_image"),
-        (Outline, "outline"),
-        (Opacity, "opacity"),
-        (PixelSnap, "pixel_snap"),
-        (Tint, "tint"),
-        (Visible, "visible"),
-        (Border, "border"),
-        (BorderStart, "border_start"),
-        (BorderEnd, "border_end"),
-        (BorderTop, "border_top"),
-        (BorderBottom, "border_bottom"),
-        (BorderColor, "border_color"),
-        (BorderGradient, "border_gradient"),
-        (BorderStyle, "border_style"),
-        (BorderWidth, "border_width"),
-        (BorderXWidth, "border_x_width"),
-        (BorderYWidth, "border_y_width"),
-        (BorderStartWidth, "border_start_width"),
-        (BorderEndWidth, "border_end_width"),
-        (BorderLeftWidth, "border_left_width"),
-        (BorderRightWidth, "border_right_width"),
-        (BorderTopWidth, "border_top_width"),
-        (BorderBottomWidth, "border_bottom_width"),
-        (BorderStartColor, "border_start_color"),
-        (BorderEndColor, "border_end_color"),
-        (BorderLeftColor, "border_left_color"),
-        (BorderRightColor, "border_right_color"),
-        (BorderTopColor, "border_top_color"),
-        (BorderBottomColor, "border_bottom_color"),
-        (Radius, "radius"),
-        (CornerSmoothing, "corner_smoothing"),
-        (RadiusTopStart, "radius_top_start"),
-        (RadiusTopEnd, "radius_top_end"),
-        (RadiusBottomStart, "radius_bottom_start"),
-        (RadiusBottomEnd, "radius_bottom_end"),
-        (BackdropBlur, "backdrop_blur"),
-        (Mask, "mask"),
-        (FilterBlur, "filter_blur"),
-        (DropShadow, "drop_shadow"),
-        (BackdropSaturation, "backdrop_saturation"),
-        (BoxShadow, "box_shadow"),
-        (ClipPath, "clip_path"),
-        (BlendMode, "blend_mode"),
-        (Isolation, "isolation"),
-        (ColorMatrix, "color_matrix"),
-        (Filter, "filter"),
-        (Transform, "transform"),
-        (X, "x"),
-        (Y, "y"),
-        (Rotate, "rotate"),
-        (Scale, "scale"),
-        (ScaleX, "scale_x"),
-        (ScaleY, "scale_y"),
-        (Pivot, "pivot"),
-        (OriginX, "origin_x"),
-        (OriginY, "origin_y"),
-        (MirrorRtl, "mirror_rtl"),
-        (Color, "color"),
-        (FontFamily, "font_family"),
-        (FontSize, "font_size"),
-        (FontWeight, "font_weight"),
-        (LineHeight, "line_height"),
-        (TextAlign, "text_align"),
-        (FontStyle, "font_style"),
-        (FontNumeric, "font_numeric"),
-        (LetterSpacing, "letter_spacing"),
-        (Lang, "lang"),
-        (OverflowWrap, "overflow_wrap"),
-        (TextStyle, "text_style"),
-        (MaxLines, "max_lines"),
-        (Truncate, "truncate"),
-        (TextOutline, "text_outline"),
-        (TextShadow, "text_shadow"),
-        (TextGradient, "text_gradient"),
-        (TypographyBoundary, "typography_boundary"),
-        (VisibleRatio, "visible_ratio"),
-        (VisibleChars, "visible_chars"),
-        (VisibleCharsMode, "visible_chars_mode"),
-        (TextEffect, "text_effect"),
-        (A11y, "a11y"),
-        (A11yLabel, "a11y_label"),
-        (A11yRole, "a11y_role"),
-        (A11yLive, "a11y_live"),
-        (A11yInvalid, "a11y_invalid"),
-        (A11yDescription, "a11y_description"),
-        (A11yKeyshortcuts, "a11y_keyshortcuts"),
-        (Role, "role"),
-        (TabIndex, "tab_index"),
-        (LabelledBy, "labelled_by"),
-        (DescribedBy, "described_by"),
-        (Description, "description"),
-        (AriaLabel, "aria_label"),
-        (AriaLabelledBy, "aria_labelled_by"),
-        (AriaDescribedBy, "aria_described_by"),
-        (AriaLabelledby, "aria_labelledby"),
-        (AriaDescribedby, "aria_describedby"),
-        (AriaHidden, "aria_hidden"),
-        (AriaInvalid, "aria_invalid"),
-        (AriaBusy, "aria_busy"),
-        (AriaExpanded, "aria_expanded"),
-        (AriaPressed, "aria_pressed"),
-        (AriaRequired, "aria_required"),
-        (AriaErrormessage, "aria_errormessage"),
-        (AriaKeyshortcuts, "aria_keyshortcuts"),
-        (AriaValuetext, "aria_valuetext"),
-        (AriaValuenow, "aria_valuenow"),
-        (AriaValuemin, "aria_valuemin"),
-        (AriaValuemax, "aria_valuemax"),
-        (AriaLive, "aria_live"),
-        (AriaOrientation, "aria_orientation"),
-        (AriaSort, "aria_sort"),
-        (AriaCurrent, "aria_current"),
-        (AriaRoledescription, "aria_roledescription"),
-        (Hit, "hit"),
-        (HitSlop, "hit_slop"),
-        (Cursor, "cursor"),
-        (Focusable, "focusable"),
-        (FocusMode, "focus_mode"),
-        (Autofocus, "autofocus"),
-        (ForwardFocus, "forward_focus"),
-        (ClearText, "clear_text"),
-        (StopPropagation, "stop_propagation"),
-        (TouchAction, "touch_action"),
-        (Disabled, "disabled"),
-        (ReadOnly, "read_only"),
-        (Readonly, "readonly"),
-        (Key, "key"),
-        (ItemKey, "item_key"),
-        (TestId, "test_id"),
-        (Label, "label"),
-        (Placeholder, "placeholder"),
-        (InspectorRow, "inspector_row"),
-        (Open, "open"),
-        (Selected, "selected"),
-        (Checked, "checked"),
-        (Closable, "closable"),
-        (Dirty, "dirty"),
-        (Expanded, "expanded"),
-        (Layer, "layer"),
-        (DismissOnEscape, "dismiss_on_escape"),
-        (DismissOnBackdrop, "dismiss_on_backdrop"),
-        (DismissOnBlur, "dismiss_on_blur"),
-        (DismissOnWheel, "dismiss_on_wheel"),
-        (SafeCorridor, "safe_corridor"),
-        (Draggable, "draggable"),
-        (DragKind, "drag_kind"),
-        (DragHandle, "drag_handle"),
-        (DragEffect, "drag_effect"),
-        (DragPreview, "drag_preview"),
-        (DropKinds, "drop_kinds"),
-        (DropZones, "drop_zones"),
-        (DropAllowUiDescendant, "drop_allow_ui_descendant"),
+        (W, "w", Size, false, CAP_LAYOUT, true, "Width (`w`)."),
+        (H, "h", Size, false, CAP_LAYOUT, true, "Height (`h`)."),
+        (Size, "size", Size, false, CAP_LAYOUT, true, "Shorthand for equal width and height (`size`)."),
+        (Min, "min", Length, false, CAP_LAYOUT, true, "Minimum width/height layout bound or controller lower bound (`min`)."),
+        (Max, "max", UpperBound, true, CAP_LAYOUT, true, "Maximum width/height layout bound or controller upper bound (`max`)."),
+        (Display, "display", Keyword, false, CAP_LAYOUT, false, "Layout participation mode (`display`).", DisplayKeyword::NAMES),
+        (AspectRatio, "aspect_ratio", Number, true, CAP_LAYOUT, true, "Preferred aspect ratio (`aspect_ratio`)."),
+        (Overflow, "overflow", Keyword, false, CAP_LAYOUT, true, "Overflow behavior on both axes (`overflow`).", OverflowKeyword::NAMES),
+        (OverflowX, "overflow_x", Keyword, false, CAP_LAYOUT, true, "Horizontal overflow behavior (`overflow_x`).", OverflowKeyword::NAMES),
+        (OverflowY, "overflow_y", Keyword, false, CAP_LAYOUT, true, "Vertical overflow behavior (`overflow_y`).", OverflowKeyword::NAMES),
+        (Overscroll, "overscroll", Keyword, false, CAP_LAYOUT, true, "Scroll overscroll chaining policy (`overscroll`).", OverscrollKeyword::NAMES),
+        (ScrollBounce, "scroll_bounce", Record, true, CAP_LAYOUT, true, "Nullable scroll overshoot and rebound settings (`scroll_bounce`)."),
+        (Direction, "direction", Keyword, false, CAP_LAYOUT, true, "Text and logical layout direction (`direction`).", DirectionKeyword::NAMES),
+        (Wrap, "wrap", Toggle, false, CAP_LAYOUT, true, "Flex line wrapping (`wrap`).", FlexWrapKeyword::NAMES),
+        (ZIndex, "z_index", Int, false, CAP_LAYOUT, true, "Sibling stacking order (`z_index`)."),
+        (Align, "align", Keyword, false, CAP_LAYOUT, true, "Cross-axis alignment (`align`).", AlignItemsKeyword::NAMES),
+        (AlignX, "align_x", Keyword, false, CAP_LAYOUT, true, "Horizontal alignment (`align_x`).", AlignAxisKeyword::NAMES),
+        (AlignY, "align_y", Keyword, false, CAP_LAYOUT, true, "Vertical alignment (`align_y`).", AlignAxisKeyword::NAMES),
+        (Distribute, "distribute", Keyword, false, CAP_LAYOUT, true, "Main-axis distribution (`distribute`).", DistributeKeyword::NAMES),
+        (CrossStretch, "cross_stretch", Bool, false, CAP_LAYOUT, true, "Cross-axis stretch toggle (`cross_stretch`)."),
+        (SelfAlign, "self_align", Keyword, false, CAP_LAYOUT, true, "Self cross-axis alignment (`self_align`).", SelfAlignKeyword::NAMES),
+        (SelfAlignX, "self_align_x", Keyword, false, CAP_LAYOUT, true, "Self horizontal alignment (`self_align_x`).", SelfAlignKeyword::NAMES),
+        (SelfAlignY, "self_align_y", Keyword, false, CAP_LAYOUT, true, "Self vertical alignment (`self_align_y`).", SelfAlignKeyword::NAMES),
+        (SelfCrossAlign, "self_cross_align", Keyword, false, CAP_LAYOUT, true, "Self cross-axis alignment alias (`self_cross_align`).", SelfAlignKeyword::NAMES),
+        (Anchor, "anchor", Keyword, false, CAP_LAYOUT, true, "Stack/frame anchor placement (`anchor`).", AnchorKeyword::NAMES),
+        (OffsetX, "offset_x", Length, false, CAP_LAYOUT, true, "Inline offset inside stack/frame (`offset_x`)."),
+        (OffsetY, "offset_y", Length, false, CAP_LAYOUT, true, "Block offset inside stack/frame (`offset_y`)."),
+        (GridCol, "grid_col", Int, false, CAP_LAYOUT, true, "Grid column placement (`grid_col`)."),
+        (GridRow, "grid_row", Int, false, CAP_LAYOUT, true, "Grid row placement (`grid_row`)."),
+        (ColSpan, "col_span", Int, false, CAP_LAYOUT, true, "Grid column span (`col_span`)."),
+        (RowSpan, "row_span", Int, false, CAP_LAYOUT, true, "Grid row span (`row_span`)."),
+        (SplitScope, "split_scope", Record, false, CAP_LAYOUT, true, "Split-pane layout configuration (`split_scope`)."),
+        (Pad, "pad", Insets, false, CAP_LAYOUT, true, "Padding shorthand (`pad`)."),
+        (Padding, "padding", Insets, false, CAP_LAYOUT, true, "Padding shorthand alias (`padding`)."),
+        (PadX, "pad_x", Length, false, CAP_LAYOUT, true, "Horizontal padding (`pad_x`)."),
+        (PadY, "pad_y", Length, false, CAP_LAYOUT, true, "Vertical padding (`pad_y`)."),
+        (PadStart, "pad_start", Length, false, CAP_LAYOUT, true, "Logical inline-start padding (`pad_start`)."),
+        (PadEnd, "pad_end", Length, false, CAP_LAYOUT, true, "Logical inline-end padding (`pad_end`)."),
+        (PadTop, "pad_top", Length, false, CAP_LAYOUT, true, "Top padding (`pad_top`)."),
+        (PadBottom, "pad_bottom", Length, false, CAP_LAYOUT, true, "Bottom padding (`pad_bottom`)."),
+        (Margin, "margin", Insets, false, CAP_LAYOUT, true, "Margin shorthand (`margin`)."),
+        (MarginX, "margin_x", Length, false, CAP_LAYOUT, true, "Horizontal margin (`margin_x`)."),
+        (MarginY, "margin_y", Length, false, CAP_LAYOUT, true, "Vertical margin (`margin_y`)."),
+        (MarginStart, "margin_start", Length, false, CAP_LAYOUT, true, "Logical inline-start margin (`margin_start`)."),
+        (MarginEnd, "margin_end", Length, false, CAP_LAYOUT, true, "Logical inline-end margin (`margin_end`)."),
+        (MarginTop, "margin_top", Length, false, CAP_LAYOUT, true, "Top margin (`margin_top`)."),
+        (MarginBottom, "margin_bottom", Length, false, CAP_LAYOUT, true, "Bottom margin (`margin_bottom`)."),
+        (Inset, "inset", Insets, false, CAP_LAYOUT, true, "Positioned inset shorthand (`inset`)."),
+        (InsetStart, "inset_start", Length, false, CAP_LAYOUT, true, "Logical inline-start inset (`inset_start`)."),
+        (InsetEnd, "inset_end", Length, false, CAP_LAYOUT, true, "Logical inline-end inset (`inset_end`)."),
+        (InsetTop, "inset_top", Length, false, CAP_LAYOUT, true, "Top inset (`inset_top`)."),
+        (InsetBottom, "inset_bottom", Length, false, CAP_LAYOUT, true, "Bottom inset (`inset_bottom`)."),
+        (Gap, "gap", Length, false, CAP_LAYOUT, true, "Gap shorthand (`gap`)."),
+        (GapX, "gap_x", Length, false, CAP_LAYOUT, true, "Horizontal gap (`gap_x`)."),
+        (GapY, "gap_y", Length, false, CAP_LAYOUT, true, "Vertical gap (`gap_y`)."),
+        (RowGap, "row_gap", Length, false, CAP_LAYOUT, true, "Grid/flex row gap (`row_gap`)."),
+        (ColumnGap, "column_gap", Length, false, CAP_LAYOUT, true, "Grid/flex column gap (`column_gap`)."),
+        (Skin, "skin", Skin, false, 0, false, "Static skin attachment (`skin`)."),
+        (Bg, "bg", Paint, false, CAP_PAINT, true, "Background color or gradient (`bg`)."),
+        (BgClip, "bg_clip", Keyword, false, CAP_PAINT, true, "Background clip box (`bg_clip`).", BgClipKeyword::NAMES),
+        (BgImage, "bg_image", Record, false, CAP_PAINT, true, "Background image (`bg_image`)."),
+        (Outline, "outline", Record, false, CAP_PAINT, true, "Focus/selection outer ring (`outline`)."),
+        (Opacity, "opacity", Opacity, false, CAP_PAINT, true, "Node opacity (`opacity`)."),
+        (PixelSnap, "pixel_snap", Keyword, false, CAP_PAINT, true, "Per-node pixel snapping toggle (`pixel_snap`).", PixelSnapKeyword::NAMES),
+        (Tint, "tint", Color, false, CAP_PAINT, true, "Texture tint multiplier (`tint`)."),
+        (Visible, "visible", Bool, false, CAP_PAINT, true, "Paint visibility toggle (`visible`)."),
+        (Border, "border", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Uniform border shorthand (`border`)."),
+        (BorderStart, "border_start", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Logical inline-start border shorthand (`border_start`)."),
+        (BorderEnd, "border_end", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Logical inline-end border shorthand (`border_end`)."),
+        (BorderTop, "border_top", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Top border shorthand (`border_top`)."),
+        (BorderBottom, "border_bottom", Record, false, CAP_PAINT | CAP_LAYOUT, true, "Bottom border shorthand (`border_bottom`)."),
+        (BorderColor, "border_color", Color, false, CAP_PAINT, true, "Uniform border color (`border_color`)."),
+        (BorderGradient, "border_gradient", Gradient, true, CAP_PAINT, true, "Gradient filling the painted border (`border_gradient`)."),
+        (BorderStyle, "border_style", Keyword, false, CAP_PAINT, true, "Border stroke style (`border_style`).", BorderStyleKeyword::NAMES),
+        (BorderWidth, "border_width", Length, false, CAP_LAYOUT, true, "Uniform border width (`border_width`)."),
+        (BorderXWidth, "border_x_width", Length, false, CAP_LAYOUT, true, "Horizontal border width (`border_x_width`)."),
+        (BorderYWidth, "border_y_width", Length, false, CAP_LAYOUT, true, "Vertical border width (`border_y_width`)."),
+        (BorderStartWidth, "border_start_width", Length, false, CAP_LAYOUT, true, "Logical inline-start border width (`border_start_width`)."),
+        (BorderEndWidth, "border_end_width", Length, false, CAP_LAYOUT, true, "Logical inline-end border width (`border_end_width`)."),
+        (BorderLeftWidth, "border_left_width", Length, false, CAP_LAYOUT, true, "Physical left border width (`border_left_width`)."),
+        (BorderRightWidth, "border_right_width", Length, false, CAP_LAYOUT, true, "Physical right border width (`border_right_width`)."),
+        (BorderTopWidth, "border_top_width", Length, false, CAP_LAYOUT, true, "Top border width (`border_top_width`)."),
+        (BorderBottomWidth, "border_bottom_width", Length, false, CAP_LAYOUT, true, "Bottom border width (`border_bottom_width`)."),
+        (BorderStartColor, "border_start_color", Color, false, CAP_PAINT, true, "Logical inline-start border color (`border_start_color`)."),
+        (BorderEndColor, "border_end_color", Color, false, CAP_PAINT, true, "Logical inline-end border color (`border_end_color`)."),
+        (BorderLeftColor, "border_left_color", Color, false, CAP_PAINT, true, "Physical left border color (`border_left_color`)."),
+        (BorderRightColor, "border_right_color", Color, false, CAP_PAINT, true, "Physical right border color (`border_right_color`)."),
+        (BorderTopColor, "border_top_color", Color, false, CAP_PAINT, true, "Top border color (`border_top_color`)."),
+        (BorderBottomColor, "border_bottom_color", Color, false, CAP_PAINT, true, "Bottom border color (`border_bottom_color`)."),
+        (Radius, "radius", Radius, false, CAP_PAINT, true, "Uniform corner radius (`radius`)."),
+        (CornerSmoothing, "corner_smoothing", Ratio, false, CAP_PAINT, true, "Continuous corner curvature (`corner_smoothing`)."),
+        (RadiusTopStart, "radius_top_start", Radius, false, CAP_PAINT, true, "Logical top-start corner radius (`radius_top_start`)."),
+        (RadiusTopEnd, "radius_top_end", Radius, false, CAP_PAINT, true, "Logical top-end corner radius (`radius_top_end`)."),
+        (RadiusBottomStart, "radius_bottom_start", Radius, false, CAP_PAINT, true, "Logical bottom-start corner radius (`radius_bottom_start`)."),
+        (RadiusBottomEnd, "radius_bottom_end", Radius, false, CAP_PAINT, true, "Logical bottom-end corner radius (`radius_bottom_end`)."),
+        (BackdropBlur, "backdrop_blur", Length, false, CAP_COMPOSITE, true, "Backdrop blur radius (`backdrop_blur`)."),
+        (Mask, "mask", Keyword, false, CAP_COMPOSITE, true, "Declarative alpha mask (`mask`).", MaskKeyword::NAMES),
+        (FilterBlur, "filter_blur", Length, false, CAP_COMPOSITE, true, "Foreground Gaussian blur (`filter_blur`)."),
+        (DropShadow, "drop_shadow", Record, false, CAP_COMPOSITE, true, "Alpha-contour subtree shadow (`drop_shadow`)."),
+        (BackdropSaturation, "backdrop_saturation", Number, true, CAP_COMPOSITE, true, "Backdrop saturation multiplier (`backdrop_saturation`)."),
+        (BoxShadow, "box_shadow", Shadows, false, CAP_COMPOSITE, true, "Outer/inset box shadows (`box_shadow`)."),
+        (ClipPath, "clip_path", Contextual, false, CAP_COMPOSITE, true, "Clip polygon path (`clip_path`)."),
+        (BlendMode, "blend_mode", Keyword, false, CAP_COMPOSITE, true, "Layer compositing blend mode (`blend_mode`).", BlendModeKeyword::NAMES),
+        (Isolation, "isolation", Keyword, false, CAP_COMPOSITE, true, "Layer isolation policy (`isolation`).", IsolationKeyword::NAMES),
+        (ColorMatrix, "color_matrix", String, true, CAP_COMPOSITE, true, "4x5 color filter matrix (`color_matrix`)."),
+        (Filter, "filter", String, true, CAP_COMPOSITE, true, "Filter shorthand (`filter`)."),
+        (Transform, "transform", Record, false, CAP_TRANSFORM, true, "Composite visual transform (`transform`)."),
+        (X, "x", Length, false, CAP_TRANSFORM, true, "Visual X translation (`x`)."),
+        (Y, "y", Length, false, CAP_TRANSFORM, true, "Visual Y translation (`y`)."),
+        (Rotate, "rotate", Angle, false, CAP_TRANSFORM, true, "In-plane rotation (`rotate`)."),
+        (Scale, "scale", Number, false, CAP_TRANSFORM, true, "Uniform visual scale (`scale`)."),
+        (ScaleX, "scale_x", Number, false, CAP_TRANSFORM, true, "Horizontal visual scale (`scale_x`)."),
+        (ScaleY, "scale_y", Number, false, CAP_TRANSFORM, true, "Vertical visual scale (`scale_y`)."),
+        (Pivot, "pivot", Record, false, CAP_TRANSFORM, true, "Transform pivot tuple (`pivot`)."),
+        (OriginX, "origin_x", Number, false, CAP_TRANSFORM, true, "Horizontal transform origin (`origin_x`)."),
+        (OriginY, "origin_y", Number, false, CAP_TRANSFORM, true, "Vertical transform origin (`origin_y`)."),
+        (MirrorRtl, "mirror_rtl", Bool, false, CAP_TRANSFORM, true, "Horizontal RTL mirror toggle (`mirror_rtl`)."),
+        (Color, "color", Color, false, CAP_TYPOGRAPHY, true, "Foreground text/icon color (`color`)."),
+        (FontFamily, "font_family", String, false, CAP_TYPOGRAPHY, true, "Font family name (`font_family`)."),
+        (FontSize, "font_size", Length, false, CAP_TYPOGRAPHY, true, "Font size (`font_size`)."),
+        (FontWeight, "font_weight", Int, false, CAP_TYPOGRAPHY, true, "Font weight (`font_weight`)."),
+        (LineHeight, "line_height", RatioScale, false, CAP_TYPOGRAPHY, true, "Line height (`line_height`)."),
+        (TextAlign, "text_align", Keyword, false, CAP_TYPOGRAPHY, true, "Text horizontal alignment (`text_align`).", TextAlignKeyword::NAMES),
+        (FontStyle, "font_style", Keyword, false, CAP_TYPOGRAPHY, true, "Font slant style (`font_style`).", FontStyleKeyword::NAMES),
+        (FontNumeric, "font_numeric", Keyword, false, CAP_TYPOGRAPHY, true, "Numeric glyph figures (`font_numeric`).", FontNumericKeyword::NAMES),
+        (LetterSpacing, "letter_spacing", Length, false, CAP_TYPOGRAPHY, true, "Letter tracking (`letter_spacing`)."),
+        (Lang, "lang", String, true, CAP_TYPOGRAPHY, true, "BCP-47 language tag (`lang`)."),
+        (OverflowWrap, "overflow_wrap", Keyword, false, CAP_TYPOGRAPHY, true, "Overflow word wrapping (`overflow_wrap`).", OverflowWrapKeyword::NAMES),
+        (TextStyle, "text_style", TextStyle, false, CAP_TYPOGRAPHY, true, "Named text style composite (`text_style`)."),
+        (MaxLines, "max_lines", Int, false, CAP_TYPOGRAPHY, true, "Maximum line clamp (`max_lines`)."),
+        (Truncate, "truncate", Toggle, false, CAP_TYPOGRAPHY, true, "Text truncation policy (`truncate`).", TruncateKeyword::NAMES),
+        (TextOutline, "text_outline", Record, false, CAP_TYPOGRAPHY, true, "Text outline stroke (`text_outline`)."),
+        (TextShadow, "text_shadow", Record, false, CAP_TYPOGRAPHY, true, "Text drop shadow (`text_shadow`)."),
+        (TextGradient, "text_gradient", Gradient, true, CAP_TYPOGRAPHY, true, "Gradient filling text glyphs (`text_gradient`)."),
+        (TypographyBoundary, "typography_boundary", Keyword, false, 0, true, "Typography inheritance boundary (`typography_boundary`).", TypographyBoundaryKeyword::NAMES),
+        (VisibleRatio, "visible_ratio", Number, true, CAP_TYPOGRAPHY, true, "Fractional text reveal (`visible_ratio`)."),
+        (VisibleChars, "visible_chars", Int, true, CAP_TYPOGRAPHY, true, "Character-count text reveal (`visible_chars`)."),
+        (VisibleCharsMode, "visible_chars_mode", Keyword, false, CAP_TYPOGRAPHY, true, "Shaping vs post-shaping reveal mode (`visible_chars_mode`).", VisibleCharsModeKeyword::NAMES),
+        (TextEffect, "text_effect", String, true, CAP_TYPOGRAPHY, true, "Animated text glyph effect (`text_effect`)."),
+        (A11y, "a11y", Keyword, false, CAP_A11Y, false, "Accessibility participation mode (`a11y`).", A11yModeKeyword::NAMES),
+        (A11yLabel, "a11y_label", String, true, CAP_A11Y, false, "Accessibility label (`a11y_label`)."),
+        (A11yRole, "a11y_role", Keyword, false, CAP_A11Y, false, "Accessibility role (`a11y_role`).", ROLE_CASES),
+        (A11yLive, "a11y_live", Keyword, false, CAP_A11Y, false, "Live region politeness (`a11y_live`).", LiveRegionKeyword::NAMES),
+        (A11yInvalid, "a11y_invalid", Bool, false, CAP_A11Y, false, "Invalid state (`a11y_invalid`)."),
+        (A11yDescription, "a11y_description", String, true, CAP_A11Y, false, "Accessibility description (`a11y_description`)."),
+        (A11yKeyshortcuts, "a11y_keyshortcuts", String, true, CAP_A11Y, false, "Keyboard shortcut hint (`a11y_keyshortcuts`)."),
+        (Role, "role", Keyword, false, CAP_A11Y, false, "Accessibility role shorthand (`role`).", ROLE_CASES),
+        (TabIndex, "tab_index", Int, false, CAP_A11Y, false, "Tab traversal index (`tab_index`)."),
+        (LabelledBy, "labelled_by", References, false, CAP_A11Y, false, "Label target handle (`labelled_by`)."),
+        (DescribedBy, "described_by", References, false, CAP_A11Y, false, "Description target handle (`described_by`)."),
+        (Description, "description", String, false, CAP_A11Y, false, "Accessibility description shorthand (`description`)."),
+        (AriaLabel, "aria_label", String, true, CAP_A11Y, false, "ARIA label (`aria_label`)."),
+        (AriaLabelledBy, "aria_labelled_by", References, false, CAP_A11Y, false, "ARIA labelled-by handle (`aria_labelled_by`)."),
+        (AriaDescribedBy, "aria_described_by", References, false, CAP_A11Y, false, "ARIA described-by handle (`aria_described_by`)."),
+        (AriaLabelledby, "aria_labelledby", References, false, CAP_A11Y, false, "ARIA labelledby alias (`aria_labelledby`)."),
+        (AriaDescribedby, "aria_describedby", References, false, CAP_A11Y, false, "ARIA describedby alias (`aria_describedby`)."),
+        (AriaHidden, "aria_hidden", Bool, false, CAP_A11Y, false, "ARIA hidden flag (`aria_hidden`)."),
+        (AriaInvalid, "aria_invalid", Bool, false, CAP_A11Y, false, "ARIA invalid state (`aria_invalid`)."),
+        (AriaBusy, "aria_busy", Bool, false, CAP_A11Y, false, "ARIA busy state (`aria_busy`)."),
+        (AriaExpanded, "aria_expanded", Bool, true, CAP_A11Y, false, "ARIA expanded state (`aria_expanded`)."),
+        (AriaPressed, "aria_pressed", Bool, true, CAP_A11Y, false, "Explicit toggle state of a button (`aria_pressed`)."),
+        (AriaRequired, "aria_required", Bool, true, CAP_A11Y, false, "ARIA required state (`aria_required`)."),
+        (AriaErrormessage, "aria_errormessage", U64, true, CAP_A11Y, false, "ARIA error-message handle (`aria_errormessage`)."),
+        (AriaKeyshortcuts, "aria_keyshortcuts", String, true, CAP_A11Y, false, "ARIA keyboard shortcuts (`aria_keyshortcuts`)."),
+        (AriaValuetext, "aria_valuetext", String, true, CAP_A11Y, false, "ARIA value text (`aria_valuetext`)."),
+        (AriaValuenow, "aria_valuenow", Number, false, CAP_A11Y, false, "ARIA numeric value (`aria_valuenow`)."),
+        (AriaValuemin, "aria_valuemin", Number, false, CAP_A11Y, false, "ARIA minimum value (`aria_valuemin`)."),
+        (AriaValuemax, "aria_valuemax", Number, false, CAP_A11Y, false, "ARIA maximum value (`aria_valuemax`)."),
+        (AriaLive, "aria_live", Keyword, false, CAP_A11Y, false, "ARIA live politeness (`aria_live`).", LiveRegionKeyword::NAMES),
+        (AriaOrientation, "aria_orientation", Keyword, true, CAP_A11Y, false, "ARIA orientation (`aria_orientation`).", &["horizontal", "vertical"]),
+        (AriaSort, "aria_sort", Keyword, true, CAP_A11Y, false, "ARIA sort order (`aria_sort`).", &["none", "ascending", "descending", "other"]),
+        (AriaCurrent, "aria_current", Keyword, false, CAP_A11Y, false, "ARIA current token (`aria_current`).", &["page", "step", "location", "date", "time"]),
+        (AriaRoledescription, "aria_roledescription", String, true, CAP_A11Y, false, "ARIA role description (`aria_roledescription`)."),
+        (Hit, "hit", Keyword, false, CAP_HIT, false, "Pointer hit-test mode (`hit`).", HitKeyword::NAMES),
+        (HitSlop, "hit_slop", Insets, false, CAP_HIT, true, "Hit-test expansion slop (`hit_slop`)."),
+        (Cursor, "cursor", Cursor, false, CAP_PAINT, true, "Pointer cursor icon or asset (`cursor`).", CURSOR_CASES),
+        (Focusable, "focusable", Toggle, false, 0, false, "Focusability policy (`focusable`).", FocusModeKeyword::NAMES),
+        (FocusMode, "focus_mode", Keyword, false, 0, false, "Focusability policy alias (`focus_mode`).", FocusModeKeyword::NAMES),
+        (Autofocus, "autofocus", Bool, false, 0, false, "Autofocus request (`autofocus`)."),
+        (ForwardFocus, "forward_focus", U64, true, CAP_HIT, false, "Forward focus to target handle (`forward_focus`)."),
+        (ClearText, "clear_text", U64, true, CAP_HIT, false, "Clear text target handle (`clear_text`)."),
+        (StopPropagation, "stop_propagation", Bool, false, 0, false, "Stop event propagation (`stop_propagation`)."),
+        (TouchAction, "touch_action", Keyword, false, CAP_HIT, true, "Touch panning policy (`touch_action`).", TouchActionKeyword::NAMES),
+        (Disabled, "disabled", Bool, false, 0, false, "Disabled interaction state (`disabled`)."),
+        (ReadOnly, "read_only", Bool, false, 0, false, "Read-only state (`read_only`)."),
+        (Readonly, "readonly", Bool, false, 0, false, "Read-only state alias (`readonly`)."),
+        (Key, "key", Key, false, 0, false, "Reconciliation key (`key`)."),
+        (ItemKey, "item_key", Key, false, 0, false, "Collection row/item key (`item_key`)."),
+        (TestId, "test_id", String, false, 0, false, "Author-assigned test identifier (`test_id`)."),
+        (Label, "label", String, false, 0, false, "Control label metadata (`label`)."),
+        (Placeholder, "placeholder", String, false, 0, false, "Placeholder text metadata (`placeholder`)."),
+        (InspectorRow, "inspector_row", Contextual, false, 0, false, "Inspector row metadata (`inspector_row`)."),
+        (Open, "open", Bool, false, 0, false, "Overlay/disclosure open flag (`open`)."),
+        (Selected, "selected", Bool, false, 0, false, "Selection flag (`selected`)."),
+        (Checked, "checked", Bool, false, 0, false, "Checked flag (`checked`)."),
+        (Closable, "closable", Bool, false, 0, false, "Closable flag (`closable`)."),
+        (Dirty, "dirty", Bool, false, 0, false, "Dirty state flag (`dirty`)."),
+        (Expanded, "expanded", Bool, false, 0, false, "Expanded state flag (`expanded`)."),
+        (Layer, "layer", Keyword, false, 0, false, "Floating layer kind (`layer`).", LayerKeyword::NAMES),
+        (DismissOnEscape, "dismiss_on_escape", Bool, false, 0, false, "Dismiss overlay on Escape (`dismiss_on_escape`)."),
+        (DismissOnBackdrop, "dismiss_on_backdrop", Bool, false, 0, false, "Dismiss overlay on backdrop press (`dismiss_on_backdrop`)."),
+        (DismissOnBlur, "dismiss_on_blur", Bool, false, 0, false, "Dismiss overlay on focus blur (`dismiss_on_blur`)."),
+        (DismissOnWheel, "dismiss_on_wheel", Bool, false, 0, false, "Dismiss overlay on scroll wheel (`dismiss_on_wheel`)."),
+        (SafeCorridor, "safe_corridor", Bool, false, 0, false, "Enable the hover corridor between a portal panel and its anchor (`safe_corridor`)."),
+        (Draggable, "draggable", Bool, false, 0, false, "Draggable flag (`draggable`)."),
+        (DragKind, "drag_kind", String, false, 0, false, "Drag kind identifier (`drag_kind`)."),
+        (DragHandle, "drag_handle", Contextual, false, 0, false, "Drag handle flag (`drag_handle`)."),
+        (DragEffect, "drag_effect", Keyword, false, 0, false, "Drag effect mode (`drag_effect`).", DragEffectKeyword::NAMES),
+        (DragPreview, "drag_preview", Contextual, false, 0, false, "Drag preview mode (`drag_preview`)."),
+        (DropKinds, "drop_kinds", Contextual, false, 0, false, "Accepted drop kinds (`drop_kinds`)."),
+        (DropZones, "drop_zones", Keyword, false, 0, false, "Drop zone geometry mode (`drop_zones`).", DropZonesKeyword::NAMES),
+        (DropAllowUiDescendant, "drop_allow_ui_descendant", Bool, false, 0, false, "Allow dropping onto UI descendant (`drop_allow_ui_descendant`)."),
     ],
     element: [
-        (Dir, "dir"),
-        (Axis, "axis"),
-        (Reverse, "reverse"),
-        (SafeArea, "safe_area"),
-        (Cols, "cols"),
-        (Rows, "rows"),
-        (Dense, "dense"),
-        (FitTolerance, "fit_tolerance"),
-        (MinLines, "min_lines"),
-        (Len, "len"),
-        (EnsureVisibleKey, "ensure_visible_key"),
-        (Text, "text"),
-        (Value, "value"),
-        (Content, "content"),
-        (Selectable, "selectable"),
-        (RichText, "rich_text"),
-        (Rich, "rich"),
-        (Src, "src"),
-        (Image, "image"),
-        (Icon, "icon"),
-        (Path, "path"),
-        (ViewBox, "view_box"),
-        (Fill, "fill"),
-        (StrokeWidth, "stroke_width"),
-        (FillRule, "fill_rule"),
-        (StrokeLinecap, "stroke_linecap"),
-        (StrokeLinejoin, "stroke_linejoin"),
-        (Fit, "fit"),
-        (Sampling, "sampling"),
-        (Texture, "texture"),
-        (FallbackTexture, "fallback_texture"),
-        (FallbackColor, "fallback_color"),
-        (Uv, "uv"),
-        (NineSlice, "nine_slice"),
-        (InsetScale, "inset_scale"),
-        (NineSliceX, "nine_slice_x"),
-        (NineSliceY, "nine_slice_y"),
-        (OmitCenter, "omit_center"),
-        (RadialFill, "radial_fill"),
-        (RadialStartAngle, "radial_start_angle"),
-        (RadialClockwise, "radial_clockwise"),
-        (Interactive, "interactive"),
-        (StretchShrink, "stretch_shrink"),
-        (Id, "id"),
+        (Dir, "dir", Keyword, false, CAP_LAYOUT, true, "Flow container direction (`dir`).", FlowDirKeyword::NAMES),
+        (Axis, "axis", Keyword, false, CAP_LAYOUT, false, "Flow or scroll axis (`axis`).", ScrollAxisKeyword::NAMES),
+        (Reverse, "reverse", Bool, false, CAP_LAYOUT, true, "Flow reverse direction flag (`reverse`)."),
+        (SafeArea, "safe_area", Keyword, false, CAP_LAYOUT, true, "HUD layer safe-area preset (`safe_area`).", SafeAreaKeyword::NAMES),
+        (Cols, "cols", Tracks, false, CAP_LAYOUT, true, "Grid/virtual column tracks (`cols`)."),
+        (Rows, "rows", Tracks, false, CAP_LAYOUT, true, "Grid/virtual row tracks (`rows`)."),
+        (Dense, "dense", Bool, false, CAP_LAYOUT, true, "Backfill holes in masonry lanes."),
+        (FitTolerance, "fit_tolerance", Tolerance, false, CAP_LAYOUT, true, "Threshold for tied lanes.", &["infinite"]),
+        (MinLines, "min_lines", Int, false, CAP_LAYOUT, true, "Minimum number of wrapped flex lines."),
+        (Len, "len", Size, false, CAP_LAYOUT, true, "Spacer length (`len`)."),
+        (EnsureVisibleKey, "ensure_visible_key", Key, false, CAP_LAYOUT, false, "Scroll view target key to reveal (`ensure_visible_key`)."),
+        (Text, "text", String, false, 0, false, "Text leaf content (`text`)."),
+        (Value, "value", Contextual, false, 0, false, "Text/control value (`value`)."),
+        (Content, "content", Contextual, false, 0, false, "Text content alias (`content`)."),
+        (Selectable, "selectable", Bool, false, 0, false, "Text selection flag (`selectable`)."),
+        (RichText, "rich_text", RichText, false, 0, false, "Rich text spans (`rich_text`)."),
+        (Rich, "rich", RichText, false, 0, false, "Rich text spans shorthand (`rich`)."),
+        (Src, "src", AssetImage, false, 0, false, "Image source asset (`src`)."),
+        (Image, "image", AssetImage, false, 0, false, "Image asset alias (`image`)."),
+        (Icon, "icon", AssetIcon, false, 0, false, "Icon asset (`icon`)."),
+        (Path, "path", String, true, 0, false, "Inline vector icon SVG path (`path`)."),
+        (ViewBox, "view_box", Record, false, 0, false, "Vector icon view box (`view_box`)."),
+        (Fill, "fill", Color, false, CAP_PAINT, true, "Vector icon fill color (`fill`)."),
+        (StrokeWidth, "stroke_width", Length, false, CAP_PAINT, true, "Vector icon stroke width (`stroke_width`)."),
+        (FillRule, "fill_rule", Keyword, false, CAP_PAINT, true, "Vector icon fill rule (`fill_rule`).", FillRuleKeyword::NAMES),
+        (StrokeLinecap, "stroke_linecap", Keyword, false, CAP_PAINT, true, "Vector icon stroke line cap (`stroke_linecap`).", StrokeLineCapKeyword::NAMES),
+        (StrokeLinejoin, "stroke_linejoin", Keyword, false, CAP_PAINT, true, "Vector icon stroke line join (`stroke_linejoin`).", StrokeLineJoinKeyword::NAMES),
+        (Fit, "fit", Keyword, false, CAP_PAINT, true, "Media fit mode (`fit`).", FitKeyword::NAMES),
+        (Sampling, "sampling", Keyword, false, CAP_PAINT, true, "Media texture sampling filter (`sampling`).", SamplingKeyword::NAMES),
+        (Texture, "texture", AssetImage, true, 0, false, "Sprite/viewport texture handle (`texture`)."),
+        (FallbackTexture, "fallback_texture", AssetImage, true, 0, false, "Sprite/viewport fallback texture handle (`fallback_texture`)."),
+        (FallbackColor, "fallback_color", Color, true, 0, false, "Sprite/viewport fallback color (`fallback_color`)."),
+        (Uv, "uv", Record, false, 0, false, "Sprite/viewport UV rect (`uv`)."),
+        (NineSlice, "nine_slice", Record, false, 0, false, "Nine-slice insets (`nine_slice`)."),
+        (InsetScale, "inset_scale", Number, false, 0, false, "Nine-slice inset scale (`inset_scale`)."),
+        (NineSliceX, "nine_slice_x", Keyword, false, 0, false, "Nine-slice horizontal stretch mode (`nine_slice_x`).", NineSliceAxisKeyword::NAMES),
+        (NineSliceY, "nine_slice_y", Keyword, false, 0, false, "Nine-slice vertical stretch mode (`nine_slice_y`).", NineSliceAxisKeyword::NAMES),
+        (OmitCenter, "omit_center", Bool, false, 0, false, "Nine-slice center omission flag (`omit_center`)."),
+        (RadialFill, "radial_fill", Number, true, 0, false, "Sprite radial fill ratio (`radial_fill`)."),
+        (RadialStartAngle, "radial_start_angle", Angle, false, 0, false, "Sprite radial fill start angle (`radial_start_angle`)."),
+        (RadialClockwise, "radial_clockwise", Bool, false, 0, false, "Sprite radial fill direction (`radial_clockwise`)."),
+        (Interactive, "interactive", Bool, false, 0, false, "Viewport interactive pointer flag (`interactive`)."),
+        (StretchShrink, "stretch_shrink", Number, false, 0, false, "Viewport stretch-shrink factor (`stretch_shrink`)."),
+        (Id, "id", Key, false, 0, false, "Render slot identifier (`id`)."),
     ],
     style_extra: [
-        (CaretColor, "caret_color"),
-        (SelectionColor, "selection_color"),
-        (PlaceholderColor, "placeholder_color"),
+        (CaretColor, "caret_color", Color, false, CAP_TYPOGRAPHY, true, "Text editor caret color (`caret_color`)."),
+        (SelectionColor, "selection_color", Color, false, CAP_TYPOGRAPHY, true, "Text editor selection highlight color (`selection_color`)."),
+        (PlaceholderColor, "placeholder_color", Color, false, CAP_TYPOGRAPHY, true, "Text editor placeholder color (`placeholder_color`)."),
     ],
 }
 
@@ -911,109 +660,30 @@ impl BuiltinProp {
             _ => self.mod_caps(),
         }
     }
-    /// Capabilities required for a skin or Mod override.
-    #[must_use]
-    pub const fn mod_caps(self) -> u8 {
-        use BuiltinProp::*;
-        match self {
-            Bg | BgClip | BgImage | Outline | Opacity | PixelSnap | Tint | Visible
-            | BorderColor | BorderGradient | CornerSmoothing | BorderStartColor
-            | BorderEndColor | BorderLeftColor | BorderRightColor | BorderTopColor
-            | BorderBottomColor | BorderStyle | Radius | RadiusTopStart | RadiusTopEnd
-            | RadiusBottomStart | RadiusBottomEnd | Cursor | Fill | Fit | Sampling
-            | StrokeWidth | FillRule | StrokeLinecap | StrokeLinejoin => CAP_PAINT,
-            Border | BorderStart | BorderEnd | BorderTop | BorderBottom => CAP_PAINT | CAP_LAYOUT,
-            BackdropBlur | FilterBlur | DropShadow | Mask | BackdropSaturation | BoxShadow
-            | ClipPath | BlendMode | Isolation | ColorMatrix | Filter => CAP_COMPOSITE,
-            Color | FontFamily | FontSize | FontWeight | LineHeight | TextAlign | FontStyle
-            | FontNumeric | LetterSpacing | Lang | OverflowWrap | TextStyle | MaxLines
-            | Truncate | TextOutline | TextShadow | TextGradient | VisibleRatio | VisibleChars
-            | VisibleCharsMode | TextEffect | CaretColor | SelectionColor | PlaceholderColor => {
-                CAP_TYPOGRAPHY
-            }
-            Transform | X | Y | Rotate | Scale | ScaleX | ScaleY | Pivot | OriginX | OriginY
-            | MirrorRtl => CAP_TRANSFORM,
-            A11y | A11yLabel | A11yRole | A11yLive | A11yInvalid | A11yDescription
-            | A11yKeyshortcuts | Role | TabIndex | LabelledBy | DescribedBy | Description
-            | AriaLabel | AriaLabelledBy | AriaDescribedBy | AriaLabelledby | AriaDescribedby
-            | AriaHidden | AriaInvalid | AriaBusy | AriaExpanded | AriaPressed | AriaRequired
-            | AriaErrormessage | AriaKeyshortcuts | AriaValuetext | AriaValuenow | AriaValuemin
-            | AriaValuemax | AriaLive | AriaOrientation | AriaSort | AriaCurrent
-            | AriaRoledescription => CAP_A11Y,
-            Hit | HitSlop | TouchAction | ForwardFocus | ClearText => CAP_HIT,
-            W | H | Size | Len | Min | Max | AspectRatio | Display | Overflow | OverflowX
-            | OverflowY | Overscroll | ScrollBounce | Direction | Dir | Dense | FitTolerance
-            | Wrap | MinLines | ZIndex | AlignX | AlignY | Distribute | CrossStretch | Align
-            | SelfAlign | SelfAlignX | SelfAlignY | SelfCrossAlign | Anchor | OffsetX | OffsetY
-            | Cols | Rows | GridCol | GridRow | ColSpan | RowSpan | SplitScope | Pad | Padding
-            | PadX | PadY | PadStart | PadEnd | PadTop | PadBottom | Margin | MarginX | MarginY
-            | MarginStart | MarginEnd | MarginTop | MarginBottom | Inset | InsetStart
-            | InsetEnd | InsetTop | InsetBottom | Gap | GapX | GapY | RowGap | ColumnGap
-            | BorderWidth | BorderXWidth | BorderYWidth | BorderStartWidth | BorderEndWidth
-            | BorderLeftWidth | BorderRightWidth | BorderTopWidth | BorderBottomWidth | Reverse
-            | SafeArea | Axis | EnsureVisibleKey => CAP_LAYOUT,
-            Skin
-            | TypographyBoundary
-            | Focusable
-            | FocusMode
-            | Autofocus
-            | StopPropagation
-            | Disabled
-            | ReadOnly
-            | Readonly
-            | Key
-            | ItemKey
-            | TestId
-            | Label
-            | Placeholder
-            | InspectorRow
-            | Open
-            | Selected
-            | Checked
-            | Closable
-            | Dirty
-            | Expanded
-            | Layer
-            | DismissOnEscape
-            | DismissOnBackdrop
-            | DismissOnBlur
-            | DismissOnWheel
-            | SafeCorridor
-            | Draggable
-            | DragKind
-            | DragHandle
-            | DragEffect
-            | DragPreview
-            | DropKinds
-            | DropZones
-            | DropAllowUiDescendant
-            | Text
-            | Value
-            | Content
-            | Selectable
-            | RichText
-            | Rich
-            | Src
-            | Image
-            | Icon
-            | Path
-            | ViewBox
-            | Texture
-            | FallbackTexture
-            | FallbackColor
-            | Uv
-            | NineSlice
-            | InsetScale
-            | NineSliceX
-            | NineSliceY
-            | OmitCenter
-            | RadialFill
-            | RadialStartAngle
-            | RadialClockwise
-            | Interactive
-            | StretchShrink
-            | Id => 0,
+    /// Default wire type including nullability. Records have no fixed ID.
+    pub const fn abi_type(self) -> Option<u16> {
+        match self.domain().abi_type() {
+            Some(ty) if self.nullable() => Some(ty | crate::NULLABLE_TYPE_BIT),
+            ty => ty,
         }
+    }
+
+    /// Whether a root forwarding capability includes this property.
+    pub fn in_capability(self, name: &str) -> bool {
+        let bit = match name {
+            "Layout" => CAP_LAYOUT,
+            "Paint" => CAP_PAINT,
+            "Composite" => CAP_COMPOSITE,
+            "Typography" => CAP_TYPOGRAPHY,
+            "Transform" => CAP_TRANSFORM,
+            "A11y" => CAP_A11Y,
+            "Motion" => CAP_MOTION,
+            "Hit" => CAP_HIT,
+            "Control" => CAP_CONTROL,
+            "Surface" => CAP_SURFACE,
+            _ => return false,
+        };
+        self.root_caps() & bit != 0
     }
 
     /// Returns `true` when this property is strictly allowed under `@mod override part`.
@@ -1021,174 +691,6 @@ impl BuiltinProp {
     pub const fn is_mod_allowed(self) -> bool {
         let caps = self.mod_caps();
         caps != 0 && (caps & !MOD_ALLOWED_CAPS) == 0
-    }
-
-    /// Returns `true` when hot-reloading edits to this property can update presentation in place
-    /// without tearing down or rebuilding retained subtree structure.
-    #[must_use]
-    pub const fn is_presentation_only(self) -> bool {
-        use BuiltinProp::*;
-        matches!(
-            self,
-            W | H
-                | Size
-                | Min
-                | Max
-                | AspectRatio
-                | Overflow
-                | OverflowX
-                | OverflowY
-                | Overscroll
-                | ScrollBounce
-                | Direction
-                | Wrap
-                | MinLines
-                | Dense
-                | FitTolerance
-                | Dir
-                | ZIndex
-                | Align
-                | AlignX
-                | AlignY
-                | Distribute
-                | CrossStretch
-                | SelfAlign
-                | SelfAlignX
-                | SelfAlignY
-                | SelfCrossAlign
-                | Anchor
-                | OffsetX
-                | OffsetY
-                | GridCol
-                | GridRow
-                | ColSpan
-                | RowSpan
-                | SplitScope
-                | Pad
-                | Padding
-                | PadX
-                | PadY
-                | PadStart
-                | PadEnd
-                | PadTop
-                | PadBottom
-                | Margin
-                | MarginX
-                | MarginY
-                | MarginStart
-                | MarginEnd
-                | MarginTop
-                | MarginBottom
-                | Inset
-                | InsetStart
-                | InsetEnd
-                | InsetTop
-                | InsetBottom
-                | Gap
-                | GapX
-                | GapY
-                | RowGap
-                | ColumnGap
-                | Bg
-                | BgClip
-                | BgImage
-                | Outline
-                | Opacity
-                | PixelSnap
-                | Tint
-                | Visible
-                | Border
-                | BorderStart
-                | BorderEnd
-                | BorderTop
-                | BorderBottom
-                | BorderColor
-                | BorderGradient
-                | BorderStyle
-                | BorderWidth
-                | BorderXWidth
-                | BorderYWidth
-                | BorderStartWidth
-                | BorderEndWidth
-                | BorderLeftWidth
-                | BorderRightWidth
-                | BorderTopWidth
-                | BorderBottomWidth
-                | BorderStartColor
-                | BorderEndColor
-                | BorderLeftColor
-                | BorderRightColor
-                | BorderTopColor
-                | BorderBottomColor
-                | Radius
-                | CornerSmoothing
-                | RadiusTopStart
-                | RadiusTopEnd
-                | RadiusBottomStart
-                | RadiusBottomEnd
-                | BackdropBlur
-                | FilterBlur
-                | DropShadow
-                | Mask
-                | BackdropSaturation
-                | BoxShadow
-                | ClipPath
-                | BlendMode
-                | Isolation
-                | ColorMatrix
-                | Filter
-                | Transform
-                | X
-                | Y
-                | Rotate
-                | Scale
-                | ScaleX
-                | ScaleY
-                | Pivot
-                | OriginX
-                | OriginY
-                | MirrorRtl
-                | Color
-                | FontFamily
-                | FontSize
-                | FontWeight
-                | LineHeight
-                | TextAlign
-                | FontStyle
-                | FontNumeric
-                | LetterSpacing
-                | Lang
-                | OverflowWrap
-                | TextStyle
-                | MaxLines
-                | Truncate
-                | TextOutline
-                | TextShadow
-                | TextGradient
-                | TypographyBoundary
-                | VisibleRatio
-                | VisibleChars
-                | VisibleCharsMode
-                | TextEffect
-                | Cursor
-                | HitSlop
-                | TouchAction
-                | Fit
-                | Sampling
-                | Fill
-                | StrokeWidth
-                | FillRule
-                | StrokeLinecap
-                | StrokeLinejoin
-                | CaretColor
-                | SelectionColor
-                | PlaceholderColor
-                | Cols
-                | Rows
-                | Len
-                | Reverse
-                | SafeArea
-        )
     }
 }
 
@@ -2413,6 +1915,14 @@ const SPRITE_PROPERTIES: &[&str] = props![
 ];
 
 impl AuthoringSchema {
+    /// All intrinsic properties, including element-specific bindings.
+    pub const INTRINSICS: &'static [BuiltinProp] = BuiltinProp::ALL;
+
+    /// Look up a source spelling through the shared authoring surface.
+    pub fn intrinsic(name: &str) -> Option<BuiltinProp> {
+        BuiltinProp::from_name(name)
+    }
+
     /// Properties shared by native nodes.
     pub const COMMON_PROPERTIES: &'static [&'static str] = BuiltinProp::COMMON_NAMES;
 

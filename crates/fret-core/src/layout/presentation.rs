@@ -318,6 +318,9 @@ impl UiTree {
         &mut self,
         apply: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        // The solver has finalized measured border boxes. Resolve paint before
+        // publishing the changed queue, including deferred overlay geometry.
+        self.resolve_border_box_lengths();
         self.apply_layout_feedback(true, apply)
     }
 

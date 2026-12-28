@@ -1060,7 +1060,7 @@ impl Assist<'_> {
                     for property in descriptor_properties(tag) {
                         let key = source_property_key(&property.key);
                         if forwarded_property(tag, &key, &root) && names.insert(key.clone()) {
-                            let mut choice = Candidate::new(key, Item::PROPERTY, &property.kind);
+                            let mut choice = intrinsic_candidate(&key, &property.kind);
                             choice.suffix = ": ";
                             choices.push(choice);
                         }
@@ -1076,10 +1076,19 @@ impl Assist<'_> {
                         if !names.insert(key.clone()) {
                             return None;
                         }
-                        let mut choice = Candidate::new(key, Item::PROPERTY, &property.kind);
+                        let mut choice = intrinsic_candidate(&key, &property.kind);
                         choice.suffix = ": ";
-                        choice.documentation =
-                            builtin_property_docs(tag, &property.key).map(str::to_owned);
+                        if let Some(extra) = builtin_property_docs(tag, &property.key) {
+                            let docs = choice.documentation.get_or_insert_with(String::new);
+                            if !docs.is_empty() {
+                                docs.push_str(
+                                    "
+
+",
+                                );
+                            }
+                            docs.push_str(extra);
+                        }
                         Some(choice)
                     })
                     .collect()
@@ -1752,11 +1761,16 @@ impl Assist<'_> {
                 if let Some(tag) = self.tag(&owner)
                     && let Some(property) = canonical_descriptor_property(tag, key.text())
                 {
+                    let intrinsic = AuthoringSchema::intrinsic(key.text());
                     let mut detail = format!(
                         "{}: {}{}\nBindings: {:?}\nEffects: {:?}",
                         key.text(),
-                        property.kind,
-                        if property.nullable { "?" } else { "" },
+                        intrinsic.map_or(property.kind.as_str(), |p| p.domain_name()),
+                        if intrinsic.map_or(property.nullable, |p| p.nullable()) {
+                            "?"
+                        } else {
+                            ""
+                        },
                         property.modes,
                         property.effects
                     );
@@ -1772,6 +1786,9 @@ impl Assist<'_> {
                             "\n{:?} port {} (commit: {:?})",
                             port.phase, port.id, port.commit
                         );
+                    }
+                    if let Some(prop) = intrinsic {
+                        let _ = write!(detail, "\n\n{}", prop.summary());
                     }
                     if let Some(docs) = builtin_property_docs(tag, &property.key) {
                         let _ = write!(detail, "\n\n{docs}");
@@ -2107,93 +2124,34 @@ fn after_property_colon(site: &SyntaxNode, byte: usize) -> bool {
     }
 }
 
-fn exclusion_candidates(capability: Option<&str>) -> Vec<Candidate> {
-    let props: &[&str] = match capability {
-        Some("Layout") => &[
-            "w",
-            "h",
-            "size",
-            "pad",
-            "pad_x",
-            "pad_y",
-            "pad_start",
-            "pad_end",
-            "pad_top",
-            "pad_bottom",
-            "margin",
-            "margin_x",
-            "margin_y",
-            "gap",
-            "gap_x",
-            "gap_y",
-            "align_x",
-            "align_y",
-            "distribute",
-            "display",
-            "overflow",
-            "z_index",
-            "anchor",
-        ],
-        Some("Paint") => &[
-            "bg",
-            "bg_image",
-            "border",
-            "border_color",
-            "border_width",
-            "radius",
-            "radius_start",
-            "radius_end",
-            "radius_top",
-            "radius_bottom",
-            "outline",
-            "tint",
-        ],
-        Some("Composite") => &[
-            "opacity",
-            "box_shadow",
-            "backdrop_blur",
-            "blend_mode",
-            "isolation",
-        ],
-        Some("Typography") => &[
-            "color",
-            "font_family",
-            "font_size",
-            "font_weight",
-            "line_height",
-            "text_align",
-            "text_style",
-            "truncate",
-            "max_lines",
-        ],
-        Some("Transform") => &["x", "y", "scale", "rotate", "transform", "mirror_rtl"],
-        Some("A11y") => &["a11y", "a11y_label", "a11y_role", "role", "tab_index"],
-        Some("Hit") => &[
-            "hit",
-            "hit_slop",
-            "touch_action",
-            "forward_focus",
-            "clear_text",
-        ],
-        _ => &[
-            "w",
-            "h",
-            "pad",
-            "margin",
-            "gap",
-            "bg",
-            "border",
-            "radius",
-            "color",
-            "opacity",
-            "font_size",
-            "a11y_label",
-            "hit",
-        ],
+fn intrinsic_candidate(key: &str, fallback: &str) -> Candidate {
+    let Some(prop) = AuthoringSchema::intrinsic(key) else {
+        return Candidate::new(key, Item::PROPERTY, fallback);
     };
-    props
+    let mut choice = Candidate::new(
+        prop.as_str(),
+        Item::PROPERTY,
+        format!(
+            "{}{}",
+            prop.domain_name(),
+            if prop.nullable() { "?" } else { "" }
+        ),
+    );
+    // Structural properties also expose the descriptor's host value kind.
+    if prop.abi_type().is_none() && !fallback.is_empty() && fallback != prop.domain_name() {
+        let _ = write!(choice.detail, " ({fallback})");
+    }
+    choice.documentation = Some(prop.summary().to_owned());
+    choice
+}
+
+fn exclusion_candidates(capability: Option<&str>) -> Vec<Candidate> {
+    AuthoringSchema::INTRINSICS
         .iter()
-        .map(|key| Candidate::new(*key, Item::PROPERTY, "Exclude forwarded root property"))
+        .filter(|prop| {
+            prop.root_caps() != 0 && capability.is_none_or(|cap| prop.in_capability(cap))
+        })
+        .map(|prop| intrinsic_candidate(prop.as_str(), ""))
         .collect()
 }
 
@@ -2601,4 +2559,15 @@ pub(crate) fn import_path_at(
         Cow::Owned(fret_syntax::decode_cooked_string_body(prefix)?)
     };
     Some((span, prefix))
+}
+
+#[test]
+fn intrinsic_completion_metadata_round_trips_the_entire_authoring_schema() {
+    for &prop in AuthoringSchema::INTRINSICS {
+        let item = intrinsic_candidate(prop.as_str(), "");
+        assert_eq!(item.label, prop.as_str());
+        assert_eq!(item.documentation.as_deref(), Some(prop.summary()));
+        assert_eq!(item.detail.trim_end_matches('?'), prop.domain_name());
+        assert_eq!(item.detail.ends_with('?'), prop.nullable());
+    }
 }

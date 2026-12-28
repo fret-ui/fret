@@ -112,9 +112,22 @@ impl Image {
         }
         let bits = match field {
             Metric::FontSize | Metric::LetterSpacing => {
+                let previous = self.pools.calcs_len();
                 let Some((unit, bits)) = self.pools.metric_length(value, role)? else {
                     return Ok(None);
                 };
+                // The interned TextStyle ABI has no percentage basis. Route
+                // relative node overrides through evaluated font metrics.
+                if u32::from(unit) == crate::model::expr::LENGTH_PERCENT
+                    || (u32::from(unit) == LEN_TAG_STATIC_CALC
+                        && self
+                            .pools
+                            .calc_flags(bits)
+                            .is_some_and(|(percent, _)| percent))
+                {
+                    self.pools.truncate_calcs(previous);
+                    return Ok(None);
+                }
                 return Ok(Some(MetricValue::Literal { unit, bits }));
             }
             Metric::FontFamily => {
@@ -191,5 +204,19 @@ impl Image {
             row.write(&mut bytes);
         }
         Ok(section(SectionKind::TextMetricsPool, n, bytes))
+    }
+}
+
+#[test]
+fn text_style_ordinals_match_the_interned_metric_pool() {
+    for (i, prop) in crate::model::types::TEXT_STYLE_FIELDS
+        .into_iter()
+        .enumerate()
+    {
+        assert!(prop.abi_type().is_some());
+        assert_eq!(
+            Metric::named(prop.as_str()).and_then(Metric::style_index),
+            Some(i as u8)
+        );
     }
 }

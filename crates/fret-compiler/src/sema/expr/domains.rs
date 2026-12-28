@@ -4,6 +4,7 @@ use crate::hir::{BinaryOp, UnaryOp};
 use crate::model::nodes::{
     self, Controller, NativeProperty as Native, PropertyAuthoringContext as Context,
 };
+use fret_loader::schema::{BuiltinProp, PropertyDomain as D};
 
 pub(in crate::sema) fn number(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
     match *b.exprs().get(unwrap_group(b, e))? {
@@ -156,7 +157,9 @@ impl ExprChecker<'_> {
             border_edge_record, insets_record, split_scope_record, text_shadow_record,
         };
         let fields = match key {
-            "pad" | "padding" | "margin" | "inset" | "hit_slop" => insets_record::ALL_FIELDS,
+            name if BuiltinProp::from_name(name).is_some_and(|p| p.domain() == D::Insets) => {
+                insets_record::ALL_FIELDS
+            }
             "text_shadow" => text_shadow_record::FIELDS,
             "drop_shadow" => text_shadow_record::FIELDS_4,
             "split_scope" => split_scope_record::FIELDS,
@@ -172,13 +175,25 @@ impl ExprChecker<'_> {
                     for arg in args.get(b.args()).unwrap_or_default() {
                         if let HirArg::Named(k, x) = *arg
                             && let Some(name) = b.text(k)
-                            && !fields.contains(&name)
                         {
-                            self.push_error(
-                                self.expr_span(x),
-                                "E205",
-                                format!("unknown record field `{name}`"),
-                            );
+                            if fields == insets_record::ALL_FIELDS
+                                && matches!(
+                                    dot_member_name(b, unwrap_group(b, x)),
+                                    Some("fit" | "fill" | "unbounded")
+                                )
+                            {
+                                self.push_error(
+                                    self.expr_span(x),
+                                    "E205",
+                                    format!("expected Length for {key}.{name}"),
+                                );
+                            } else if !fields.contains(&name) {
+                                self.push_error(
+                                    self.expr_span(x),
+                                    "E205",
+                                    format!("unknown record field `{name}`"),
+                                );
+                            }
                         }
                     }
                 }
@@ -204,6 +219,7 @@ impl ExprChecker<'_> {
         env: &LocalEnv,
         conditional: bool,
     ) -> TypeId {
+        let before = self.resolver.diagnostics.len();
         let b = self.body;
         let span = self.expr_span(e);
         let tag = target.map(|t| t.tag.as_str());
@@ -463,7 +479,8 @@ impl ExprChecker<'_> {
             prim,
             Some(PrimitiveType::Number | PrimitiveType::Int | PrimitiveType::Ratio)
         );
-        let valid = if t.is_null(ty) || t.is_unknown(ty) {
+        // The taint sink below the property check owns secret diagnostics.
+        let valid = if t.is_null(ty) || t.is_unknown(ty) || t.taint(ty) != Taint::Public {
             true
         } else {
             match native {
@@ -483,31 +500,54 @@ impl ExprChecker<'_> {
                         Some(PrimitiveType::Number | PrimitiveType::Int)
                     )
                 }),
-                _ if matches!(
-                    key,
-                    "w" | "h" | "size" | "len" | "font_size" | "backdrop_blur" | "filter_blur"
-                ) =>
-                {
-                    !matches!(
-                        prim,
-                        Some(
-                            PrimitiveType::Bool
-                                | PrimitiveType::Int
-                                | PrimitiveType::Number
-                                | PrimitiveType::String
-                                | PrimitiveType::Color
-                        )
-                    )
+                _ => {
+                    use PrimitiveType as P;
+                    let domain = BuiltinProp::from_name(key).map(BuiltinProp::domain);
+                    let length = matches!(prim, Some(P::Length | P::NonPercentLength));
+                    let dot = dot_member_name(b, unwrap_group(b, e));
+                    match domain {
+                        // A parameter on a delegated root can be a numeric
+                        // controller bound. Its final owner checks that port.
+                        Some(D::Length | D::UpperBound)
+                            if scalar
+                                && matches!(key, "min" | "max")
+                                && matches!(b.exprs().get(unwrap_group(b,e)), Some(HirExpr::Ident(sym)) if b.text(*sym).and_then(|name|env.locals.get(name)).is_some_and(|local|local.is_param))
+                                && env.native_node.is_none()
+                                && b.nodes().values().iter().any(|node| {
+                                    crate::sema::component::structure::node_wire(b, node)
+                                        .and_then(|wire| wire.controller.0.checked_sub(1))
+                                        .and_then(|i| {
+                                            crate::hir::wire_table::CONTROLLERS.get(usize::from(i))
+                                        })
+                                        .and_then(|spec| Controller::for_tag(spec.name))
+                                        .and_then(|owner| owner.property(key))
+                                        .is_some_and(|property| matches!(property, Native::Scalar))
+                                }) =>
+                        {
+                            true
+                        }
+                        Some(D::Size) => length || prim == Some(P::Size),
+                        Some(D::UpperBound) => length || prim == Some(P::UpperBound),
+                        Some(D::Radius) => {
+                            length || matches!(dot, Some("parent_radius" | "concentric"))
+                        }
+                        Some(D::Insets) => {
+                            length
+                                || matches!(t.get(base), TypeKind::Record(fields) if fields.iter().all(|(_, ty)| {
+                                    !matches!(t.as_primitive(t.strip_option(*ty)), Some(P::UpperBound | P::Size))
+                                }))
+                        }
+                        Some(D::Tolerance) => length || dot == Some("infinite"),
+                        Some(D::Length) => {
+                            length || (key.starts_with("margin_") && dot == Some("auto"))
+                        }
+                        _ if nodes::radius(key) => length,
+                        _ => true,
+                    }
                 }
-                _ if matches!(key, "gap" | "column_gap" | "row_gap" | "min" | "max") => {
-                    !scalar
-                        || (matches!(key, "min" | "max")
-                            && !matches!(b.exprs().get(e), Some(HirExpr::Literal(_))))
-                }
-                _ => true,
             }
         };
-        if !valid {
+        if !valid && self.resolver.diagnostics.len() == before {
             self.push_error(span, "E205", format!("expression type does not match its destination: invalid expression type for {key}"));
         }
         ty

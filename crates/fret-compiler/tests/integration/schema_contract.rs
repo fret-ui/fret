@@ -647,7 +647,6 @@ export component App(amount: Ratio?, shown: Bool) {
         "export component App() { let x: NonPercentLength = 20%; row(w: x) }",
         "type Measure = NonPercentLength\nexport component App(x: Measure = 20%) { row(w: x) }",
         "struct Measure { len: NonPercentLength }\nexport component App() { let m: Measure = { len: 20% }; row(w: m.len) }",
-        "export component App() { text(\"hi\", letter_spacing: 20%) }",
     ] {
         reject(source, "E205", "NonPercentLength");
     }

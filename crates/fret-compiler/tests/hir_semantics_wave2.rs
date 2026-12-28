@@ -2154,7 +2154,6 @@ fn non_percent_length_survives_aliases_and_field_context() {
         "type Id<T> = T\nexport component App(x: Id<NonPercentLength> = 20%) { row }",
         "struct Measure { len: NonPercentLength }\nexport component App() { let m: Measure = { len: 20% }; row }",
         "struct Measure { len: NonPercentLength = 20% }",
-        "export component App() { text(\"hi\", letter_spacing: 20%) }",
     ] {
         rejects(src, "E205");
     }

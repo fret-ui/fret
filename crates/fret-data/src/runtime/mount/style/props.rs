@@ -394,6 +394,18 @@ impl Projection<'_> {
             node: node.node,
             prop,
         };
+        if matches!(
+            prop,
+            Radius
+                | RadiusTopStart
+                | RadiusTopEnd
+                | RadiusBottomStart
+                | RadiusBottomEnd
+                | StrokeWidth
+        ) || (input.layer.is_none() && matches!(prop, FilterBlur | BackdropBlur))
+        {
+            faults.defer_paint(&mut self.style, value, density);
+        }
         match prop {
             Key => {
                 if node.parent.is_none() {
@@ -1421,6 +1433,24 @@ impl Projection<'_> {
                             .filter(|text| !text.is_empty())
                             .map(smol_str::SmolStr::new),
                     );
+                }
+            }
+            Max if null => {
+                self.style.max_width = defaults.max_width;
+                self.style.max_height = defaults.max_height;
+            }
+            Min | Max if value.as_length().is_some() => {
+                if let Some(bound) = value
+                    .as_length()
+                    .and_then(|v| faults.length(&mut self.style, value, v, density))
+                {
+                    if prop == Min {
+                        self.style.min_width = bound;
+                        self.style.min_height = bound;
+                    } else {
+                        self.style.max_width = bound;
+                        self.style.max_height = bound;
+                    }
                 }
             }
             // The property bus forwards these values to the owning controller.

@@ -1067,3 +1067,22 @@ async fn directive_positions_preserve_module_declarations_and_exclude_layout_que
         }
     }
 }
+
+#[tokio::test]
+async fn incomplete_expression_keeps_sibling_intrinsic_hover_and_completion() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("partial.fret"));
+    let mut lsp = Session::new(&root).await;
+    let source = "@fret(1)\nexport component Main() { col { row(gap: 1dp + )\n row(pad: 2dp, gap: 4dp) } }\n";
+    lsp.open(&file, 1, source).await;
+    let issues = lsp.diagnostics(&file,Some(1)).await;
+    assert!(issues.iter().any(|d| d["severity"] == 1), "{issues:?}");
+    assert!(!issues.iter().any(|d| d["code"]=="E205"),"{issues:?}");
+    let gap=source.rfind("gap:").unwrap();
+    let hover=lsp.request_at("textDocument/hover",&file,source,gap+1).await;
+    let text=hover["contents"]["value"].as_str().unwrap();
+    let prop=fret_tooling::catalog::AuthoringSchema::intrinsic("gap").unwrap();
+    assert!(text.contains(prop.summary()) && text.contains("Length"),"{text}");
+    let choices=lsp.request_at("textDocument/completion",&file,source,gap+2).await;
+    assert!(choices.as_array().unwrap().iter().any(|item|item["label"]=="gap" && item["detail"]=="Length"),"{choices}");
+}

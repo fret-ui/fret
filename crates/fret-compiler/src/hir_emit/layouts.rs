@@ -68,7 +68,9 @@ impl Image {
                     ("style", nullable(TY_U64_ID)),
                     ("width", nullable(l)),
                 ]),
-            "pad" | "padding" | "margin" | "inset" | "hit_slop" => {
+            name if fret_loader::schema::BuiltinProp::from_name(name)
+                .is_some_and(|p| p.domain() == fret_loader::schema::PropertyDomain::Insets) =>
+            {
                 self.structure(&[("bottom", l), ("end", l), ("start", l), ("top", l)])
             }
             "split_scope" => self.structure(&[

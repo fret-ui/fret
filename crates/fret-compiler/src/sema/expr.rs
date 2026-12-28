@@ -64,6 +64,8 @@ pub struct TypedBody {
     pub expr_taints: Vec<Taint>,
     /// Resolved identifier/call binding targets keyed by `ExprId::index()`.
     pub binding_targets: BTreeMap<usize, BindingTarget>,
+    // Retain the first hard diagnostic only on failed bodies for the ROM gate.
+    pub(crate) emission_error: Option<Box<CompilerDiagnostic>>,
     pub(crate) message_fields: BTreeMap<usize, Vec<String>>,
     /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
     pub secret_layout_requirements: (bool, bool),
@@ -443,6 +445,15 @@ impl<'a> ExprChecker<'a> {
         let diagnostics = std::mem::take(&mut self.resolver.diagnostics);
         BodyCheckOutput {
             typed: TypedBody {
+                // Component typed maps are also computed without a verified
+                // forwarding root. Their authoritative diagnostics live on the
+                // component summary, never on this contextual recheck.
+                emission_error: diagnostics
+                    .iter()
+                    .filter(|_| self.body.root().kind != ItemKind::Component)
+                    .find(|d| d.severity == crate::Severity::Error)
+                    .cloned()
+                    .map(Box::new),
                 expr_type_labels,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
@@ -3181,6 +3192,9 @@ impl<'a> ExprChecker<'a> {
     }
 
     fn assign_value(&mut self, expr_id: ExprId, source: TypeId, slot: TypeId) -> TypeId {
+        if source == TypeId::ERROR || slot == TypeId::ERROR {
+            return TypeId::ERROR;
+        }
         if self.resolver.types.assignable_direct(source, slot) {
             return slot;
         }
@@ -3215,7 +3229,9 @@ impl<'a> ExprChecker<'a> {
                     Some(PrimitiveType::Length)
                 ) | (
                     Some(PrimitiveType::Length | PrimitiveType::NonPercentLength),
-                    Some(PrimitiveType::Size | PrimitiveType::TrackSize)
+                    Some(
+                        PrimitiveType::Size | PrimitiveType::UpperBound | PrimitiveType::TrackSize
+                    )
                 )
             );
             if can_coerce && (source == s_inner || dest_base != d_inner) {
@@ -3245,7 +3261,7 @@ impl<'a> ExprChecker<'a> {
                 self.resolver.types.label(source)
             ),
         );
-        self.resolver.types.unknown()
+        TypeId::ERROR
     }
 
     fn join_values(&mut self, site: ExprId, left: TypeId, right: TypeId) -> TypeId {
@@ -3272,6 +3288,7 @@ impl<'a> ExprChecker<'a> {
         let Some(&expr) = self.body.exprs().get(expr_id) else {
             return self.resolver.types.unknown();
         };
+        let before = self.resolver.diagnostics.len();
         if let HirExpr::Literal(Literal::Length(n)) = expr
             && let Some((_, unit)) = self.body.text(n).and_then(split_numeric)
         {
@@ -3309,7 +3326,7 @@ impl<'a> ExprChecker<'a> {
             }
         }
         let ty = match expr {
-            HirExpr::Error => self.resolver.types.unknown(),
+            HirExpr::Error => TypeId::ERROR,
             HirExpr::Group(inner) => self.check_expr(inner, env, expected),
             HirExpr::Literal(lit) => self.check_literal(lit, want),
             HirExpr::Ident(sym) => self.check_ident(expr_id, sym, env),
@@ -3386,8 +3403,28 @@ impl<'a> ExprChecker<'a> {
             HirExpr::Block(block) => self.check_expr_block(block, env, expected),
             HirExpr::Lambda { body: body_e, .. } => self.check_expr(body_e, env, want),
         };
+        let ty = if self.resolver.diagnostics[before..]
+            .iter()
+            .any(|d| d.severity == crate::Severity::Error)
+        {
+            TypeId::ERROR
+        } else {
+            ty
+        };
+        // Preserve the destination of a widened length in the expression map.
+        // Host payload validation inspects the complete signed sum at this site,
+        // while its individual operands must remain scalar for arithmetic.
+        let recorded = match want {
+            Some(size)
+                if self.resolver.types.as_primitive(size) == Some(PrimitiveType::Size)
+                    && self.resolver.types.as_primitive(ty) == Some(PrimitiveType::Length) =>
+            {
+                size
+            }
+            _ => ty,
+        };
         if let Some(slot) = self.expr_types.get_mut(expr_id.index()) {
-            *slot = Some(ty);
+            *slot = Some(recorded);
         }
         ty
     }
@@ -3444,6 +3481,7 @@ impl<'a> ExprChecker<'a> {
             Literal::Int(sym) => {
                 let zero = self.body.text(sym) == Some("0");
                 match want_prim {
+                    Some(PrimitiveType::UpperBound) if zero => self.prim(PrimitiveType::Length),
                     Some(PrimitiveType::U64) => self.prim(PrimitiveType::U64),
                     Some(PrimitiveType::Number) => self.prim(PrimitiveType::Number),
                     Some(PrimitiveType::Ratio) if zero => self.prim(PrimitiveType::Ratio),
@@ -3795,34 +3833,7 @@ impl<'a> ExprChecker<'a> {
     }
 
     fn type_from_abi_id(&mut self, abi: u16) -> TypeId {
-        use fret_loader::*;
-        let is_opt = abi & NULLABLE_TYPE_BIT != 0;
-        let base = abi & !NULLABLE_TYPE_BIT;
-        let prim = match base {
-            TY_BOOL_ID => PrimitiveType::Bool,
-            TY_INT_ID => PrimitiveType::Int,
-            TY_U64_ID => PrimitiveType::U64,
-            TY_NUMBER_ID => PrimitiveType::Number,
-            TY_RATIO_ID => PrimitiveType::Ratio,
-            TY_RATIO_SCALE_ID => PrimitiveType::RatioScale,
-            TY_LENGTH_ID => PrimitiveType::Length,
-            TY_ANGLE_ID => PrimitiveType::Angle,
-            TY_DURATION_ID => PrimitiveType::Duration,
-            TY_COLOR_ID => PrimitiveType::Color,
-            TY_GRADIENT_ID => PrimitiveType::Gradient,
-            TY_STRING_ID => PrimitiveType::String,
-            TY_RICH_SPAN_ID => PrimitiveType::RichSpan,
-            TY_RICH_TEXT_ID => PrimitiveType::RichText,
-            TY_SIZE_SPEC_ID => PrimitiveType::Size,
-            TY_TRACK_SIZE_ID => PrimitiveType::TrackSize,
-            _ => return self.resolver.types.unknown(),
-        };
-        let ty = self.prim(prim);
-        if is_opt {
-            self.resolver.types.option(ty)
-        } else {
-            ty
-        }
+        self.resolver.types.type_from_abi_id(abi)
     }
 
     fn check_dot_member(
@@ -3882,8 +3893,15 @@ impl<'a> ExprChecker<'a> {
         if want == Some(self.prim(PrimitiveType::TrackSize)) && member == "fit" {
             return self.prim(PrimitiveType::TrackSize);
         }
+        if member == "unbounded"
+            && args
+                .get(self.body.args())
+                .is_some_and(|args| args.is_empty())
+        {
+            return self.prim(PrimitiveType::UpperBound);
+        }
         if want == Some(self.prim(PrimitiveType::Size))
-            && matches!(member, "fit" | "fill" | "auto" | "split_lead" | "unbounded")
+            && matches!(member, "fit" | "fill" | "auto" | "split_lead")
         {
             return self.prim(PrimitiveType::Size);
         }
@@ -3920,6 +3938,9 @@ impl<'a> ExprChecker<'a> {
         want: Option<TypeId>,
     ) -> TypeId {
         let sub_ty = self.check_expr(sub, env, want);
+        if sub_ty == TypeId::ERROR {
+            return sub_ty;
+        }
         let secret = self.resolver.types.secret_inner(sub_ty);
         let inner = secret.unwrap_or(sub_ty);
         let out = match op {
@@ -3993,10 +4014,21 @@ impl<'a> ExprChecker<'a> {
                 checked_span(self.snapshot, self.owner, rhs),
                 &mut self.resolver.diagnostics,
             );
-            return bool_ty;
+            return if [l, r].contains(&TypeId::ERROR) {
+                TypeId::ERROR
+            } else {
+                bool_ty
+            };
         }
         // A quotient's result hint need not describe either operand.
-        let left_ty = self.check_expr(lhs, env, if op == Op::Divide { None } else { want });
+        let left_hint = match op {
+            Op::Multiply | Op::Divide => None,
+            Op::Add | Op::Subtract if want == Some(self.prim(PrimitiveType::Size)) => {
+                Some(self.prim(PrimitiveType::Length))
+            }
+            _ => want,
+        };
+        let left_ty = self.check_expr(lhs, env, left_hint);
         let left_inner = self
             .resolver
             .types
@@ -4012,6 +4044,9 @@ impl<'a> ExprChecker<'a> {
         };
         let right_ty = self.check_expr(rhs, env, right_hint);
 
+        if [left_ty, right_ty].contains(&TypeId::ERROR) {
+            return TypeId::ERROR;
+        }
         if op == Op::Coalesce {
             if !TaintFirewall::check_sink(
                 &self.resolver.types,
@@ -4083,12 +4118,16 @@ impl<'a> ExprChecker<'a> {
                     "arithmetic requires concrete operand types",
                 );
             }
-            if [lhs, rhs].iter().any(|&e| {
-                matches!(
-                    dot_member_name(self.body, unwrap_group(self.body, e)),
-                    Some("fit" | "fill" | "auto" | "unbounded")
-                )
-            }) {
+            if [lp, rp]
+                .iter()
+                .any(|p| matches!(p, Some(PrimitiveType::Size | PrimitiveType::UpperBound)))
+                || [lhs, rhs].iter().any(|&e| {
+                    matches!(
+                        dot_member_name(self.body, unwrap_group(self.body, e)),
+                        Some("fit" | "fill" | "auto" | "unbounded")
+                    )
+                })
+            {
                 self.push_error(
                     self.expr_span(expr_id),
                     "E205",
@@ -4162,6 +4201,9 @@ impl<'a> ExprChecker<'a> {
             (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
         });
         let no = self.check_expr(else_expr, &branch, hint);
+        if cty == TypeId::ERROR {
+            return cty;
+        }
         self.join_values(expr_id, yes, no)
     }
 
@@ -4299,11 +4341,23 @@ impl<'a> ExprChecker<'a> {
             return self.controller_output(*sym, member, env);
         }
         let mut recv_ty = self.check_expr(base, env, None);
+        if recv_ty == TypeId::ERROR {
+            return recv_ty;
+        }
         if !self.check_receiver(expr_id, recv_ty) {
             return self.resolver.types.unknown();
         }
         for seg in member.split('.') {
             let inner = self.resolver.types.secret_inner(recv_ty).unwrap_or(recv_ty);
+            if matches!(self.resolver.types.get(inner), TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle")
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E205",
+                    "TextStyle is opaque, use a node-local typography override",
+                );
+                return TypeId::ERROR;
+            }
             if let Some((_, field_ty)) = self.resolver.types.field(inner, seg) {
                 recv_ty =
                     TaintFirewall::project_field_type(&mut self.resolver.types, recv_ty, field_ty)
@@ -4337,6 +4391,9 @@ impl<'a> ExprChecker<'a> {
     ) -> TypeId {
         let list_ty = self.check_expr(base, env, None);
         let idx_ty = self.check_expr(index, env, None);
+        if [list_ty, idx_ty].contains(&TypeId::ERROR) {
+            return TypeId::ERROR;
+        }
         let list_ok = TaintFirewall::check_sink(
             &self.resolver.types,
             list_ty,
@@ -4484,8 +4541,16 @@ impl<'a> ExprChecker<'a> {
         {
             if let HirArg::Value(e) = *arg {
                 let hint = want_items.as_ref().and_then(|items| items.get(i).copied());
-                out.push(self.check_expr(e, env, hint));
+                let ty = self.check_expr(e, env, hint);
+                out.push(if let Some(slot) = hint {
+                    self.assign_value(e, ty, slot)
+                } else {
+                    ty
+                });
             }
+        }
+        if out.contains(&TypeId::ERROR) {
+            return TypeId::ERROR;
         }
         self.resolver.types.tuple(out)
     }
@@ -5054,6 +5119,7 @@ impl<'a> ExprChecker<'a> {
                 subst.insert(g.clone(), t);
             }
         }
+        let mut poisoned = false;
         for (i, arg) in args.iter().enumerate() {
             let (key, eid) = match *arg {
                 HirArg::Named(k, e) => (self.body.text(k), e),
@@ -5071,6 +5137,10 @@ impl<'a> ExprChecker<'a> {
                     .ok()
             });
             let val_ty = self.check_expr(eid, env, hint);
+            if val_ty == TypeId::ERROR {
+                poisoned = true;
+                continue;
+            }
             if let Some(p) = param
                 && let Some(th) = p.ty
             {
@@ -5091,6 +5161,9 @@ impl<'a> ExprChecker<'a> {
                     self.assign_value(eid, val_ty, expected);
                 }
             }
+        }
+        if poisoned {
+            return TypeId::ERROR;
         }
         // Re-check instantiated generic function body with concrete types so generics
         // cannot launder `Secret<T>`!
@@ -5139,19 +5212,91 @@ impl<'a> ExprChecker<'a> {
         env: &LocalEnv,
         want: Option<TypeId>,
     ) -> TypeId {
-        // Preserve the Size context down to the operands. This keeps nested
-        // length expressions visible to the host payload portability check.
-        let operand = want.filter(|&ty| {
-            matches!(name, "min" | "max" | "clamp")
-                && matches!(
-                    self.resolver.types.as_primitive(ty),
-                    Some(PrimitiveType::Size | PrimitiveType::NonPercentLength)
-                )
+        // A size clamp can carry a preferred layout policy. Its bounds are
+        // scalar lengths, apart from the legacy shrinkable fit ceiling.
+        let size = want == Some(self.prim(PrimitiveType::Size));
+        let scalar = want.is_some_and(|ty| {
+            matches!(
+                self.resolver.types.as_primitive(ty),
+                Some(PrimitiveType::Length | PrimitiveType::UpperBound | PrimitiveType::Size)
+            )
         });
         let mut val_tys = Vec::new();
-        for arg in args {
+        for (i, arg) in args.iter().enumerate() {
             if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
-                val_tys.push(self.check_expr(e, env, operand));
+                let hint = match (name, i) {
+                    ("clamp", 1) | ("min" | "max", _) if size => want,
+                    ("clamp", 2) if scalar => Some(self.prim(PrimitiveType::UpperBound)),
+                    ("min" | "max" | "clamp", _) if scalar => {
+                        Some(self.prim(PrimitiveType::Length))
+                    }
+                    ("min" | "max" | "clamp", _)
+                        if want == Some(self.prim(PrimitiveType::NonPercentLength)) =>
+                    {
+                        want
+                    }
+                    _ => None,
+                };
+                val_tys.push(self.check_expr(e, env, hint));
+            }
+        }
+        if val_tys.contains(&TypeId::ERROR) {
+            return TypeId::ERROR;
+        }
+        if matches!(name, "clamp" | "max" | "min") {
+            let arity = if name == "clamp" { 3 } else { 2 };
+            if args.len() != arity
+                || val_tys.len() != arity
+                || !args.iter().all(|a| matches!(a, HirArg::Value(_)))
+            {
+                self.push_error(
+                    self.expr_span(expr_id),
+                    "E205",
+                    format!("{name} expects {arity} positional operands"),
+                );
+                return TypeId::ERROR;
+            }
+            let length_math = val_tys.iter().any(|&t| {
+                matches!(
+                    self.resolver.types.as_primitive(t),
+                    Some(PrimitiveType::Length | PrimitiveType::Size | PrimitiveType::UpperBound)
+                )
+            });
+            if length_math {
+                use PrimitiveType as P;
+                let fit = matches!(args.get(1),Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
+                for (i, (&ty, arg)) in val_tys.iter().zip(args).enumerate() {
+                    let HirArg::Value(e) = *arg else {
+                        continue;
+                    };
+                    let valid = match self.resolver.types.as_primitive(ty) {
+                        Some(P::Length | P::NonPercentLength) => true,
+                        Some(P::UpperBound) => name == "clamp" && i == 2,
+                        Some(P::Size) if size => {
+                            name != "clamp"
+                                || i == 1
+                                || (i == 2
+                                    && fit
+                                    && matches!(domains::number(self.body, e), Some((_, "fr"))))
+                        }
+                        _ => {
+                            self.resolver.types.is_unknown(ty)
+                                || self.resolver.types.taint(ty) != Taint::Public
+                        }
+                    };
+                    if valid {
+                        continue;
+                    }
+                    self.push_error(
+                        self.expr_span(e),
+                        "E205",
+                        format!(
+                            "invalid {name} operand, expected {}",
+                            if i == 2 { "UpperBound" } else { "Length" }
+                        ),
+                    );
+                    return TypeId::ERROR;
+                }
             }
         }
         let any_tainted = val_tys
@@ -5646,15 +5791,52 @@ impl<'a> ExprChecker<'a> {
     }
 
     fn property_hint(&mut self, prop: &str) -> Option<TypeId> {
-        if matches!(prop, "rows" | "cols" | "columns") {
-            let track = self.prim(PrimitiveType::TrackSize);
-            return Some(self.resolver.types.list(track));
+        self.resolver.types.property_hint(prop)
+    }
+}
+
+impl TypeArena {
+    pub(super) fn type_from_abi_id(&mut self, abi: u16) -> TypeId {
+        use fret_loader::*;
+        let is_opt = abi & NULLABLE_TYPE_BIT != 0;
+        let base = abi & !NULLABLE_TYPE_BIT;
+        let prim = match base {
+            TY_ASSET_IMAGE_ID => PrimitiveType::AssetImage,
+            TY_ASSET_ICON_ID => PrimitiveType::AssetIcon,
+            TY_BOOL_ID => PrimitiveType::Bool,
+            TY_INT_ID => PrimitiveType::Int,
+            TY_U64_ID => PrimitiveType::U64,
+            TY_NUMBER_ID => PrimitiveType::Number,
+            TY_RATIO_ID => PrimitiveType::Ratio,
+            TY_RATIO_SCALE_ID => PrimitiveType::RatioScale,
+            TY_LENGTH_ID => PrimitiveType::Length,
+            TY_ANGLE_ID => PrimitiveType::Angle,
+            TY_DURATION_ID => PrimitiveType::Duration,
+            TY_COLOR_ID => PrimitiveType::Color,
+            TY_GRADIENT_ID => PrimitiveType::Gradient,
+            TY_STRING_ID => PrimitiveType::String,
+            TY_RICH_SPAN_ID => PrimitiveType::RichSpan,
+            TY_RICH_TEXT_ID => PrimitiveType::RichText,
+            TY_SIZE_SPEC_ID => PrimitiveType::Size,
+            TY_TRACK_SIZE_ID => PrimitiveType::TrackSize,
+            _ => return self.unknown(),
+        };
+        let ty = self.primitive(prim);
+        if is_opt { self.option(ty) } else { ty }
+    }
+
+    fn property_hint(&mut self, prop: &str) -> Option<TypeId> {
+        use fret_loader::schema::{BuiltinProp, PropertyDomain};
+        let domain = BuiltinProp::from_name(prop).map(BuiltinProp::domain);
+        if domain == Some(PropertyDomain::Tracks) || prop == "columns" {
+            let track = self.primitive(PrimitiveType::TrackSize);
+            return Some(self.list(track));
         }
-        if prop == "box_shadow" {
-            let length = self.prim(PrimitiveType::Length);
-            let color = self.prim(PrimitiveType::Color);
-            let inset = self.prim(PrimitiveType::Bool);
-            let shadow = self.resolver.types.record(vec![
+        if domain == Some(PropertyDomain::Shadows) {
+            let length = self.primitive(PrimitiveType::Length);
+            let color = self.primitive(PrimitiveType::Color);
+            let inset = self.primitive(PrimitiveType::Bool);
+            let shadow = self.record(vec![
                 ("blur".into(), length),
                 ("color".into(), color),
                 ("inset".into(), inset),
@@ -5662,140 +5844,23 @@ impl<'a> ExprChecker<'a> {
                 ("offset_y".into(), length),
                 ("spread".into(), length),
             ]);
-            return Some(self.resolver.types.list(shadow));
+            return Some(self.list(shadow));
         }
-        let (prim, nullable) = match prop {
-            "letter_spacing" => (PrimitiveType::NonPercentLength, false),
-            "w" | "h" | "size" | "len" => (PrimitiveType::Size, false),
-            "padding"
-            | "pad"
-            | "pad_x"
-            | "pad_y"
-            | "pad_start"
-            | "pad_end"
-            | "pad_top"
-            | "pad_bottom"
-            | "gap"
-            | "gap_x"
-            | "gap_y"
-            | "width"
-            | "height"
-            | "radius"
-            | "offset"
-            | "offset_x"
-            | "offset_y"
-            | "spread"
-            | "font_size"
-            | "extent"
-            | "min"
-            | "max"
-            | "blur"
-            | "backdrop_blur"
-            | "filter_blur"
-            | "margin"
-            | "margin_x"
-            | "margin_y"
-            | "margin_start"
-            | "margin_end"
-            | "margin_top"
-            | "margin_bottom"
-            | "inset"
-            | "inset_start"
-            | "inset_end"
-            | "inset_top"
-            | "inset_bottom"
-            | "row_gap"
-            | "column_gap"
-            | "border_width"
-            | "border_x_width"
-            | "border_y_width"
-            | "border_start_width"
-            | "border_end_width"
-            | "border_left_width"
-            | "border_right_width"
-            | "border_top_width"
-            | "border_bottom_width"
-            | "radius_start"
-            | "radius_end"
-            | "radius_top"
-            | "radius_bottom"
-            | "radius_top_start"
-            | "radius_top_end"
-            | "radius_bottom_start"
-            | "radius_bottom_end"
-            | "hit_slop"
-            | "x"
-            | "y"
-            | "stroke_width" => (PrimitiveType::Length, false),
-            "color" | "outline" | "tint" | "fill" | "bg" => (PrimitiveType::Color, false),
-            "text_gradient" | "border_gradient" | "bg_gradient" => (PrimitiveType::Gradient, true),
-            k if k.ends_with("_color") && k != "fallback_color" => (PrimitiveType::Color, false),
-            "fallback_color" => (PrimitiveType::Color, true),
-            "min_lines" | "font_weight" | "max_lines" | "iterations_count" | "grid_col"
-            | "grid_row" | "col_span" | "row_span" | "max_length" => (PrimitiveType::Int, false),
-            "caret_blink_ms" | "visible_chars" => (PrimitiveType::Int, true),
-            "aspect_ratio" | "visible_ratio" | "radial_fill" | "backdrop_saturation" => {
-                (PrimitiveType::Number, true)
+        let prim = match domain {
+            Some(PropertyDomain::Opacity) => PrimitiveType::Ratio,
+            Some(PropertyDomain::Paint) => PrimitiveType::Color,
+            Some(PropertyDomain::UpperBound) => PrimitiveType::UpperBound,
+            Some(PropertyDomain::Toggle) => PrimitiveType::Bool,
+            _ if prop == "bg_gradient" => {
+                return Some(self.type_from_abi_id(
+                    fret_loader::TY_GRADIENT_ID | fret_loader::NULLABLE_TYPE_BIT,
+                ));
             }
-            "opacity" => (PrimitiveType::Ratio, false),
-            "scale" | "scale_x" | "scale_y" | "inset_scale" | "origin_x" | "origin_y" => {
-                (PrimitiveType::Number, false)
+            _ => {
+                return crate::model::expr::property_type(prop).map(|id| self.type_from_abi_id(id));
             }
-            "ratio" | "corner_smoothing" => (PrimitiveType::Ratio, false),
-            "line_height" => (PrimitiveType::RatioScale, false),
-            "rotate" | "radial_start_angle" => (PrimitiveType::Angle, false),
-            "font_family" => (PrimitiveType::String, false),
-            "path"
-            | "lang"
-            | "text_effect"
-            | "color_matrix"
-            | "filter"
-            | "a11y_label"
-            | "aria_label"
-            | "a11y_description"
-            | "aria_description"
-            | "a11y_keyshortcuts"
-            | "aria_keyshortcuts"
-            | "aria_roledescription" => (PrimitiveType::String, true),
-            "duration" | "delay" => (PrimitiveType::Duration, false),
-            "src" => (PrimitiveType::AssetImage, false),
-            "icon" => (PrimitiveType::AssetIcon, false),
-            "texture" | "fallback_texture" => (PrimitiveType::AssetImage, true),
-            "dense"
-            | "reverse"
-            | "cross_stretch"
-            | "selectable"
-            | "remember"
-            | "select_all_on_focus"
-            | "deselect_on_focus_loss"
-            | "middle_mouse_paste"
-            | "primary_enter_submit"
-            | "clear_on_escape"
-            | "omit_center"
-            | "radial_clockwise"
-            | "mirror_rtl"
-            | "aria_hidden"
-            | "aria_invalid"
-            | "a11y_invalid"
-            | "aria_busy"
-            | "truncate"
-            | "wrap" => (PrimitiveType::Bool, false),
-            "aria_expanded" | "aria_pressed" | "aria_required" => (PrimitiveType::Bool, true),
-            "ime_purpose" | "input_mode" | "enter_key_hint" | "a11y" | "role" | "a11y_role"
-            | "a11y_live" | "aria_live" | "bg_clip" | "border_style" | "touch_action"
-            | "safe_area" | "fill_rule" | "stroke_linecap" | "stroke_linejoin" => {
-                (PrimitiveType::U64, false)
-            }
-            "aria_errormessage" | "aria_orientation" | "aria_sort" | "forward_focus"
-            | "clear_text" => (PrimitiveType::U64, true),
-            _ => return None,
         };
-        let ty = self.prim(prim);
-        Some(if nullable {
-            self.resolver.types.option(ty)
-        } else {
-            ty
-        })
+        Some(self.primitive(prim))
     }
 }
 
@@ -5957,6 +6022,33 @@ fn copy_type_between(src: &TypeArena, ty: TypeId, dst: &mut TypeArena) -> TypeId
                     type_args: args,
                     members,
                 }))
+            }
+        }
+    }
+}
+
+#[test]
+fn sema_hints_cover_every_intrinsic_wire_domain() {
+    use fret_loader::schema::{BuiltinProp, PropertyDomain as D};
+    let mut types = TypeArena::new();
+    for &prop in BuiltinProp::ALL {
+        let hint = types.property_hint(prop.as_str());
+        match prop.domain() {
+            D::Tracks | D::Shadows => assert!(hint.and_then(|t| types.list_elem(t)).is_some()),
+            D::Opacity => assert_eq!(hint, Some(types.primitive(PrimitiveType::Ratio))),
+            D::Paint => assert_eq!(hint, Some(types.primitive(PrimitiveType::Color))),
+            D::Toggle => assert_eq!(hint, Some(types.primitive(PrimitiveType::Bool))),
+            D::UpperBound => assert_eq!(hint, Some(types.primitive(PrimitiveType::UpperBound))),
+            _ => {
+                assert_eq!(
+                    hint,
+                    prop.abi_type().map(|abi| types.type_from_abi_id(abi)),
+                    "{prop:?}"
+                );
+                if let Some(ty) = hint {
+                    assert!(!types.is_unknown(types.strip_option(ty)), "{prop:?}");
+                    assert_eq!(types.is_option(ty), prop.nullable(), "{prop:?}");
+                }
             }
         }
     }

@@ -228,11 +228,12 @@ impl CalcLengths {
         if let Some(index) = self.0.iter().position(|entry| {
             entry
                 .as_deref()
-                .is_some_and(|expr| expr.ops.as_ref() == ops.as_slice())
+                .is_some_and(|expr| expr.paint.is_none() && expr.ops.as_ref() == ops.as_slice())
         }) {
             return Some(Length::Calc(CalcId(index as u32)));
         }
         let expr = Expression {
+            paint: None,
             ops: ops.into_vec().into_boxed_slice(),
             units: info.units,
             percent: info.percent,
@@ -257,7 +258,9 @@ impl CalcLengths {
 
     pub(crate) fn retain(&mut self, used: &[CalcId]) {
         for (index, expr) in self.0.iter_mut().enumerate() {
-            if !used.contains(&CalcId(index as u32)) {
+            if !used.contains(&CalcId(index as u32))
+                && !expr.as_ref().is_some_and(|e| e.paint.is_some())
+            {
                 *expr = None;
             }
         }
@@ -279,8 +282,118 @@ impl CalcLengths {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaintLength {
+    Radius,
+    LogicalCorner(usize),
+    StrokeWidth,
+    FilterBlur,
+    BackdropBlur,
+}
+
+impl crate::NodeStyle {
+    /// Retain a checked paint program until the border box is definite. An empty
+    /// program clears a preceding declaration when the cascade supplies pixels.
+    pub fn set_border_box_length(&mut self, name: &str, ops: &[Op]) -> Option<()> {
+        let target = match name {
+            "radius" => PaintLength::Radius,
+            "radius_top_start" => PaintLength::LogicalCorner(0),
+            "radius_top_end" => PaintLength::LogicalCorner(1),
+            "radius_bottom_end" => PaintLength::LogicalCorner(2),
+            "radius_bottom_start" => PaintLength::LogicalCorner(3),
+            "stroke_width" => PaintLength::StrokeWidth,
+            "filter_blur" => PaintLength::FilterBlur,
+            "backdrop_blur" => PaintLength::BackdropBlur,
+            _ => return None,
+        };
+        let entry = if ops.is_empty() {
+            None
+        } else {
+            let info = inspect(ops.iter().copied().map(Some))?;
+            (ops.len() <= MAX_OPS && info.result == Dimension::Length).then_some(())?;
+            Some(Arc::new(Expression {
+                ops: ops.into(),
+                units: info.units,
+                percent: info.percent,
+                paint: Some(target),
+            }))
+        };
+        // Layout lengths hold stable table indices, so never shift an old entry.
+        let slots = &mut self.calcs.0;
+        if let Some(slot) = slots
+            .iter_mut()
+            .find(|e| e.as_ref().is_some_and(|e| e.paint == Some(target)))
+        {
+            *slot = entry;
+        } else if entry.is_some() {
+            slots.push(entry);
+        }
+        Some(())
+    }
+}
+
+impl crate::UiTree {
+    pub(super) fn resolve_border_box_lengths(&mut self) {
+        if self.styles.calcs.is_empty() {
+            return;
+        }
+        for index in 0..self.layout.changed.len() {
+            let id = self.layout.changed[index];
+            let Some(table) = self.styles.calcs.get(id) else {
+                continue;
+            };
+            let Some(layout) = self.layout.nodes.get(id) else {
+                continue;
+            };
+            if self.layout.is_exiting(id) {
+                continue;
+            }
+            let size = layout.measured.size;
+            let basis = size.width.min(size.height).max(0.0);
+            let mut blurs = [None; 2];
+            for expr in table.0.iter().flatten() {
+                let Some(target) = expr.paint else { continue };
+                let Some(view) = self.layout_view(id) else {
+                    continue;
+                };
+                let px = expr.resolve(view, basis).max(0.0);
+                match target {
+                    PaintLength::Radius => {
+                        self.styles.visual[id].corners = fret_render::Corners {
+                            top_left: px,
+                            top_right: px,
+                            bottom_left: px,
+                            bottom_right: px,
+                        }
+                    }
+                    PaintLength::LogicalCorner(index) => {
+                        if let Some(corners) = self.styles.logical_corners.get_mut(id) {
+                            corners[index] = Some(px);
+                        }
+                    }
+                    PaintLength::StrokeWidth => {
+                        if let Some(crate::NodeKind::Icon(icon)) = self.kinds.get_mut(id) {
+                            let _ = icon.set_stroke_width(px);
+                        }
+                    }
+                    PaintLength::FilterBlur => blurs[0] = Some(px),
+                    PaintLength::BackdropBlur => blurs[1] = Some(px),
+                }
+            }
+            // Blur columns are sparse. A zero intrinsic basis need not have
+            // created the column, so publish through normal style storage.
+            for (name, px) in ["filter-blur", "backdrop-blur"].into_iter().zip(blurs) {
+                if let Some(px) = px {
+                    let _ = self.apply_property(id, name, &UiValue::Length(Length::Px(px)));
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Expression {
+    paint: Option<PaintLength>,
     ops: Box<[Op]>,
     units: UnitFlags,
     percent: bool,
@@ -505,8 +618,11 @@ impl Expression {
 fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32> {
     use Operator::*;
     let [width, height] = viewport.size;
-    let mut stack = SmallVec::<[f32; MAX_OPS]>::new();
+    // Keep percentage dependence local to each operand. A percentage in the
+    // preferred value cannot make an inverted pair of fixed bounds valid.
+    let mut stack = SmallVec::<[(f32, bool); MAX_OPS]>::new();
     for &op in ops {
+        let mut relative = matches!(op, Op::Length(Length::Percent(_)));
         let value = match op {
             Op::Length(length) => match length {
                 Length::Px(value) => value,
@@ -519,19 +635,26 @@ fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32>
                 _ => return None,
             },
             Op::Scalar(value) => value,
-            Op::Operator(Negate) => -stack.pop()?,
+            Op::Operator(Negate) => {
+                let (value, depends) = stack.pop()?;
+                relative = depends;
+                -value
+            }
             Op::Operator(Clamp) => {
-                let upper = stack.pop()?;
-                let preferred = stack.pop()?;
-                let lower = stack.pop()?;
-                if lower > upper {
+                let (upper, upper_relative) = stack.pop()?;
+                let (preferred, preferred_relative) = stack.pop()?;
+                let (lower, lower_relative) = stack.pop()?;
+                if lower > upper && !(lower_relative || upper_relative) {
                     return None;
                 }
-                preferred.clamp(lower, upper)
+                relative = lower_relative || preferred_relative || upper_relative;
+                // A relative maximum can cross the minimum as the basis changes.
+                preferred.min(upper).max(lower)
             }
             Op::Operator(operator) => {
-                let right = stack.pop()?;
-                let left = stack.pop()?;
+                let (right, right_relative) = stack.pop()?;
+                let (left, left_relative) = stack.pop()?;
+                relative = left_relative || right_relative;
                 match operator {
                     Add => left + right,
                     Subtract => left - right,
@@ -546,9 +669,20 @@ fn resolve_ops(ops: &[Op], viewport: ViewportMetrics, basis: f32) -> Option<f32>
         if !value.is_finite() {
             return None;
         }
-        stack.push(value);
+        stack.push((value, relative));
     }
-    stack.pop()
+    stack.pop().map(|(value, _)| value)
+}
+
+#[test]
+fn only_percentage_bounds_can_cross_during_intrinsic_sizing() {
+    let view = ViewportMetrics::new([200., 100.]);
+    let resolve = |source, basis| resolve_ops(&parse_ops(source)?, view, basis);
+    assert_eq!(resolve("clamp(50px, 25%, 20px)", 100.), None);
+    let relative = "clamp(10px, 30px, min(50%, 40px))";
+    assert_eq!(resolve(relative, 0.), Some(10.));
+    assert_eq!(resolve(relative, 40.), Some(20.));
+    assert_eq!(resolve(relative, 100.), Some(30.));
 }
 
 fn write_node(

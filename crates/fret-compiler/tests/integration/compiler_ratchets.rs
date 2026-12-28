@@ -1334,7 +1334,7 @@ fn only_portable_size_constructors_cross_host_action_boundaries() {
             ("100%", true),
             ("min(24px, 32px)", true),
             ("max(12dp, 24dp)", true),
-            ("min(uncapped, 24px)", true),
+            ("min(ceiling, 24px)", true),
             ("24px + 2dp", true),
             ("(24px + 2rem) - 2rem", true),
             ("24px + 2rem", false),
@@ -1361,7 +1361,7 @@ fn only_portable_size_constructors_cross_host_action_boundaries() {
             ] {
                 let source = format!(
                     "struct Bounds {{ width: Size }}\nenum Resize {{ Track(Size), Named(bounds: Bounds) }}\n\
-                     const uncapped: Size = .unbounded\n\
+                     const ceiling: Length = 40px\n\
                      action dispatch({signature})\n{boundary}"
                 );
                 let output = package("app", &source);
@@ -1373,6 +1373,10 @@ fn only_portable_size_constructors_cross_host_action_boundaries() {
                     );
                     clean(&output);
                 } else {
+                    assert!(
+                        output.fretb.is_none(),
+                        "unexpected host payload in {source}"
+                    );
                     rejects(&output, "E205", "Size in a host action payload");
                 }
             }
@@ -1659,4 +1663,111 @@ export component App() {
 }
 "#;
     rejects(&package("app", wrong_item_type), "E205", "");
+}
+
+#[test]
+fn intrinsic_lengths_reject_policy_values_before_emission() {
+    for key in [
+        "gap",
+        "pad",
+        "margin_start",
+        "inset_top",
+        "radius",
+        "offset_x",
+        "min",
+        "font_size",
+        "stroke_width",
+    ] {
+        for policy in [".unbounded", ".fit", ".fill", "1fr"] {
+            let element = if key == "stroke_width" { "icon" } else { "row" };
+            let out = package(
+                "app",
+                &format!("export component App() {{ {element}({key}: {policy}) }}"),
+            );
+            rejects(&out, "E205", "");
+        }
+    }
+    for expr in [
+        "2dp + 1fr",
+        "clamp(2dp, 3dp, null)",
+        "clamp(1fr, 2dp, 4dp)",
+        "clamp(2dp, .fit, .unbounded)",
+        "clamp(0dp, 2dp, .fill)",
+        "min(2dp,1fr)",
+        "clamp(1dp, 2dp)",
+    ] {
+        rejects(
+            &package(
+                "app",
+                &format!("export component App() {{ row(gap: {expr}) }}"),
+            ),
+            "E205",
+            "",
+        );
+    }
+    for policy in [".unbounded", ".fit", ".fill", "1fr"] {
+        rejects(
+            &package(
+                "app",
+                &format!("export component App() {{ row(pad: {{ start: {policy} }}) }}"),
+            ),
+            "E205",
+            "",
+        );
+    }
+    for decl in [
+        "let bound: UpperBound = .unbounded; let min_w: Length = 2dp + bound",
+        "let min_w: Length = .unbounded",
+        "let min_w: Length = 1fr",
+        "let min_w: Size = .unbounded",
+        "let width: Size = .fit; let min_w: Length = width",
+    ] {
+        rejects(
+            &package("app", &format!("export component App() {{ {decl}; row }}")),
+            "E205",
+            "",
+        );
+    }
+}
+
+#[test]
+fn failed_binding_poison_is_local_and_blocks_the_entire_artifact() {
+    let out = package(
+        "app",
+        r#"
+        fn space(n: Number) -> Length { n * 1dp }
+        export component App() {
+            let broken: Length = true
+            let dependent = space(broken.bad + 2.0)
+            row(gap: dependent, pad: 4dp)
+        }
+        export component Healthy() { row(w: 20dp, gap: 3dp) }
+    "#,
+    );
+    rejects(&out, "E205", "expected Length");
+    assert_eq!(
+        out.diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count(),
+        1,
+        "{:?}",
+        out.diagnostics
+    );
+}
+
+#[test]
+fn reusable_lengths_widen_to_either_policy_but_never_narrow() {
+    let source = r#"
+    fn spacing(n: f32) -> Length { n * 1dp }
+    fn bounded(x: Length, limit: UpperBound) -> Length { clamp(0px,x,limit) }
+    export component App() { row(w: spacing(2.0), gap: bounded(spacing(3.0), .unbounded), pad: bounded(50%, spacing(8.0))) }
+    "#;
+    let ok = package("app", source);
+    assert!(ok.fretb.is_some(), "{:?}", ok.diagnostics);
+    rejects(
+        &package("app", &source.replace("clamp(0px,x,limit)", "limit")),
+        "E205",
+        "expected Length",
+    );
 }

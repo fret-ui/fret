@@ -10,6 +10,22 @@ use crate::Blake3Hasher;
 
 pub(crate) type Ty = u16;
 
+// Ordinals in the interned token layout. The registry supplies names and types.
+pub(crate) const TEXT_STYLE_FIELDS: [BuiltinProp; 9] = {
+    use BuiltinProp::*;
+    [
+        FontFamily,
+        FontSize,
+        FontWeight,
+        LineHeight,
+        FontStyle,
+        FontNumeric,
+        LetterSpacing,
+        Lang,
+        OverflowWrap,
+    ]
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {
     Prelude(&'static str),
@@ -69,8 +85,13 @@ const BUILTIN_TYPES: &[(&str, Ty)] = &[
 ];
 
 pub(crate) fn builtin(n: &str) -> Option<Ty> {
-    if n == "NonPercentLength" {
-        return Some(TY_LENGTH_ID);
+    match n {
+        "NonPercentLength" => return Some(TY_LENGTH_ID),
+        "f32" => return Some(TY_NUMBER_ID),
+        // A missing scalar is the unbounded ceiling on the wire. Sema keeps
+        // this distinct from an author-supplied nullable length.
+        "UpperBound" => return Some(nullable(TY_LENGTH_ID)),
+        _ => {}
     }
     BUILTIN_TYPES
         .iter()
@@ -575,20 +596,15 @@ impl Types {
     pub(crate) fn text_style(&mut self) -> Result<Ty, TypeError> {
         self.anonymous(
             NominalTypeKind::Struct,
-            [
-                ("font_family", TY_STRING_ID),
-                ("font_size", TY_LENGTH_ID),
-                ("font_weight", TY_INT_ID),
-                ("line_height", TY_RATIO_SCALE_ID),
-                ("font_style", TY_U64_ID),
-                ("font_numeric", TY_U64_ID),
-                ("letter_spacing", TY_LENGTH_ID),
-                ("lang", nullable(TY_STRING_ID)),
-                ("overflow_wrap", TY_U64_ID),
-            ]
-            .into_iter()
-            .map(|(n, ty)| (n.to_owned(), ty))
-            .collect(),
+            TEXT_STYLE_FIELDS
+                .into_iter()
+                .map(|prop| {
+                    Ok((
+                        prop.as_str().to_owned(),
+                        prop.abi_type().ok_or(TypeError::Unknown)?,
+                    ))
+                })
+                .collect::<Result<_, TypeError>>()?,
         )
     }
 

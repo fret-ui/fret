@@ -15,6 +15,10 @@ use fret_loader::schema::PRELUDE_ENUMS;
 pub struct TypeId(u32);
 
 impl TypeId {
+    // Recovery only. get() exposes Unknown to consumers outside Sema. Unlike
+    // an inference hole, poison absorbs both operands of a join.
+    pub(super) const ERROR: Self = Self(u32::MAX);
+
     /// Zero-based arena index.
     pub const fn index(self) -> usize {
         self.0 as usize
@@ -75,7 +79,9 @@ pub enum PrimitiveType {
     RichSpan,
     /// `RichText`.
     RichText,
-    /// `Size`.
+    /// A scalar length or an unbounded upper constraint.
+    UpperBound,
+    /// Preferred axis sizing policy.
     Size,
     /// `TrackSize`.
     TrackSize,
@@ -112,6 +118,7 @@ impl PrimitiveType {
             Self::String => "String",
             Self::RichSpan => "RichSpan",
             Self::RichText => "RichText",
+            Self::UpperBound => "UpperBound",
             Self::Size => "Size",
             Self::TrackSize => "TrackSize",
             Self::AssetIcon => "AssetRef<Icon>",
@@ -129,7 +136,7 @@ impl PrimitiveType {
             "Bool" => Self::Bool,
             "Int" => Self::Int,
             "u64" | "RowKey" => Self::U64,
-            "Number" => Self::Number,
+            "Number" | "f32" => Self::Number,
             "Ratio" => Self::Ratio,
             "RatioScale" => Self::RatioScale,
             "Length" => Self::Length,
@@ -141,6 +148,7 @@ impl PrimitiveType {
             "String" => Self::String,
             "RichSpan" => Self::RichSpan,
             "RichText" => Self::RichText,
+            "UpperBound" => Self::UpperBound,
             "Size" => Self::Size,
             "TrackSize" => Self::TrackSize,
             _ => return None,
@@ -292,6 +300,7 @@ impl TypeArena {
             PrimitiveType::String,
             PrimitiveType::RichSpan,
             PrimitiveType::RichText,
+            PrimitiveType::UpperBound,
             PrimitiveType::Size,
             PrimitiveType::TrackSize,
             PrimitiveType::AssetIcon,
@@ -474,28 +483,23 @@ impl TypeArena {
         })))
     }
 
-    /// Interns the built-in `TextStyle` structural record.
+    /// Interns the optional initializer fields of an opaque typography token.
     pub fn text_style(&mut self) -> TypeId {
-        let string = self.primitive(PrimitiveType::String);
-        let length = self.primitive(PrimitiveType::Length);
-        let int = self.primitive(PrimitiveType::Int);
-        let ratio_scale = self.primitive(PrimitiveType::RatioScale);
-        let opt_string = self.option(string);
-        let opt_length = self.option(length);
-        let opt_int = self.option(int);
-        let opt_ratio = self.option(ratio_scale);
+        let members = crate::model::types::TEXT_STYLE_FIELDS
+            .into_iter()
+            .map(|prop| {
+                let ty = prop
+                    .abi_type()
+                    .map(|abi| self.type_from_abi_id(abi | fret_loader::NULLABLE_TYPE_BIT));
+                (prop.as_str().to_owned(), ty)
+            })
+            .collect();
         self.intern(TypeKind::Nominal(NominalDef {
             kind: NominalKind::Struct,
             name: "TextStyle".to_owned(),
             origin: None,
             type_args: Vec::new(),
-            members: vec![
-                ("font_family".to_owned(), Some(opt_string)),
-                ("font_size".to_owned(), Some(opt_length)),
-                ("font_weight".to_owned(), Some(opt_int)),
-                ("letter_spacing".to_owned(), Some(opt_length)),
-                ("line_height".to_owned(), Some(opt_ratio)),
-            ],
+            members,
         }))
     }
 
@@ -660,6 +664,9 @@ impl TypeArena {
 
     /// Joins two branch types (`if`/`ternary`/`match`/`??`) when compatible.
     pub fn merge_branch_types(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        if a == TypeId::ERROR || b == TypeId::ERROR {
+            return Some(TypeId::ERROR);
+        }
         if a == b {
             return Some(a);
         }
@@ -689,6 +696,8 @@ impl TypeArena {
         } else {
             match (self.as_primitive(u)?, self.as_primitive(v)?) {
                 (Int | Ratio, Number) | (Number, Int | Ratio) => self.primitive(Number),
+                (UpperBound, Length | NonPercentLength)
+                | (Length | NonPercentLength, UpperBound) => self.primitive(UpperBound),
                 (Size, Length | NonPercentLength) | (Length | NonPercentLength, Size) => {
                     self.primitive(Size)
                 }

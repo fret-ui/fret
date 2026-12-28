@@ -72,6 +72,34 @@ impl PropertyFaults<'_> {
         self.faults.record(self.node, self.prop.as_str(), kind);
     }
 
+    pub(super) fn defer_paint(
+        &mut self,
+        style: &mut NodeStyle,
+        source: vm::ValueRef<'_>,
+        density: f32,
+    ) {
+        let ops = match source.as_length().filter(|v| v.has_percent()) {
+            Some(value) if value.is_calc() => source.calc_program(value, density),
+            Some(value) => {
+                let mut ops = SmallVec::new();
+                for term in value.core_terms(density) {
+                    ops.push(CalcOp::Length(term));
+                    if ops.len() > 1 {
+                        ops.push(CalcOp::Operator(fret_core::layout::CalcOperator::Add));
+                    }
+                }
+                Some(ops)
+            }
+            None => Some(SmallVec::new()),
+        };
+        if ops
+            .and_then(|ops| style.set_border_box_length(self.prop.as_str(), &ops))
+            .is_none()
+        {
+            self.record(LowerFaultKind::InvalidLength);
+        }
+    }
+
     pub(super) fn length(
         &mut self,
         style: &mut NodeStyle,
@@ -231,7 +259,7 @@ impl ComputedLengths {
         faults: &mut LowerFaults,
     ) -> NodeStyle {
         if *self == Self::default() {
-            return style;
+            return with_axis_bounds(style);
         }
         let mut resolved = style;
         for (index, size) in self.axes.into_iter().enumerate() {
@@ -265,7 +293,7 @@ impl ComputedLengths {
                 }
             }
         }
-        resolved
+        with_axis_bounds(resolved)
     }
 
     pub(super) fn publish(
@@ -278,7 +306,7 @@ impl ComputedLengths {
     ) -> Result<(), BundleError> {
         if self == Self::default() {
             cache.remove(&node.id());
-            return node.set_style(style).map_err(tree_error);
+            return node.set_style(with_axis_bounds(style)).map_err(tree_error);
         }
         if let Some(old) = cache.get_mut(&node.id())
             && old.lengths == self
@@ -302,6 +330,39 @@ impl ComputedLengths {
         );
         Ok(())
     }
+}
+
+// An explicit axis replaces the solver's entire (min, preferred, max)
+// triple. Fold the outer bounds into the axis after resolving deferred values,
+// so declaration order and the computed-style fast path agree.
+fn with_axis_bounds(mut style: NodeStyle) -> NodeStyle {
+    use AxisSizing as A;
+    for (axis, min, max) in [
+        (&mut style.w, style.min_width, style.max_width),
+        (&mut style.h, style.min_height, style.max_height),
+    ] {
+        if min == Length::Auto && max == Length::Auto {
+            continue;
+        }
+        let upper = (max != Length::Auto).then_some(max);
+        *axis = Some(match *axis {
+            Some(A::Length(value)) => A::Clamp { min, value, max },
+            Some(A::Fit) => A::BoundedFit { min, max: upper },
+            Some(A::Fr(fr)) => A::ClampFr {
+                min,
+                fr,
+                max: upper,
+            },
+            // Use the ordinary box limits for auto sizing. An explicit
+            // clamp already supplies its own per-axis bounds.
+            Some(A::Auto) => {
+                *axis = None;
+                continue;
+            }
+            _ => continue,
+        });
+    }
+    style
 }
 
 fn update_computed_paint(

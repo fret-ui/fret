@@ -356,12 +356,7 @@ impl MediaProjection {
     }
 
     pub(super) fn project_nine_slice(&mut self, value: vm::ValueRef<'_>, units: PixelUnits) {
-        let inset = |value: vm::ValueRef<'_>| {
-            value
-                .as_length()
-                .and_then(|len| units.pixels(len))
-                .or_else(|| number(value))
-        };
+        let inset = |value: vm::ValueRef<'_>| units.value_pixels(value).or_else(|| number(value));
         let Some(sprite) = &mut self.sprite else {
             return;
         };
@@ -523,11 +518,7 @@ impl MediaProjection {
                     let edge = |index| {
                         field
                             .field(index)
-                            .and_then(|v| {
-                                v.as_length()
-                                    .and_then(|length| units.pixels(length))
-                                    .or_else(|| number(v))
-                            })
+                            .and_then(|v| units.value_pixels(v).or_else(|| number(v)))
                             .unwrap_or(0.0)
                             .max(0.0)
                     };

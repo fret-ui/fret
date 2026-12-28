@@ -994,6 +994,9 @@ impl Owner<'_, '_> {
         {
             return Ok(guards::pseudo(mask));
         }
+        if name == "unbounded" && want != Some(TY_SIZE_SPEC_ID) {
+            return Ok(bits(TY_NULL_LITERAL, 0));
+        }
         if name == "fit" && want == Some(TY_TRACK_SIZE_ID) {
             return Ok(bits(TY_TRACK_SIZE_ID, length_bits(1, 0.)));
         }
@@ -2264,6 +2267,19 @@ impl Owner<'_, '_> {
                 },
             }));
         }
+        // Scalar unbounded clamp is exactly max(lo, value). Never encode a
+        // policy sentinel as a length. Size clamps retain their axis policy.
+        let (name, args) = match (name, args) {
+            ("clamp", [prefix @ .., HirArg::Value(hi)])
+                if prefix.len() == 2
+                    && want != Some(TY_SIZE_SPEC_ID)
+                    && sema::dot_member_name(self.body, sema::unwrap_group(self.body, *hi))
+                        == Some("unbounded") =>
+            {
+                ("max", prefix)
+            }
+            _ => (name, args),
+        };
         let (arity, opcode, mode) = match name {
             "key_chord_caption" => (2, OP_KEY_CHORD, KEY_CHORD_CAPTION),
             "key_chord_aria" => (2, OP_KEY_CHORD, KEY_CHORD_ARIA),
@@ -2311,7 +2327,7 @@ impl Owner<'_, '_> {
                 "repeat" if idx == 0 => Some(TY_INT_ID),
                 "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
                 "clamp" if want == Some(TY_SIZE_SPEC_ID) => Some(TY_SIZE_SPEC_ID),
-                "clamp" if want == Some(TY_LENGTH_ID) => Some(TY_LENGTH_ID),
+                "min" | "max" | "clamp" if want == Some(TY_LENGTH_ID) => Some(TY_LENGTH_ID),
                 "pct" | "ratio" | "fr" | "flex_fit" | "srgba" | "linear_rgba" => Some(TY_NUMBER_ID),
                 "oklch" if idx < 2 => Some(TY_NUMBER_ID),
                 "mix_color" | "with_alpha" => Some(if idx + 1 == arity {
@@ -2337,6 +2353,55 @@ impl Owner<'_, '_> {
             }
             values.push(value);
         }
+        let mut mode = mode;
+        let mut opcode = opcode;
+        if name == "clamp"
+            && let [_, preferred, upper] = values.as_mut_slice()
+        {
+            if upper.ty == TY_NULL_LITERAL {
+                if want == Some(TY_SIZE_SPEC_ID) {
+                    *upper = bits(TY_SIZE_SPEC_ID, length_bits(8, 0.));
+                } else {
+                    values.pop();
+                    opcode = OP_PURE_ARITH;
+                    mode = dag::ARITH_MAX;
+                }
+            } else if upper.ty == crate::model::types::nullable(TY_LENGTH_ID) {
+                // clamp(lo, v, none) = clamp(lo, v, v) = max(lo, v).
+                let bound = upper.clone();
+                *upper = if want == Some(TY_SIZE_SPEC_ID) {
+                    let absent = Expr {
+                        ty: TY_BOOL_ID,
+                        kind: E::Unary {
+                            opcode: OP_IS_NULL,
+                            mode: 0,
+                            value: Box::new(bound.clone()),
+                        },
+                    };
+                    let length = Expr {
+                        ty: TY_LENGTH_ID,
+                        kind: E::Unary {
+                            opcode: OP_UNWRAP_OPT,
+                            mode: 0,
+                            value: Box::new(bound),
+                        },
+                    };
+                    branch(
+                        absent,
+                        bits(TY_SIZE_SPEC_ID, length_bits(8, 0.)),
+                        as_size(length),
+                    )
+                } else {
+                    Expr {
+                        ty: TY_LENGTH_ID,
+                        kind: E::Coalesce {
+                            left: Box::new(bound),
+                            right: Box::new(preferred.clone()),
+                        },
+                    }
+                };
+            }
+        }
         let first_raw = values.first().ok_or(INVALID)?.ty;
         let first = self
             .image
@@ -2346,7 +2411,6 @@ impl Owner<'_, '_> {
         let tainted = values
             .iter()
             .any(|v| self.image.types.taint(v.ty) != crate::model::Taint::Public);
-        let mut opcode = opcode;
         let base_ty = match name {
             "clamp"
                 if want == Some(TY_SIZE_SPEC_ID)
@@ -2456,13 +2520,9 @@ impl Owner<'_, '_> {
         let mut types = Vec::new();
         let mut slots = Vec::new();
         for (idx, &name) in STYLE_KEYS.iter().enumerate() {
-            let ty = match name {
-                "color" => TY_COLOR_ID,
-                "font_family" | "lang" => TY_STRING_ID,
-                "font_weight" => TY_INT_ID,
-                "font_size" | "letter_spacing" => TY_LENGTH_ID,
-                _ => TY_U64_ID,
-            };
+            // Span fields use the same scalar encoding as node overrides.
+            // Presence is tracked separately for each slot of the style tuple.
+            let ty = property_type(name).ok_or(INVALID)? & !NULLABLE_TYPE_BIT;
             types.push(ty | NULLABLE_TYPE_BIT);
             let v = if let Some(e) = fields.remove(name) {
                 self.expr(e, Some(ty))?

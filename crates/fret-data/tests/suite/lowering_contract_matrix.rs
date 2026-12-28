@@ -989,3 +989,106 @@ fn oversized_length_programs_report_the_property_that_could_not_be_lowered() {
         assert_eq!((fault.property(), fault.kind()), (prop, kind));
     }
 }
+
+#[test]
+fn scalar_clamp_and_border_box_percentages_follow_resize() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+        fn spacing(n: Number) -> Length { clamp(10px, n * 1px, .unbounded) }
+        export component Main() {
+            col(w: 200px, h: 240px) {
+                row &panel(w: 100%, h: changed ? 80px : 40px, radius: 50%, radius_top_start: min(20px, 25%), gap: spacing(3.0), pad_start: clamp(2px, 10%, .unbounded)) {
+                    frame(size: 5px)
+                    frame &second(size: 5px)
+                }
+                frame &helper(w: spacing(24.0), h: spacing(1.0))
+                text("abc", font_size: 125%, letter_spacing: 5%)
+            }
+        }"#,
+    );
+    let panel = mount.named_node("panel").unwrap();
+    let changed = store.path("changed");
+    for (flag, radius) in [(false, 20.), (true, 40.), (false, 20.)] {
+        let _ = store.set(changed, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        let corners = tree.resolved_corners(panel);
+        assert_eq!(corners.top_right, radius);
+        assert_eq!(corners.top_left, radius / 2.);
+        assert_eq!(
+            tree.local_bounds(mount.named_node("second").unwrap())
+                .unwrap()
+                .x,
+            35.
+        );
+        let helper = tree
+            .local_bounds(mount.named_node("helper").unwrap())
+            .unwrap();
+        assert_eq!((helper.width, helper.height), (24., 10.));
+    }
+}
+
+#[test]
+fn percent_stroke_and_optional_clamp_use_live_values() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+        fn limit(x: Length, ceiling: UpperBound) -> Length { clamp(2px, x, ceiling) }
+        export component Main() {
+            col(w: 200px, h: 200px) {
+                icon &glyph(path: "M0 0L12 12", size: changed ? 40px : 20px, stroke_width: max(1px, 10%))
+                frame &bound(w: limit(60px, changed ? .unbounded : 30px), h: 12px)
+            }
+        }"#,
+    );
+    let changed = store.path("changed");
+    let glyph = mount.named_node("glyph").unwrap();
+    let bound = mount.named_node("bound").unwrap();
+    for (flag, width) in [(false, 2.), (true, 4.), (false, 2.)] {
+        let _ = store.set(changed, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        let Some(NodeKind::Icon(icon)) = tree.kind(glyph) else {
+            panic!("missing icon")
+        };
+        assert_eq!(
+            icon.paths()[0].style,
+            fret_render::IconStyle::Stroke { width }
+        );
+        assert_eq!(
+            tree.local_bounds(bound).unwrap().width,
+            if flag { 60. } else { 30. }
+        );
+    }
+}
+
+#[test]
+fn typography_percent_programs_resolve_against_root_font_size() {
+    typography(
+        r#"export component Main(){ text &leaf("leaf", font_size:changed ? 150% : 75%, font_weight:changed ? 700 : 400, letter_spacing:changed ? min(2px, 6.25%) : 0px, font_numeric:changed ? .tabular : .proportional) }"#,
+    );
+}
+
+#[test]
+fn geometry_bounds_survive_axis_projection_and_reflow() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+        export component Main() {
+            col(w: changed ? 300px : 200px, h: 200px) {
+                frame &limited(max: min(125px, 50%), w: 100%, h: 20px)
+                frame &floor(w: 1px, h: 1px, min: max(5px, 10%))
+            }
+        }"#,
+    );
+    let changed = store.path("changed");
+    for (flag, cap, floor) in [(false, 100., 20.), (true, 125., 30.), (false, 100., 20.)] {
+        let _ = store.set(changed, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
+        assert_eq!(rect("limited").width, cap);
+        assert_eq!((rect("floor").width, rect("floor").height), (floor, 20.));
+    }
+}

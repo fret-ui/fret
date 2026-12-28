@@ -187,14 +187,14 @@ impl ExprChecker<'_> {
                 pending.push(if *flag { *then_expr } else { *else_expr });
                 continue;
             }
-            if self
-                .expr_types
-                .get(id.index())
-                .copied()
-                .flatten()
-                .and_then(|t| self.resolver.types.as_primitive(t))
-                == Some(PrimitiveType::Size)
-            {
+            if matches!(
+                self.expr_types
+                    .get(id.index())
+                    .copied()
+                    .flatten()
+                    .and_then(|t| self.resolver.types.as_primitive(t)),
+                Some(PrimitiveType::Size | PrimitiveType::UpperBound)
+            ) {
                 let mut portable = portable_size(b, id);
                 if let Some(HirExpr::Field { base, field, .. }) = b.exprs().get(id)
                     && let Some(t) = self.expr_types.get(base.index()).copied().flatten()
