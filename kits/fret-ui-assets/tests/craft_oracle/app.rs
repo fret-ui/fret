@@ -760,7 +760,7 @@ export component Scene() {{
                     )
                 });
                 assert_eq!(items.len(), 15);
-                for (row, score) in items.chunks_exact(5).zip([0.0_f32, 3.5, 5.0]) {
+                for (row, score) in items.as_chunks::<5>().0.iter().zip([0.0_f32, 3.5, 5.0]) {
                     for (i, &item) in row.iter().enumerate() {
                         let b = required_bounds(&ui, item);
                         let [empty, fill] = ui.tree.children(item)[..] else {

@@ -73,7 +73,8 @@ export component Scene() {
                 { id: 5u64, label: "Tab 5" }, { id: 6u64, label: "Tab 6" },
                 { id: 7u64, label: "Tab 7" }, { id: 8u64, label: "Tab 8" },
                 { id: 9u64, label: "Tab 9" }, { id: 10u64, label: "Tab 10" },
-                { id: 11u64, label: "Tab 11" }, { id: 12u64, label: "Final tab" },
+                { id: 11u64, label: "Tab 11" }, { id: 12u64, label: "Tab 12" },
+                { id: 13u64, label: "Tab 13" }, { id: 14u64, label: "Final tab" },
             ])
             AssetGrid(label: "Asset browser", w: 240dp, view_height: 96dp, assets: [
                 { id: 1u64, label: "Asset A" }, { id: 2u64, label: "Asset B" },
@@ -205,8 +206,8 @@ export component Scene() {
     };
     let [width, height] = editors(&scaled);
     assert!(width > 0.0 && width < viewport[0] as f32);
-    // Regular density reserves 36dp minus two 4dp insets. At 2x, 1.25rem wins.
-    assert_eq!(editors(&normal)[1], 28.0);
+    // Nova regular density reserves 32dp minus two 4dp insets. At 2x, 1.25rem wins.
+    assert_eq!(editors(&normal)[1], 24.0);
     assert_eq!(height, 40.0);
     let draw = scaled.draw_list();
     let mut masked_glyphs = 0;

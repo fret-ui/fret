@@ -35,8 +35,7 @@ keymap WorkbenchShortcuts {
 
 theme dashboard_toolbar for AppDensityTokens {
     control {
-        tab_height = 33dp
-        segment_height = 28dp
+        tab_height = 29dp
     }
 }
 
@@ -434,7 +433,7 @@ export component Scene() {
                             Tag(
                                 label: "Any priority",
                                 key: "task-filter-priority",
-                                h: 36dp,
+                                h: $AppDensityTokens.control.height,
                                 font_size: $AppTokens.font.size_sm,
                             )
                         }

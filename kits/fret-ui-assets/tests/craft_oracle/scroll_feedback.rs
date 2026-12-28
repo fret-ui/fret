@@ -390,6 +390,7 @@ export component Scene() {
         Tabs(variant: .Underline, w: 228px, orientation: .AXIS, selected: selection, items: [
             { id: 1u64, label: "Overview" }, { id: 2u64, label: "Activity" },
             { id: 3u64, label: "Permissions" }, { id: 4u64, label: "Settings" },
+            { id: 5u64, label: "Billing" },
         ])
     }
 }
