@@ -103,7 +103,7 @@ const APP_SOURCE: &str = r##"@fret(1)
 import { Icons } from "@fret_ui/icons"
 import { GalleryTint } from "@fret_ui/studio/gallery"
 import {
-    CodeEditorRoot, CodeEditorHeader, CodeEditorFindBar, CodeEditorBody, CodeEditorViewport, CodeEditorLine, CodeEditorGutter, CodeEditorLineNumber, CodeEditorFoldToggle, CodeEditorDiagnosticRow, CodeEditorMinimap, CodeEditorStatusBar,
+    CodeEditorRoot, CodeEditorSurface, CodeEditorHeader, CodeEditorFindBar, CodeEditorBody, CodeEditorViewport, CodeEditorLine, CodeEditorGutter, CodeEditorLineNumber, CodeEditorFoldToggle, CodeEditorDiagnosticRow, CodeEditorMinimap, CodeEditorStatusBar,
     AssetGridRoot,
     AssetGridScroller,
     AssetGridItems,
@@ -197,6 +197,7 @@ export component RegistryStudio() {
                 }
                 CodeEditorStatusBar(line: 1, column: 1)
             }
+            CodeEditorSurface(h: 240dp, readonly: true)
             CodeEditorGutter()
             Gallery(w: 1fr, h: 740dp, palette <=> palette, density <=> density)
             GalleryDensityPicker(density <=> density)

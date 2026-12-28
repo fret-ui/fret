@@ -26,6 +26,7 @@ pub(super) struct LayoutWork {
     text: String,
     map: TransformMap,
     metrics: Vec<ParagraphMetricSpan>,
+    tokens: Vec<HighlightSpan>,
     features: BTreeMap<u32, fret_core::text::FontFeatureSettings>,
     probe: ShapedParagraph,
     pub line_widths: BTreeMap<usize, f64>,
@@ -717,6 +718,7 @@ impl EditorView {
                 ghost: ghost.map(|p| (p, self.ide.ghost.as_str())),
                 fold,
                 marks: &self.ide.diagnostics,
+                syntax: self.background.pass.as_ref(),
                 tab: self.config.effective_tab_width(),
                 start_col: w
                     .chunks
@@ -771,7 +773,10 @@ impl EditorView {
             .map(|i| self.ide.git_diffs[i].kind);
         s.foldable = fold.is_some()
             || self
-                .structural_folds
+                .background
+                .pass
+                .as_ref()
+                .map_or(&[][..], SyntaxPassResult::folds)
                 .binary_search_by_key(&line, |f| f.range.start_line)
                 .is_ok();
         s.mode = LineWrapMode::Exact;
@@ -794,17 +799,7 @@ impl EditorView {
                 s.mode = LineWrapMode::DegradedChunked;
             }
         }
-        s.tokens.clear();
-        // Tokens always come from the revision-bound source pass. Synthetic
-        // fragments must never restart the lexer in a guessed lexical state.
-        if let Some(pass) = &self.background.pass {
-            for t in pass.spans_in(bytes.clone()) {
-                let r = s.map.interval(t.range());
-                if !r.is_empty() {
-                    s.tokens.push(HighlightSpan::new(r.start, r.end, t.kind));
-                }
-            }
-        }
+        s.tokens.clone_from(&w.tokens);
         paint_spans(
             s,
             &self.ide.diagnostics,
@@ -906,15 +901,26 @@ impl EditorView {
         let key = (self.revision, head, self.grammar.id());
         if self.config.highlight_matching_brackets && self.work.bracket_key != Some(key) {
             self.work.bracket_key = Some(key);
-            self.work.bracket = [head, head.saturating_sub(1)].into_iter().find_map(|p| {
+            let previous = self.rope.char_before(head).map(|ch| head - ch.len_utf8());
+            self.work.bracket = std::iter::once(head).chain(previous).find_map(|p| {
                 let ch = self.rope.char_at(p)?;
-                if !"()[]{}<>".contains(ch) {
+                if !"()[]{}<>".contains(ch)
+                    && !self
+                        .grammar
+                        .bracket_pairs()
+                        .iter()
+                        .any(|&(open, close)| ch == open || ch == close)
+                {
                     return None;
                 }
-                self.work
-                    .bracket_scratch
-                    .find(self.grammar.as_ref(), &self.rope, p, 16384)
-                    .map(|q| [p, q])
+                let q = if let Some(session) = &self.background.session {
+                    session.matching_bracket(&self.rope, p, 16384)
+                } else {
+                    self.work
+                        .bracket_scratch
+                        .find(&*self.grammar, &self.rope, p, 16384)
+                }?;
+                Some([p, q])
             });
         }
         let bracket = self
@@ -931,8 +937,11 @@ impl EditorView {
             };
             if let Some(pair) = bracket {
                 for p in pair {
+                    let Some(ch) = self.rope.char_at(p) else {
+                        continue;
+                    };
                     fill(
-                        s.map.interval(p..p + 1),
+                        s.map.interval(p..p + ch.len_utf8()),
                         HighlightBox::bordered(t.matching_bracket_bg, t.matching_bracket_border),
                     );
                 }
@@ -1145,5 +1154,70 @@ impl EditorView {
             x += distance;
         }
         Some(Rect::new(x, y, 1., self.default_line_height))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Debug)]
+    struct UnicodePairs;
+    impl SyntaxProvider for UnicodePairs {
+        fn id(&self) -> &'static str {
+            "unicode"
+        }
+        fn name(&self) -> &'static str {
+            "Unicode"
+        }
+        fn bracket_pairs(&self) -> &'static [(char, char)] {
+            &[('（', '）'), ('[', '】'), ('【', ']')]
+        }
+        fn tokenize_line(&self, line: &str, _: u64, emit: &mut dyn FnMut(HighlightSpan)) -> u64 {
+            emit(HighlightSpan::new(
+                0,
+                line.len(),
+                HighlightTokenKind::Punctuation,
+            ));
+            0
+        }
+    }
+    #[test]
+    fn bracket_rects_use_both_scalar_widths_across_leaves() {
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        for &(open, close) in UnicodePairs.bracket_pairs() {
+            let left = 768 - open.len_utf8();
+            let right = 768 + "🙂".len();
+            let text = format!(
+                "{}\n😀{open}🙂{close}😀\n{}",
+                "x".repeat(left - 5),
+                "x".repeat(1024)
+            );
+            let mut view = EditorView::from_text(&text);
+            assert_eq!(view.rope.byte_chunk_at(left).len(), open.len_utf8());
+            view.set_grammar(Box::new(UnicodePairs));
+            for head in [
+                left,
+                left + open.len_utf8(),
+                right,
+                right + close.len_utf8(),
+            ] {
+                view.set_selection(SelectionSet::caret(head));
+                let frame = view.prepare_frame(Rect::new(0., 0., 640., 300.), &mut cache);
+                let mut expected = Vec::new();
+                frame.selection_rects(left..left + open.len_utf8(), |r| expected.push(r));
+                frame.selection_rects(right..right + close.len_utf8(), |r| expected.push(r));
+                let actual: Vec<_> = frame
+                    .fills
+                    .iter()
+                    .filter(|(_, style)| style.border == frame.theme.matching_bracket_border)
+                    .map(|(rect, _)| *rect)
+                    .collect();
+                assert_eq!(expected.len(), 2);
+                assert_eq!(actual.len(), 2, "{head}");
+                for rect in expected {
+                    assert!(actual.contains(&rect), "{actual:?} missing {rect:?}");
+                }
+            }
+        }
     }
 }

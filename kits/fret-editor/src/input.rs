@@ -861,9 +861,16 @@ impl EditorView {
     }
     /// Expand to the enclosing syntax unit.
     pub fn expand_selection(&mut self) {
-        let r = self
-            .grammar
-            .expand_selection(&self.rope, self.selection.primary().range());
+        self.synchronize();
+        let range = self.selection.primary().range();
+        let r = if let Some(session) = &self.background.session {
+            match session.selection_expansion(&self.rope, range) {
+                SelectionExpansion::Expanded(next) => next,
+                SelectionExpansion::Pending | SelectionExpansion::Exhausted => return,
+            }
+        } else {
+            self.grammar().expand_selection(&self.rope, range)
+        };
         self.set_selection(SelectionSet::single(SelectionRange::new(r.start, r.end)));
     }
 }

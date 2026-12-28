@@ -15,7 +15,7 @@ import tarfile
 import tempfile
 from time import monotonic
 
-from check_package import publishable_members
+from check_package import companion_members, publishable_members
 
 DIRECT_DEPS = (
     "fret-base", "fret-core", "fret-data", "fret-dockspace", "fret-grid", "fret-host",
@@ -71,7 +71,7 @@ def unpack(path: Path, destination: Path) -> Path:
 
 
 def workspace(root: Path, core: Path, kits: Path) -> list[dict]:
-    manifests = [(core, publishable_members("Cargo.toml")), (kits, publishable_members("kits/Cargo.toml"))]
+    manifests = [(core, publishable_members("Cargo.toml")), (kits, companion_members())]
     packages = {}
     for archive_dir, members in manifests:
         for pkg in members:

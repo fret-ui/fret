@@ -5,6 +5,8 @@ import { StudioTokens } from "../../themes/dark.fret"
 
 import { Icons, Icon } from "@fret_ui/icons"
 
+import { CanvasFocusSkin } from "../canvas_editors.fret"
+
 import { IconButton, StudioAction, StudioIconButtonSkin } from "../icon_button.fret"
 
 import { StudioInputSkin } from "../scrub_number.fret"
@@ -48,6 +50,34 @@ export component CodeEditorRoot(
         a11y_label: label,
     ) as export part editor_surface: Skin<Paint, Typography> {
         slot
+    }
+}
+
+export component CodeEditorSurface(
+    label: String = t("fret-ui-studio-editor-surface"),
+    readonly: Bool = false,
+    ...root: Props<Layout, Paint, A11y>,
+) {
+    stack(
+        w: 1fr,
+        h: 1fr,
+        bg: $StudioTokens.surface.viewport,
+        ...root<Layout, Paint>,
+        direction: .ltr,
+    ) {
+        render_slot &canvas(
+            w: 1fr,
+            h: 1fr,
+            ...root<A11y>,
+            direction: .ltr,
+            focusable: true,
+            hit: .opaque,
+            a11y_role: .textarea,
+            a11y_label: label,
+            readonly: readonly,
+        ) as export part editor_canvas: Skin<Paint>
+        frame(w: 1fr, h: 1fr, hit: .none, a11y: .decorative, skin: CanvasFocusSkin)
+            @visual_from(&canvas, .focus_visible) {}
     }
 }
 

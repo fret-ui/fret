@@ -33,6 +33,13 @@ impl Meter {
         self.steps.store(budget.max_steps, Relaxed);
         self.lines.store(budget.max_lines, Relaxed);
     }
+    pub(super) fn remaining(&self) -> StepBudget {
+        StepBudget::new(
+            self.lines.load(Relaxed),
+            self.bytes.load(Relaxed),
+            self.steps.load(Relaxed),
+        )
+    }
     pub(super) fn used(&self, budget: StepBudget) -> StepBudget {
         StepBudget::new(
             budget.max_lines - self.lines.load(Relaxed),

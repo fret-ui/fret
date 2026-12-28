@@ -23,7 +23,7 @@ unsafe-code prohibition. The `ffi/` layer owns outward C ABI exports.
 
 Use one activated TSF manager per UI thread and one document manager per HWND.
 Attach a context for each eligible editor session. Its `ITextStoreACP` reads the
-host's UTF-16 draft and maps client-pixel caret geometry into screen pixels.
+adapter's UTF-16 shadow and maps client-pixel caret geometry into screen pixels.
 Composition and edit events return to the host as queued input. The host
 validates window, editor identity, session, and document revision before applying
 an edit. Password and secret fields keep TSF focus disassociated.
@@ -39,6 +39,23 @@ fallback captures the native composition messages at the HWND and forwards them
 through the same editor session. It completes the focused composition before
 disassociating its input context. Both paths let Windows dispatch synchronous
 messages with the winit window mutex released.
+
+### Custom text surfaces and platform ownership
+
+`TextSurfaceHostBridge` uses the [shared text contracts](./0016-retained-text-editing.md)
+for input, clipboard access, focus, and custom text accessibility. The host
+publishes a bounded window with a document-relative UTF-16 origin. Native
+callbacks read the adapter's shadow and never borrow the live editor store.
+The host checks target and seat identity and the generations relevant to each
+operation. It reconciles queued edits with authoritative settlement and drops
+dependent edits after rejection. Geometry queries use the current presentation.
+Switching syntax providers does not transfer IME ownership.
+
+The macOS adapter owns AppKit `NSTextInputClient` dispatch and its UTF-16 shadow.
+The Linux adapter keeps winit as the Wayland and XIM transport. It negotiates
+surrounding text for eligible Wayland sessions and bounds the UTF-8 excerpt to
+3,999 bytes. The WASM demo handles browser composition in its DOM bridge.
+These paths share editor semantics without pulling language engines into the host.
 
 ## Upstream References
 
@@ -61,14 +78,13 @@ messages with the winit window mutex released.
   while the host prepares geometry.
   [tcw3](https://github.com/yvt/Stella2/blob/master/tcw3/pal/src/windows/textinput/textstore.rs)
 - WezTerm buffers Wayland preedit and commit events until the
-  `zwp_text_input_v3.done` serial. That batching is a reference for a future
-  `platform/fret-platform-linux` adapter that delivers compositor updates
-  through the same host boundary.
+  `zwp_text_input_v3.done` serial. That batching informs the event ordering used by
+  `platform/fret-platform-linux` with the winit transport.
   [WezTerm](https://github.com/wezterm/wezterm/blob/main/window/src/os/wayland/inputhandler.rs)
 
 ## Consequences and Trade-offs
 
-- TSF gets the full surrounding document, selection, and current caret geometry
+- TSF gets the published surrounding window, selection, and current caret geometry
   while the retained editor continues to settle all edits.
 - The Windows adapter owns focus teardown, COM and message-hook lifetime, and
   deferred callbacks. The boundary checker keeps its dependency out of the

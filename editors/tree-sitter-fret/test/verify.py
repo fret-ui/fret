@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 
 REQUIRED_EXEMPLARS = ("A", "B", "C")
@@ -42,7 +42,7 @@ def read_exemplars(spec):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--scratch", type=Path, default=Path(gettempdir()))
     parser.add_argument("--tree-sitter", default="tree-sitter")
     parser.add_argument(
         "--exemplars-only", action="store_true",
@@ -103,6 +103,9 @@ def main():
             subprocess.run([executable, *arguments], cwd=grammar, env=env, check=True, stdout=stdout)
 
         run("generate")
+        for name in ("parser.c", "node-types.json", "tree_sitter/parser.h", "tree_sitter/array.h", "tree_sitter/alloc.h"):
+            if (grammar / "src" / name).read_bytes() != (source / "src" / name).read_bytes():
+                parser.error(f"stale generated src/{name}, regenerate with tree-sitter-cli@0.26.3")
         run("test", "--show-fields", "--config-path", config)
         run("parse", "--quiet", "--config-path", config, *exemplar_paths)
         for query in sorted((grammar / "queries").glob("*.scm")):

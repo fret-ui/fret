@@ -87,7 +87,7 @@ impl EditorView {
         self.max_content_width = 0.;
         self.needs_layout = true;
         self.sync_ide_after_edit(&old, desc, mapping);
-        self.remap_language(desc);
+        self.remap_language(&old, desc);
     }
     pub(super) fn synchronize(&mut self) {
         let shared = Rc::clone(&self.store);

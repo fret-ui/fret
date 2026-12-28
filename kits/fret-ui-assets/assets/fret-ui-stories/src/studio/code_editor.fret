@@ -1,4 +1,4 @@
-// fret-story {"schema":1,"title":"Studio code editor","symbols":["CodeEditorRoot","CodeEditorHeader","CodeEditorFindBar","CodeEditorBody","CodeEditorViewport","CodeEditorLine","CodeEditorGutter","CodeEditorLineNumber","CodeEditorFoldToggle","CodeEditorDiagnosticRow","CodeEditorMinimap","CodeEditorStatusBar"],"viewport":[1120,760]}
+// fret-story {"schema":1,"title":"Studio code editor","symbols":["CodeEditorRoot","CodeEditorHeader","CodeEditorFindBar","CodeEditorBody","CodeEditorViewport","CodeEditorSurface","CodeEditorLine","CodeEditorGutter","CodeEditorLineNumber","CodeEditorFoldToggle","CodeEditorDiagnosticRow","CodeEditorMinimap","CodeEditorStatusBar"],"viewport":[1120,760]}
 @fret(1)
 @story("studio.code-editor")
 
@@ -72,6 +72,7 @@ fn replace_at(token: String, offset: Int, replacement: String) -> String {
 export component Story() {
     state opened: Bool = true
     state folded: Bool = true
+    state live_surface: Bool = false
     state query: String = "accent"
     state replacement: String = "primary"
     state precise: Bool = false
@@ -189,73 +190,77 @@ export component Story() {
             }
         }
         studio::CodeEditorBody() {
-            studio::CodeEditorViewport() {
-                Source(number: 1, code: "@fret(1)", ink: $studio::StudioTokens.accent.text)
-                Source(
-                    number: 2,
-                    code: "import { Palette } from \"../themes/studio.fret\"",
-                    ink: $studio::StudioTokens.status.success,
-                )
-                studio::CodeEditorLine() {
-                    fill gutter {
-                        studio::CodeEditorLineNumber(number: 3)
-                        studio::CodeEditorFoldToggle(folded <=> folded)
-                    }
-                    fill {
-                        text(
-                            folded ? "component SceneHeader() { … }" : "component SceneHeader() {",
-                            selectable: true,
-                            color: $studio::StudioTokens.accent.text,
-                            skin: SourceText,
-                            w: 1fr,
-                        )
-                    }
-                }
-                if !folded {
-                    Source(number: 4, code: "    text(\"Scene navigator\", selectable: false)")
-                    Source(number: 5, code: "}")
-                }
-                Source(
-                    number: 6,
-                    code: "// Keep the active scene and its material overrides visible when the inspector moves into a narrow side panel.",
-                    ink: $studio::StudioTokens.text.muted,
-                )
-                Source(
-                    number: 7,
-                    code: "export component Navigator() {",
-                    ink: $studio::StudioTokens.accent.text,
-                )
-                Source(number: 8, code: "    col(w: 1fr, gap: 12dp, pad: 16dp) {")
-                Source(number: 9, code: "        SceneHeader()")
-                for tab in tabs key tab.id {
-                    studio::CodeEditorLine(active: selected == tab.id) {
+            if live_surface {
+                studio::CodeEditorSurface()
+            } else {
+                studio::CodeEditorViewport() {
+                    Source(number: 1, code: "@fret(1)", ink: $studio::StudioTokens.accent.text)
+                    Source(
+                        number: 2,
+                        code: "import { Palette } from \"../themes/studio.fret\"",
+                        ink: $studio::StudioTokens.status.success,
+                    )
+                    studio::CodeEditorLine() {
                         fill gutter {
-                            studio::CodeEditorLineNumber(
-                                number: tab.id + 9,
-                                active: selected == tab.id,
-                            )
-                            frame(
-                                w: $env.pointer_coarse || $studio::StudioDensityTokens.density.input >= 40dp ? 44dp : 24dp,
-                            ) {}
+                            studio::CodeEditorLineNumber(number: 3)
+                            studio::CodeEditorFoldToggle(folded <=> folded)
                         }
                         fill {
                             text(
-                                f"{source_prefix(tab.caption)}{names[tab.id - 1]}, selectable: false)",
-                                w: 1fr,
-                                skin: SourceText,
+                                folded ? "component SceneHeader() { … }" : "component SceneHeader() {",
                                 selectable: true,
-                                color: selected == tab.id ? $studio::StudioTokens.accent.text : $studio::StudioTokens.text.primary,
+                                color: $studio::StudioTokens.accent.text,
+                                skin: SourceText,
+                                w: 1fr,
                             )
-                            if tab.id == 3 {
-                                studio::CodeEditorDiagnosticRow(
-                                    message: "Warning   W204    Check the label contrast against the selected material background.",
+                        }
+                    }
+                    if !folded {
+                        Source(number: 4, code: "    text(\"Scene navigator\", selectable: false)")
+                        Source(number: 5, code: "}")
+                    }
+                    Source(
+                        number: 6,
+                        code: "// Keep the active scene and its material overrides visible when the inspector moves into a narrow side panel.",
+                        ink: $studio::StudioTokens.text.muted,
+                    )
+                    Source(
+                        number: 7,
+                        code: "export component Navigator() {",
+                        ink: $studio::StudioTokens.accent.text,
+                    )
+                    Source(number: 8, code: "    col(w: 1fr, gap: 12dp, pad: 16dp) {")
+                    Source(number: 9, code: "        SceneHeader()")
+                    for tab in tabs key tab.id {
+                        studio::CodeEditorLine(active: selected == tab.id) {
+                            fill gutter {
+                                studio::CodeEditorLineNumber(
+                                    number: tab.id + 9,
+                                    active: selected == tab.id,
                                 )
+                                frame(
+                                    w: $env.pointer_coarse || $studio::StudioDensityTokens.density.input >= 40dp ? 44dp : 24dp,
+                                ) {}
+                            }
+                            fill {
+                                text(
+                                    f"{source_prefix(tab.caption)}{names[tab.id - 1]}, selectable: false)",
+                                    w: 1fr,
+                                    skin: SourceText,
+                                    selectable: true,
+                                    color: selected == tab.id ? $studio::StudioTokens.accent.text : $studio::StudioTokens.text.primary,
+                                )
+                                if tab.id == 3 {
+                                    studio::CodeEditorDiagnosticRow(
+                                        message: "Warning   W204    Check the label contrast against the selected material background.",
+                                    )
+                                }
                             }
                         }
                     }
+                    Source(number: 22, code: "    }")
+                    Source(number: 23, code: "}")
                 }
-                Source(number: 22, code: "    }")
-                Source(number: 23, code: "}")
             }
             studio::CodeEditorMinimap(
                 top: pct(selected > 0 ? (selected - 1) * 8.0 : 0.0),

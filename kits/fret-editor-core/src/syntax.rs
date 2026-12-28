@@ -47,13 +47,14 @@ pub enum HighlightTokenKind {
 
 use HighlightTokenKind as Kind;
 
-/// A single syntax-highlighted byte span within one logical line.
+/// A highlighted UTF-8 byte interval. Lexer callbacks emit line-relative
+/// offsets and a published `SyntaxPassResult` uses document offsets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HighlightSpan {
-    /// Inclusive line-relative UTF-8 byte start.
+    /// Inclusive UTF-8 byte start.
     pub start: usize,
-    /// Exclusive line-relative UTF-8 byte end.
+    /// Exclusive UTF-8 byte end.
     pub end: usize,
     /// Semantic token class.
     pub kind: HighlightTokenKind,
@@ -62,7 +63,7 @@ pub struct HighlightSpan {
 }
 
 impl HighlightSpan {
-    /// Constructs a line-relative syntax highlight span.
+    /// Constructs a paint-only highlight.
     #[inline]
     #[must_use]
     pub const fn new(start: usize, end: usize, kind: HighlightTokenKind) -> Self {
@@ -74,7 +75,7 @@ impl HighlightSpan {
         }
     }
 
-    /// Returns the half-open line-relative byte range `self.start..self.end`.
+    /// Returns the half-open byte range `self.start..self.end`.
     #[inline]
     #[must_use]
     pub const fn range(self) -> Range<usize> {
@@ -215,12 +216,50 @@ pub fn grammar_for_language(id: &str) -> Box<dyn SyntaxProvider> {
         .into_grammar()
 }
 
+/// Enclosing selection for the current document revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SelectionExpansion {
+    /// The syntax tree is unavailable or stale. Preserve all selections.
+    Pending,
+    /// No strictly larger syntax unit exists.
+    Exhausted,
+    /// The next enclosing syntax unit.
+    Expanded(Range<usize>),
+}
+
+/// Mutable document-local state for a whole-document syntax provider.
+/// A session belongs to one consumer. Edits may interrupt a yielded pass.
+pub trait IncrementalSyntaxSession: fmt::Debug + Send {
+    /// Rebase the previous tree and cancel any continuation for the old snapshot.
+    fn notify_edit(&mut self, old_rope: &Rope, new_rope: &Rope, changes: &ChangeDesc);
+    /// Advance work on the latest snapshot, publishing only complete results.
+    fn step(&mut self, rope: &Rope, budget: StepBudget) -> StepResult<SyntaxPassResult>;
+    /// Return the paired delimiter when known for this snapshot.
+    fn matching_bracket(&self, _rope: &Rope, _byte: usize, _radius: usize) -> Option<usize> {
+        None
+    }
+    /// Distinguishes pending syntax from a completed walk to the root.
+    fn selection_expansion(&self, rope: &Rope, range: Range<usize>) -> SelectionExpansion {
+        self.expand_selection(rope, range)
+            .map_or(SelectionExpansion::Exhausted, SelectionExpansion::Expanded)
+    }
+    /// Return a strictly larger enclosing range when available.
+    fn expand_selection(&self, _rope: &Rope, _range: Range<usize>) -> Option<Range<usize>> {
+        None
+    }
+}
+
 /// Pluggable syntax, structural folding, bracket matching, and selection-expansion grammar seam.
 ///
 /// State `0` always represents the initial lexer state at line `0`. Two equal outgoing `u64`
 /// state fingerprints must imply identical future tokenization so incremental re-highlighting
 /// can halt immediately upon state convergence.
 pub trait SyntaxProvider: fmt::Debug + Send + Sync {
+    /// Opt into persistent whole-document parsing instead of streaming lines.
+    fn create_session(&self) -> Option<Box<dyn IncrementalSyntaxSession>> {
+        None
+    }
+
     /// Stable lowercase identifier (e.g. `"fret"`, `"rust"`, `"json"`, `"wgsl"`, `"plaintext"`).
     fn id(&self) -> &'static str;
 
@@ -484,8 +523,7 @@ pub(crate) fn grammar_matching_bracket<G: SyntaxProvider + ?Sized>(
     None
 }
 
-/// Direct extraction always drives the same provider-owned scanner as `SyntaxStepper`.
-/// Implement `SyntaxProvider::fold_scanner` to customize both paths.
+/// Direct extraction uses the same document session or line scanner as `SyntaxStepper`.
 pub trait SyntaxFolds: SyntaxProvider {
     /// Extracts structural folds with semantic [`FoldKind`]s over the half-open line interval
     /// `lines` starting from an explicit incoming lexical `initial_state`, without flattening
@@ -529,7 +567,7 @@ fn default_extract_structural_folds<G: SyntaxProvider + ?Sized>(
 ) -> Vec<StructuralFold> {
     let meter = Meter::default();
     meter.reset(StepBudget::UNLIMITED);
-    complete(scan_pass(
+    let result = complete(scan_pass(
         rope,
         grammar,
         lines,
@@ -537,8 +575,8 @@ fn default_extract_structural_folds<G: SyntaxProvider + ?Sized>(
         &meter,
         false,
         None,
-    ))
-    .folds
+    ));
+    Arc::unwrap_or_clone(result.folds)
 }
 #[path = "syntax_folds.rs"]
 mod folds;
@@ -2285,16 +2323,129 @@ struct LexicalCheckpoint {
     header: usize,
 }
 
+/// Orders document captures as they arrive. Each insertion validates one range.
+/// Exact ties retain the first capture (query priority).
+#[derive(Debug)]
+pub struct DocumentSyntaxBuilder {
+    snapshot: Rope,
+    language: &'static str,
+    input: std::collections::BTreeMap<(usize, std::cmp::Reverse<usize>), (usize, HighlightSpan)>,
+    folds: FoldOutput,
+}
+impl DocumentSyntaxBuilder {
+    /// Start a publication bound to a single snapshot.
+    pub fn new(snapshot: Rope, language: &'static str) -> Self {
+        Self {
+            snapshot,
+            language,
+            input: Default::default(),
+            folds: Default::default(),
+        }
+    }
+    /// Insert a document capture, snapping outwards to whole scalars.
+    pub fn highlight(&mut self, span: HighlightSpan) {
+        self.highlight_with_priority(span, 0);
+    }
+    /// Lower pattern indices win exact ties, independently of match completion order.
+    pub fn highlight_with_priority(&mut self, mut span: HighlightSpan, priority: usize) {
+        if span.is_empty() {
+            return;
+        }
+        span.start = self.snapshot.snap_boundary_floor(span.start);
+        span.end = self.snapshot.snap_boundary_ceil(span.end);
+        if !span.is_empty() {
+            self.input
+                .entry((span.start, std::cmp::Reverse(span.end)))
+                .and_modify(|entry| {
+                    if priority < entry.0 {
+                        *entry = (priority, span);
+                    }
+                })
+                .or_insert((priority, span));
+        }
+    }
+    /// Keep the widest valid interval for this header.
+    pub fn fold(&mut self, fold: StructuralFold) {
+        if fold.range.end_line < self.snapshot.line_count() {
+            self.folds.push(fold);
+        }
+    }
+    /// Sweep sorted boundaries. The caller may suspend at each checkpoint or
+    /// cancel by returning false. No batch sort or final copy is required.
+    pub fn finish(mut self, mut checkpoint: impl FnMut() -> bool) -> Option<SyntaxPassResult> {
+        let mut active: Vec<HighlightSpan> = Vec::new();
+        let mut spans = Tokens::default();
+        let mut at = 0;
+        while !self.input.is_empty() || !active.is_empty() {
+            if !checkpoint() {
+                return None;
+            }
+            let next = self
+                .input
+                .first_key_value()
+                .map(|(_, (_, span))| span.start);
+            if active.last().is_some_and(|s| s.end <= at) {
+                active.pop();
+            } else if active.is_empty() || next == Some(at) {
+                let (_, (_, span)) = self.input.pop_first().unwrap();
+                at = span.start;
+                active.push(span);
+            } else {
+                let top = *active.last().unwrap();
+                let end = top.end.min(next.unwrap_or(usize::MAX));
+                spans.push(HighlightSpan {
+                    start: at,
+                    end,
+                    ..top
+                });
+                at = end;
+            }
+        }
+        let mut folds = Vec::with_capacity(self.folds.0.len());
+        for fold in self.folds.0.into_values() {
+            if !checkpoint() {
+                return None;
+            }
+            folds.push(fold);
+        }
+        Some(SyntaxPassResult {
+            snapshot: self.snapshot,
+            language: self.language,
+            spans: Arc::new(spans),
+            folds: Arc::new(folds),
+            checkpoints: Arc::default(),
+        })
+    }
+}
+
 /// Output in absolute document coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxPassResult {
     pub(crate) snapshot: Rope,
     language: &'static str,
     checkpoints: Arc<Vec<Option<LexicalCheckpoint>>>,
-    spans: Tokens,
-    folds: Vec<StructuralFold>,
+    spans: Arc<Tokens>,
+    folds: Arc<Vec<StructuralFold>>,
 }
 impl SyntaxPassResult {
+    /// Publishes absolute spans. Later starts win, then shorter ranges, then
+    /// earlier input order. Outer styles resume on both sides of inner spans.
+    pub fn from_document_spans(
+        snapshot: Rope,
+        language: &'static str,
+        spans: impl IntoIterator<Item = HighlightSpan>,
+        folds: Vec<StructuralFold>,
+    ) -> Self {
+        let mut builder = DocumentSyntaxBuilder::new(snapshot, language);
+        for span in spans {
+            builder.highlight(span);
+        }
+        for fold in folds {
+            builder.fold(fold);
+        }
+        builder.finish(|| true).expect("uninterrupted publication")
+    }
+
     /// Absolute token intervals. The first contiguous read after remapping
     /// materializes a slice. Use `iter_spans` for allocation-free iteration.
     pub fn spans(&self) -> &[HighlightSpan] {
@@ -2303,6 +2454,10 @@ impl SyntaxPassResult {
     /// Visits tokens without materializing a contiguous copy.
     pub fn iter_spans(&self) -> impl Iterator<Item = HighlightSpan> + '_ {
         self.spans.iter()
+    }
+    /// Whether any published span can affect paragraph geometry.
+    pub fn affects_metrics(&self) -> bool {
+        self.spans.affects_metrics
     }
     /// Structural line ranges.
     pub fn folds(&self) -> &[StructuralFold] {
@@ -2315,20 +2470,26 @@ impl SyntaxPassResult {
     /// Rebase the publication and invalidate lexical checkpoints on touched rows.
     /// Supply the descriptor from this result's snapshot to `rope`.
     pub fn map(&mut self, rope: &Rope, desc: &ChangeDesc) {
-        let mut next = vec![None; rope.line_count()];
-        if let Some(runs) = desc.line_runs(&self.snapshot, rope, false) {
-            let (mut old, mut new) = (0, 0);
-            for (a, b) in runs {
-                next[new..b.start].copy_from_slice(&self.checkpoints[old..a.start]);
-                (old, new) = (a.end, b.end);
+        if !self.checkpoints.is_empty() {
+            let mut next = vec![None; rope.line_count()];
+            if let Some(runs) = desc.line_runs(&self.snapshot, rope, false) {
+                let (mut old, mut new) = (0, 0);
+                for (a, b) in runs {
+                    next[new..b.start].copy_from_slice(&self.checkpoints[old..a.start]);
+                    (old, new) = (a.end, b.end);
+                }
+                next[new..].copy_from_slice(&self.checkpoints[old..]);
             }
-            next[new..].copy_from_slice(&self.checkpoints[old..]);
+            self.checkpoints = Arc::new(next);
         }
-        self.checkpoints = Arc::new(next);
-        self.spans = self.spans.map(desc);
-        crate::fold::remap_folds(&mut self.folds, &self.snapshot, rope, desc, |f| {
-            &mut f.range
-        });
+        self.spans = Arc::new(self.spans.map(desc));
+        crate::fold::remap_folds(
+            Arc::make_mut(&mut self.folds),
+            &self.snapshot,
+            rope,
+            desc,
+            |f| &mut f.range,
+        );
         self.snapshot = rope.clone();
     }
 }
@@ -2341,6 +2502,29 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
     keep_tokens: bool,
     previous: Option<&SyntaxPassResult>,
 ) -> SyntaxPassResult {
+    // Standalone steppers and fold queries have no persistent view to own a
+    // session. Keep one for this pass and never send fragments to its grammar.
+    if let Some(mut session) = provider.create_session() {
+        let mut result = std::future::poll_fn(|_| match session.step(rope, meter.remaining()) {
+            StepResult::Done(result) => Poll::Ready(result),
+            StepResult::Yielded {
+                processed_lines,
+                scanned_bytes,
+                ..
+            } => {
+                meter.processed.store(processed_lines, Relaxed);
+                meter.offset.store(scanned_bytes, Relaxed);
+                Poll::Pending
+            }
+        })
+        .await;
+        drop(session);
+        if !keep_tokens {
+            Arc::make_mut(&mut result.folds)
+                .retain(|f| lines.contains(&f.range.start_line) && f.range.end_line < lines.end);
+        }
+        return result;
+    }
     let mut checkpoints = Vec::new();
     let mut scanner = provider.fold_scanner();
     let mut spans = Tokens::default();
@@ -2518,8 +2702,8 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
         language: provider.id(),
         checkpoints: Arc::new(checkpoints),
         snapshot: rope.clone(),
-        spans,
-        folds,
+        spans: Arc::new(spans),
+        folds: Arc::new(folds),
     }
 }
 /// A persistent lexical continuation, polled only by the host. No executor is required.
@@ -2565,8 +2749,9 @@ impl<'a> SyntaxStepper<'a> {
         let total_lines = rope.line_count();
         let snapshot = rope.clone();
         let task = Box::pin(async move {
-            let previous =
-                previous.filter(|p| p.language == provider.id() && p.snapshot == snapshot);
+            let previous = previous.filter(|p| {
+                !p.checkpoints.is_empty() && p.language == provider.id() && p.snapshot == snapshot
+            });
             scan_pass(
                 &snapshot,
                 provider.as_ref(),
@@ -2586,6 +2771,7 @@ impl<'a> SyntaxStepper<'a> {
         }
     }
     /// Lines entered, bytes consumed and scanner work charged in the previous slice.
+    /// Document sessions report progress via `StepResult` and have no line scanner charges.
     pub fn last_work(&self) -> StepBudget {
         self.used
     }

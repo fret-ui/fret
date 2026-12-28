@@ -570,7 +570,11 @@ fn embedded_palette_leaves_only_the_search_in_the_tab_order() {
     );
     let input = keyed(&ui, "studio_command_palette_search");
     let option = crate::package_fixtures::endpoint(&ui, "option");
-    required_text(&ui, "Ctrl+B");
+    let cap = match ui.tree.shortcut_platform() {
+        fret_core::ShortcutPlatform::MacOs => "⌃B",
+        fret_core::ShortcutPlatform::Control => "Ctrl+B",
+    };
+    required_text(&ui, cap);
     assert_eq!(
         ui.tree
             .semantic_node(option)

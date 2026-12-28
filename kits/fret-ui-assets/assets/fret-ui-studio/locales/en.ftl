@@ -321,6 +321,7 @@ fret-ui-studio-color-outside = Out of P3
 fret-ui-studio-color-p3 = P3 base
 fret-ui-studio-color-srgb = sRGB base
 
+fret-ui-studio-editor-surface = Source code
 fret-ui-studio-editor-title = Code editor
 fret-ui-studio-editor-dirty = Unsaved changes
 fret-ui-studio-editor-find = Find

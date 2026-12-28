@@ -1,13 +1,18 @@
-//! Revision-bound continuations for hosts without worker threads.
+//! Revision-bound continuations driven by host frame budgets.
 use super::*;
 #[derive(Default)]
 pub(super) struct Background {
     pub revision: u64,
-    syntax: Option<SyntaxStepper<'static>>,
+    syntax: Option<SyntaxWork>,
+    pub session: Option<Box<dyn IncrementalSyntaxSession>>,
     search: Option<SearchStepper>,
     pub pass: Option<SyntaxPassResult>,
     scanned: usize,
     pub matches: Vec<SearchMatch>,
+}
+enum SyntaxWork {
+    Stream(SyntaxStepper<'static>),
+    Session,
 }
 impl Background {
     pub fn cancel_search(&mut self) {
@@ -20,19 +25,39 @@ impl Background {
 }
 impl EditorView {
     pub(super) fn reset_language(&mut self) {
-        self.background = Background {
-            revision: self.revision,
-            ..Default::default()
-        };
-        self.structural_folds.clear();
+        self.install_language();
         self.refresh_language();
     }
-    pub(super) fn remap_language(&mut self, changes: &ChangeDesc) {
+    fn publish_syntax(&mut self, next: Option<SyntaxPassResult>) {
+        // Offscreen chunk estimates depend on metrics. Resident paragraphs
+        // still compare their precise transformed metric spans on acquisition.
+        if self
+            .background
+            .pass
+            .as_ref()
+            .is_some_and(SyntaxPassResult::affects_metrics)
+            || next.as_ref().is_some_and(SyntaxPassResult::affects_metrics)
+        {
+            self.work.invalidate_chunks();
+            self.max_content_width = 0.;
+        }
+        self.background.pass = next;
+        self.work.bracket_key = None;
+        self.needs_layout = true;
+    }
+    fn install_language(&mut self) {
         self.background.revision = self.revision;
-        if let Some(pass) = &mut self.background.pass {
+        self.background.session = self.grammar.create_session();
+        self.publish_syntax(None);
+    }
+    pub(super) fn remap_language(&mut self, old: &Rope, changes: &ChangeDesc) {
+        self.background.revision = self.revision;
+        if let Some(session) = &mut self.background.session {
+            session.notify_edit(old, &self.rope, changes);
+            // A changed ancestor may invalidate captures far from the edit.
+            self.background.pass = None;
+        } else if let Some(pass) = &mut self.background.pass {
             pass.map(&self.rope, changes);
-            self.structural_folds.clear();
-            self.structural_folds.extend_from_slice(pass.folds());
         }
         if self.background.search.is_some() {
             self.schedule_search();
@@ -41,7 +66,7 @@ impl EditorView {
         }
         self.refresh_language();
     }
-    fn refresh_language(&mut self) {
+    pub(super) fn refresh_language(&mut self) {
         self.start_syntax();
         if self.rope.line_count() <= 4096
             && self.rope.len_bytes() <= 256 * 1024
@@ -52,24 +77,47 @@ impl EditorView {
     }
     fn start_syntax(&mut self) {
         self.background.scanned = 0;
-        self.background.syntax = Some(SyntaxStepper::refresh(
-            &self.rope,
-            self.grammar.clone(),
-            self.background.pass.clone(),
-        ));
+        self.background.syntax = Some(if self.background.session.is_some() {
+            SyntaxWork::Session
+        } else {
+            SyntaxWork::Stream(match &self.grammar {
+                Grammar::Owned(provider) => SyntaxStepper::refresh(
+                    &self.rope,
+                    provider.clone(),
+                    self.background.pass.clone(),
+                ),
+                Grammar::Static(provider) => SyntaxStepper::new(&self.rope, *provider),
+            })
+        });
     }
     fn step_syntax(&mut self, budget: StepBudget) {
         let Some(worker) = &mut self.background.syntax else {
             return;
         };
-        let progress = worker.step(budget);
-        self.background.scanned += worker.last_work().max_lines;
+        let progress = match worker {
+            SyntaxWork::Session => self
+                .background
+                .session
+                .as_mut()
+                .expect("installed session")
+                .step(&self.rope, budget),
+            SyntaxWork::Stream(worker) => {
+                let result = worker.step(budget);
+                self.background.scanned += worker.last_work().max_lines;
+                result
+            }
+        };
         if let StepResult::Done(pass) = progress {
             self.background.syntax = None;
-            self.structural_folds.clear();
-            self.structural_folds.extend_from_slice(pass.folds());
-            self.background.pass = Some(pass);
-            self.needs_layout = true;
+            self.publish_syntax(Some(pass));
+        }
+    }
+    /// Latest syntax publication, in absolute document byte coordinates.
+    pub fn syntax_pass(&self) -> Option<&SyntaxPassResult> {
+        if self.is_attached() {
+            self.background.pass.as_ref()
+        } else {
+            None
         }
     }
     /// Lexical lines entered in the current or most recently completed pass.
@@ -95,13 +143,16 @@ impl EditorView {
             .and_then(|q| SearchStepper::new(&self.rope, q.clone()).ok());
         self.background.matches.clear();
     }
-    /// Schedules a custom static provider on the same revision.
+    /// Install a static provider for this and subsequent revisions. Unlike
+    /// `set_grammar`, even small documents wait for the next background step.
     pub fn schedule_syntax(&mut self, provider: &'static dyn SyntaxProvider) {
-        if !self.is_attached() {
+        self.synchronize();
+        if self.detached {
             return;
         }
-        self.background.scanned = 0;
-        self.background.syntax = Some(SyntaxStepper::new(&self.rope, provider));
+        self.grammar = Grammar::Static(provider);
+        self.install_language();
+        self.start_syntax();
     }
     /// Advances one continuation within the shared frame budget. Returns whether more work remains.
     pub fn advance_background_work(&mut self, budget: StepBudget) -> bool {

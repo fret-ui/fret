@@ -35,7 +35,7 @@ REGISTRIES = (
     ("recipes/hud", "fret-ui-hud"),
 )
 LICENSED_KITS = {
-    "fret-datetime", "fret-dockspace", "fret-editor", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
+    "fret-datetime", "fret-dockspace", "fret-editor", "fret-editor-treesitter", "tree-sitter-fret", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
     "fret-timeline", "fret-tooling", "fret-ui-assets",
 }
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
@@ -255,6 +255,11 @@ def publishable_members(manifest: str) -> list[dict]:
     ]
 
 
+def companion_members() -> list[dict]:
+    """The C grammar has its own workspace and ships alongside the editor kit."""
+    return publishable_members("kits/Cargo.toml") + publishable_members("editors/tree-sitter-fret/Cargo.toml")
+
+
 def prerelease_key(pre: str) -> tuple:
     identifiers = tuple((0, int(part)) if part.isdigit() else (1, part) for part in pre.split("."))
     return not pre, identifiers
@@ -377,6 +382,11 @@ def check_package_archive(path: Path, package: dict, *, licensed: bool) -> None:
     expected = {"README.md": local_readme.read_bytes()}
     if package["name"] == "fret":
         expected["src/lib.rs"] = (crate_dir / "src/lib.rs").read_bytes()
+    if package["name"] == "tree-sitter-fret":
+        expected["THIRD-PARTY-NOTICES"] = (crate_dir / "THIRD-PARTY-NOTICES").read_bytes()
+        for pattern in ("src/*.c", "src/node-types.json", "src/tree_sitter/*.h", "queries/*.scm"):
+            for source in crate_dir.glob(pattern):
+                expected[source.relative_to(crate_dir).as_posix()] = source.read_bytes()
     if package["name"] == "fret-editor":
         for example in ("examples/rich_document.rs", "examples/rich_document/host.rs"):
             expected[example] = (crate_dir / example).read_bytes()
@@ -429,7 +439,7 @@ def main() -> int:
     errors = []
     try:
         core = publishable_members("Cargo.toml")
-        kits = publishable_members("kits/Cargo.toml")
+        kits = companion_members()
         if not core and not kits:
             raise ValueError("expected at least one publishable workspace package")
         if not any(package["name"] == "fret" for package in core):

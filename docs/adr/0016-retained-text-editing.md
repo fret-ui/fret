@@ -29,6 +29,23 @@ retained editor and uses the editor's geometry to position native UI on the
 presenting surface. See [Core Contracts](../contracts.md) for the editing and IME
 behavior exposed at the boundary.
 
+### Shared editing contracts
+
+`fret-core::text` exposes standalone `ShapedParagraph` geometry through
+`TextLayoutCache::shape_paragraph`. A font scope identifies the shaping context.
+`TextInputTarget` publishes bounded text, directed selection and composition
+state. Its `TextInputStamp` distinguishes target, content, composition and
+geometry generations. A geometry refresh can preserve the input session.
+`TextA11ySource` exposes borrowed runs for the same view. Protected targets
+withhold public text and runs before either projection is constructed.
+
+For a live code surface, `fret-editor-core` owns the document and its shared
+transaction history. `EditorView` keeps a view-local display map and prepared
+geometry for paint and input. Syntax providers can change independently of
+those document and input identities. See [ADR-0030](./0030-live-code-editor-surface-and-viewport-projection.md).
+Host-settled controls reconcile proposals through `TextEditReceipt` and the
+edit sequence as described in [ADR-0011](./0011-host-settled-edits.md).
+
 ## Consequences & Trade-offs
 
 - **Gains**: The caret, selection, and native composition UI align with rendered

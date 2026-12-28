@@ -1,0 +1,28 @@
+[package]
+name = "tree-sitter-fret"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fret-ui/fret"
+description = "Tree-sitter grammar and queries for the Fret UI language"
+readme = "README.md"
+links = "tree-sitter-fret"
+include = [
+    "/bindings/rust/lib.rs", "/build.rs", "/src/*.c", "/src/node-types.json",
+    "/src/tree_sitter/*.h", "/queries/*.scm", "/LICENSE-*", "/THIRD-PARTY-NOTICES", "/README.md",
+]
+
+[lib]
+path = "bindings/rust/lib.rs"
+
+[dependencies]
+tree-sitter-language = "0.1"
+
+[build-dependencies]
+cc = "1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace]

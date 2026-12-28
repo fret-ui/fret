@@ -10,7 +10,7 @@ enum Token {
     PAREN_OPEN, PAREN_CLOSE, BRACKET_OPEN, BRACKET_CLOSE, BLOCK_OPEN,
     SOFT_BRACE_OPEN, BRACE_CLOSE, ANGLE_OPEN, ANGLE_CLOSE, DOLLAR, AMP,
     FORMAT_OPEN, FORMAT_TEXT, ESCAPED_BRACE, FORMAT_CLOSE, INTERPOLATION_OPEN,
-    INTERPOLATION_CLOSE, FORMAT_PRECISION, RECOVERY,
+    INTERPOLATION_CLOSE, FORMAT_PRECISION, STRING_CLOSE, RECOVERY,
 };
 
 enum Frame { HARD, PAREN, BRACKET, SOFT_BRACE, ANGLE, FORMAT, INTERPOLATION };
@@ -303,6 +303,13 @@ bool tree_sitter_fret_external_scanner_scan(void *payload, TSLexer *lexer, const
     Scanner *scanner = payload;
     if (valid[RECOVERY]) {
         return false;
+    }
+    // Ordinary string contents belong to the immediate lexer. In particular,
+    // never consume comment trivia or soft newlines inside the quotes.
+    if (valid[STRING_CLOSE]) {
+        if (lexer->lookahead != '"') return false;
+        advance(lexer);
+        return emit(lexer, STRING_CLOSE);
     }
     enum Frame current = frame(scanner);
     if (current == FORMAT) {

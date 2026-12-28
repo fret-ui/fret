@@ -962,7 +962,7 @@ pub struct ProjectedSelectionSpan {
 pub struct VirtualLineViewport {
     // EditorView projects marks directly against pinned paragraphs. Avoid
     // duplicating line strings, especially on multi-megabyte logical lines.
-    pub(crate) structural_only: bool,
+    structural_only: bool,
     config: ViewportConfig,
     folds: crate::FoldTree,
     extents: LineExtentIndex,
@@ -1119,6 +1119,13 @@ impl VirtualLineViewport {
             self.selection_spans
                 .reserve(overlay_capacity - self.selection_spans.len());
         }
+    }
+
+    // Edits can arrive before the first projection. Bind the key at mount so
+    // that projecting this same document preserves freshly collapsed folds.
+    pub(crate) fn attach_editor(&mut self, doc_id: u64) {
+        self.last_doc_id = Some(doc_id);
+        self.structural_only = true;
     }
 
     /// Fold index for this view. Extents and window ranges use visible rows.

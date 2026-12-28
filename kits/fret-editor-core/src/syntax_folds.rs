@@ -37,7 +37,18 @@ impl FoldOutput {
         let r = fold.range;
         if r.start_line < r.end_line {
             let entry = self.0.entry(r.start_line).or_insert(fold);
-            if r.end_line > entry.range.end_line {
+            // Prefer a specific semantic kind over a generic block on equal ranges.
+            let priority = |kind| match kind {
+                FoldKind::Function => 0,
+                FoldKind::Imports => 1,
+                FoldKind::Comment => 2,
+                FoldKind::Array => 3,
+                FoldKind::Block => 4,
+            };
+            if r.end_line > entry.range.end_line
+                || (r.end_line == entry.range.end_line
+                    && priority(fold.kind) < priority(entry.kind))
+            {
                 *entry = fold;
             }
         }

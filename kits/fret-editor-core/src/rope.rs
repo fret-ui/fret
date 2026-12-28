@@ -216,6 +216,9 @@ pub struct TextSummary {
     pub chars: usize,
     /// Total logical line breaks (`\r\n`, `\n`, or standalone `\r`).
     pub line_breaks: usize,
+    // Protocols using LF rows count bare carriage returns as column bytes.
+    lf_count: usize,
+    after_lf: usize,
     /// Content before the first terminator.
     pub prefix_line_bytes: usize,
     /// Content following the final terminator.
@@ -237,6 +240,12 @@ impl TextSummary {
             chars: self.chars.checked_add(rhs.chars)?,
             utf16: self.utf16.checked_add(rhs.utf16)?,
             line_breaks: self.line_breaks.checked_add(rhs.line_breaks)?,
+            lf_count: self.lf_count + rhs.lf_count,
+            after_lf: if rhs.lf_count == 0 {
+                self.after_lf + rhs.bytes
+            } else {
+                rhs.after_lf
+            },
             prefix_line_bytes: if self.line_breaks == 0 {
                 seam
             } else {
@@ -257,6 +266,8 @@ fn summarize_str(s: &str) -> TextSummary {
     let mut utf16 = 0usize;
     let mut chars = 0usize;
     let mut line_breaks = 0usize;
+    let mut lf_count = 0;
+    let mut lf_start = 0;
     let mut first = None;
     let mut start = 0;
     let mut longest = 0;
@@ -267,6 +278,10 @@ fn summarize_str(s: &str) -> TextSummary {
             chars += 1;
             utf16 += 1;
             if matches!(b, b'\r' | b'\n') {
+                if b == b'\n' || bytes.get(i + 1) == Some(&b'\n') {
+                    lf_count += 1;
+                    lf_start = i + 1 + usize::from(b == b'\r');
+                }
                 first.get_or_insert(i);
                 longest = longest.max(i - start);
                 start = i + 1 + usize::from(b == b'\r' && bytes.get(i + 1) == Some(&b'\n'));
@@ -295,6 +310,8 @@ fn summarize_str(s: &str) -> TextSummary {
         }
     }
     TextSummary {
+        lf_count,
+        after_lf: bytes.len() - lf_start,
         prefix_line_bytes: first.unwrap_or(bytes.len()),
         suffix_line_bytes: bytes.len() - start,
         max_line_bytes: longest.max(bytes.len() - start),
@@ -1376,6 +1393,52 @@ impl Rope {
                 }
             }
         }
+    }
+
+    /// Returns a zero-based LF row and byte column in `O(log N)`. Only LF
+    /// resets the column, including when a byte offset falls inside CRLF.
+    pub fn byte_to_lf_point(&self, mut byte: usize) -> (usize, usize) {
+        let (mut row, mut column) = (0, 0);
+        let mut node = self.root.as_deref();
+        while let Some(current) = node {
+            match current {
+                Node::Leaf { text, .. } => {
+                    for &b in &text.as_bytes()[..byte.min(text.len())] {
+                        if b == b'\n' {
+                            row += 1;
+                            column = 0;
+                        } else {
+                            column += 1;
+                        }
+                    }
+                    break;
+                }
+                Node::Internal { children, .. } => {
+                    node = None;
+                    for child in children {
+                        let sum = child.summary();
+                        if byte < sum.bytes {
+                            node = Some(child);
+                            break;
+                        }
+                        byte -= sum.bytes;
+                        row += sum.lf_count;
+                        column = if sum.lf_count == 0 {
+                            column + sum.bytes
+                        } else {
+                            sum.after_lf
+                        };
+                    }
+                }
+            }
+        }
+        (row, column)
+    }
+
+    /// Borrows the remaining bytes of the leaf at any byte offset, or an empty slice at EOF.
+    pub fn byte_chunk_at(&self, byte: usize) -> &[u8] {
+        self.leaf_with_base_at_byte(byte)
+            .map_or(&[], |(leaf, local, _)| &leaf.as_bytes()[local..])
     }
 
     /// Converts a UTF-8 byte offset to a Unicode scalar (`char`) index in `O(log N)`.

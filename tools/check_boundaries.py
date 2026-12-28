@@ -162,6 +162,7 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-dopesheet": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-editor-core": set(),
+    "fret-editor-treesitter": {"fret-editor-core"},
     "fret-editor": {"fret-editor-core", "fret-core", "fret-render"},
     "fret-fluent": {"fret-core", "fret-data"},
     "fret-game": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
@@ -199,7 +200,7 @@ HOSTLESS_RUNTIME = {
     "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-dopesheet", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
-    "fret-editor-core", "fret-editor", "fret-grid", "fret-table", "fret-timeline",
+    "fret-editor-core", "fret-editor", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
 }
 HOSTLESS = HOSTLESS_RUNTIME | {"fret-tooling", "fret-ui-assets", "fret-lsp"}
 RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
@@ -235,6 +236,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
     "fret-editor-core": {"unicode-segmentation"},
+    "fret-editor-treesitter": {"tree-sitter", "tree-sitter-fret", "streaming-iterator"},
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
@@ -4552,6 +4554,70 @@ def confirmed_dependency_chain(
     return None
 
 
+def check_grammar_binding(errors: list[str]) -> None:
+    """The generated grammar has exactly one foreign declaration and one conversion."""
+    directory = ROOT / "editors/tree-sitter-fret"
+    path = directory / "Cargo.toml"
+    manifest = read_manifest(path)
+    binding = directory / "bindings/rust/lib.rs"
+    if (path.resolve() != path or manifest.get("package", {}).get("name") != "tree-sitter-fret"
+            or manifest.get("lib", {}).get("path") != "bindings/rust/lib.rs" or binding.resolve() != binding):
+        errors.append("tree-sitter-fret: expected editors/tree-sitter-fret/Cargo.toml and bindings/rust/lib.rs")
+    if manifest.get("lints", {}).get("rust", {}).get("unsafe_op_in_unsafe_fn") != "deny":
+        errors.append('tree-sitter-fret: expected unsafe_op_in_unsafe_fn = "deny"')
+    for section, allowed in (("dependencies", {"tree-sitter-language"}), ("build-dependencies", {"cc"})):
+        deps = manifest.get(section, {})
+        if (set(deps) != allowed or any(isinstance(spec, dict) and spec.get("package", key) != key
+                                       for key, spec in deps.items())
+                or any(target.get(section) for target in manifest.get("target", {}).values())):
+            errors.append(f"tree-sitter-fret: expected only {sorted(allowed)} in {section}")
+
+    expected = [
+        'unsafe extern "C" { fn tree_sitter_fret() -> *const (); }',
+        'unsafe { LanguageFn::from_raw(tree_sitter_fret) }',
+    ]
+    for source in directory.rglob("*.rs"):
+        if source.relative_to(directory).parts[0] in {"target", "node_modules"}:
+            continue
+        text = source.read_text(encoding="utf-8")
+        lexed = list(rust_tokens(text))
+        tokens = [token for token, _ in lexed]
+        for i, (token, offset) in enumerate(lexed):
+            if token != "unsafe":
+                continue
+            if source == binding and expected:
+                pattern = [word for word, _ in rust_tokens(expected[0])]
+                if tokens[i:i + len(pattern)] == pattern:
+                    if "from_raw" in pattern and not text.startswith(expected[0], offset):
+                        errors.append("tree-sitter-fret: expected single-line LanguageFn::from_raw binding")
+                    expected.pop(0)
+                    continue
+            errors.append(f"tree-sitter-fret: unexpected unsafe in {source.relative_to(directory)}")
+    if expected:
+        errors.append("tree-sitter-fret: missing audited language binding")
+
+
+def check_editor_isolation(cargo: CargoQueries, errors: list[str]) -> None:
+    # Resolve each consumer independently, including optional features and build scripts.
+    for manifest, root in (
+        ("Cargo.toml", "fret-host"),
+        ("kits/Cargo.toml", "fret-editor"),
+        ("kits/Cargo.toml", "fret-editor-core"),
+        ("site/wasm-demos/Cargo.toml", "fret-web-player"),
+    ):
+        try:
+            violation = confirmed_dependency_chain(
+                cargo, manifest, root, {"fret-editor-treesitter"}, {"tree-sitter"},
+                edges="normal,build,dev", all_features=True,
+            )
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            errors.append(f"{manifest}: could not check {root} for Tree-sitter leakage: {error}")
+            continue
+        if violation:
+            target, chain = violation
+            errors.append(f"{manifest}: forbidden Tree-sitter dependency chain for {target}: {chain}")
+
+
 def check_compiler_leakage(cargo: CargoQueries, errors: list[str]) -> None:
     for manifest, roots in COMPILER_FREE_ROOTS.items():
         for root in sorted(roots):
@@ -6200,6 +6266,11 @@ def main() -> int:
             errors.append(f"{manifest}: could not check workspace dependencies: {error}")
 
     check_dependency_versions(requirements, errors)
+    try:
+        check_grammar_binding(errors)
+    except (OSError, ValueError) as error:
+        errors.append(f"tree-sitter-fret: {error}")
+    check_editor_isolation(cargo, errors)
     check_compiler_leakage(cargo, errors)
     check_cpu_host(cargo, errors)
     check_rust_sources(files, errors)

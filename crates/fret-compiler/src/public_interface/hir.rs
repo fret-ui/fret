@@ -222,7 +222,28 @@ fn project_root(
     for &(_, node, caps) in &spreads {
         let mut exclusions = BTreeMap::<String, u8>::new();
         let mask = match caps {
-            SpreadCaps::Whole if spreads.len() == 1 && contract.forwarded_root.is_some() => grant,
+            SpreadCaps::Whole
+                if spreads.len() == 1
+                    && (contract.forwarded_root.is_some()
+                        || (contract.single_flow_root
+                            && sema::nominal_name(body, node.tag).is_some_and(|tag| {
+                                inputs.scopes[&owner.file]
+                                    .resolve(&tag)
+                                    .filter(|s| s.kind == ItemKind::Component)
+                                    .and_then(|callee| {
+                                        let r = inputs
+                                            .snapshots
+                                            .get(&callee.owner.file)?
+                                            .item_range(callee.owner.local)?;
+                                        model
+                                            .components
+                                            .get(&(callee.owner.file.raw() as usize, r.start))
+                                    })
+                                    .is_some_and(|inner| inner.root_targets().next().is_some())
+                            }))) =>
+            {
+                grant
+            }
             SpreadCaps::Whole => return,
             SpreadCaps::Explicit(caps) => {
                 let mut mask = 0;

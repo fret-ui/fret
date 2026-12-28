@@ -338,6 +338,7 @@ fret-ui-studio-color-outside = Hors P3
 fret-ui-studio-color-p3 = Base P3
 fret-ui-studio-color-srgb = Base sRGB
 
+fret-ui-studio-editor-surface = Code source
 fret-ui-studio-editor-title = Éditeur de code
 fret-ui-studio-editor-dirty = Modifications non enregistrées
 fret-ui-studio-editor-find = Rechercher

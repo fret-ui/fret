@@ -31,6 +31,32 @@ class PlatformNextestTests(unittest.TestCase):
 
 
 class EditorContractTests(unittest.TestCase):
+    def test_grammar_binding_exception_is_closed(self):
+        grammar = Path("editors/tree-sitter-fret")
+        original_grammar = check_boundaries.ROOT / grammar
+        with TemporaryDirectory() as directory, patch.object(check_boundaries, "ROOT", Path(directory).resolve()):
+            target = check_boundaries.ROOT / grammar
+            (target / "bindings/rust").mkdir(parents=True)
+            for relative in ("Cargo.toml", "bindings/rust/lib.rs"):
+                (target / relative).write_bytes((original_grammar / relative).read_bytes())
+            errors = []
+            check_boundaries.check_grammar_binding(errors)
+            self.assertEqual(errors, [])
+            for path, addition, message in (
+                ("build.rs", "unsafe fn extra() {}", "unexpected unsafe in build.rs"),
+                ("bindings/rust/lib.rs", "unsafe impl Sync for Extra {}", "unexpected unsafe in bindings"),
+                ("Cargo.toml", '\n[dependencies.extra]\nversion = "1"', "in dependencies"),
+                ("Cargo.toml", '\n[target.\'cfg(unix)\'.build-dependencies]\nextra = "1"', "in build-dependencies"),
+            ):
+                with self.subTest(path=path):
+                    file = target / path
+                    original = file.read_text() if file.exists() else ""
+                    file.write_text(original + addition)
+                    errors = []
+                    check_boundaries.check_grammar_binding(errors)
+                    self.assertIn(message, str(errors))
+                    file.write_text(original)
+
     def test_core_owns_editor_contracts(self):
         root = check_boundaries.ROOT / "crates"
         errors = []
@@ -1737,7 +1763,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertIn("--locked", command)
                 self.assertEqual(command[command.index("--color") + 1], "never")
                 edges = command[command.index("--edges") + 1]
-                self.assertIn(edges, {"normal", "normal,build"})
+                self.assertIn(edges, {"normal", "normal,build", "normal,build,dev"})
                 root = command[command.index("--package") + 1]
                 target = command[command.index("--target") + 1]
                 return trees.get((root, target, edges), trees.get((root, target), f"0 {root} v1.0.0\n"))
@@ -1779,7 +1805,7 @@ class BoundaryReportTests(unittest.TestCase):
             relative = path.relative_to(check_boundaries.ROOT).as_posix()
             if relative in manifests:
                 return manifests[relative]
-            if path.name == "fret.toml":
+            if path.name == "fret.toml" or relative == "editors/tree-sitter-fret/Cargo.toml":
                 return self.read_facade(path)
             if relative == "Cargo.toml":
                 return {
@@ -1943,6 +1969,43 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("forbidden normal/build dependency in closure: wgpu", stderr)
         status, _, stderr, _ = self.report(dependencies={root: [{"name": "allocation-counter", "kind": "dev"}]})
         self.assertEqual(status, 0, stderr)
+
+    def test_tree_sitter_requires_explicit_companion(self):
+        name = "fret-editor-treesitter"
+        self.assertEqual(check_boundaries.KIT_DEPS[name], {"fret-editor-core"})
+        self.assertIn(name, check_boundaries.RUNTIME_SOURCE_CRATES)
+        status, _, stderr, _ = self.report(dependencies={name: [{"name": "fret-editor"}]})
+        self.assertEqual(status, 1)
+        self.assertIn("disallowed internal dependencies ['fret-editor']", stderr)
+        for root in ("fret-editor-core", "fret-editor", "fret-host", "fret-web-player"):
+            for dep in ("tree-sitter", "tree-sitter-fret", name):
+                with self.subTest(root=root, dep=dep):
+                    status, _, stderr, commands = self.report(trees={
+                        (root, target, "normal,build,dev"): f"0 {root} v1\n1 helper v1\n2 {dep} v1\n"
+                        for target in ("all", "x86_64-pc-windows-msvc")
+                    })
+                    self.assertEqual(status, 1)
+                    self.assertIn(f"{root} -> helper -> {dep}", stderr)
+                    self.assertTrue(any("--all-features" in c and root in c and "normal,build,dev" in c
+                                        for c in commands))
+
+    def test_all_editor_crates_require_forbid_unsafe(self):
+        for name in ("fret-editor-core", "fret-editor", "fret-editor-treesitter"):
+            with self.subTest(name=name):
+                status, _, stderr, _ = self.report(manifests={f"kits/{name}/Cargo.toml": {
+                    "lints": {"rust": {"unsafe_op_in_unsafe_fn": "deny"}},
+                }})
+                self.assertEqual(status, 1)
+                self.assertIn(f'{name}: expected unsafe_code = "forbid"', stderr)
+
+    def test_editor_does_not_join_mutually_exclusive_platform_edges(self):
+        status, _, stderr, commands = self.report(trees={
+            ("fret-editor", "all", "normal,build,dev"): "0 fret-editor v1\n1 unix v1\n2 tree-sitter v1\n",
+            ("fret-editor", "x86_64-unknown-linux-gnu", "normal,build,dev"): "0 fret-editor v1\n1 unix v1\n",
+        })
+        self.assertEqual(status, 0, stderr)
+        self.assertTrue(any("fret-editor" in c and "--all-features" in c and "normal,build,dev" in c
+                            and "x86_64-unknown-linux-gnu" in c for c in commands))
 
     def test_editor_hostless_calls(self):
         path = check_boundaries.ROOT / "kits/fret-editor-core/src/lib.rs"

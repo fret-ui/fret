@@ -894,6 +894,7 @@ const STORIES: [Story; 42] = [
             "CodeEditorFindBar",
             "CodeEditorBody",
             "CodeEditorViewport",
+            "CodeEditorSurface",
             "CodeEditorLine",
             "CodeEditorGutter",
             "CodeEditorLineNumber",

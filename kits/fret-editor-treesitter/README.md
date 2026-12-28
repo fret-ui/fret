@@ -1,0 +1,7 @@
+# fret-editor-treesitter
+
+An optional Tree-sitter 0.27 syntax provider for Fret editors. A host that depends on both `fret-editor` and this crate can switch an existing view with `view.set_grammar(Box::new(TreeSitterGrammar::fret()))`. The default `lang-fret` feature links the bundled `tree-sitter-fret` grammar. Building it requires a C11 compiler. Generated sources ship in the grammar crate.
+
+For another language, disable default features, pass a `tree_sitter::Language` and highlighting query to `TreeSitterLanguageConfig::new`, then add optional folding, bracket and locals queries. Configuration validates the language and query syntax before mounting. `with_capture_style` overrides a named capture. `TreeSitterGrammar::new` accepts a configuration or a shared `Arc`.
+
+Each session reads borrowed rope chunks. After edits, supply both snapshots and the `ChangeDesc` before stepping the new revision. A session rebases the previous syntax tree and discards interrupted work. The view drives these operations automatically. Advance pending background work with a nonzero `StepBudget` until the view parks. A finite pass keeps its parser and query iterators on a native worker until completion or cancellation. Each step grants a bounded amount of input, traversal and normalization work. Native calls can continue between callbacks while the host yields. Unlimited passes run inline. Documents beyond Tree-sitter's 32-bit byte range receive an empty syntax pass.

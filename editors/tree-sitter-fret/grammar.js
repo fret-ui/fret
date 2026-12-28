@@ -47,7 +47,15 @@ const binding = ($, ...policy) => choice(
 );
 const directive = ($, ...names) => seq('@', field('name', names.length === 1 ? names[0] : choice(...names)), $.arguments);
 const standalone = ($, syntax) => seq(alias(syntax, $.directive), end($));
-const when = ($, body) => seq('when', field('condition', $._expression_no_record), blockTail($, body));
+const when = ($, body) => {
+  const clause = seq('when', field('condition', $._expression_no_record), continuation($, body));
+  return done(seq(clause, repeat(seq(lines($), 'else', clause)), optional(seq(lines($), 'else', continuation($, body)))));
+};
+const skinMatch = ($, body) => seq('match', field('value', $._expression_no_record),
+  blockTail($, block($, seq($.pattern, '=>', continuation($, body), optional(',')))));
+const forward = ($) => seq(field('name', $.identifier),
+  optional(seq('=', field('forward', continuation($, $.identifier)))), deprecations($));
+const forwarding = ($, item) => choice(seq(item, end($)), done(softBraces($, optional(list(item)))));
 const branch = ($, body, tail) => seq('if', $.if_condition, continuation($, body), optional(tail));
 const binary = ($, left, operator, right = left) => seq(
   field('left', left), field('operator', operator), field('right', continuation($, right)),
@@ -120,15 +128,15 @@ module.exports = grammar({
     $._paren_open, $._paren_close, $._bracket_open, $._bracket_close, $._block_open,
     $._soft_brace_open, $._brace_close, $._angle_open, $._angle_close, $._dollar, $._amp,
     $._format_open, $.format_text, $._escaped_brace, $._format_close, $._interpolation_open,
-    $._interpolation_close, $.format_precision, $._recovery,
+    $._interpolation_close, $.format_precision, $._string_close, $._recovery,
   ],
 
   conflicts: ($) => [
     // A hard line can terminate an item or continue one of these headers.
     [$.action_declaration], [$.extern_declaration], [$.const_declaration], [$.context_declaration],
     [$.state_declaration], [$.event_declaration], [$.type_declaration], [$.token_field],
-    [$.struct_field], [$.export_part], [$.slot], [$.fill_slot], [$.node], [$.part_attachment],
-    [$.if_node], [$.if_handler], [$.for_source], [$.track], [$.token_path],
+    [$.struct_field], [$._export_part_item], [$.slot], [$.fill_slot], [$.node], [$.part_attachment],
+    [$.skin_match, $.node_arms], [$.skin_leaf_body, $.body], [$._skin_item, $._body_item], [$.when_block], [$._mod_when_block], [$.forward_item], [$.if_node], [$.if_handler], [$.for_source], [$.track], [$.token_path],
   ],
 
   rules: {
@@ -211,8 +219,11 @@ module.exports = grammar({
     tokens_body: ($) => block($, $.token_group, $.token_field),
     token_group: ($) => seq(field('name', $._token_key), blockTail($, $.tokens_body)),
     token_field: ($) => seq(typedName($, $._token_key), initializer($), deprecations($), end($)),
-    theme_declaration: ($) => declaration($, 'theme', field('name', $._bindable), 'for', field('schema', $.path),
-      optional(seq('extends', field('base', $.path))), deprecations($), blockTail($, $.theme_body)),
+    theme_declaration: ($) => declaration($, 'theme', field('name', $._bindable),
+      optional(continuation($, $.contrast)), 'for', field('schema', $.path),
+      optional(seq(optional(continuation($, $.contrast)), 'extends', field('base', $.path))),
+      repeat(continuation($, choice($.deprecation, $.contrast))), blockTail($, $.theme_body)),
+    contrast: () => seq('@', 'high_contrast'),
     theme_body: ($) => block($, $.theme_group, $.theme_field),
     theme_group: ($) => seq(field('name', $._token_key), blockTail($, $.theme_body)),
     theme_field: ($) => seq(field('name', $._token_key), initializer($), end($)),
@@ -224,16 +235,18 @@ module.exports = grammar({
     skin_parameter: ($) => seq(typedName($, $._bindable, $.discrete_type), optional(initializer($)), deprecations($)),
     skin_body: ($) => block($, $.skin_spread, $.part_skin, $._skin_item),
     skin_leaf_body: ($) => block($, $._skin_item),
-    _skin_item: ($) => choice($.property, $.when_block, $.let_declaration, standalone($, $._skin_directive)),
+    _skin_item: ($) => choice($.property, $.when_block, $.skin_match, $.let_declaration, standalone($, $._skin_directive)),
     skin_spread: ($) => seq('...', field('skin', $.path), optional($.arguments), end($)),
     part_skin: ($) => seq('part', field('name', $.identifier), blockTail($, $.skin_leaf_body)),
-    property: ($) => seq(field('name', identifierOr($, $.identifier, 'part', 'when', 'let', 'mask')),
+    property: ($) => seq(field('name', identifierOr($, $.identifier, 'part', 'when', 'match', 'let', 'mask')),
       ':', field('value', continuation($, $._expression)), end($)),
+    skin_match: ($) => skinMatch($, $.skin_leaf_body),
     when_block: ($) => when($, $.skin_leaf_body),
     mod_override: ($) => seq('@', 'mod', 'override', field('target', $.path), blockTail($, $.mod_body)),
     mod_body: ($) => block($, $.mod_part),
     mod_part: ($) => seq('part', field('name', $.identifier), blockTail($, $.mod_part_body)),
-    mod_part_body: ($) => block($, $.property, alias($._mod_when_block, $.when_block), standalone($, $._skin_directive)),
+    mod_part_body: ($) => block($, $.property, alias($._mod_when_block, $.when_block), alias($._mod_match, $.skin_match), standalone($, $._skin_directive)),
+    _mod_match: ($) => skinMatch($, $.mod_part_body),
     _mod_when_block: ($) => when($, $.mod_part_body),
 
     keyframes_declaration: ($) => declaration($, 'keyframes', field('name', $._bindable),
@@ -263,13 +276,17 @@ module.exports = grammar({
 
     component_declaration: ($) => declaration($, 'component', field('name', $.type_identifier),
       optional($.type_parameters), $.component_parameters, optional(continuation($, $.wraps_clause)),
-      deprecations($), blockTail($, $.component_body)),
+      repeat(continuation($, choice($.deprecation, $.max_depth))), blockTail($, $.component_body)),
+    max_depth: ($) => seq('@', 'max_depth', parens($, seq(alias(/0|[1-9][0-9]*/, $.number), optional(seq(',', 'remaining', 'as', $._bindable))))),
     component_parameters: ($) => parens($, optional(list(choice($.component_parameter, $.root_parameter)))),
     component_parameter: ($) => seq(choice(
-      seq(optional('inout'), typedName($, identifierOr($, $._bindable, 'inout')), optional(initializer($))),
-      seq('inout', '!', typedName($, $._bindable)),
+      seq(typedName($, identifierOr($, $._bindable, 'inout')), optional(initializer($))),
+      seq('inout', '?', typedName($, $._bindable)),
+      seq('inout', typedName($, $._bindable), optional(initializer($, $.state_initializer))),
     ), deprecations($)),
-    root_parameter: ($) => seq('...', field('name', 'root'), ':', 'Props', $.capabilities),
+    state_initializer: ($) => seq('state', parens($, $._expression)),
+    root_parameter: ($) => seq('...', field('name', 'root'), ':', 'Props', alias($._cap_slices, $.capabilities)),
+    _cap_slices: ($) => angles($, list(seq($.type_identifier, repeat(seq('-', $.identifier))))),
     capabilities: ($) => angles($, list($.type_identifier)),
     wraps_clause: ($) => seq('wraps', field('controller', $.path)),
     component_body: ($) => block($, $.event_declaration, $.out_declaration, $.state_declaration,
@@ -284,23 +301,27 @@ module.exports = grammar({
       repeat(continuation($, choice(alias($._node_directive, $.directive_attachment), $.part_attachment, $.state_scope))),
       finish($, $.node_body)),
     actuals: ($) => parens($, optional(list(choice($.root_spread, $.named_actual, $._expression,
-      alias($._scroll_scope, $.directive_attachment), alias($._flip, $.directive_attachment))))),
-    root_spread: () => seq('...', 'root'),
+      alias($._scroll_scope, $.directive_attachment), alias($._flip, $.directive_attachment), alias($._item_group, $.directive_attachment), alias($._wire, $.directive_attachment))))),
+    root_spread: ($) => seq('...', 'root', optional(alias($._cap_slices, $.capabilities))),
     named_actual: ($) => seq(field('name', $._argument_key), binding($, optional($.commit_policy))),
     commit_policy: ($) => seq('using', $.commit_trigger, repeat(seq('|', $.commit_trigger))),
     commit_trigger: () => seq('.', choice('change', 'blur', 'enter')),
-    writable: ($) => prec.right(seq(field('name', $._bindable), repeat(choice($.place_field, $.place_index)))),
+    writable: ($) => prec.right(seq(repeat(seq($._symbol, '::')), field('name', $._bindable), repeat(choice($.place_field, $.place_index)))),
     place_field: ($) => seq('.', field('name', continuation($, choice($.identifier, $.tuple_index)))),
     place_index: ($) => brackets($, field('index', $._expression)),
-    node_body: ($) => block($, $._body_item, $.on_handler, $.when_block, $.override_part,
+    node_body: ($) => block($, $._body_item, $.on_handler, $.when_block, $.skin_match, $.override_part, $.export_slot, $.export_on,
       $.export_part, $.fill_slot, seq($.state_scope, end($)), $.command_context, standalone($, $._node_head_directive)),
-    state_scope: ($) => seq('state_scope', field('name', $.identifier)),
+    state_scope: ($) => seq('state_scope', field('name', $._bindable)),
     part_attachment: ($) => seq('as', optional('export'), 'part', field('name', $.identifier),
       optional(seq('=', field('forward', continuation($, $.identifier)))), optional($.part_capabilities), deprecations($)),
     part_capabilities: ($) => seq(':', continuation($, seq('Skin', $.capabilities))),
     override_part: ($) => seq('override', 'part', field('name', $.identifier), blockTail($, $.skin_leaf_body)),
-    export_part: ($) => seq('export', 'part', field('name', $.identifier), '=', field('forward', continuation($, $.identifier)),
-      optional($.part_capabilities), deprecations($), end($)),
+    export_part: ($) => seq('export', 'part', forwarding($, $._export_part_item)),
+    forward_item: ($) => forward($),
+    export_slot: ($) => seq('export', 'slot', choice(end($), forwarding($, $.forward_item))),
+    export_on: ($) => seq('export', 'on', forwarding($, $.forward_item)),
+    _export_part_item: ($) => seq(field('name', $.identifier),
+      optional(seq('=', field('forward', continuation($, $.identifier)))), optional($.part_capabilities), deprecations($)),
     slot: ($) => seq('slot', optional(field('name', $.identifier)), optional($.slot_parameters), deprecations($), finish($, $.body)),
     slot_parameters: ($) => parens($, list($.slot_parameter)),
     slot_parameter: ($) => choice(
@@ -309,7 +330,8 @@ module.exports = grammar({
       seq(field('name', 'part'), ':', field('part', $.identifier)),
       seq(field('name', $._bindable), ':', field('value', $._expression)),
     ),
-    fill_slot: ($) => seq('fill', optional(field('name', $.identifier)), optional($.fill_arguments), finish($, $.body)),
+    fill_slot: ($) => seq('fill', optional(field('name', $.identifier)), optional($.fill_arguments),
+      optional(seq('=>', 'slot', optional(field('forward', $.identifier)), optional($.slot_parameters))), finish($, $.body)),
     fill_arguments: ($) => parens($, choice(list($.local_binding), list($.fill_argument))),
     fill_argument: ($) => seq(field('key', $._bindable), ':', field('name', choice($._local_bind, 'true'))),
     command_context: ($) => seq('command_context', blockTail($, $.command_context_body)),
@@ -386,8 +408,8 @@ module.exports = grammar({
     boolean: () => choice('true', 'false'),
     null: () => 'null',
     _string: ($) => choice($.string, $.raw_string),
-    string: ($) => seq('"', repeat(choice($._string_text, $.escape_sequence)), token.immediate('"')),
-    _string_text: () => token.immediate(new RegExp(`[^"\\\\\\n${CONTROL}]+`)),
+    string: ($) => seq('"', repeat(choice($._string_text, $.escape_sequence)), alias($._string_close, '"')),
+    _string_text: () => token.immediate(prec(1, new RegExp(`[^"\\\\\\n${CONTROL}]+`))),
     escape_sequence: () => token.immediate(ESCAPE),
     format_string: ($) => seq(alias($._format_open, 'f"'), repeat(choice(
       $.format_text, $.escape_sequence, alias($._escaped_brace, $.escape_sequence), $.interpolation,
@@ -417,9 +439,12 @@ module.exports = grammar({
     discard: () => '_',
 
     _node_directive: ($) => choice($._node_head_directive, $._flip),
-    _node_head_directive: ($) => choice($._scroll_scope,
+    _item_group: () => seq('@', field('name', 'item_group')),
+    _wire: ($) => seq('@', field('name', 'wire'), parens($, seq('headless', '::', $.type_identifier, '::', $.type_identifier))),
+    _node_head_directive: ($) => choice($._scroll_scope, $._item_group, $._wire,
       directive($, ...NODE_DIRECTIVES.filter((name) => name !== 'flip' && name !== 'scroll_scope'))),
-    _scroll_scope: ($) => prec.right(seq('@', field('name', 'scroll_scope'), optional($.arguments))),
+    _scroll_scope: ($) => prec.right(seq('@', field('name', 'scroll_scope'), optional(alias($._empty_arguments, $.arguments)))),
+    _empty_arguments: ($) => seq(alias($._paren_open, '('), alias($._paren_close, ')')),
     _flip: ($) => directive($, 'flip'),
     _skin_directive: ($) => directive($, ...SKIN_DIRECTIVES),
     _shortcut_directive: ($) => directive($, 'shortcut'),

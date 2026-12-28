@@ -10,6 +10,8 @@ use fret_test::{Finder, FretTester};
 fn code_editor_two_columns_wrap_and_scroll() {
     for (theme, size, narrow) in CASES {
         let mut ui = mount(theme, size, narrow);
+        let variant = if narrow { "rtl-2x" } else { theme };
+        crate::craft_harness::capture_fixture(&mut ui, &format!("code-editor-{variant}.png"));
         required_text(&ui, "3 / 12");
         required_text(&ui, "Materials · $Palette.accent");
         crate::craft_harness::assert_drawlist_text_contrast(
@@ -262,4 +264,98 @@ fn code_editor_search_replacement_and_narrow_navigation_track_live_matches() {
     click(&mut ui, "Whole word");
     required_text(&ui, "1 / 12");
     assert_eq!(ui.store.evaluation_faults(), Default::default());
+}
+
+#[test]
+fn code_editor_live_mount_is_a_focusable_ltr_text_surface() {
+    use fret_core::{FocusMode, semantics::SemanticsFlags};
+    for locked in [false, true] {
+        let source = format!(
+            r#"@fret(1)
+import {{ CodeEditorSurface }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100vw, h: 100vh) {{ CodeEditorSurface(label: "Shader", readonly: {locked}) }}
+}}"#
+        );
+        let ui = crate::craft_harness::SceneBuilder::new(&source, [320, 200])
+            .direction(Direction::Rtl)
+            .font_scale(2.)
+            .mount();
+        let node = part(&ui, "editor_canvas");
+        assert_eq!(
+            only(
+                &ui,
+                Finder::Label("Shader").and(Finder::Role(SemanticsRole::MultilineTextInput))
+            ),
+            node
+        );
+        assert_eq!(ui.tree.resolved_layout_direction(node), Direction::Ltr);
+        assert_ne!(ui.tree.focus_mode(node), FocusMode::None);
+        assert_eq!(
+            ui.tree
+                .semantic_flags(node)
+                .contains(SemanticsFlags::READ_ONLY),
+            locked
+        );
+        assert_eq!(ui.tree.hit_test(ui.root(), [319., 199.]), Some(node));
+        let rect = required_bounds(&ui, node);
+        assert_eq!([rect.width, rect.height], [320., 200.]);
+    }
+}
+
+#[test]
+fn code_editor_canvas_keeps_keyboard_focus_above_host_paint() {
+    use fret_test::golden::CpuGoldenRenderer;
+    for (theme, locked) in [
+        ("studio_dark", false),
+        ("studio_light", true),
+        ("studio_high_contrast", true),
+    ] {
+        let source = format!(
+            r#"@fret(1)
+import {{ CodeEditorSurface, {theme} }} from "@fret_ui/studio"
+export component Scene() {{
+    col(w: 100vw, h: 100vh) @theme(apply: {theme}) {{
+        CodeEditorSurface(w: 280dp, h: 160dp, readonly: {locked}, direction: .rtl,
+            a11y_role: .button, a11y_label: "Conflicting label")
+    }}
+}}"#
+        );
+        let mut ui = crate::craft_harness::SceneBuilder::new(&source, [280, 160])
+            .direction(Direction::Rtl)
+            .font_scale(2.)
+            .high_contrast(theme == "studio_high_contrast")
+            .mount();
+        let canvas = part(&ui, "editor_canvas");
+        assert_eq!(
+            only(
+                &ui,
+                Finder::Label("Source code").and(Finder::Role(SemanticsRole::MultilineTextInput))
+            ),
+            canvas
+        );
+        assert_eq!(ui.tree.resolved_layout_direction(canvas), Direction::Ltr);
+        assert_eq!(
+            ui.tree
+                .semantic_flags(canvas)
+                .contains(fret_core::semantics::SemanticsFlags::READ_ONLY),
+            locked
+        );
+        let mut renderer = CpuGoldenRenderer::default();
+        let resting = renderer.capture(&ui).unwrap().image;
+        crate::craft_harness::key_down(&mut ui, KeyCode::Tab);
+        ui.pump_until_settled().unwrap();
+        assert_eq!(ui.tree.focused(), Some(canvas));
+        assert_eq!(ui.tree.hit_test(ui.root(), [0.5, 0.5]), Some(canvas));
+        let focused = renderer.capture(&ui).unwrap().image;
+        for (x, y) in [(0, 80), (279, 80), (140, 0), (140, 159)] {
+            assert_ne!(
+                resting.pixel(x, y),
+                focused.pixel(x, y),
+                "{theme} edge ({x},{y})"
+            );
+        }
+        assert_eq!(resting.pixel(140, 80), focused.pixel(140, 80));
+        crate::craft_harness::save_fixture_capture(&focused, &format!("focused-{theme}.png"));
+    }
 }

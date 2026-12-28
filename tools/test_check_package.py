@@ -71,6 +71,23 @@ class PackageArchiveTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(check_workspace(crate, [package]), [])
 
+    def test_tree_sitter_archive_requires_upstream_notice(self):
+        from tools.check_package import check_package_archive
+        self.ROOT = "tree-sitter-fret-0.1.0"
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory)
+            archive = crate / f"{self.ROOT}.crate"
+            package = {"name": "tree-sitter-fret", "manifest_path": crate / "Cargo.toml",
+                       "readme": "README.md", "targets": []}
+            files = {"README.md": b"Grammar", "THIRD-PARTY-NOTICES": b"Upstream MIT notice"}
+            for name, content in files.items():
+                (crate / name).write_bytes(content)
+            archive.write_bytes(self.archive(extra=files))
+            check_package_archive(archive, package, licensed=False)
+            archive.write_bytes(self.archive(missing="THIRD-PARTY-NOTICES", extra=files))
+            with self.assertRaisesRegex(ValueError, "missing THIRD-PARTY-NOTICES"):
+                check_package_archive(archive, package, licensed=False)
+
     def test_editor_archive_includes_the_runnable_host_example(self):
         self.ROOT = "fret-editor-0.1.0"
         example = "examples/rich_document.rs"
@@ -241,10 +258,12 @@ class PublishWorkspaceTests(unittest.TestCase):
     def test_missing_publishable_archives_fail_in_both_workspaces(self):
         root = self.package("fret-core")
         kits = [self.package("fret-grid"), self.package("new-kit", publish=["crates-io"])]
+        grammar = self.package("tree-sitter-fret")
         private = self.package("private-kit", publish=[])
         external = self.package("external")
         metadata = {
             "Cargo.toml": {"packages": [root, external], "workspace_members": [root["id"]]},
+            "editors/tree-sitter-fret/Cargo.toml": {"packages": [grammar], "workspace_members": [grammar["id"]]},
             "kits/Cargo.toml": {
                 "packages": [*kits, private],
                 "workspace_members": [package["id"] for package in [*kits, private]],
@@ -259,8 +278,8 @@ class PublishWorkspaceTests(unittest.TestCase):
                     cargo.side_effect = lambda command, **_: json.dumps(metadata[command[-1]])
                     with redirect_stdout(stdout), redirect_stderr(stderr):
                         self.assertEqual(main(), 1)
-        self.assertEqual(stderr.getvalue().count("missing publishable archive"), 3)
-        for package in [root, *kits]:
+        self.assertEqual(stderr.getvalue().count("missing publishable archive"), 4)
+        for package in [root, *kits, grammar]:
             self.assertIn(f"{package['name']}-0.1.0.crate", stderr.getvalue())
         self.assertNotIn("private-kit", stdout.getvalue() + stderr.getvalue())
         self.assertNotIn("external", stdout.getvalue() + stderr.getvalue())

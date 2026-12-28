@@ -5,6 +5,8 @@
 (revision_header) @attribute
 (directive "@" @attribute name: _ @attribute)
 (directive_attachment "@" @attribute name: _ @attribute)
+(contrast "@" @attribute "high_contrast" @attribute)
+(max_depth "@" @attribute "max_depth" @attribute)
 (deprecation "@" @attribute "deprecated" @attribute)
 (mod_override "@" @attribute "mod" @attribute)
 
@@ -20,6 +22,7 @@
 ["<=>" "<=>?" "=>" "->" "=" "?" "?." "..." "|" "!"] @operator
 (binary_expression operator: _ @operator)
 (unary_expression operator: _ @operator)
+(interpolation "{" @punctuation.special "}" @punctuation.special)
 ["(" ")" "[" "]" "{" "}"] @punctuation.bracket
 ["," "." ";" ":" "::"] @punctuation.delimiter
 (type_arguments "<" @punctuation.bracket ">" @punctuation.bracket)
@@ -29,7 +32,6 @@
 [(string) (raw_string) (format_text)] @string
 (format_string "f\"" @string "\"" @string)
 (escape_sequence) @string.escape
-(interpolation "{" @punctuation.special "}" @punctuation.special)
 [(number) (dimension) (percentage) (format_precision)] @number
 (color) @number.color
 [(boolean) (null)] @constant.builtin
@@ -108,6 +110,8 @@
 (part_attachment name: _ @property)
 (part_attachment forward: _ @property)
 (override_part name: _ @property)
+(forward_item name: _ @property)
+(forward_item forward: _ @property)
 (export_part name: _ @property)
 (export_part forward: _ @property)
 (event_binding key: _ @property)

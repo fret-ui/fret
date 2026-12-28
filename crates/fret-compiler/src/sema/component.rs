@@ -739,6 +739,12 @@ pub fn compute_component_summary(
     let mut root_lacks_portal_host = false;
     let mut forwarded_root = None;
 
+    let spreads = body
+        .attrs()
+        .values()
+        .iter()
+        .filter(|a| matches!(a, HirAttr::Spread(_)))
+        .count();
     if let Some(comp_body) = component_body_block(body) {
         // 4a. Collect `out` and `event` declarations.
         for stmt in body.block(comp_body).unwrap_or_default() {
@@ -892,7 +898,7 @@ pub fn compute_component_summary(
                 });
             if let Some(root_caps) = root_capability_mask {
                 let spread_on_root = node_has_root_spread(body, root_node);
-                if spread_on_root {
+                if spread_on_root && spreads == 1 {
                     if let Some(callee_owner) = root_callee {
                         if let Some(callee_contract) =
                             universe.component_contracts.get(&callee_owner)
@@ -925,12 +931,6 @@ pub fn compute_component_summary(
             "wrapped components require a single concrete flow root",
         );
     }
-    let spreads = body
-        .attrs()
-        .values()
-        .iter()
-        .filter(|a| matches!(a, HirAttr::Spread(_)))
-        .count();
     if root_capability_mask.is_some() && spreads == 0 {
         resolver.error_owner(
             owner,

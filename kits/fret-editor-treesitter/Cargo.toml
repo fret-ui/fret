@@ -1,0 +1,30 @@
+[package]
+name = "fret-editor-treesitter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Incremental Tree-sitter syntax sessions for Fret editors"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[features]
+default = ["lang-fret"]
+lang-fret = ["dep:tree-sitter-fret"]
+
+[dependencies]
+fret-editor-core.workspace = true
+tree-sitter = "0.27"
+streaming-iterator = "0.1"
+tree-sitter-fret = { version = "0.1.0", path = "../../editors/tree-sitter-fret", optional = true }
+
+[dev-dependencies]
+fret-editor = { version = "0.1.0", path = "../fret-editor" }
+fret-core = { workspace = true, features = ["bundled-fonts"] }
+fret-render.workspace = true
+allocation-counter.workspace = true
+
+[lints]
+workspace = true

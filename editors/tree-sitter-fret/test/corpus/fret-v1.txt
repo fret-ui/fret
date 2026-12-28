@@ -462,7 +462,7 @@ export component Inventory<T>(value: Secret<T>)
 Six layout primitives, bindings, conditional flow and eager nested loops
 ==================
 @fret(1)
-component Dashboard(items: List<Row>, inout! width: Length, ...root: Props<Layout>) {
+component Dashboard(items: List<Row>, inout? width: Length, ...root: Props<Layout>) {
     state selected: RowKey? = null
     computed ready: Bool = selected != null
     row(w <=> width using .blur | .enter, ...root) {
@@ -1089,7 +1089,7 @@ skin CompactRowSkin {
     pad_x: $st.space.xs
 }
 
-export component PropertyRow(label: String, inout! value: Number) {
+export component PropertyRow(label: String, inout? value: Number) {
     row(w: 1fr, h: .fit, align_y: .center, gap: $st.space.sm) {
         text(label, w: .split_lead, truncate: true, color: $st.text.secondary)
         ScrubNumber(value <=> value, w: 1fr)
@@ -3422,3 +3422,186 @@ component Demo() {
                   name: (identifier)
                   value: (dot_variant
                     name: (identifier)))))))))))
+
+==================
+Optional relays, grouped forwarding, fallbacks and conditional skins
+==================
+@fret(1)
+theme night for Colors @high_contrast {}
+skin Label(strong: Bool) {
+    match strong { true => { when .hover { bg: #fff } else when .pressed { bg: #aaa } else { bg: #000 } }, }
+}
+component Wrapper(inout? value: Bool, inout local: Bool = state(false), ...root: Props<Layout - pad>) @max_depth(4, remaining as rem) {
+    Child(...root<Layout - pad>) @item_group {
+        export slot
+        export slot { body, header = title }
+        export on { open, dismiss }
+        export on save = commit
+        fill content => slot outer { text("fallback") }
+        fill content => slot outer(visible: true)
+        fill => slot(handle: &host, part: surface) { text("// literal", "/* still a string */") }
+        match local { true => { color: #fff }, }
+    }
+}
+
+---
+
+(source_file
+  (revision_header)
+  (theme_declaration
+    name: (identifier)
+    schema: (path
+      (type_identifier))
+    (contrast)
+    (theme_body))
+  (skin_declaration
+    name: (type_identifier)
+    (skin_parameters
+      (skin_parameter
+        name: (identifier)
+        type: (discrete_type
+          (name
+            (type_identifier)))))
+    (skin_body
+      (skin_match
+        value: (path_expression
+          (path
+            (identifier)))
+        (pattern
+          (boolean))
+        (skin_leaf_body
+          (when_block
+            condition: (dot_variant
+              name: (identifier))
+            (skin_leaf_body
+              (property
+                name: (identifier)
+                value: (color)))
+            condition: (dot_variant
+              name: (identifier))
+            (skin_leaf_body
+              (property
+                name: (identifier)
+                value: (color)))
+            (skin_leaf_body
+              (property
+                name: (identifier)
+                value: (color))))))))
+  (component_declaration
+    name: (type_identifier)
+    (component_parameters
+      (component_parameter
+        name: (identifier)
+        type: (type
+          (named_type
+            (name
+              (type_identifier)))))
+      (component_parameter
+        name: (identifier)
+        type: (type
+          (named_type
+            (name
+              (type_identifier))))
+        value: (state_initializer
+          (boolean)))
+      (root_parameter
+        (capabilities
+          (type_identifier)
+          (identifier))))
+    (max_depth
+      (number)
+      (identifier))
+    (component_body
+      (node
+        tag: (path
+          (type_identifier))
+        (actuals
+          (root_spread
+            (capabilities
+              (type_identifier)
+              (identifier))))
+        (directive_attachment)
+        (node_body
+          (export_slot)
+          (export_slot
+            (forward_item
+              name: (identifier))
+            (forward_item
+              name: (identifier)
+              forward: (identifier)))
+          (export_on
+            (forward_item
+              name: (identifier))
+            (forward_item
+              name: (identifier)))
+          (export_on
+            (forward_item
+              name: (identifier)
+              forward: (identifier)))
+          (fill_slot
+            name: (identifier)
+            forward: (identifier)
+            (body
+              (node
+                tag: (path
+                  (identifier))
+                (actuals
+                  (string)))))
+          (fill_slot
+            name: (identifier)
+            forward: (identifier)
+            (slot_parameters
+              (slot_parameter
+                name: (identifier)
+                value: (boolean))))
+          (fill_slot
+            (slot_parameters
+              (slot_parameter
+                (handle
+                  name: (identifier)))
+              (slot_parameter
+                part: (identifier)))
+            (body
+              (node
+                tag: (path
+                  (identifier))
+                (actuals
+                  (string)
+                  (string)))))
+          (skin_match
+            value: (path_expression
+              (path
+                (identifier)))
+            (pattern
+              (boolean))
+            (skin_leaf_body
+              (property
+                name: (identifier)
+                value: (color)))))))))
+
+==================
+Obsolete required marker
+:error
+==================
+@fret(1)
+component Old(inout! value: Bool) {}
+
+---
+
+==================
+Optional relays cannot declare state
+:error
+==================
+@fret(1)
+component Bad(inout? value: Bool = state(false)) {}
+
+---
+
+==================
+Forwarding requires explicit names
+:error
+==================
+@fret(1)
+component Bad() { Child { export on { * } } }
+
+---

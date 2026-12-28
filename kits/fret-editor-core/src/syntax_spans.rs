@@ -5,11 +5,13 @@ use crate::{MapAssoc, range_set::SectionCursor};
 #[derive(Debug, Clone)]
 struct Chunk {
     base: usize,
+    affects_metrics: bool,
     spans: Arc<Vec<HighlightSpan>>,
 }
 #[derive(Debug, Default, Clone)]
 pub(super) struct Tokens {
     chunks: Vec<Chunk>,
+    pub(super) affects_metrics: bool,
     flat: OnceLock<Arc<[HighlightSpan]>>,
 }
 impl PartialEq for Tokens {
@@ -27,10 +29,13 @@ impl Tokens {
         {
             self.chunks.push(Chunk {
                 base: span.start,
+                affects_metrics: false,
                 spans: Arc::new(Vec::new()),
             });
         }
         let chunk = self.chunks.last_mut().unwrap();
+        chunk.affects_metrics |= span.style == crate::StyleClass::MetricAffecting;
+        self.affects_metrics |= chunk.affects_metrics;
         span.start -= chunk.base;
         span.end -= chunk.base;
         Arc::make_mut(&mut chunk.spans).push(span);
@@ -81,6 +86,7 @@ impl Tokens {
         {
             meter.work().await;
             if c.base >= bytes.start && c.base + c.spans.last().unwrap().end <= bytes.end {
+                self.affects_metrics |= c.affects_metrics;
                 self.chunks.push(c.clone());
             } else {
                 for span in c.spans.iter() {
@@ -107,8 +113,10 @@ impl Tokens {
         for chunk in &self.chunks {
             let end = chunk.base + chunk.spans.last().unwrap().end;
             if let Some(base) = sections.map_untouched_chunk(chunk.base, end) {
+                out.affects_metrics |= chunk.affects_metrics;
                 out.chunks.push(Chunk {
                     base,
+                    affects_metrics: chunk.affects_metrics,
                     spans: chunk.spans.clone(),
                 });
             } else {

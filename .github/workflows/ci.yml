@@ -77,6 +77,7 @@ jobs:
           cargo fmt --manifest-path benches/fret-bench/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/egui-coexistence/Cargo.toml --all -- --check
           cargo fmt --manifest-path examples/settings-starter/Cargo.toml --all -- --check
+          cargo fmt --manifest-path editors/tree-sitter-fret/Cargo.toml --all -- --check
           cargo fmt --manifest-path editors/zed/Cargo.toml --all -- --check
           cargo fmt --manifest-path site/wasm-demos/Cargo.toml --all -- --check
 
@@ -86,6 +87,9 @@ jobs:
           python3 -m unittest tools/test_check_boundaries.py
           python3 -m unittest tools/test_check_package.py
           python3 -m unittest tools/test_check_ci_changes.py
+
+      - name: Reproduce the Fret parser and verify queries, corpus and official sources
+        run: npx --yes --package=tree-sitter-cli@0.26.3 -- python3 editors/tree-sitter-fret/test/verify.py --scratch "$RUNNER_TEMP"
 
       - name: Verify VS Code extension, CLDR data, docs links & static site assembly
         run: |
@@ -128,6 +132,8 @@ jobs:
           cargo clippy --locked -p fret-core --features complex-scripts -- -D warnings
           cargo clippy --locked -p fret-host --features complex-scripts -- -D warnings
           cargo clippy --locked --manifest-path kits/Cargo.toml --workspace --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path editors/tree-sitter-fret/Cargo.toml --all-targets -- -D warnings
+          cargo check --locked --manifest-path kits/Cargo.toml -p fret-editor-treesitter --no-default-features
           cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path fuzz/Cargo.toml --features fuzzing --bins
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
@@ -511,6 +517,7 @@ jobs:
             --config 'patch.crates-io.fret-dockspace.path="kits/fret-dockspace"' \
             --config 'patch.crates-io.fret-driver.path="crates/fret-driver"'
           # Core crates and sibling kits are unpublished until release; resolve normalized manifests locally.
+          cargo package --manifest-path editors/tree-sitter-fret/Cargo.toml --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package-kits"
           cargo package --manifest-path kits/Cargo.toml --workspace \
             --exclude fret-timeline-test-fixtures \
             --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package-kits" \
@@ -530,6 +537,8 @@ jobs:
             --config 'patch.crates-io.fret-bindgen.path="kits/fret-bindgen"' \
             --config 'patch.crates-io.fret-datetime.path="kits/fret-datetime"' \
             --config 'patch.crates-io.fret-derive.path="kits/fret-derive"' \
+            --config 'patch.crates-io.tree-sitter-fret.path="editors/tree-sitter-fret"' \
+            --config 'patch.crates-io.fret-editor-core.path="kits/fret-editor-core"' \
             --config 'patch.crates-io.fret-editor.path="kits/fret-editor"' \
             --config 'patch.crates-io.fret-fluent.path="kits/fret-fluent"' \
             --config 'patch.crates-io.fret-game.path="kits/fret-game"' \

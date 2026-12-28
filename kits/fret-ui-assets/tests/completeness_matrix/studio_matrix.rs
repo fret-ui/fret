@@ -63,7 +63,7 @@ fn studio_bidirectional_exported_catalog_is_complete() {
 
     let extra_source = r#"@fret(1)
 import {
-    CommandGroup, CommandOption, CommandSeparator, CurveEditor, DopeSheet, StudioTokens, TreeOutliner, TreeOutlinerViewport, studio_dark,
+    CodeEditorSurface, CommandGroup, CommandOption, CommandSeparator, CurveEditor, DopeSheet, StudioTokens, TreeOutliner, TreeOutlinerViewport, studio_dark,
 } from "@fret_ui/studio"
 
 export component StudioExtras() {
@@ -90,6 +90,7 @@ export component StudioExtras() {
             rows: [{ id: "pos", label: "Position", top: 0dp, height: 24dp }],
         )
         CurveEditor(h: 120dp)
+        CodeEditorSurface(h: 120dp)
         command_palette(open: true) {
             col @wire(headless::CommandPalette::Content) {
                 text_input @wire(headless::CommandPalette::Input)
@@ -110,6 +111,7 @@ export component StudioExtras() {
     );
 
     coverage.assert_complete(&[
+        "CodeEditorSurface",
         "TreeOutliner",
         "DopeSheet",
         "CurveEditor",

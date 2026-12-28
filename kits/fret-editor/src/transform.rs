@@ -14,6 +14,7 @@ pub(super) struct TransformInput<'a> {
     pub ghost: Option<(usize, &'a str)>,
     pub fold: Option<FoldRange>,
     pub marks: &'a RangeSet<Decoration>,
+    pub syntax: Option<&'a SyntaxPassResult>,
     pub tab: usize,
     pub start_col: usize,
 }
@@ -26,6 +27,7 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
         ghost,
         fold,
         marks,
+        syntax,
         tab,
         start_col,
     } = input;
@@ -161,6 +163,28 @@ pub(super) fn transform(input: TransformInput<'_>, w: &mut LayoutWork) {
             None,
             from,
         );
+    }
+    // Resolve source captures against the same transform used for both
+    // navigation and display. Explicit decoration metrics take precedence.
+    w.tokens.clear();
+    if let Some(pass) = syntax {
+        for token in pass.spans_in(bytes.clone()) {
+            let range = map.interval(token.range());
+            if range.is_empty() {
+                continue;
+            }
+            let mut display = HighlightSpan::new(range.start, range.end, token.kind);
+            display.style = token.style;
+            w.tokens.push(display);
+            if token.style == StyleClass::MetricAffecting {
+                // Metric captures opt into emphasis. Paint-only palette entries
+                // never enter the paragraph shape request or its cache key.
+                let mut metric = ParagraphMetricSpan::default();
+                metric.range = range;
+                metric.weight = Some(FontWeight::new(700.));
+                w.metrics.push(metric);
+            }
+        }
     }
     marks.between(bytes.start, bytes.end, |a, b, d| {
         if let Some(style) = &d.metrics

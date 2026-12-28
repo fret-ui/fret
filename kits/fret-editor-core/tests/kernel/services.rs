@@ -450,3 +450,64 @@ fn sliced_tokens_match_flat_lexers_at_unicode_and_long_token_seams() {
         assert_eq!(pass.spans(), expected, "{}", provider.id());
     }
 }
+
+#[test]
+fn document_spans_snap_and_restore_outer_styles_and_validate_folds() {
+    use HighlightTokenKind::*;
+    let mut rope = Rope::from_text("a😸b\nc\nd");
+    let outer = HighlightSpan::new(0, usize::MAX, String);
+    let inner = HighlightSpan::new(2, 4, Directive);
+    let fold = StructuralFold::new(0, 2, FoldKind::Function);
+    let mut pass = SyntaxPassResult::from_document_spans(
+        rope.clone(),
+        "custom",
+        [
+            inner,
+            outer,
+            HighlightSpan::new(1, 5, Number),
+            HighlightSpan::new(6, 6, Number),
+            HighlightSpan::new(42, 100, Number),
+            HighlightSpan::new(5, 4, Number),
+        ],
+        vec![
+            fold,
+            fold,
+            StructuralFold::new(1, 1, FoldKind::Array),
+            StructuralFold::new(0, 3, FoldKind::Block),
+        ],
+    );
+    assert_eq!(
+        pass.spans(),
+        &[
+            HighlightSpan::new(0, 1, String),
+            HighlightSpan::new(1, 5, Directive),
+            HighlightSpan::new(5, 10, String),
+        ]
+    );
+    assert_eq!(pass.folds(), &[fold]);
+    let changes = ChangeSet::from_edits(rope.len_bytes(), [TextEdit::insert(0, "\n")]).unwrap();
+    rope.apply_change_set(&changes).unwrap();
+    pass.map(&rope, changes.desc());
+    assert_eq!(pass.spans()[1].range(), 2..6);
+    assert_eq!(pass.folds()[0].range, FoldRange::new(1, 3));
+}
+
+#[test]
+fn document_folds_keep_the_widest_header_and_break_semantic_ties() {
+    let winner = StructuralFold::new(0, 3, FoldKind::Function);
+    let mut folds = [
+        winner,
+        StructuralFold::new(0, 3, FoldKind::Block),
+        StructuralFold::new(0, 2, FoldKind::Array),
+    ];
+    for _ in 0..2 {
+        let pass = SyntaxPassResult::from_document_spans(
+            Rope::from_text("{{\na\n}\n}"),
+            "custom",
+            [],
+            folds.to_vec(),
+        );
+        assert_eq!(pass.folds(), &[winner]);
+        folds.reverse();
+    }
+}

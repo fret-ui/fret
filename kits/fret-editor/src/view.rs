@@ -35,6 +35,19 @@ use layout::LayoutWork;
 
 /// Shared single-writer store. Views release the borrow before shaping or painting.
 pub type SharedEditorStore = Rc<RefCell<EditorStore>>;
+enum Grammar {
+    Owned(Arc<dyn SyntaxProvider>),
+    Static(&'static dyn SyntaxProvider),
+}
+impl std::ops::Deref for Grammar {
+    type Target = dyn SyntaxProvider;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(provider) => provider.as_ref(),
+            Self::Static(provider) => *provider,
+        }
+    }
+}
 /// A view owns presentation, transient interactions and one generation-checked view handle.
 /// Document edits and undo history are shared through the kernel store.
 pub struct EditorView {
@@ -59,8 +72,7 @@ pub struct EditorView {
     background: Background,
     config: EditorViewConfig,
     theme: EditorTheme,
-    grammar: Arc<dyn SyntaxProvider>,
-    structural_folds: Vec<StructuralFold>,
+    grammar: Grammar,
     search: SearchSession,
     before_input_policy: BeforeInputPolicy,
     before_input_hook: Option<Arc<EditorBeforeInputFn>>,
@@ -137,7 +149,6 @@ impl EditorView {
             v.overscan_lines = config.overscan_lines;
             v.default_line_height = default_line_height;
         }));
-        viewport.structural_only = true;
         *viewport.folds_mut() = view.folds().clone();
         drop(state);
         // A target can be remounted without changing document identity. Store
@@ -145,8 +156,10 @@ impl EditorView {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut identity = DefaultHasher::new();
         (Rc::as_ptr(&store), doc).hash(&mut identity);
+        let doc_id = identity.finish();
+        viewport.attach_editor(doc_id);
         let mut editor = Self {
-            doc_id: identity.finish(),
+            doc_id,
             pointer: input::PointerState {
                 drag_mode: DragMode::None,
                 last_pointer_pos: None,
@@ -199,8 +212,7 @@ impl EditorView {
             background: Default::default(),
             config,
             theme,
-            grammar: grammar.into(),
-            structural_folds: Vec::new(),
+            grammar: Grammar::Owned(grammar.into()),
             search: SearchSession::new(),
             before_input_policy: BeforeInputPolicy::AllowAll,
             before_input_hook: None,
@@ -294,10 +306,12 @@ impl EditorView {
     }
     /// Replace the language provider and restart its pass.
     pub fn set_grammar(&mut self, grammar: Box<dyn SyntaxProvider>) {
-        self.work.bracket_key = None;
-        self.grammar = grammar.into();
+        self.synchronize();
+        if self.detached {
+            return;
+        }
+        self.grammar = Grammar::Owned(grammar.into());
         self.reset_language();
-        self.needs_layout = true;
     }
     /// Set host bounds for the next publication.
     pub fn set_bounds(&mut self, bounds: Rect) {
@@ -313,7 +327,7 @@ impl EditorView {
             .ranges()
             .find(|r| r.start_line == header_line)
             .or_else(|| {
-                self.structural_folds
+                self.structural_folds()
                     .iter()
                     .find(|f| f.range.start_line == header_line)
                     .map(|f| f.range)
@@ -463,16 +477,15 @@ impl EditorView {
     #[inline]
     #[must_use]
     pub fn structural_folds(&self) -> &[StructuralFold] {
-        &self.structural_folds
+        self.background
+            .pass
+            .as_ref()
+            .map_or(&[], SyntaxPassResult::folds)
     }
 
-    /// Refreshes structural fold candidates using [`SyntaxFolds::extract_structural_folds_with_state`].
+    /// Refreshes fold candidates using the installed syntax backend.
     pub fn refresh_structural_folds(&mut self) {
-        let total = self.rope().line_count();
-        self.needs_layout = true;
-        self.structural_folds =
-            self.grammar
-                .extract_structural_folds_with_state(self.rope(), 0..total, 0);
+        self.refresh_language();
     }
 
     /// Sets focus state; losing focus cancels active drag/minimap scrub and active IME preedit,

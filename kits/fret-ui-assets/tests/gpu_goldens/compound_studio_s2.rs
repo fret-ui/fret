@@ -138,7 +138,10 @@ export component Scene() {{
             "60.0 FPS",
             "16.67 ms",
             "textures/ceramics/ember_coat.png",
-            "Ctrl+B",
+            match ui.tree.shortcut_platform() {
+                fret_core::ShortcutPlatform::MacOs => "⌃B",
+                fret_core::ShortcutPlatform::Control => "Ctrl+B",
+            },
         ] {
             let node = required_text(&ui, caption);
             assert_eq!(
