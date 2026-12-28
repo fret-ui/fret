@@ -40,6 +40,7 @@ filter = """
         test(=native::tests::app_host_bootstrap_registers_gallery_surfaces)
         | test(=native::tests::catalog_index_and_all_story_shells_compile_without_errors)
         | test(/^native::tests::catalog_surfaces_follow_the_showcase_theme/)
+        | test(=native::tests::all_catalog_stories_render_uncollapsed_and_reachable_in_real_gallery_host)
         | test(/^native::tests::full_catalog_/)
     )
 """

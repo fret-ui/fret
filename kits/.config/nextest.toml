@@ -6,6 +6,9 @@ max-threads = 2
 [test-groups.gpu-sw]
 max-threads = 1
 
+[test-groups.heavy-catalog]
+max-threads = 2
+
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
@@ -15,6 +18,21 @@ filter = """
     | binary(=stress_helios_breach) | test(/stress_phantom_stage::/) | test(/stress_pie_chaos::/)
 """
 test-group = "gpu"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    (package(=fret-ui-assets) & binary(=parity) & test(=every_embedded_blueprint_compiles))
+    | (package(=fret-ui-assets) & binary(=registries) & test(=catalog::catalogs_parse_every_file_and_include_the_canonical_tokens))
+"""
+threads-required = 4
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+[[profile.default.overrides]]
+filter = """
+    package(=fret-ui-assets) & binary(=craft_oracle) & test(/^craft_oracle_sweep::universal_ux_sweep::/)
+"""
+test-group = "heavy-catalog"
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 [profile.fast]
