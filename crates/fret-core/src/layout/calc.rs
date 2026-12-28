@@ -1,4 +1,4 @@
-use std::{cell::Cell, fmt, fmt::Write, sync::Arc};
+use std::{cell::Cell, fmt, fmt::Write};
 
 use slotmap::Key;
 use smallvec::SmallVec;
@@ -20,13 +20,13 @@ pub struct CalcId(u32);
 /// The expression table owned by an authored style. Use `NodeStyle::apply_property` to add lengths.
 #[derive(Debug, Default, Clone, PartialEq)]
 // Virtual placement edits clone the authored style even when the expression
-// itself is unchanged. Keep the common single-expression table inline.
-pub struct CalcLengths(SmallVec<[Option<Entry>; 1]>);
+// itself is unchanged. Keep the common paint and layout programs inline.
+pub struct CalcLengths(SmallVec<[Option<Entry>; 4]>);
 
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
     Percent(PaintLength, f32),
-    Program(Arc<Expression>),
+    Program(Expression),
 }
 impl Entry {
     fn program(&self) -> Option<&Expression> {
@@ -256,7 +256,7 @@ impl CalcLengths {
             entry.as_ref().and_then(Entry::program).is_some_and(|expr| {
                 expr.min_wins == min_wins
                     && expr.paint.is_none()
-                    && expr.ops.as_ref() == ops.as_slice()
+                    && expr.ops.as_slice() == ops.as_slice()
             })
         }) {
             return Some(Length::Calc(CalcId(index as u32)));
@@ -264,19 +264,19 @@ impl CalcLengths {
         let expr = Expression {
             min_wins,
             paint: None,
-            ops: ops.into_vec().into_boxed_slice(),
+            ops: SmallVec::from_slice(&ops),
             units: info.units,
             percent: info.percent,
         };
         let index = if let Some(index) = self.0.iter().position(Option::is_none) {
-            self.0[index] = Some(Entry::Program(Arc::new(expr)));
+            self.0[index] = Some(Entry::Program(expr));
             index
         } else {
             let index = self.0.len();
             if index > crate::runtime::CALC_POOL_INDEX_MASK as usize {
                 return None;
             }
-            self.0.push(Some(Entry::Program(Arc::new(expr))));
+            self.0.push(Some(Entry::Program(expr)));
             index
         };
         Some(Length::Calc(CalcId(index as u32)))
@@ -361,6 +361,48 @@ enum PaintLength {
     BackdropBlur,
 }
 
+/// Reference dimension of a relative visual length.
+#[derive(Debug, Clone, Copy)]
+pub enum PercentBasis {
+    /// Horizontal translation or offset.
+    Width,
+    /// Vertical translation or offset.
+    Height,
+    /// Isotropic paint extent.
+    MinEdge,
+    /// Typography relative to the root font.
+    Font,
+}
+impl PercentBasis {
+    /// Resolve against the last definite border box and font metrics.
+    pub fn resolve(self, [w, h]: [f32; 2], font: f32) -> f32 {
+        match self {
+            Self::Width => w,
+            Self::Height => h,
+            Self::MinEdge => w.min(h),
+            Self::Font => font,
+        }
+        .max(0.)
+    }
+    /// The shadow record stores offsets at ordinals three and four.
+    pub fn shadow(field: usize) -> Self {
+        match field {
+            3 => Self::Width,
+            4 => Self::Height,
+            _ => Self::MinEdge,
+        }
+    }
+}
+impl PaintLength {
+    fn basis(self) -> PercentBasis {
+        match self {
+            Self::Translate(0) | Self::ShadowOffset(0) => PercentBasis::Width,
+            Self::Translate(_) | Self::ShadowOffset(_) => PercentBasis::Height,
+            Self::BoxShadow(_, field) => PercentBasis::shadow(field.into()),
+            _ => PercentBasis::MinEdge,
+        }
+    }
+}
 impl crate::NodeStyle {
     /// Retain a checked paint program until the border box is definite. An empty
     /// program clears a preceding declaration when the cascade supplies pixels.
@@ -400,32 +442,42 @@ impl crate::NodeStyle {
     }
 
     fn set_relative_length(&mut self, target: PaintLength, ops: &[Op]) -> Option<()> {
-        let entry = if ops.is_empty() {
-            None
-        } else {
-            let info = inspect(ops.iter().copied().map(Some))?;
-            (ops.len() <= MAX_OPS && info.result == Dimension::Length).then_some(())?;
-            if let [Op::Length(Length::Percent(part))] = ops {
-                Some(Entry::Percent(target, *part))
-            } else {
-                Some(Entry::Program(Arc::new(Expression {
-                    ops: ops.into(),
-                    units: info.units,
-                    percent: info.percent,
-                    min_wins: true,
-                    paint: Some(target),
-                })))
-            }
-        };
-        // Layout lengths hold stable table indices, so never shift an old entry.
         let slots = &mut self.calcs.0;
-        if let Some(slot) = slots
-            .iter_mut()
-            .find(|e| e.as_ref().is_some_and(|e| e.target() == Some(target)))
-        {
-            *slot = entry;
-        } else if entry.is_some() {
-            slots.push(entry);
+        let existing = slots
+            .iter()
+            .position(|s| s.as_ref().and_then(Entry::target) == Some(target));
+        if ops.is_empty() {
+            if let Some(i) = existing {
+                slots[i] = None;
+            }
+            return Some(());
+        }
+        let info = inspect(ops.iter().copied().map(Some))?;
+        (ops.len() <= MAX_OPS && info.result == Dimension::Length).then_some(())?;
+        // Preserve layout indices and reuse any spilled instruction buffer.
+        let i = existing
+            .or_else(|| slots.iter().position(Option::is_none))
+            .unwrap_or_else(|| {
+                slots.push(None);
+                slots.len() - 1
+            });
+        if let [Op::Length(Length::Percent(part))] = ops {
+            slots[i] = Some(Entry::Percent(target, *part));
+        } else if let Some(Entry::Program(p)) = &mut slots[i] {
+            if p.ops.as_slice() != ops {
+                p.ops.clear();
+                p.ops.extend_from_slice(ops);
+                p.units = info.units;
+                p.percent = info.percent;
+            }
+        } else {
+            slots[i] = Some(Entry::Program(Expression {
+                ops: SmallVec::from_slice(ops),
+                units: info.units,
+                percent: info.percent,
+                min_wins: true,
+                paint: Some(target),
+            }));
         }
         Some(())
     }
@@ -448,7 +500,7 @@ impl crate::UiTree {
                 continue;
             }
             let size = layout.measured.size;
-            let basis = size.width.min(size.height).max(0.0);
+            let bounds = [size.width, size.height];
             let mut blurs = [None; 2];
             let mut translate = [None; 2];
             for expr in table.0.iter().flatten() {
@@ -458,24 +510,13 @@ impl crate::UiTree {
                 let Some(view) = self.layout_view(id) else {
                     continue;
                 };
-                let raw = expr.resolve(
-                    view,
-                    match target {
-                        PaintLength::Translate(0)
-                        | PaintLength::ShadowOffset(0)
-                        | PaintLength::BoxShadow(_, 3) => size.width,
-                        PaintLength::Translate(_)
-                        | PaintLength::ShadowOffset(_)
-                        | PaintLength::BoxShadow(_, 4) => size.height,
-                        _ => basis,
-                    },
-                );
+                let raw = expr.resolve(view, target.basis().resolve(bounds, view.root_font_size));
                 let px = raw.max(0.0);
                 match target {
                     PaintLength::Border(side) => {
                         let border = layout.measured.border;
                         match side {
-                            0 => self.styles.visual[id].border_width = border.left,
+                            0 => self.styles.visual[id].border_width = layout.uniform_border,
                             1..=4 => {
                                 if let Some(edges) = self.styles.border_widths.get_mut(id) {
                                     let i = usize::from(side - 1);
@@ -577,7 +618,7 @@ impl crate::UiTree {
 struct Expression {
     min_wins: bool,
     paint: Option<PaintLength>,
-    ops: Box<[Op]>,
+    ops: SmallVec<[Op; 5]>,
     units: UnitFlags,
     percent: bool,
 }

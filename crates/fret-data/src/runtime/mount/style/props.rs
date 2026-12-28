@@ -1376,7 +1376,16 @@ impl Projection<'_> {
                     );
                 }
                 let shadow = (|| {
-                    let length = |slot| self.pixels(value.field(slot)?);
+                    use fret_core::layout::PercentBasis as B;
+                    let length = |slot| {
+                        self.units
+                            .with_basis(match slot {
+                                fields::X_4 => B::Width,
+                                fields::Y_4 => B::Height,
+                                _ => B::MinEdge,
+                            })
+                            .value_pixels(value.field(slot)?)
+                    };
                     Some(
                         fret_render::DropShadow::new(
                             [length(fields::X_4)?, length(fields::Y_4)?],
@@ -1439,7 +1448,7 @@ impl Projection<'_> {
             FontFamily | FontSize | FontWeight | LineHeight | TextAlign | FontStyle
             | FontNumeric | LetterSpacing | Lang | OverflowWrap | TextStyle => {
                 if prop == TextStyle
-                    && let Some(address) = value.as_u64()
+                    && let Some(address) = value.style_address()
                 {
                     self.typography
                         .selected_style(address, input, self.units, tree)
@@ -1720,16 +1729,12 @@ fn inset_record(
     if let Some(all) = length(value) {
         return EdgeInsets::all(all);
     }
-    let slots = if value.len() == Some(4) {
-        [
-            insets_record::START,
-            insets_record::END,
-            insets_record::TOP,
-            insets_record::BOTTOM,
-        ]
-    } else {
-        [0, 1, 2, 3]
-    };
+    let slots = [
+        insets_record::START,
+        insets_record::END,
+        insets_record::TOP,
+        insets_record::BOTTOM,
+    ];
     for (slot, edge) in slots.into_iter().zip([
         &mut edges.start,
         &mut edges.end,

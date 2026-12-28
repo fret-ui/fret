@@ -405,7 +405,7 @@ impl LanguageServer for Backend {
                         complete(index, project.catalog(), &scope, index.position(byte)?)
                             .into_iter()
                             .filter(|item| !matches!(item.kind, CompletionKind::Symbol(_)))
-                            .map(|item| {
+                            .filter_map(|item| {
                                 let label = if item.kind == CompletionKind::Directive
                                     && source.text()[replace.start..byte].starts_with('@')
                                 {
@@ -413,12 +413,18 @@ impl LanguageServer for Backend {
                                 } else {
                                     item.label
                                 };
-                                if item.kind == CompletionKind::Property
-                                    && let Some(candidate) = assist.recovered_property(byte, &label)
-                                {
-                                    return candidate;
+                                if item.kind == CompletionKind::Property {
+                                    match assist.recovered_property(byte, &label) {
+                                        assist::HostProperty::Applicable(c) => return Some(c),
+                                        assist::HostProperty::Inapplicable => return None,
+                                        assist::HostProperty::Unknown => {}
+                                    }
                                 }
-                                Candidate::new(label, completion_kind(item.kind), item.detail)
+                                Some(Candidate::new(
+                                    label,
+                                    completion_kind(item.kind),
+                                    item.detail,
+                                ))
                             })
                             .collect::<Vec<_>>();
                     candidates.extend(assist.general_completions(byte, replace));
@@ -490,17 +496,22 @@ impl LanguageServer for Backend {
                     index.position(byte)?,
                 )?;
                 let span = hover.span.bytes;
-                let contents = if !index.parse().is_ok()
-                    && let Some(key) = source.text().get(span.start..span.end)
-                    && let Some(candidate) = assist.recovered_property(byte, key)
+                let contents = match source
+                    .text()
+                    .get(span.start..span.end)
+                    .map(|key| (key, assist.recovered_property(byte, key)))
                 {
-                    format!(
-                        "{key}: {}\n\n{}",
-                        candidate.detail,
-                        candidate.documentation.unwrap_or_default()
-                    )
-                } else {
-                    hover.contents
+                    Some((_, assist::HostProperty::Inapplicable)) => return None,
+                    Some((key, assist::HostProperty::Applicable(candidate)))
+                        if !index.parse().is_ok() =>
+                    {
+                        format!(
+                            "{key}: {}\n\n{}",
+                            candidate.detail,
+                            candidate.documentation.unwrap_or_default()
+                        )
+                    }
+                    _ => hover.contents,
                 };
                 (span, contents)
             };

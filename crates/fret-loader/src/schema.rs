@@ -375,8 +375,8 @@ impl_builtin_props! {
         (W, "w", Size, false, CAP_LAYOUT, true, "Width (`w`)."),
         (H, "h", Size, false, CAP_LAYOUT, true, "Height (`h`)."),
         (Size, "size", Size, false, CAP_LAYOUT, true, "Shorthand for equal width and height (`size`)."),
-        (Min, "min", Number, true, CAP_LAYOUT, true, "Numeric controller minimum."),
-        (Max, "max", Number, true, CAP_LAYOUT, true, "Numeric controller maximum."),
+        (Min, "min", Number, true, 0, true, "Numeric controller minimum."),
+        (Max, "max", Number, true, 0, true, "Numeric controller maximum."),
         (Display, "display", Keyword, false, CAP_LAYOUT, false, "Layout participation mode (`display`).", DisplayKeyword::NAMES),
         (AspectRatio, "aspect_ratio", Number, true, CAP_LAYOUT, true, "Preferred aspect ratio (`aspect_ratio`)."),
         (Overflow, "overflow", Keyword, false, CAP_LAYOUT, true, "Overflow behavior on both axes (`overflow`).", OverflowKeyword::NAMES),
@@ -668,6 +668,16 @@ impl BuiltinProp {
             )
     }
 
+    /// Numeric controller bounds may be absent or use any scalar number.
+    pub(crate) fn accepts_numeric_bound(self, ty: u16) -> bool {
+        use crate::*;
+        matches!(self, Self::Min | Self::Max)
+            && (ty == TY_NULL_LITERAL
+                || matches!(
+                    ty & !NULLABLE_TYPE_BIT,
+                    TY_INT_ID | TY_NUMBER_ID | TY_RATIO_ID
+                ))
+    }
     /// Check a verified DAG's result against the destination before publication.
     /// Sparse records and named enums have nominal IDs assigned per bundle.
     pub fn accepts_abi(self, host: &str, ty: u16) -> bool {
@@ -706,12 +716,83 @@ impl BuiltinProp {
             }
             D::Radius | D::Tolerance => matches!(base, TY_LENGTH_ID | TY_U64_ID),
             D::RichText => matches!(base, TY_RICH_TEXT_ID | TY_RICH_SPAN_ID),
-            D::TextStyle => nominal || base == TY_U64_ID,
+            D::TextStyle => nominal,
             D::Toggle => matches!(base, TY_BOOL_ID | TY_U64_ID),
-            D::Paint => matches!(base, TY_COLOR_ID | TY_GRADIENT_ID | TY_U64_ID),
-            D::Record | D::Tracks | D::Shadows => nominal,
-            domain => domain.abi_type().is_none_or(|id| id == base),
+            D::Paint => matches!(base, TY_COLOR_ID | TY_GRADIENT_ID),
+            D::Record | D::Shadows => {
+                nominal || (prop == Self::BgImage && base == TY_ASSET_IMAGE_ID)
+            }
+            D::Tracks => nominal || matches!(base, TY_TRACK_SIZE_ID | TY_INT_ID),
+            D::Cursor => matches!(base, TY_U64_ID | TY_STRING_ID | TY_ASSET_CURSOR_ID),
+            D::Skin => nominal || base == TY_U64_ID,
+            D::Key => nominal || matches!(base, TY_U64_ID | TY_INT_ID | TY_STRING_ID),
+            D::References => nominal || matches!(base, TY_U64_ID | TY_STRING_ID),
+            D::Contextual => match prop {
+                Self::InspectorRow => nominal || base == TY_STRING_ID,
+                Self::ClipPath => nominal,
+                Self::DropKinds => nominal || matches!(base, TY_INT_ID | TY_U64_ID | TY_STRING_ID),
+                Self::DragHandle => nominal || matches!(base, TY_BOOL_ID | TY_INT_ID | TY_U64_ID),
+                Self::DragPreview => matches!(base, TY_STRING_ID | TY_U64_ID),
+                Self::Value | Self::Content => base != TY_SIZE_SPEC_ID,
+                _ => false,
+            },
+            domain => domain.abi_type() == Some(base),
         }
+    }
+
+    /// A scalar style handle is legal only when every result arm is a token
+    /// address. Parameters use the nominal layout, never an untyped u64.
+    pub fn accepts_binding(
+        self,
+        host: &str,
+        controller: Option<&str>,
+        ty: u16,
+        ops: &[u8],
+    ) -> bool {
+        use crate::*;
+        let port = controller.unwrap_or(host);
+        let port = port.strip_prefix("headless::").unwrap_or(port);
+        match (self, port) {
+            (Self::Min | Self::Max, _) => {
+                return self.accepts_host(port) && self.accepts_numeric_bound(ty);
+            }
+            (Self::Mask, "PinInput" | "pin_input") => return ty == TY_BOOL_ID,
+            (
+                Self::Align,
+                "Dialog" | "dialog" | "AlertDialog" | "alert_dialog" | "Popover" | "popover"
+                | "Tooltip" | "tooltip" | "HoverCard" | "hover_card" | "Sheet" | "sheet" | "Drawer"
+                | "drawer" | "Menu" | "menu" | "ContextMenu" | "context_menu",
+            ) if ty == TY_STRING_ID => return true,
+            _ => {}
+        }
+        // Element-specific names are not reserved on registered extension tags.
+        if AuthoringSchema::element_properties(host).is_none() && !self.is_common() {
+            return true;
+        }
+        if self != Self::TextStyle || ty != TY_U64_ID {
+            return self.accepts_abi(host, ty);
+        }
+        let (instructions, tail) = ops.as_chunks::<8>();
+        if !tail.is_empty() || instructions.is_empty() || instructions.len() > MAX_DAG_LEN {
+            return false;
+        }
+        let mut handles = [false; MAX_DAG_LEN];
+        for (i, op) in instructions.iter().enumerate() {
+            let a = u16::from_le_bytes([op[2], op[3]]);
+            let b = u16::from_le_bytes([op[4], op[5]]);
+            let handle = match op[0] {
+                OP_LOAD_TOKEN => a >= 2,
+                OP_SELECT | OP_PHI_MERGE => [a, b].iter().all(|&idx| {
+                    usize::from(idx) < i && handles.get(usize::from(idx)) == Some(&true)
+                }),
+                _ => false,
+            };
+            let Some(slot) = handles.get_mut(i) else {
+                return false;
+            };
+            *slot = handle;
+        }
+        handles.get(instructions.len() - 1) == Some(&true)
     }
 
     /// Authored null clears a value independently of its storage representation.
@@ -756,6 +837,45 @@ impl BuiltinProp {
             )
     }
 
+    /// Canonical ordinals shared by style parameters and the interned metric pool.
+    pub const TEXT_STYLE_FIELDS: [BuiltinProp; 9] = {
+        use BuiltinProp::*;
+        [
+            FontFamily,
+            FontSize,
+            FontWeight,
+            LineHeight,
+            FontStyle,
+            FontNumeric,
+            LetterSpacing,
+            Lang,
+            OverflowWrap,
+        ]
+    };
+
+    /// Validate the nominal payload of a fixed-layout property after its type ID resolves.
+    pub fn accepts_record_layout(
+        self,
+        count: u16,
+        mut child: impl FnMut(u16) -> Option<u16>,
+    ) -> bool {
+        let count = usize::from(count);
+        if self == Self::TextStyle {
+            return count == Self::TEXT_STYLE_FIELDS.len()
+                && Self::TEXT_STYLE_FIELDS
+                    .iter()
+                    .enumerate()
+                    .all(|(i, prop)| child(i as u16) == prop.abi_type());
+        }
+        self.record_fields().is_some_and(|fields| {
+            count == fields.len()
+                && fields
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &(_, ty))| child(i as u16) == Some(ty))
+        })
+    }
+
     /// Canonical wire ordinals for structured properties with fixed layouts.
     pub const fn record_fields(self) -> Option<&'static [(&'static str, u16)]> {
         use crate::{
@@ -791,6 +911,49 @@ impl BuiltinProp {
         })
     }
 
+    /// Sparse records retain only the supplied fields in their wire layout.
+    pub const fn source_fields(self) -> Option<&'static [(&'static str, u16)]> {
+        use crate::{TY_ANGLE_ID as A, TY_COLOR_ID as C, TY_LENGTH_ID as L, TY_NUMBER_ID as F};
+        match self {
+            Self::Outline => Some(&[("color", C), ("offset", L), ("width", L)]),
+            Self::TextOutline => Some(&[("color", C), ("width", L)]),
+            Self::Transform => Some(&[
+                ("origin_x", F),
+                ("origin_y", F),
+                ("rotate", A),
+                ("scale", F),
+                ("scale_x", F),
+                ("scale_y", F),
+                ("x", L),
+                ("y", L),
+            ]),
+            _ => self.record_fields(),
+        }
+    }
+    /// Structured fields with tuple payloads, given in positional order.
+    pub fn tuple_field(self, key: &str) -> Option<&'static [u16]> {
+        match (self, key) {
+            (Self::Transform, "pivot") => Some(&[crate::TY_RATIO_ID; 2]),
+            _ => None,
+        }
+    }
+    /// Closed field vocabulary for structured properties.
+    pub fn field_keywords(self, key: &str) -> Option<&'static [&'static str]> {
+        (key == "style" && self.field_type(key).is_some()).then_some(BorderStyleKeyword::NAMES)
+    }
+    /// Sources for a canonical inset slot. Overlapping spellings are ambiguous.
+    pub fn inset_slots(key: &str) -> Option<&'static [usize]> {
+        use insets_record::*;
+        Some(match key {
+            "top" => &[TOP],
+            "bottom" => &[BOTTOM],
+            "left" | "start" => &[START],
+            "right" | "end" => &[END],
+            "x" => &[START, END],
+            "y" => &[TOP, BOTTOM],
+            _ => return None,
+        })
+    }
     /// Source fields include aliases normalized before the fixed layout is emitted.
     pub fn field_type(self, key: &str) -> Option<u16> {
         use crate::{TY_LENGTH_ID as L, TY_RATIO_ID as R};
@@ -800,7 +963,7 @@ impl BuiltinProp {
             (Self::SplitScope, "min_ratio" | "max_ratio") => Some(R),
             (Self::SplitScope, "min" | "max" | "tolerance" | "tab_min_width") => Some(L),
             _ => self
-                .record_fields()?
+                .source_fields()?
                 .iter()
                 .find(|(name, _)| *name == key)
                 .map(|(_, ty)| *ty),
@@ -3097,6 +3260,58 @@ mod tests {
         assert!(!BuiltinProp::Gap.accepts_abi("row", TY_NULL_LITERAL));
         assert!(!BuiltinProp::ZIndex.accepts_abi("row", TY_BOOL_ID));
         assert!(BuiltinProp::Color.accepts_abi("row", TY_NULL_LITERAL));
+    }
+
+    #[test]
+    fn every_property_domain_checks_its_wire_type() {
+        use crate::*;
+        use PropertyDomain as D;
+        for &prop in BuiltinProp::ALL {
+            let valid = match prop.domain() {
+                D::Skin | D::Cursor | D::Key => TY_U64_ID,
+                D::Toggle => TY_BOOL_ID,
+                D::Paint => TY_COLOR_ID,
+                D::References => TY_STRING_ID,
+                D::Record | D::Tracks | D::Shadows | D::TextStyle => FIRST_NOMINAL_TYPE_ID,
+                D::Contextual => match prop {
+                    BuiltinProp::DragHandle => TY_BOOL_ID,
+                    BuiltinProp::ClipPath => FIRST_NOMINAL_TYPE_ID,
+                    _ => TY_STRING_ID,
+                },
+                D::Bool => TY_BOOL_ID,
+                D::Int => TY_INT_ID,
+                D::U64 | D::Keyword => TY_U64_ID,
+                D::Number | D::Opacity => TY_NUMBER_ID,
+                D::Length | D::UpperBound | D::Radius | D::Insets | D::Tolerance => TY_LENGTH_ID,
+                D::Size => TY_SIZE_SPEC_ID,
+                D::Angle => TY_ANGLE_ID,
+                D::Duration => TY_DURATION_ID,
+                D::Ratio => TY_RATIO_ID,
+                D::RatioScale => TY_RATIO_SCALE_ID,
+                D::Color => TY_COLOR_ID,
+                D::Gradient => TY_GRADIENT_ID,
+                D::RichText => TY_RICH_TEXT_ID,
+                D::String => TY_STRING_ID,
+                D::AssetIcon => TY_ASSET_ICON_ID,
+                D::AssetImage => TY_ASSET_IMAGE_ID,
+            };
+            let invalid = if matches!(prop.domain(), D::Size) {
+                TY_BOOL_ID
+            } else {
+                TY_SIZE_SPEC_ID
+            };
+            let host = if matches!(prop, BuiltinProp::Min | BuiltinProp::Max) {
+                "slider"
+            } else {
+                "frame"
+            };
+            assert!(prop.accepts_abi(host, valid), "{prop:?}");
+            assert!(!prop.accepts_abi(host, invalid), "{prop:?}");
+        }
+        assert!(!BuiltinProp::Mask.accepts_binding("col", None, TY_BOOL_ID, &[]));
+        assert!(BuiltinProp::Mask.accepts_binding("col", Some("PinInput"), TY_BOOL_ID, &[]));
+        assert!(!BuiltinProp::Align.accepts_binding("col", None, TY_STRING_ID, &[]));
+        assert!(BuiltinProp::Align.accepts_binding("col", Some("Tooltip"), TY_STRING_ID, &[]));
     }
 
     #[test]

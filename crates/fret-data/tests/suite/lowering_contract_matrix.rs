@@ -1247,3 +1247,247 @@ fn zero_coercions_and_size_atoms_reach_layout_without_faults() {
         );
     }
 }
+
+#[test]
+fn nested_scalar_clamps_cross_component_axes() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"component Child(v:Length){ frame(w:clamp(0dp,clamp(4dp,v,64dp),96dp),h:20dp) }
+    export component Main(){ col { Child &card(v:changed ? 90dp : 2dp) } }"#,
+    );
+    let path = store.path("changed");
+    for (flag, width) in [(false, 4.), (true, 64.), (false, 4.)] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_clean(&mount);
+        assert_eq!(
+            tree.local_bounds(mount.named_node("card").unwrap())
+                .unwrap()
+                .width,
+            width
+        );
+    }
+}
+#[test]
+fn non_square_offsets_update_without_layout() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main(){frame &card(w:120px,h:40px,x:changed ? 25% : 50%,y:changed ? 50% : 25%,drop_shadow:{x:changed ? 25% : 50%, y:changed ? 50% : 25%,blur:2px,color:#fff},box_shadow:{offset_x:changed ? 25% : 50%,offset_y:changed ? 50% : 25%, color:#fff})}"#,
+    );
+    let path = store.path("changed");
+    let id = mount.named_node("card").unwrap();
+    layout(&mut tree);
+    for (flag, offset) in [(false, [60., 10.]), (true, [30., 20.]), (false, [60., 10.])] {
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        assert!(!tree.node_layout_pending(id));
+        assert_eq!(tree.transform(id).unwrap().translate[..2], offset);
+        let style = tree.style(id).unwrap();
+        assert_eq!(style.drop_shadow.unwrap().offset, offset);
+        assert_eq!(style.decoration.unwrap().shadows[0].offset, offset);
+    }
+}
+#[test]
+fn uniform_border_survives_physical_and_logical_overrides() {
+    for edge in ["left", "start", "end"] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            "export component Main(){{ col(w:changed ? 300px : 200px,h:200px,direction:changed ? .rtl : .ltr){{frame &card(size:80px,border_width:10%,border_{edge}_width:2px,border_color:#fff){{frame &inner(size:2px)}} }} }}"
+        ));
+        let path = store.path("changed");
+        let id = mount.named_node("card").unwrap();
+        for (flag, width) in [(false, 20.), (true, 30.), (false, 20.)] {
+            let _ = store.set(path, flag.into());
+            mount.flush(&mut tree, &mut store).unwrap();
+            layout(&mut tree);
+            assert_clean(&mount);
+            assert_eq!(tree.style(id).unwrap().border_width, width);
+            let inner = tree
+                .local_bounds(mount.named_node("inner").unwrap())
+                .unwrap();
+            assert_eq!(inner.y, width);
+            let mut list = fret_render::DrawList::new();
+            fret_core::paint::extract_draw_list(
+                &tree,
+                mount.root(),
+                &mut fret_core::text::TextLayoutCache::new(),
+                &mut fret_core::paint::PaintCache::new(),
+                1.0,
+                &mut list,
+            );
+            let painted: Vec<_> = list
+                .commands()
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    fret_render::DrawCmd::SdfQuad { border_width, .. }
+                        if border_width.0[2] != 0. =>
+                    {
+                        Some(border_width.0)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let left = edge == "left" || (edge == "start") != flag;
+            let expected = if left {
+                [2., width, width, width]
+            } else {
+                [width, 2., width, width]
+            };
+            assert_eq!(painted, [expected], "{edge} rtl={flag}");
+        }
+    }
+}
+#[test]
+fn warmed_relative_programs_allocate_nothing() {
+    for props in [
+        "radius:changed ? min(20px,50%) : 25%",
+        "radius:changed ? 25% : 50%,x:10%",
+        "box_shadow:{offset_x:changed ? 25% : 50%,offset_y:10%,color:#fff}",
+        "pad:min(10px,20%),radius:changed ? min(20px,50%) : 25%",
+    ] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            "export component Main() {{ frame &card(size:80px,{props}) }}"
+        ));
+        let path = store.path("changed");
+        let id = mount.named_node("card").unwrap();
+        layout(&mut tree);
+        let mut update = |flag: bool| {
+            assert!(store.set(path, flag.into()));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_clean(&mount);
+            assert!(!tree.node_layout_pending(id));
+        };
+        update(true);
+        update(false);
+        let stats = allocation_counter::measure(|| {
+            for _ in 0..16 {
+                update(true);
+                update(false);
+            }
+        });
+        assert_eq!(stats.bytes_total, 0, "{props}: {stats:?}");
+    }
+}
+
+#[test]
+fn theme_only_changes_reproject_selected_style_handles() {
+    for child in [
+        "text(\"a\",text_style:b ? $ty.h1 : $ty.body)",
+        "Label(s:b ? $ty.h1 : $ty.body)",
+        "Bridge(s:b ? $ty.h1 : $ty.body)",
+    ] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            r#"
+            tokens TypeTokens as ty {{ h1:TextStyle={{font_size:24px}}; body:TextStyle={{font_size:12px}} }}
+            theme big for TypeTokens {{ h1={{font_size:36px}}; body={{font_size:20px}} }}
+            type Style = TextStyle
+            component Bridge(s:Style) {{ Label(s:s) }}
+            component Label(s:Style) {{ let alias=s; text("a",text_style:alias) }}
+            export component Main(b:Bool=false){{col @theme(apply:changed ? big : TypeTokens){{ {child} }} }}"#
+        ));
+        let path = store.path("changed");
+        for (flag, expected) in [(false, 12.), (true, 20.), (false, 12.)] {
+            let _ = store.set(path, flag.into());
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_clean(&mount);
+            let mut seen = false;
+            let mut measure = |_, kind: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+                if matches!(kind, NodeKind::Text(_)) {
+                    seen = true;
+                    assert_eq!(style.font_size, expected, "{child}");
+                }
+                Size {
+                    width: expected,
+                    height: expected,
+                }
+            };
+            tree.layout(
+                LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure),
+            );
+            assert!(seen, "{child}");
+        }
+    }
+}
+
+#[test]
+fn inset_literals_spreads_and_aliases_share_ordinals() {
+    for value in ["{top:8dp}", "p", "{...p}", "{...p,start:0dp}"] {
+        let (mut tree, _, mount) = mount(&format!(
+            "export component Main() {{ let p={{top:8dp}}; row(pad:{value},size:80dp) {{ frame &leaf(size:1dp) }} }}"
+        ));
+        layout(&mut tree);
+        assert_clean(&mount);
+        let rect = tree
+            .local_bounds(mount.named_node("leaf").unwrap())
+            .unwrap();
+        assert_eq!([rect.x, rect.y], [0., 8.], "{value}");
+    }
+}
+
+#[test]
+fn structural_style_parameter_remains_a_record() {
+    let (mut tree, _, mount) = mount(
+        r#"
+        component Label(s:TextStyle) { text("a",text_style:s) }
+        export component Main(){ Label(s:{font_size:18px}) }"#,
+    );
+    let mut seen = false;
+    let mut measure = |_, kind: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+        if matches!(kind, NodeKind::Text(_)) {
+            seen = true;
+            assert_eq!(style.font_size, 18.);
+        }
+        Size {
+            width: 18.,
+            height: 18.,
+        }
+    };
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+    assert!(seen);
+    assert_clean(&mount);
+}
+
+#[test]
+fn selected_styles_follow_token_reload_without_reselecting() {
+    for consumer in [
+        r#"text("a",text_style:changed ? $ty.h1 : $ty.body)"#,
+        "Label(s:changed ? $ty.h1 : $ty.body)",
+    ] {
+        let source = |size| {
+            format!(
+                r#"
+            tokens TypeTokens as ty {{ h1:TextStyle={{font_size:24px}}; body:TextStyle={{font_size:{size}px}} }}
+            component Label(s:TextStyle) {{ text("a",text_style:s) }}
+            export component Main() {{ {consumer} }}"#
+            )
+        };
+        let (mut tree, mut store, mut mounted) = mount(&source(12));
+        layout(&mut tree);
+        let paths = [store.path("changed")];
+        let options = BundleMountOptions::default().with_extern_paths(&paths);
+        let next = FretBundle::compile_single_module(&format!(
+            r#"@fret(1)
+extern readonly changed: Bool = "changed"
+{}"#,
+            source(19)
+        ))
+        .unwrap();
+        mounted
+            .reload(&next, "Main", &mut tree, &mut store, options)
+            .unwrap();
+        mounted.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mounted);
+        let mut seen = false;
+        let mut measure = |_, kind: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+            if matches!(kind, NodeKind::Text(_)) {
+                seen = true;
+                assert_eq!(style.font_size, 19., "{consumer}");
+            }
+            Size {
+                width: 19.,
+                height: 19.,
+            }
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+        assert!(seen, "{consumer}");
+    }
+}

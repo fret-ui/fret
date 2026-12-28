@@ -229,15 +229,18 @@ pub(super) fn style_selection(value: &Expr) -> Option<Expr> {
             opcode: OP_LOAD_TOKEN,
             a,
             b,
-        } if *a >= 2 => Some(crate::model::expr::constant(
-            TY_U64_ID,
-            (u64::from(*a) << 16) | u64::from(*b),
-        )),
-        E::Branch { condition, yes, no } => Some(expression::branch(
-            (**condition).clone(),
-            style_selection(yes)?,
-            style_selection(no)?,
-        )),
+        } if *a >= 2 => Some(crate::model::expr::load(TY_U64_ID, OP_LOAD_TOKEN, *a, *b)),
+        // A parameter can also be supplied by a structural style literal. Keep
+        // its declared type until the VM sees the caller's representation.
+        E::Load {
+            opcode: OP_LOAD_PARAM,
+            ..
+        } => Some(value.clone()),
+        E::Branch { condition, yes, no } => {
+            let yes = style_selection(yes)?;
+            let no = style_selection(no)?;
+            (yes.ty == no.ty).then(|| expression::branch((**condition).clone(), yes, no))
+        }
         _ => None,
     }
 }
@@ -249,7 +252,36 @@ fn dynamic_style_dag_selects_handles_without_field_reads() -> Result<()> {
     let choice = expression::branch(load(TY_BOOL_ID, OP_LOAD_STATE, 1, 0), token(1), token(2));
     let dag = style_selection(&choice).ok_or(INVALID)?;
     assert_eq!(dag.ty, TY_U64_ID);
+    assert_eq!(
+        dag.preorder()
+            .filter(|e| matches!(
+                e.kind,
+                E::Load {
+                    opcode: OP_LOAD_TOKEN,
+                    ..
+                }
+            ))
+            .count(),
+        2
+    );
     assert_eq!(dag.preorder().count(), 4);
     assert!(dag.preorder().all(|e| !matches!(e.kind, E::Field { .. })));
+    Ok(())
+}
+
+#[test]
+fn style_parameter_dag_preserves_opaque_handle() -> Result<()> {
+    let parameter = crate::model::expr::load(FIRST_NOMINAL_TYPE_ID, OP_LOAD_PARAM, 4, 0);
+    let dag = style_selection(&parameter).ok_or(INVALID)?;
+    assert_eq!(dag.ty, parameter.ty);
+    assert_eq!(dag.preorder().count(), 1);
+    assert!(matches!(
+        dag.kind,
+        E::Load {
+            opcode: OP_LOAD_PARAM,
+            a: 4,
+            b: 0
+        }
+    ));
     Ok(())
 }

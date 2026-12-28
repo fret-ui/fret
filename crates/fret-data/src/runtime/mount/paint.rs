@@ -295,7 +295,11 @@ fn box_shadow(
     limit_dp: Option<f32>,
 ) -> Option<BoxShadow> {
     // The compiler lowers shadow records to six fields in lexical name order.
-    let pixels = |slot| units.value_pixels(value.field(slot)?);
+    let pixels = |slot| {
+        units
+            .with_basis(fret_core::layout::PercentBasis::shadow(slot))
+            .value_pixels(value.field(slot)?)
+    };
     let mut shadow = BoxShadow {
         blur: pixels(0)?.max(0.0),
         color: value.field(1)?.as_color()?,

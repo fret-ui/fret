@@ -11,20 +11,7 @@ use crate::Blake3Hasher;
 pub(crate) type Ty = u16;
 
 // Ordinals in the interned token layout. The registry supplies names and types.
-pub(crate) const TEXT_STYLE_FIELDS: [BuiltinProp; 9] = {
-    use BuiltinProp::*;
-    [
-        FontFamily,
-        FontSize,
-        FontWeight,
-        LineHeight,
-        FontStyle,
-        FontNumeric,
-        LetterSpacing,
-        Lang,
-        OverflowWrap,
-    ]
-};
+pub(crate) const TEXT_STYLE_FIELDS: [BuiltinProp; 9] = BuiltinProp::TEXT_STYLE_FIELDS;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TypeKey {

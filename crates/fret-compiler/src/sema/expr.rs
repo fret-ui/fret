@@ -352,6 +352,7 @@ struct ExprChecker<'a> {
     body: &'a BodyHir,
     resolver: HirResolver<'a>,
     expr_types: Vec<Option<TypeId>>,
+    operand_types: Vec<Option<PrimitiveType>>,
     message_fields: BTreeMap<usize, Vec<String>>,
     binding_targets: BTreeMap<usize, BindingTarget>,
     secret_hosts: Vec<crate::hir::OwnerQualified<HirNode>>,
@@ -380,6 +381,7 @@ impl<'a> ExprChecker<'a> {
             body,
             resolver: HirResolver::new(universe),
             expr_types: vec![None; len],
+            operand_types: vec![None; len],
             message_fields: BTreeMap::new(),
             binding_targets: BTreeMap::new(),
             secret_hosts: Vec::new(),
@@ -456,11 +458,7 @@ impl<'a> ExprChecker<'a> {
                     .find(|d| d.severity == crate::Severity::Error)
                     .cloned()
                     .map(Box::new),
-                operand_types: self
-                    .expr_types
-                    .iter()
-                    .map(|ty| ty.and_then(|t| self.resolver.types.as_primitive(t)))
-                    .collect(),
+                operand_types: self.operand_types,
                 expr_type_labels,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
@@ -1315,7 +1313,15 @@ impl<'a> ExprChecker<'a> {
         };
 
         if let Some(actuals) = node_actuals_block(self.body, node) {
-            for stmt in self.body.block(actuals).unwrap_or_default() {
+            let mut items =
+                std::borrow::Cow::Borrowed(self.body.block(actuals).unwrap_or_default());
+            if !callee_generics.is_empty() {
+                items.to_mut().sort_by_key(|stmt| {
+                    let HirStmt::Attr(aid) = *stmt else { return false; };
+                    matches!(self.body.attrs().get(aid), Some(HirAttr::Property(_,e)) if self.bare_zero(*e))
+                });
+            }
+            for stmt in items.iter() {
                 if let HirStmt::Attr(aid) = *stmt
                     && let Some(attr) = self.body.attrs().get(aid)
                 {
@@ -3434,6 +3440,7 @@ impl<'a> ExprChecker<'a> {
         // Preserve the destination of a widened length in the expression map.
         // Host payload validation inspects the complete signed sum at this site,
         // while its individual operands must remain scalar for arithmetic.
+        self.operand_types[expr_id.index()] = self.resolver.types.as_primitive(ty);
         let recorded = match want {
             Some(size)
                 if self.resolver.types.as_primitive(size) == Some(PrimitiveType::Size)
@@ -3537,7 +3544,7 @@ impl<'a> ExprChecker<'a> {
                         self.prim(PrimitiveType::Ratio)
                     }
                     _ => match want_prim {
-                        Some(PrimitiveType::Size) => self.prim(PrimitiveType::Size),
+                        Some(PrimitiveType::Size) => self.prim(PrimitiveType::Length),
                         Some(PrimitiveType::TrackSize) => self.prim(PrimitiveType::TrackSize),
                         Some(PrimitiveType::NonPercentLength) if suffix != "%" => {
                             self.prim(PrimitiveType::NonPercentLength)
@@ -3977,6 +3984,14 @@ impl<'a> ExprChecker<'a> {
                 self.prim(PrimitiveType::Bool)
             }
             crate::hir::UnaryOp::Negate => {
+                if self.resolver.types.is_option(inner) {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "coalesce nullable operands before negation",
+                    );
+                    return TypeId::ERROR;
+                }
                 if self.resolver.types.as_primitive(inner) == Some(PrimitiveType::U64) {
                     self.push_error(self.expr_span(expr_id), "E205", "u64 cannot be negated");
                 }
@@ -4000,6 +4015,13 @@ impl<'a> ExprChecker<'a> {
         }
     }
 
+    fn upper_bound(&self, ty: TypeId) -> bool {
+        let t = &self.resolver.types;
+        t.as_primitive(t.secret_inner(ty).unwrap_or(ty)) == Some(PrimitiveType::UpperBound)
+    }
+    fn bare_zero(&self, e: ExprId) -> bool {
+        matches!(self.body.exprs().get(unwrap_group(self.body,e)), Some(HirExpr::Literal(Literal::Int(n))) if self.body.text(*n)==Some("0"))
+    }
     fn check_binary(
         &mut self,
         expr_id: ExprId,
@@ -4048,8 +4070,8 @@ impl<'a> ExprChecker<'a> {
             }
             _ => want,
         };
-        let left_ty = self.check_expr(lhs, env, left_hint);
-        let left_inner = self
+        let mut left_ty = self.check_expr(lhs, env, left_hint);
+        let mut left_inner = self
             .resolver
             .types
             .strip_option(self.resolver.types.secret_inner(left_ty).unwrap_or(left_ty));
@@ -4067,10 +4089,9 @@ impl<'a> ExprChecker<'a> {
         if [left_ty, right_ty].contains(&TypeId::ERROR) {
             return TypeId::ERROR;
         }
-        if self.resolver.types.as_primitive(left_inner) == Some(PrimitiveType::UpperBound)
-            && (op == Op::Coalesce || self.resolver.types.is_null(right_ty))
-            || self.resolver.types.as_primitive(right_ty) == Some(PrimitiveType::UpperBound)
-                && self.resolver.types.is_null(left_ty)
+        let t = &self.resolver.types;
+        if self.upper_bound(left_ty) && (op == Op::Coalesce || t.is_any_nullable(right_ty))
+            || self.upper_bound(right_ty) && t.is_any_nullable(left_ty) && op != Op::Coalesce
         {
             self.push_error(
                 self.expr_span(expr_id),
@@ -4078,6 +4099,33 @@ impl<'a> ExprChecker<'a> {
                 "UpperBound cannot be tested for null",
             );
             return TypeId::ERROR;
+        }
+        if !matches!(op, Op::Coalesce | Op::Equal | Op::NotEqual)
+            && (t.is_option(left_ty) || t.is_option(right_ty))
+        {
+            self.push_error(
+                self.expr_span(expr_id),
+                "E205",
+                "coalesce nullable operands before arithmetic or ordering",
+            );
+            return TypeId::ERROR;
+        }
+        if matches!(
+            op,
+            Op::Add
+                | Op::Subtract
+                | Op::Equal
+                | Op::NotEqual
+                | Op::Less
+                | Op::LessEqual
+                | Op::Greater
+                | Op::GreaterEqual
+        ) && self.bare_zero(lhs)
+            && t.as_primitive(right_ty)
+                .is_some_and(PrimitiveType::is_dimensional)
+        {
+            left_ty = self.check_expr(lhs, env, Some(right_ty));
+            left_inner = left_ty;
         }
         if op == Op::Coalesce {
             if !TaintFirewall::check_sink(
@@ -4133,6 +4181,21 @@ impl<'a> ExprChecker<'a> {
             op,
             Op::Equal | Op::NotEqual | Op::Less | Op::LessEqual | Op::Greater | Op::GreaterEqual
         ) {
+            use PrimitiveType as P;
+            let t = &self.resolver.types;
+            if let (Some(a), Some(b)) = (t.as_primitive(left_inner), t.as_primitive(right_inner)) {
+                let bound = |p| matches!(p, P::Length | P::NonPercentLength | P::UpperBound);
+                if a != b
+                    && !(a.is_ordinary_numeric() && b.is_ordinary_numeric() || bound(a) && bound(b))
+                {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "incompatible comparison operands",
+                    );
+                    return TypeId::ERROR;
+                }
+            }
             self.prim(PrimitiveType::Bool)
         } else {
             let lp = self.resolver.types.as_primitive(left_inner);
@@ -4165,6 +4228,7 @@ impl<'a> ExprChecker<'a> {
                     "E205",
                     "intrinsic sizes cannot participate in arithmetic",
                 );
+                return TypeId::ERROR;
             }
             match (lp, rp, op) {
                 (Some(a), Some(b), _) if a.is_ordinary_numeric() && b.is_ordinary_numeric() => {
@@ -4193,7 +4257,26 @@ impl<'a> ExprChecker<'a> {
                 (Some(a), Some(b), Op::Divide) if a == b && a.is_dimensional() => {
                     self.prim(PrimitiveType::Number)
                 }
-                _ => left_inner,
+                (
+                    Some(PrimitiveType::Length | PrimitiveType::NonPercentLength),
+                    Some(PrimitiveType::Length | PrimitiveType::NonPercentLength),
+                    Op::Add | Op::Subtract,
+                ) => self.prim(PrimitiveType::Length),
+                _ if [left_inner, right_inner].iter().any(|&ty| {
+                    self.resolver.types.is_unknown(ty)
+                        || matches!(self.resolver.types.get(ty), TypeKind::TypeParam { .. })
+                }) =>
+                {
+                    self.resolver.types.unknown()
+                }
+                _ => {
+                    self.push_error(
+                        self.expr_span(expr_id),
+                        "E205",
+                        "incompatible arithmetic operands",
+                    );
+                    return TypeId::ERROR;
+                }
             }
         };
 
@@ -4681,6 +4764,17 @@ impl<'a> ExprChecker<'a> {
                     self.assign_value(spread, actual, *expected_ty);
                 }
             }
+            if self.resolver.types.opaque_style(w) {
+                for key in fields.keys() {
+                    if !expected.iter().any(|(name, _)| name == key) {
+                        self.push_error(
+                            self.expr_span(site),
+                            "E205",
+                            format!("unknown TextStyle field {key}"),
+                        );
+                    }
+                }
+            }
             if let TypeKind::Nominal(def) = self.resolver.types.get(w)
                 && let Some(origin) = def.origin
                 && let Some((_, _, decl)) = self.universe.body(origin.owner)
@@ -5164,7 +5258,15 @@ impl<'a> ExprChecker<'a> {
             }
         }
         let mut poisoned = false;
-        for (i, arg) in args.iter().enumerate() {
+        // Literal zero contributes no unit constraint until the other arguments are known.
+        let defer_zero = |arg: &HirArg| {
+            !generics.is_empty()
+                && matches!(arg,
+            HirArg::Value(e) | HirArg::Named(_, e) if self.bare_zero(*e))
+        };
+        let mut actuals = args.iter().enumerate().collect::<Vec<_>>();
+        actuals.sort_by_key(|(_, a)| defer_zero(a));
+        for (i, arg) in actuals {
             let (key, eid) = match *arg {
                 HirArg::Named(k, e) => (self.body.text(k), e),
                 HirArg::Value(e) => (None, e),
@@ -5275,7 +5377,10 @@ impl<'a> ExprChecker<'a> {
         for (i, arg) in args.iter().enumerate() {
             if let HirArg::Value(e) | HirArg::Named(_, e) = *arg {
                 let hint = match (name, i) {
-                    ("clamp", 1) if size => want,
+                    ("lerp", 0 | 1) | ("remap", 0..=4) if !self.bare_zero(e) => {
+                        Some(self.prim(P::NonPercentLength))
+                    }
+                    ("clamp", 1) if size && !self.bare_zero(e) => want,
                     ("clamp", 2)
                         if length_hint.is_some() && desired != Some(P::NonPercentLength) =>
                     {
@@ -5307,6 +5412,27 @@ impl<'a> ExprChecker<'a> {
             let output_length =
                 length_hint.is_some() || val_tys[outputs.clone()].iter().copied().any(dimensional);
             let input_length = name == "remap" && val_tys[..3].iter().copied().any(dimensional);
+            for (i, arg) in args.iter().enumerate() {
+                if let HirArg::Value(e) = *arg
+                    && self.bare_zero(e)
+                    && if outputs.contains(&i) {
+                        output_length
+                    } else {
+                        input_length
+                    }
+                {
+                    let hint = self.prim(
+                        if matches!(name, "lerp" | "remap") || desired == Some(P::NonPercentLength)
+                        {
+                            P::NonPercentLength
+                        } else {
+                            P::Length
+                        },
+                    );
+                    val_tys[i] = self.check_expr(e, env, Some(hint));
+                }
+            }
+            let primitive = |ty| self.resolver.types.as_primitive(ty);
             let mut non_percent = true;
             let mut invalid = Vec::new();
             let fit = matches!(args.get(1), Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
@@ -5327,7 +5453,8 @@ impl<'a> ExprChecker<'a> {
                 }
                 let valid = if (output && output_length) || (!output && input_length) {
                     match p {
-                        Some(P::Length | P::NonPercentLength) => true,
+                        Some(P::Length) => !matches!(name, "lerp" | "remap"),
+                        Some(P::NonPercentLength) => true,
                         Some(P::UpperBound) => name == "clamp" && i == 2,
                         Some(P::Size) if size && name == "clamp" => match i {
                             1 => !provenance::any(self.body, e, env, |_, x| match x {
@@ -5355,18 +5482,21 @@ impl<'a> ExprChecker<'a> {
                 }
             }
             if output_length {
-                result_length = Some(if size && name == "clamp" {
-                    P::Size
-                } else if non_percent {
-                    P::NonPercentLength
-                } else {
-                    P::Length
-                });
+                result_length = Some(
+                    if size && name == "clamp" && primitive(val_tys[1]) == Some(P::Size) {
+                        P::Size
+                    } else if non_percent {
+                        P::NonPercentLength
+                    } else {
+                        P::Length
+                    },
+                );
             }
             for (e, i) in invalid {
                 let expected = match (name, i) {
                     ("clamp", 2) => "UpperBound",
                     ("lerp", 2) => "Number",
+                    ("lerp" | "remap", _) => "NonPercentLength",
                     _ => "Length",
                 };
                 self.push_error(
@@ -5376,19 +5506,40 @@ impl<'a> ExprChecker<'a> {
                 );
             }
             if name == "clamp"
-                && let [HirArg::Value(lo), _, HirArg::Value(hi)] = args
-                && let (Some((a, u)), Some((b, v))) = (
-                    domains::number(self.body, *lo),
-                    domains::number(self.body, *hi),
-                )
-                && u == v
-                && a > b
+                && let [HirArg::Value(lo), HirArg::Value(mid), HirArg::Value(hi)] = args
             {
-                self.push_error(
-                    self.expr_span(expr_id),
-                    "E215",
-                    "clamp minimum exceeds maximum",
-                );
+                let lower = self.clamp_constant(*lo, env);
+                let preferred = self.clamp_constant(*mid, env);
+                let upper = self.clamp_constant(*hi, env);
+                let compare = |e, bound: Option<(f64, Option<u32>)>| {
+                    let (x, u) = bound?;
+                    let (y, v) = upper?;
+                    (u == v || self.bare_zero(e) || self.bare_zero(*hi)).then_some(x > y)
+                };
+                let swap = if compare(*lo, lower) == Some(true) {
+                    Some((
+                        "clamp minimum exceeds maximum",
+                        "Swap the first and third arguments of clamp.",
+                    ))
+                } else if lower.is_none() && compare(*mid, preferred) == Some(false) {
+                    Some((
+                        "clamp expects minimum, value, maximum",
+                        "Swap the first and second arguments of clamp.",
+                    ))
+                } else {
+                    None
+                };
+                if let Some((message, fix)) = swap {
+                    self.resolver.diagnostics.push(
+                        CompilerDiagnostic::error(
+                            "E215",
+                            self.universe.path(self.owner.file),
+                            self.expr_span(expr_id),
+                            message,
+                        )
+                        .with_suggestion(fix),
+                    );
+                }
             }
         }
         if val_tys.contains(&TypeId::ERROR) {
@@ -5804,7 +5955,7 @@ impl<'a> ExprChecker<'a> {
                                 .unwrap_or(ft)
                         })
                         .unwrap_or_else(|| self.resolver.types.unknown());
-                    self.bind_pattern(p, field_ty, env);
+                    self.bind_match_pattern(p, field_ty, env);
                 }
             }
             _ => {}
@@ -5827,11 +5978,19 @@ impl<'a> ExprChecker<'a> {
                 }
             }
             HirPattern::Tuple(_block) => self.bind_pattern(pat_id, scr_ty, env),
+            HirPattern::Literal(Literal::Null, _) if self.upper_bound(scr_ty) => {
+                self.resolver.error_at(
+                    self.owner,
+                    pat_id,
+                    "E205",
+                    "UpperBound cannot be tested for null",
+                );
+            }
             HirPattern::Alternative(block) => {
-                if let Some(HirStmt::Pattern(first)) =
-                    self.body.block(block).unwrap_or_default().first()
-                {
-                    self.bind_match_pattern(*first, scr_ty, env);
+                for s in self.body.block(block).unwrap_or_default() {
+                    if let HirStmt::Pattern(p) = *s {
+                        self.bind_match_pattern(p, scr_ty, env);
+                    }
                 }
             }
             HirPattern::Variant(eid, args_b, _) => {

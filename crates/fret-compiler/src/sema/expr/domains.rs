@@ -19,6 +19,54 @@ pub(in crate::sema) fn number(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
         _ => None,
     }
 }
+impl ExprChecker<'_> {
+    // Evaluate only immutable dependencies of the bound, in declaration order.
+    // A theme token can change after compilation and is not a static bound.
+    pub(super) fn clamp_constant(
+        &mut self,
+        e: ExprId,
+        env: &LocalEnv,
+    ) -> Option<(f64, Option<u32>)> {
+        use crate::sema::types::ConstValue;
+        let b = self.body;
+        let mut dependencies = BTreeMap::new();
+        if provenance::any(b, e, env, |_, expr| {
+            match expr {
+                HirExpr::TokenRef(..) => return true,
+                HirExpr::Ident(id) if let Some(name) = b.text(id) => {
+                    if let Some(&init) = env.immutable.get(name) {
+                        dependencies.insert(init, name);
+                    } else if env.locals.contains_key(name) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            false
+        }) {
+            return None;
+        }
+        let mut locals = BTreeMap::new();
+        for (init, name) in dependencies {
+            let value = self
+                .resolver
+                .eval_const_expr(self.owner, b, init, &locals, None)?;
+            locals.insert(name.to_owned(), value);
+        }
+        match self
+            .resolver
+            .eval_const_expr(self.owner, b, e, &locals, None)?
+        {
+            ConstValue::Length {
+                unit_tag,
+                value_bits,
+            } => Some((f64::from(f32::from_bits(value_bits)), Some(unit_tag))),
+            ConstValue::Int(n) => Some((n as f64, None)),
+            ConstValue::FloatBits(bits) => Some((f64::from_bits(bits), None)),
+            _ => None,
+        }
+    }
+}
 pub(super) fn integer(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<i64> {
     match *b.exprs().get(unwrap_group(b, e))? {
         HirExpr::Literal(Literal::Int(n)) => b.text(n)?.replace('_', "").parse().ok(),
@@ -67,7 +115,142 @@ pub(super) fn branches(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
     }
     out
 }
+// Only follow result-producing edges. Conditions and unrelated record fields
+// do not contribute to the set of possible keywords or record shapes.
+fn leaves(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Vec<ExprId> {
+    let mut pending = vec![e];
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        for leaf in branches(b, id) {
+            match b.exprs().get(leaf) {
+                Some(HirExpr::Ident(k))
+                    if let Some(&init) = b.text(*k).and_then(|n| env.immutable.get(n)) =>
+                {
+                    pending.push(init)
+                }
+                Some(HirExpr::Binary {
+                    op: BinaryOp::Coalesce,
+                    lhs,
+                    rhs,
+                }) => pending.extend([*lhs, *rhs]),
+                _ => out.push(leaf),
+            }
+        }
+    }
+    out
+}
 impl ExprChecker<'_> {
+    fn keyword_value(&self, e: ExprId, env: &LocalEnv, choices: &[&str]) -> bool {
+        let b = self.body;
+        let projections = self.projected_values(e, env);
+        leaves(b, e, env)
+            .iter()
+            .all(|&leaf| match b.exprs().get(leaf) {
+                Some(HirExpr::Literal(Literal::Null)) => true,
+                Some(HirExpr::DotMember {
+                    name,
+                    has_argument_list: false,
+                    ..
+                }) => b.text(*name).is_some_and(|n| choices.contains(&n)),
+                Some(HirExpr::Ident(_)) if !projections.is_empty() => projections
+                    .iter()
+                    .all(|&x| dot_member_name(b, x).is_some_and(|n| choices.contains(&n))),
+                _ => false,
+            })
+    }
+    fn record_field_valid(&self, prop: BuiltinProp, key: &str, ty: TypeId) -> bool {
+        let t = &self.resolver.types;
+        if let Some(slots) = prop.tuple_field(key) {
+            return matches!(t.get(ty), TypeKind::Tuple(items) if items.len() == slots.len()
+                && items.iter().zip(slots).all(|(&item,&abi)| self.field_type_valid(item, abi)));
+        }
+        prop.field_type(key)
+            .is_some_and(|abi| self.field_type_valid(ty, abi))
+    }
+
+    fn field_type_valid(&self, ty: TypeId, abi: u16) -> bool {
+        use PrimitiveType as P;
+        let t = &self.resolver.types;
+        if t.is_unknown(ty) || ty == TypeId::ERROR {
+            return true;
+        }
+        if t.is_option(ty) {
+            if abi & fret_loader::NULLABLE_TYPE_BIT == 0 {
+                return false;
+            }
+            if t.is_null(ty) {
+                return true;
+            }
+        }
+        let actual = t.as_primitive(t.strip_option(ty));
+        match abi & !fret_loader::NULLABLE_TYPE_BIT {
+            fret_loader::TY_LENGTH_ID => matches!(actual, Some(P::Length | P::NonPercentLength)),
+            fret_loader::TY_COLOR_ID => actual == Some(P::Color),
+            fret_loader::TY_U64_ID => actual == Some(P::U64),
+            fret_loader::TY_BOOL_ID => actual == Some(P::Bool),
+            fret_loader::TY_ANGLE_ID => actual == Some(P::Angle),
+            fret_loader::TY_NUMBER_ID => actual.is_some_and(P::is_ordinary_numeric),
+            fret_loader::TY_RATIO_ID => actual == Some(P::Ratio),
+            _ => false,
+        }
+    }
+
+    fn record_sources(&mut self, prop: BuiltinProp, e: ExprId, env: &LocalEnv) {
+        let b = self.body;
+        for leaf in leaves(b, e, env) {
+            let mut slots = [0u8; 4];
+            let mut pending = vec![leaf];
+            let mut seen = BTreeSet::new();
+            while let Some(record) = pending.pop() {
+                if !seen.insert(record) {
+                    continue;
+                }
+                let Some(HirExpr::Record(args)) = b.exprs().get(record) else {
+                    continue;
+                };
+                for arg in args.get(b.args()).unwrap_or_default() {
+                    if let HirArg::Spread(x) = *arg {
+                        pending.extend(leaves(b, x, env));
+                        continue;
+                    }
+                    let HirArg::Named(k, x) = *arg else { continue };
+                    let Some(name) = b.text(k) else { continue };
+                    let valid = if prop.domain() == D::Insets {
+                        BuiltinProp::inset_slots(name).is_some_and(|targets| {
+                            targets.iter().all(|&i| {
+                                let flag = if targets.len() == 1 { 1 } else { 2 };
+                                let fresh = slots[i] & flag == 0;
+                                slots[i] |= flag;
+                                fresh
+                            })
+                        })
+                    } else if prop.tuple_field(name).is_some() {
+                        true
+                    } else {
+                        prop.field_type(name).is_some()
+                            && prop
+                                .field_keywords(name)
+                                .is_none_or(|choices| self.keyword_value(x, env, choices))
+                    };
+                    if !valid {
+                        self.push_error(
+                            self.expr_span(x),
+                            "E205",
+                            format!(
+                                "unknown record field `{name}` or ambiguous {} field",
+                                prop.as_str()
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn check_fill_fields(
         &mut self,
         name: &str,
@@ -153,7 +336,7 @@ impl ExprChecker<'_> {
         }
     }
     fn record_hint(&mut self, prop: BuiltinProp, e: ExprId) -> Option<TypeId> {
-        let layout = prop.record_fields()?;
+        let layout = prop.source_fields()?;
         let b = self.body;
         let mut names = BTreeSet::new();
         let mut record = false;
@@ -161,16 +344,9 @@ impl ExprChecker<'_> {
             if let Some(HirExpr::Record(args)) = b.exprs().get(value) {
                 record = true;
                 for arg in args.get(b.args()).unwrap_or_default() {
-                    if let HirArg::Named(k, x) = *arg
+                    if let HirArg::Named(k, _) = *arg
                         && let Some(name) = b.text(k)
                     {
-                        if prop.field_type(name).is_none() {
-                            self.push_error(
-                                self.expr_span(x),
-                                "E205",
-                                format!("unknown record field `{name}`"),
-                            );
-                        }
                         names.insert(name);
                     }
                 }
@@ -182,7 +358,15 @@ impl ExprChecker<'_> {
         names.extend(layout.iter().map(|(name, _)| *name));
         let fields = names
             .into_iter()
-            .filter_map(|name| Some((name.into(), self.type_from_abi_id(prop.field_type(name)?))))
+            .filter_map(|name| {
+                let ty = if let Some(slots) = prop.tuple_field(name) {
+                    let items = slots.iter().map(|&id| self.type_from_abi_id(id)).collect();
+                    self.resolver.types.tuple(items)
+                } else {
+                    self.type_from_abi_id(prop.field_type(name)?)
+                };
+                Some((name.into(), ty))
+            })
             .collect();
         Some(self.resolver.types.record(fields))
     }
@@ -347,17 +531,10 @@ impl ExprChecker<'_> {
         {
             self.push_error(span, "E205", "render_slot id must fit in u32");
         }
-        if key == "transform"
-            && let Some(HirExpr::Record(args)) = b.exprs().get(unwrap_group(b, e))
+        if let Some(prop) = property
+            && prop.source_fields().is_some()
         {
-            for &arg in args.get(b.args()).unwrap_or_default() {
-                if let HirArg::Named(k, value) = arg
-                    && b.text(k) == Some("rotate")
-                {
-                    let angle = self.prim(PrimitiveType::Angle);
-                    self.check_expr_assigned(value, env, angle);
-                }
-            }
+            self.record_sources(prop, e, env);
         }
         if key == "box_shadow" {
             return self.check_shadows(e, env);
@@ -390,16 +567,16 @@ impl ExprChecker<'_> {
         if matches!(key, "text_gradient" | "border_gradient" | "bg_gradient") {
             self.gradient(e);
         }
-        if let Some(choices) = if context != nodes::PropertyAuthoringContext::Skin
+        let choices = if context != nodes::PropertyAuthoringContext::Skin
             && matches!(key, "overflow" | "overflow_x" | "overflow_y")
         {
             nodes::builtin_property_keywords(key)
         } else {
             nodes::property_keywords(if native.is_some() { tag } else { element }, key, context)
         }
-        .filter(|c| !c.is_empty())
-        {
-            for leaf in branches(b, e) {
+        .filter(|c| !c.is_empty());
+        if let Some(choices) = choices {
+            for leaf in leaves(b, e, env) {
                 let invalid = match b.exprs().get(leaf) {
                     Some(HirExpr::DotMember {
                         name,
@@ -445,6 +622,9 @@ impl ExprChecker<'_> {
             return ty;
         } else if matches!(native, Some(Native::Scalar | Native::ScalarOr(_))) {
             self.check_expr(e, env, None)
+        } else if property == Some(BuiltinProp::TextStyle) {
+            let hint = self.resolver.types.text_style();
+            self.check_expr(e, env, Some(hint))
         } else if let Some(hint) = property.and_then(|p| self.record_hint(p, e)) {
             self.check_expr(e, env, Some(hint))
         } else {
@@ -458,7 +638,7 @@ impl ExprChecker<'_> {
             Some(PrimitiveType::Number | PrimitiveType::Int | PrimitiveType::Ratio)
         );
         // The taint sink below the property check owns secret diagnostics.
-        let valid = if t.is_unknown(ty) || t.taint(ty) != Taint::Public {
+        let valid = if ty == TypeId::ERROR || t.is_unknown(ty) || t.taint(ty) != Taint::Public {
             true
         } else if t.is_null(ty)
             || t.is_option(ty) && native.is_none() && property.is_some_and(|p| !p.source_nullable())
@@ -490,33 +670,14 @@ impl ExprChecker<'_> {
                     let length = matches!(prim, Some(P::Length | P::NonPercentLength));
                     let dot = dot_member_name(b, unwrap_group(b, e));
                     match domain {
-                        // A parameter on a delegated root can be a numeric
-                        // controller bound. Its final owner checks that port.
-                        Some(D::Number)
-                            if scalar
-                                && matches!(key, "min" | "max")
-                                && matches!(b.exprs().get(unwrap_group(b,e)), Some(HirExpr::Ident(sym)) if b.text(*sym).and_then(|name|env.locals.get(name)).is_some_and(|local|local.is_param))
-                                && env.native_node.is_none()
-                                && b.nodes().values().iter().any(|node| {
-                                    crate::sema::component::structure::node_wire(b, node)
-                                        .and_then(|wire| wire.controller.0.checked_sub(1))
-                                        .and_then(|i| {
-                                            crate::hir::wire_table::CONTROLLERS.get(usize::from(i))
-                                        })
-                                        .and_then(|spec| Controller::for_tag(spec.name))
-                                        .and_then(|owner| owner.property(key))
-                                        .is_some_and(|property| matches!(property, Native::Scalar))
-                                }) =>
-                        {
-                            true
-                        }
                         _ if matches!(key, "min" | "max") => false,
                         Some(D::Bool) => prim == Some(P::Bool),
                         Some(D::Int) => prim == Some(P::Int),
                         Some(D::Number | D::Opacity | D::Ratio) => scalar,
                         Some(D::Keyword) => {
-                            prim == Some(P::U64)
-                                || matches!(t.get(base), TypeKind::Nominal(_))
+                            (prim == Some(P::U64)
+                                && choices.is_some_and(|cases| self.keyword_value(e, env, cases)))
+                                || matches!(t.get(base), TypeKind::Nominal(def) if def.origin.is_none() && def.kind==NominalKind::Enum && nodes::builtin_property_keywords(key).is_some_and(|cases| def.members.iter().all(|(n,_)|cases.iter().any(|c|c.eq_ignore_ascii_case(n)))))
                                 || (matches!(
                                     key,
                                     "role"
@@ -534,35 +695,113 @@ impl ExprChecker<'_> {
                             prim == Some(P::Color) || matches!(dot, Some("inherit" | "transparent"))
                         }
                         Some(D::Angle) => prim == Some(P::Angle),
-                        Some(D::Toggle) => matches!(prim, Some(P::Bool | P::U64)),
+                        Some(D::Toggle) => {
+                            prim == Some(P::Bool)
+                                || (prim == Some(P::U64)
+                                    && nodes::builtin_property_keywords(key)
+                                        .is_some_and(|cases| self.keyword_value(e, env, cases)))
+                        }
                         Some(D::Size) => length || prim == Some(P::Size),
                         Some(D::UpperBound) => length || prim == Some(P::UpperBound),
                         Some(D::Radius) => {
                             length || matches!(dot, Some("parent_radius" | "concentric"))
                         }
                         Some(D::Insets | D::Record)
-                            if property.and_then(BuiltinProp::record_fields).is_some() =>
+                            if property.and_then(BuiltinProp::source_fields).is_some() =>
                         {
                             let prop = property.unwrap();
                             (domain == Some(D::Insets) && length)
-                                || matches!(t.get(base), TypeKind::Record(fields) if fields.iter().all(|(key, ty)| {
-                                    prop.field_type(key).is_some_and(|abi| {
-                                        let actual = t.as_primitive(t.strip_option(*ty));
-                                        t.is_unknown(*ty) || ((abi & fret_loader::NULLABLE_TYPE_BIT != 0 || !t.is_option(*ty)) && match abi & !fret_loader::NULLABLE_TYPE_BIT {
-                                            fret_loader::TY_LENGTH_ID => matches!(actual,Some(P::Length | P::NonPercentLength)),
-                                            fret_loader::TY_COLOR_ID => actual == Some(P::Color),
-                                            fret_loader::TY_U64_ID => actual == Some(P::U64),
-                                            _ => true,
-                                        })
-                                    })
-                                }))
+                                || matches!(t.get(base), TypeKind::Record(fields) if fields.iter().all(
+                                    |(key, ty)| self.record_field_valid(prop, key, *ty)
+                                ))
                         }
                         Some(D::Tolerance) => length || dot == Some("infinite"),
                         Some(D::Length) => {
                             length || (key.starts_with("margin_") && dot == Some("auto"))
                         }
-                        _ if nodes::radius(key) => length,
-                        _ => true,
+                        Some(D::RatioScale) => prim == Some(P::RatioScale),
+                        Some(D::U64) => prim == Some(P::U64),
+                        Some(D::Gradient) => prim == Some(P::Gradient),
+                        Some(D::Duration) => prim == Some(P::Duration),
+                        Some(D::AssetIcon) => prim == Some(P::AssetIcon),
+                        Some(D::AssetImage) => prim == Some(P::AssetImage),
+                        Some(D::Paint) => {
+                            matches!(prim, Some(P::Color | P::Gradient))
+                                || dot == Some("transparent")
+                        }
+                        Some(D::TextStyle) => t.opaque_style(base),
+                        Some(D::Cursor) => {
+                            matches!(prim, Some(P::AssetCursor | P::String))
+                                || (prim == Some(P::U64)
+                                    && nodes::builtin_property_keywords(key)
+                                        .is_some_and(|cases| self.keyword_value(e, env, cases)))
+                        }
+                        Some(D::Key) => {
+                            matches!(t.get(base), TypeKind::TypeParam { .. })
+                                || matches!(prim, Some(P::Int | P::U64 | P::String))
+                                || t.is_unit_enum(base)
+                        }
+                        Some(D::References) => {
+                            matches!(prim, Some(P::U64 | P::String))
+                                || t.list_elem(base).is_some_and(|el| {
+                                    matches!(t.as_primitive(el), Some(P::U64 | P::String))
+                                })
+                        }
+                        Some(D::Tracks) => {
+                            t.list_elem(base).is_some()
+                                || matches!(prim, Some(P::TrackSize | P::Int | P::Length | P::Size))
+                        }
+                        Some(D::Shadows) => self.shadow_record(base) || t.list_elem(base).is_some(),
+                        Some(D::Record)
+                            if property == Some(BuiltinProp::BgImage)
+                                && prim == Some(P::AssetImage) =>
+                        {
+                            true
+                        }
+                        Some(D::Record) => matches!(
+                            t.get(base),
+                            TypeKind::Record(_) | TypeKind::Tuple(_) | TypeKind::Nominal(_)
+                        ),
+                        Some(D::Insets) => length,
+                        Some(D::Skin) => {
+                            prim == Some(P::U64)
+                                || matches!(
+                                    t.get(base),
+                                    TypeKind::List(_) | TypeKind::Tuple(_) | TypeKind::Nominal(_)
+                                )
+                        }
+                        Some(D::Contextual) => match property {
+                            Some(BuiltinProp::ClipPath) => t.list_elem(base).is_some(),
+                            Some(BuiltinProp::DropKinds) => {
+                                matches!(prim, Some(P::Int | P::U64 | P::String))
+                                    || matches!(
+                                        t.get(base),
+                                        TypeKind::List(_) | TypeKind::Record(_)
+                                    )
+                            }
+                            Some(BuiltinProp::DragHandle) => {
+                                matches!(prim, Some(P::Bool | P::Int | P::U64))
+                                    || t.list_elem(base).is_some_and(|el| {
+                                        matches!(t.as_primitive(el), Some(P::Int | P::U64))
+                                    })
+                            }
+                            Some(BuiltinProp::DragPreview) => {
+                                matches!(prim, Some(P::U64 | P::String))
+                            }
+                            Some(BuiltinProp::InspectorRow) => {
+                                prim == Some(P::String)
+                                    || matches!(
+                                        t.get(base),
+                                        TypeKind::Record(_) | TypeKind::Nominal(_)
+                                    )
+                            }
+                            Some(BuiltinProp::Content | BuiltinProp::Value) => {
+                                !matches!(prim, Some(P::UpperBound | P::Size))
+                            }
+                            _ => false,
+                        },
+                        None if nodes::radius(key) => length,
+                        None => true,
                     }
                 }
             }
@@ -719,7 +958,7 @@ impl ExprChecker<'_> {
             _ => {
                 let ty = self.check_expr(e, env, None);
                 let inner = self.resolver.types.list_elem(ty).unwrap_or(ty);
-                if !self.shadow_record(inner) {
+                if inner != TypeId::ERROR && !self.shadow_record(inner) {
                     self.push_error(
                         self.expr_span(e),
                         "E205",
@@ -753,7 +992,7 @@ impl ExprChecker<'_> {
         } else {
             self.shadow_record(ty)
         };
-        if !valid {
+        if ty != TypeId::ERROR && !valid {
             self.push_error(self.expr_span(e), "E205", "invalid box_shadow layer");
         }
     }

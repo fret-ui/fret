@@ -2033,9 +2033,10 @@ impl<'a> Projection<'a> {
                     },
                     |env| env.viewport,
                 ),
-                percent_basis: tree
+                basis: fret_core::layout::PercentBasis::MinEdge,
+                bounds: tree
                     .local_bounds(node.node)
-                    .map_or(0.0, |rect| rect.width.min(rect.height)),
+                    .map_or([0.; 2], |rect| [rect.width, rect.height]),
             },
             hidden: false,
             parent_rtl: tree
@@ -2253,16 +2254,13 @@ impl<'a> Projection<'a> {
         tree: &mut vm::Scratch<'_>,
     ) -> Result<(), BundleError> {
         if let Some(prop) = binding.key.builtin()
-            && matches!(
-                prop.domain(),
-                fret_loader::schema::PropertyDomain::Length
-                    | fret_loader::schema::PropertyDomain::Size
-                    | fret_loader::schema::PropertyDomain::Insets
-                    | fret_loader::schema::PropertyDomain::Int
-                    | fret_loader::schema::PropertyDomain::Bool
-            )
             && value.taint() == fret_loader::TAINT_PUBLIC
-            && !prop.accepts_abi(&node.tag, value.ty())
+            && !prop.accepts_binding(
+                &node.tag,
+                input.mount.wrapped_controller(node.node),
+                value.ty(),
+                bundle.dag(binding.dag).ok_or(rom::INVALID)?.ops,
+            )
         {
             return Err(rom::INVALID.into());
         }

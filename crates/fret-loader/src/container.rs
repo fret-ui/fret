@@ -336,6 +336,9 @@ pub fn verify_fretb_envelope(
     let mut prev_kind_raw: u16 = 0;
     let mut seen_mask: u32 = 0;
     let mut seen_ink_pool = crate::theme_patch::InkPoolCounts::default();
+    let mut types = &[][..];
+    let mut symbols = &[][..];
+    let mut dags = &[][..];
     let mut template_section: Option<(&[u8], u32)> = None;
     let mut template_summary = crate::rom_abi::TemplateRomSummary::default();
     let mut seen_wire_table: Option<(u32, u32)> = None;
@@ -398,6 +401,9 @@ pub fn verify_fretb_envelope(
             .slice(sec_off, sec_len)
             .ok_or(LoadError::InvalidHeaderOrDigest)?;
         match kind {
+            SectionKind::TypeAndSchemaTable => types = section,
+            SectionKind::StringAndSymPool => symbols = section,
+            SectionKind::FlatExprDag => dags = section,
             SectionKind::InkAndGradient => {
                 let ir = SafeBytes(section);
                 let inks = ir.u32_le(0).ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -486,6 +492,9 @@ pub fn verify_fretb_envelope(
         });
     }
 
+    if let Some((section, count)) = template_section {
+        crate::rom_abi::verify_template_bindings(section, count, symbols, dags, types)?;
+    }
     // Cross-section wire consistency (`P1-2`):
     // - Every sparse edge payload referenced by a `WireAttach` record must index `0x0F`.
     // - When both `TemplateRom` wire records and `0x0F` attachment rows are present, counts must match.

@@ -648,6 +648,24 @@ impl vm::VmInputs for Inputs<'_> {
                         .or_else(|| self.mount.absent_output(self.instance?, a))?;
                     if instance.host_parameters.contains(&a) {
                         vm::Input::Ui(value)
+                    } else if let UiValue::U64(address) = *value
+                        && self.image.bundle.nominal_kind(ty)
+                            == Some(fret_loader::NominalTypeKind::Struct)
+                        && self.image.bundle.child_count(ty).is_some_and(|count| {
+                            fret_loader::schema::BuiltinProp::TextStyle
+                                .accepts_record_layout(count, |i| {
+                                    self.image.bundle.child_type(ty, i)
+                                })
+                        })
+                    {
+                        let (token, bundle, pools) =
+                            self.token(u16::try_from(address >> 16).ok()?, address as u16)?;
+                        (token.tag == 12).then_some(())?;
+                        vm::Input::TextStyle(
+                            pools.text_styles.get(token.words[0] as usize)?,
+                            bundle,
+                            address,
+                        )
                     } else {
                         vm::Input::Stored(value)
                     }
@@ -693,9 +711,13 @@ impl vm::VmInputs for Inputs<'_> {
                     }
                     0 => vm::Input::PremultipliedColor(token.words.map(f32::from_bits)),
                     9 => vm::Input::Text(bundle.string(token.words[0])?),
+                    12 if ty == fret_loader::TY_U64_ID => {
+                        vm::Input::Bits((u64::from(a) << 16) | u64::from(b))
+                    }
                     12 => vm::Input::TextStyle(
                         pools.text_styles.get(token.words[0] as usize)?,
                         bundle,
+                        (u64::from(a) << 16) | u64::from(b),
                     ),
                     _ => vm::Input::Bits(token.bits()),
                 }

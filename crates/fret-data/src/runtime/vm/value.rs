@@ -35,7 +35,7 @@ pub(in crate::runtime) enum Input<'a> {
     PremultipliedColor([f32; 4]),
     Text(&'a str),
     TextRef(StrRef),
-    TextStyle(&'a TextStyleTokenSlots, &'a FretBundle),
+    TextStyle(&'a TextStyleTokenSlots, &'a FretBundle, u64),
     /// A host value. Records use ABI field order or `VmInputs::record_field`.
     /// An enum with a payload uses `[U64(discriminant), payload]`.
     Ui(&'a UiValue),
@@ -151,7 +151,7 @@ impl Payload<'_> {
 pub(super) enum Collection<'a> {
     Ui(&'a UiValue),
     Stored(&'a [UiValue]),
-    TextStyle(&'a TextStyleTokenSlots, &'a FretBundle),
+    TextStyle(&'a TextStyleTokenSlots, &'a FretBundle, u64),
     Written {
         previous: Option<Register>,
         fields: [Option<(u16, Register)>; 2],
@@ -195,6 +195,14 @@ impl<'a> Scope<'a> {
             self.bundle.nominal_kind(base(ty)),
             Some(NominalTypeKind::Struct | NominalTypeKind::Tuple)
         )
+    }
+
+    pub(super) fn is_text_style(self, ty: u16) -> bool {
+        self.is_kind(ty, NominalTypeKind::Struct)
+            && self.bundle.child_count(base(ty)).is_some_and(|count| {
+                fret_loader::schema::BuiltinProp::TextStyle
+                    .accepts_record_layout(count, |i| self.bundle.child_type(base(ty), i))
+            })
     }
 
     pub(super) fn is_collection(self, ty: u16) -> bool {
@@ -278,11 +286,9 @@ impl<'a> Scope<'a> {
         let inner = base(ty.inner);
         match value {
             Input::Bits(bits) => self.bits(ty, bits),
-            Input::TextStyle(style, image)
-                if self.is_kind(inner, NominalTypeKind::Struct) && self.count(inner)? == 9 =>
-            {
-                Ok(Payload::Collection(Collection::TextStyle(style, image)))
-            }
+            Input::TextStyle(style, image, address) if self.is_text_style(inner) => Ok(
+                Payload::Collection(Collection::TextStyle(style, image, address)),
+            ),
             Input::Color(color) if inner == TY_COLOR_ID => self.input_color(color),
             Input::InheritInk if inner == TY_COLOR_ID => Ok(Payload::InheritInk),
             Input::PremultipliedColor(rgba) if inner == TY_COLOR_ID => self.rgba(rgba),
@@ -494,7 +500,7 @@ impl<'a> Read<'_, 'a> {
                 return Err(VmFault::Type);
             };
             match collection {
-                Collection::TextStyle(style, image) => {
+                Collection::TextStyle(style, image, _) => {
                     if style.present_mask & (1 << ordinal) == 0 {
                         return Err(VmFault::Bounds);
                     }
@@ -548,6 +554,9 @@ impl<'a> Read<'_, 'a> {
                 }
                 Collection::Stored(values) => {
                     let value = values.get(ordinal).ok_or(VmFault::Bounds)?;
+                    if matches!(value, UiValue::Null) && self.scope.is_text_style(ty) {
+                        return Ok(ValSlot::new(self.scope.ty(TY_NULL_LITERAL)?, Payload::Null));
+                    }
                     return Ok(ValSlot::new(
                         expected,
                         super::stored::decode(self.scope, expected, value)?,
@@ -575,6 +584,11 @@ impl<'a> Read<'_, 'a> {
                         .find(|&(index, _)| usize::from(index) == ordinal)
                     {
                         return assign_slot(self.reg(reg)?, expected);
+                    }
+                    // Sparse anonymous styles omit unset metrics. Preserve their
+                    // ordinals when materializing an owned component argument.
+                    if previous.is_none() && self.scope.is_text_style(ty) {
+                        return Ok(ValSlot::new(self.scope.ty(TY_NULL_LITERAL)?, Payload::Null));
                     }
                     source = self.reg(previous.ok_or(VmFault::Bounds)?)?;
                 }
@@ -711,6 +725,15 @@ impl<'a> ValueRef<'a> {
     pub(in crate::runtime) fn as_i64(self) -> Option<i64> {
         match self.public()? {
             Payload::Int(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    pub(in crate::runtime) fn style_address(self) -> Option<u64> {
+        match self.public()? {
+            Payload::Collection(Collection::TextStyle(_, _, address)) | Payload::Uint(address) => {
+                Some(address)
+            }
             _ => None,
         }
     }

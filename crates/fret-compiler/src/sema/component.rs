@@ -1017,10 +1017,11 @@ pub fn compute_component_summary(
     // 6. Run typed expression & taint check for this component to obtain exact
     // `secret_layout_requirements` and refined slot payload types.
     let mut diags = resolver.diagnostics;
-    let inherited =
-        (wraps.is_none() && forwarded_root.is_some() && !scope.package_surface.contains_key(&name))
-            .then(|| delegated_controller(universe, owner))
-            .flatten();
+    let inherited = (wraps.is_none()
+        && verified_root_node.is_some()
+        && !scope.package_surface.contains_key(&name))
+    .then(|| delegated_controller(universe, owner))
+    .flatten();
     let body_out = crate::sema::expr::check_component_body(
         universe,
         owner,

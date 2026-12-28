@@ -14,14 +14,27 @@ use smallvec::SmallVec;
 pub(in crate::runtime::mount) struct PixelUnits {
     pub(in crate::runtime::mount) density: f32,
     pub(in crate::runtime::mount) view: ViewportMetrics,
-    pub(in crate::runtime::mount) percent_basis: f32,
+    pub(in crate::runtime::mount) bounds: [f32; 2],
+    pub(in crate::runtime::mount) basis: fret_core::layout::PercentBasis,
 }
 
 impl PixelUnits {
+    pub(in crate::runtime::mount) fn with_basis(
+        mut self,
+        basis: fret_core::layout::PercentBasis,
+    ) -> Self {
+        self.basis = basis;
+        self
+    }
+
     pub(in crate::runtime::mount) fn value_pixels(self, value: vm::ValueRef<'_>) -> Option<f32> {
         let length = value.as_length()?;
         if length.is_calc() {
-            value.calc_pixels(self.density, self.view, self.percent_basis)
+            value.calc_pixels(
+                self.density,
+                self.view,
+                self.basis.resolve(self.bounds, self.view.root_font_size),
+            )
         } else {
             self.pixels(length)
         }
@@ -43,7 +56,12 @@ impl PixelUnits {
                     Px => 1.0,
                     Dp => self.density,
                     Rem => self.view.root_font_size,
-                    Percent => self.percent_basis / 100.0,
+                    Percent => {
+                        return f64::from(
+                            self.basis.resolve(self.bounds, self.view.root_font_size),
+                        ) * f64::from(coefficient)
+                            / 100.0;
+                    }
                     Vw => w / 100.0,
                     Vh => h / 100.0,
                     Vmin => w.min(h) / 100.0,
@@ -56,7 +74,7 @@ impl PixelUnits {
     }
 
     pub(in crate::runtime::mount) fn for_font(mut self) -> Self {
-        self.percent_basis = self.view.root_font_size;
+        self.basis = fret_core::layout::PercentBasis::Font;
         self
     }
 }

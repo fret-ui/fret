@@ -557,14 +557,12 @@ impl Assist<'_> {
             .collect()
     }
 
-    pub(crate) fn recovered_property(&self, byte: usize, key: &str) -> Option<Candidate> {
+    pub(crate) fn recovered_property(&self, byte: usize, key: &str) -> HostProperty {
         let context = context(self.document, byte);
-        let owner = self.owner(&context)?;
-        let tag = self.tag(&owner)?;
-        let prop = AuthoringSchema::intrinsic(key)?;
-        let descriptor = canonical_descriptor_property(tag, key)?;
-        prop.accepts_host(&tag.key)
-            .then(|| intrinsic_candidate(&tag.key, key, &descriptor.kind))
+        let Some(tag) = self.owner(&context).and_then(|owner| self.tag(&owner)) else {
+            return HostProperty::Unknown;
+        };
+        host_property(tag, key)
     }
 
     pub(crate) fn completions(
@@ -1069,7 +1067,10 @@ impl Assist<'_> {
                 for (tag, root) in self.forwarded_roots(&declaration) {
                     for property in descriptor_properties(tag) {
                         let key = source_property_key(&property.key);
-                        if forwarded_property(tag, &key, &root) && names.insert(key.clone()) {
+                        if !matches!(host_property(tag, &key), HostProperty::Inapplicable)
+                            && forwarded_property(tag, &key, &root)
+                            && names.insert(key.clone())
+                        {
                             let mut choice = intrinsic_candidate(&tag.key, &key, &property.kind);
                             choice.suffix = ": ";
                             choices.push(choice);
@@ -1083,8 +1084,7 @@ impl Assist<'_> {
                 descriptor_properties(tag)
                     .filter_map(|property| {
                         let key = source_property_key(&property.key);
-                        if AuthoringSchema::intrinsic(&key)
-                            .is_some_and(|prop| !prop.accepts_host(&tag.key))
+                        if matches!(host_property(tag, &key), HostProperty::Inapplicable)
                             || !names.insert(key.clone())
                         {
                             return None;
@@ -1772,6 +1772,7 @@ impl Assist<'_> {
                     continue;
                 }
                 if let Some(tag) = self.tag(&owner)
+                    && !matches!(host_property(tag, key.text()), HostProperty::Inapplicable)
                     && let Some(property) = canonical_descriptor_property(tag, key.text())
                 {
                     let candidate = intrinsic_candidate(&tag.key, key.text(), &property.kind);
@@ -2137,6 +2138,25 @@ fn after_property_colon(site: &SyntaxNode, byte: usize) -> bool {
     }
 }
 
+pub(crate) enum HostProperty {
+    Applicable(Candidate),
+    Inapplicable,
+    Unknown,
+}
+fn host_property(tag: &TagDescriptor, key: &str) -> HostProperty {
+    let Some(prop) = AuthoringSchema::intrinsic(key) else {
+        return HostProperty::Unknown;
+    };
+    if !prop.accepts_host(&tag.key) {
+        return HostProperty::Inapplicable;
+    }
+    match canonical_descriptor_property(tag, key) {
+        Some(descriptor) => {
+            HostProperty::Applicable(intrinsic_candidate(&tag.key, key, &descriptor.kind))
+        }
+        None => HostProperty::Unknown,
+    }
+}
 fn intrinsic_candidate(host: &str, key: &str, fallback: &str) -> Candidate {
     let Some(prop) = AuthoringSchema::intrinsic(key) else {
         return Candidate::new(key, Item::PROPERTY, fallback);

@@ -743,7 +743,8 @@ impl MountedBundle {
                     .environment
                     .map_or(1.0, crate::SurfaceEnvironment::effective_hud_scale),
                 view,
-                percent_basis: view.size[0].min(view.size[1]),
+                basis: fret_core::layout::PercentBasis::MinEdge,
+                bounds: view.size,
             };
             let mut length = |key| {
                 let prop = self.directive_property(node, key)?;

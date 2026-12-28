@@ -609,6 +609,7 @@ pub(super) struct LayoutNode {
     pub(super) authored_direction: super::LayoutDirection,
     pub(super) parent: Option<NodeId>,
     pub(super) measured: Layout,
+    pub(super) uniform_border: f32,
     pub(super) post: PostState,
     pub(super) contents: bool,
     pub(super) flags: LayoutFlags,
@@ -623,6 +624,7 @@ impl Default for LayoutNode {
             authored_direction: super::LayoutDirection::Inherit,
             parent: None,
             measured: Layout::default(),
+            uniform_border: 0.,
             post: PostState::default(),
             contents: false,
             flags: LayoutFlags::empty(),
@@ -2109,6 +2111,17 @@ impl Solve<'_> {
         });
         let settled = input.run_mode == RunMode::PerformLayout;
         if settled {
+            if let Some(uniform) = self
+                .layout_calcs
+                .get(node)
+                .and_then(|t| t.border_lengths(node))
+                .and_then(|edges| edges[0])
+            {
+                self.nodes[node].uniform_border = uniform
+                    .resolve_or_zero(input.parent_size.width, |handle, basis| {
+                        self.resolve_calc_value(handle, basis)
+                    });
+            }
             let has_box = visible && !self.nodes[node].contents;
             let flags = &mut self.nodes[node].flags;
             flags.set(LayoutFlags::EXTRINSIC_WIDTH, has_box && query_axes[0]);

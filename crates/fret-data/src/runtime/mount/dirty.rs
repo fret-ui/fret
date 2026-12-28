@@ -449,6 +449,12 @@ impl Link<'_> {
         if matches!(binding.pool, 1 | 2 | 4 | 5) {
             push(&mut self.readers.env, target);
         }
+        if binding.key.builtin() == Some(fret_loader::schema::BuiltinProp::TextStyle)
+            && binding.pool != 5
+        {
+            // Parameter handles keep their address when only the consuming scope changes.
+            self.theme(scope, target);
+        }
         for address in typography::metric_tokens(bundle, binding) {
             self.token(address, scope, target);
         }

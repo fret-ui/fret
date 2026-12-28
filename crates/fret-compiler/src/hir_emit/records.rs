@@ -603,6 +603,11 @@ impl Owner<'_, '_> {
         }
         if let Some(e) = p.state_initializer.or(p.default) {
             let mut value = self.expr(e, Some(ty))?;
+            if Some(ty) == self.image.text_style_ty
+                && let Some(handle) = metrics::style_selection(&value)
+            {
+                value = handle;
+            }
             // Preserve the declared nullable backing type separately from the
             // initializer. Null is a singleton in the expression ABI.
             if p.state_initializer.is_some() && ty & NULLABLE_TYPE_BIT != 0 {
@@ -1131,6 +1136,12 @@ impl Owner<'_, '_> {
         }
         let is_param = param.is_some();
         if !is_param
+            && fret_loader::schema::BuiltinProp::from_name(label)
+                .is_some_and(|p| p.domain() == fret_loader::schema::PropertyDomain::Insets)
+        {
+            expr = self.normalize_insets(label, expr)?;
+        }
+        if !is_param
             && expr.ty & !NULLABLE_TYPE_BIT == TY_LENGTH_ID
             && let Some((tag, _, _, _)) = node.as_ref()
         {
@@ -1239,9 +1250,18 @@ impl Owner<'_, '_> {
                 return Ok(());
             }
         }
-        if !is_param
-            && label == "text_style"
-            && matches!(expr.kind, E::Branch { .. })
+        // Token-backed styles travel as a single address across each parameter boundary.
+        // Keep direct property loads eligible for the static metric pool.
+        if (is_param && param == self.image.text_style_ty
+            || !is_param
+                && label == "text_style"
+                && !matches!(
+                    expr.kind,
+                    E::Load {
+                        opcode: OP_LOAD_TOKEN,
+                        ..
+                    }
+                ))
             && let Some(selection) = metrics::style_selection(&expr)
         {
             expr = selection;
@@ -2869,7 +2889,10 @@ impl Owner<'_, '_> {
             let root = self.start(tag, Some(name));
             (root, self.expr_with_split(value, ty, Some(root))?)
         };
-        if self.origin.local.kind == ItemKind::Skin && tag == Tag::Let {
+        if tag == Tag::Let
+            && (self.origin.local.kind == ItemKind::Skin
+                || Some(v.ty) == self.image.text_style_ty && metrics::style_selection(&v).is_some())
+        {
             self.locals.insert(name.into(), v);
             return self.end(root);
         }

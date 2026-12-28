@@ -1491,6 +1491,66 @@ impl Owner<'_, '_> {
         })
     }
 
+    fn pack_insets(ty: u16, mut values: Vec<(String, Expr)>) -> Result<Expr> {
+        let mut slots: [Option<Expr>; 4] = Default::default();
+        // Axis defaults precede individual overrides, independent of source order.
+        values.sort_by_key(|(key, _)| !matches!(key.as_str(), "x" | "y"));
+        for (name, value) in values {
+            for &index in fret_loader::schema::BuiltinProp::inset_slots(&name).ok_or(INVALID)? {
+                *slots.get_mut(index).ok_or(INVALID)? = Some(value.clone());
+            }
+        }
+        let slots = slots
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (
+                    i as u16,
+                    v.unwrap_or_else(|| bits(TY_LENGTH_ID, length_bits(LEN_TAG_PX, 0.))),
+                )
+            })
+            .collect();
+        Ok(Expr {
+            ty,
+            kind: E::Composite { slots },
+        })
+    }
+    pub(super) fn normalize_insets(&mut self, key: &str, value: Expr) -> Result<Expr> {
+        if matches!(value.ty, TY_LENGTH_ID | TY_NULL_LITERAL) {
+            return Ok(value);
+        }
+        let ty = self.image.record_layout(key, Vec::new())?;
+        if ty == value.ty {
+            return Ok(value);
+        }
+        if let E::Branch { condition, yes, no } = value.kind {
+            return Ok(branch(
+                *condition,
+                self.normalize_insets(key, *yes)?,
+                self.normalize_insets(key, *no)?,
+            ));
+        }
+        let shape = self.image.types.get(value.ty).ok_or(INVALID)?;
+        let fields = shape
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, (name, t))| {
+                Ok((
+                    name.clone(),
+                    Expr {
+                        ty: *t,
+                        kind: E::Field {
+                            receiver: Box::new(value.clone()),
+                            index: short(i)?,
+                            optional: false,
+                        },
+                    },
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Self::pack_insets(ty, fields)
+    }
     fn record(&mut self, args: &[HirArg], ty: u16) -> Result<Expr> {
         let mut fields = BTreeMap::new();
         let mut spread = BTreeMap::new();
@@ -1540,18 +1600,12 @@ impl Owner<'_, '_> {
                 .eq(["bottom", "end", "start", "top"]);
         let split = anonymous && nominal.members.iter().any(|m| m.0 == "max_split");
         if insets {
-            for (alias, targets) in [
-                ("left", &["start"][..]),
-                ("right", &["end"]),
-                ("x", &["start", "end"]),
-                ("y", &["top", "bottom"]),
-            ] {
-                if let Some(e) = fields.remove(alias) {
-                    for &key in targets {
-                        fields.entry(key).or_insert(e);
-                    }
-                }
+            let mut values = Vec::new();
+            for (name, expr) in fields {
+                values.push((name.to_owned(), self.expr(expr, Some(TY_LENGTH_ID))?));
             }
+            values.extend(spread);
+            return Self::pack_insets(ty, values);
         }
         let shadow = nominal.members.iter().any(|(name, _)| name == "blur");
         let mut slots = Vec::new();
@@ -1571,7 +1625,7 @@ impl Owner<'_, '_> {
                 value
             } else if split && t == TY_RATIO_ID {
                 bits(t, 0.5_f64.to_bits())
-            } else if insets || split {
+            } else if split {
                 bits(
                     t,
                     length_bits(LEN_TAG_PX, if name == "max_split" { f32::MAX } else { 0. }),
@@ -2361,7 +2415,24 @@ impl Owner<'_, '_> {
                 "fit_content" => Some(TY_LENGTH_ID),
                 "repeat" if idx == 0 => Some(TY_INT_ID),
                 "minmax" | "repeat" | "auto_fill" | "auto_fit" => Some(TY_TRACK_SIZE_ID),
-                "clamp" if want == Some(TY_SIZE_SPEC_ID) => Some(TY_SIZE_SPEC_ID),
+                "clamp" if want == Some(TY_SIZE_SPEC_ID) => match idx {
+                    1 if self
+                        .image
+                        .typed
+                        .get(&self.origin)
+                        .and_then(|body| {
+                            body.operand_types
+                                .get(sema::unwrap_group(self.body, e).index())
+                        })
+                        .copied()
+                        .flatten()
+                        == Some(sema::types::PrimitiveType::Size) =>
+                    {
+                        Some(TY_SIZE_SPEC_ID)
+                    }
+                    2 => Some(crate::model::types::nullable(TY_LENGTH_ID)),
+                    _ => Some(TY_LENGTH_ID),
+                },
                 "min" | "max" | "clamp" if matches!(want, Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID)) => {
                     Some(TY_LENGTH_ID)
                 }

@@ -604,6 +604,201 @@ pub(crate) fn verify_template_rom(
     bytes.is_empty().then_some(summary).ok_or(INVALID)
 }
 
+// Read only the fixed-layout slice needed by the property verifier. All offsets
+// are relative to the type section, including when it follows the template.
+fn verify_record_layout(
+    prop: crate::schema::BuiltinProp,
+    ty: u16,
+    types: SafeBytes<'_>,
+) -> Result<(), LoadError> {
+    use crate::{FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT, NominalTypeKind, schema::BuiltinProp};
+    let base = ty & !NULLABLE_TYPE_BIT;
+    if base < FIRST_NOMINAL_TYPE_ID
+        || (prop != BuiltinProp::TextStyle && prop.record_fields().is_none())
+    {
+        return Ok(());
+    }
+    let total = types.u32_le(0).ok_or(INVALID)? as usize;
+    let headers = SafeBytes(
+        types
+            .slice(16, total.checked_mul(12).ok_or(INVALID)?)
+            .ok_or(INVALID)?,
+    );
+    let children = SafeBytes(
+        types
+            .slice(
+                16 + headers.0.len(),
+                (types.u32_le(4).ok_or(INVALID)? as usize)
+                    .checked_mul(2)
+                    .ok_or(INVALID)?,
+            )
+            .ok_or(INVALID)?,
+    );
+    let mut id = base;
+    // Shadow layers travel as either a single record or a list of records.
+    for depth in 0..=1 {
+        let index = usize::from(id.checked_sub(FIRST_NOMINAL_TYPE_ID).ok_or(INVALID)?);
+        let header = SafeBytes(headers.slice(index * 12, 12).ok_or(INVALID)?);
+        let kind = header
+            .u8_at(0)
+            .and_then(NominalTypeKind::from_u8)
+            .ok_or(INVALID)?;
+        let first = header.u32_le(4).ok_or(INVALID)? as usize;
+        let count = header.u16_le(8).ok_or(INVALID)?;
+        let child = |i: u16| children.u16_le(first.checked_add(usize::from(i))?.checked_mul(2)?);
+        if depth == 0
+            && prop == BuiltinProp::BoxShadow
+            && kind == NominalTypeKind::List
+            && count == 1
+        {
+            // Fixed-width shadow stacks pad absent layers with null.
+            id = child(0).ok_or(INVALID)? & !NULLABLE_TYPE_BIT;
+            continue;
+        }
+        return (kind == NominalTypeKind::Struct && prop.accepts_record_layout(count, child))
+            .then_some(())
+            .ok_or(INVALID);
+    }
+    Err(INVALID)
+}
+
+/// Cross-reference property bindings after the symbol and DAG sections have
+/// both been located. Replay the verified preorder using a bounded host stack.
+pub(crate) fn verify_template_bindings(
+    mut bytes: &[u8],
+    count: u32,
+    symbols: &[u8],
+    dags: &[u8],
+    types: &[u8],
+) -> Result<(), LoadError> {
+    use crate::schema::BuiltinProp;
+    let string = |id: u32| -> Option<&str> {
+        let pool = SafeBytes(symbols);
+        let n = pool.u32_le(0)?;
+        if id >= n {
+            return None;
+        }
+        let index = 32usize.checked_add((id as usize).checked_mul(8)?)?;
+        let start = 32usize.checked_add((n as usize).checked_mul(8)?)?;
+        let text = SafeBytes(pool.slice(start, pool.u32_le(4)? as usize)?);
+        core::str::from_utf8(text.slice(
+            pool.u32_le(index)? as usize,
+            pool.u32_le(index + 4)? as usize,
+        )?)
+        .ok()
+    };
+    // Private helper templates can precede their wrapper in the owner table.
+    // Track both sides of a root delegation without rescanning a caller per bound.
+    let mut delegated = std::collections::BTreeSet::new();
+    let mut needs_controller = std::collections::BTreeSet::new();
+    take(&mut bytes, 1, 16)?;
+    for _ in 0..count {
+        let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
+        let mut records = bytes;
+        let mut tree = RomTree::new(&mut bytes, owner.binding_count)?;
+        for _ in 0..tree.record_count() {
+            tree.read_record()?;
+        }
+        let bindings = take(&mut bytes, owner.binding_count, ROM_BINDING_LEN)?
+            .0
+            .as_chunks::<ROM_BINDING_LEN>()
+            .0;
+        let mut tree = RomTree::new(&mut records, owner.binding_count)?;
+        let mut wrapper = None;
+        let mut hosts = [(0usize, None); MAX_TREE_DEPTH];
+        let mut depth = 0;
+        for index in 0..tree.record_count() {
+            while depth > 0 && hosts.get(depth - 1).ok_or(INVALID)?.0 <= index {
+                depth -= 1;
+            }
+            let r = tree.read_record()?;
+            if r.tag == RomRecordTag::WrapsClause && depth == 0 {
+                wrapper = Some(string(r.symbol).ok_or(INVALID)?);
+                continue;
+            }
+            if r.tag == RomRecordTag::Node {
+                let host = if r.flags & ROM_NODE_COMPONENT == 0 {
+                    Some(r.symbol)
+                } else {
+                    if depth == 0 && wrapper.is_some_and(|tag| BuiltinProp::Min.accepts_host(tag)) {
+                        let callee = u32::from_le_bytes(*r.payload.first().ok_or(INVALID)?);
+                        delegated.insert(u16::try_from(callee).map_err(|_| INVALID)?);
+                    }
+                    None
+                };
+                *hosts.get_mut(depth).ok_or(INVALID)? = (r.end, host);
+                depth += 1;
+                continue;
+            }
+            if !matches!(r.tag, RomRecordTag::Actual | RomRecordTag::Property) || depth == 0 {
+                continue;
+            }
+            let Some(host) = hosts.get(depth - 1).ok_or(INVALID)?.1 else {
+                continue;
+            };
+            for &reference in r.refs {
+                let host = string(host).ok_or(INVALID)?;
+                let binding = SafeBytes(
+                    bindings
+                        .get(u32::from_le_bytes(reference) as usize)
+                        .ok_or(INVALID)?,
+                );
+                let key = string(binding.u32_le(0).ok_or(INVALID)?).ok_or(INVALID)?;
+                let Some(prop) = BuiltinProp::from_name(key) else {
+                    continue;
+                };
+                let id = binding.u32_le(4).ok_or(INVALID)? as usize;
+                let dag = SafeBytes(dags);
+                let n = dag.u32_le(0).ok_or(INVALID)? as usize;
+                if id >= n {
+                    return Err(INVALID);
+                }
+                let offset = 16usize
+                    .checked_add(id.checked_mul(16).ok_or(INVALID)?)
+                    .ok_or(INVALID)?;
+                let desc = SafeBytes(dag.slice(offset, 16).ok_or(INVALID)?);
+                let ty = binding.u16_le(10).ok_or(INVALID)?;
+                if desc.u16_le(6) != Some(ty)
+                    || desc.u16_le(10) != Some(owner.id)
+                    || desc.u8_at(8) != binding.u8_at(12)
+                {
+                    return Err(INVALID);
+                }
+                if binding.u8_at(12) != Some(crate::TAINT_PUBLIC) {
+                    continue;
+                }
+                verify_record_layout(prop, ty, SafeBytes(types))?;
+                let first = desc.u32_le(0).ok_or(INVALID)? as usize;
+                let start = n
+                    .checked_mul(16)
+                    .and_then(|v| v.checked_add(16))
+                    .and_then(|v| v.checked_add(first.checked_mul(8)?))
+                    .ok_or(INVALID)?;
+                let ops = dag
+                    .slice(start, usize::from(desc.u16_le(4).ok_or(INVALID)?) * 8)
+                    .ok_or(INVALID)?;
+                // A delegated root's controller is resolved by the caller at mount.
+                if matches!(prop, BuiltinProp::Min | BuiltinProp::Max)
+                    && depth == 1
+                    && wrapper.is_none()
+                    && !prop.accepts_host(host)
+                {
+                    needs_controller.insert(owner.id);
+                    if !prop.accepts_numeric_bound(ty) {
+                        return Err(INVALID);
+                    }
+                } else if !prop.accepts_binding(host, wrapper.filter(|_| depth == 1), ty, ops) {
+                    return Err(INVALID);
+                }
+            }
+        }
+    }
+    needs_controller
+        .is_subset(&delegated)
+        .then_some(())
+        .ok_or(INVALID)
+}
+
 /// Cross-checks every `ROM_STATE_SCOPE_IMPORTED_CONSUMER` in an already-verified `0x0B TemplateRom`
 /// against a verified `0x10 StateScopeTable`, ensuring non-dangling IDs and
 /// `STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE` (`P1-6`).

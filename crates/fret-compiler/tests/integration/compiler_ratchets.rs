@@ -1926,3 +1926,318 @@ fn opaque_style_projection_cannot_escape_through_option_or_spread() {
         );
     }
 }
+
+#[test]
+fn upper_bound_rejects_nullable_tests_and_patterns() {
+    for source in [
+        "export component Main(cap:UpperBound) { match cap { null => { row() } _ => { col() } } }",
+        "fn empty<T>(x:T)->Bool = match x { null => true, _ => false }\nexport component Main(cap:UpperBound){row(visible:empty(cap))}",
+    ] {
+        rejects(&package("app", source), "E205", "UpperBound");
+    }
+    rejects(
+        &package(
+            "app",
+            "export component Main(cap:UpperBound) {row(visible:cap == true)}",
+        ),
+        "E205",
+        "comparison",
+    );
+    for expr in [
+        "cap == n",
+        "n != cap",
+        "match cap { null => false, _ => true }",
+        "match (cap, b) { (null, _) => false, _ => true }",
+    ] {
+        rejects(
+            &package(
+                "app",
+                &format!(
+                    "export component Main(cap: UpperBound,n: Length?,b: Bool) {{ row(visible: {expr}) }}"
+                ),
+            ),
+            "E205",
+            "UpperBound",
+        );
+    }
+}
+#[test]
+fn arithmetic_requires_present_compatible_operands() {
+    for expr in ["-x", "x + 2dp", "1dp + true", "1dp + 1", "2dp * x"] {
+        rejects(
+            &package(
+                "app",
+                &format!("export component Main(x: Length?) {{ row(gap: {expr}) }}"),
+            ),
+            "E205",
+            "",
+        );
+    }
+    clean(&package(
+        "app",
+        "export component Main(x: Length?) { row(gap: (x ?? 0dp) + 2dp) }",
+    ));
+}
+#[test]
+fn interpolation_requires_non_percent_endpoints() {
+    clean(&package(
+        "app",
+        "export component Main(t:Number){row(scale:lerp(0,1,t),scale_x:remap(t,0,1,0,2),gap:lerp(0,10dp,t))}",
+    ));
+    for expr in [
+        "lerp(10%,50%,t)",
+        "remap(t,0,1,10%,50%)",
+        "lerp(x,2dp,t)",
+        "lerp(id(10%),2dp,t)",
+    ] {
+        rejects(
+            &package(
+                "app",
+                &format!(
+                    "fn id<T>(x:T)->T = x\nexport component Main(t: Number,x:Length) {{ row(gap: {expr}) }}"
+                ),
+            ),
+            "E205",
+            "NonPercentLength",
+        );
+    }
+}
+#[test]
+fn zero_waits_for_call_constraints() {
+    for expr in [
+        "min(0,1dp)",
+        "min(1dp,0)",
+        "clamp(0,2dp,.unbounded)",
+        "pick(0,v)",
+        "pick(v,0)",
+        "pick::<Length>(0,0)",
+        "defaulted()",
+    ] {
+        clean(&package(
+            "app",
+            &format!(
+                "fn pick<T>(a:T,b:T)->T=a\nfn defaulted(a:Length=0)->Length=a\nexport component Main(v: Length) {{ let x = {expr}; row(gap:x) }}"
+            ),
+        ));
+    }
+}
+#[test]
+fn clamp_order_resolves_alias_and_zero() {
+    for expr in [
+        "clamp(lo,v,5dp)",
+        "clamp(lo + 1dp,v,10dp)",
+        "clamp(10dp,v,0)",
+        "clamp(v,2dp,8dp)",
+    ] {
+        let out = package(
+            "app",
+            &format!("export component Main(v: Length) {{ let lo = 10dp; row(gap: {expr}) }}"),
+        );
+        rejects(&out, "E215", "");
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.code == "E215" && d.suggestion.is_some())
+        );
+    }
+}
+#[test]
+fn shadow_poison_preserves_independent_layers() {
+    let out = package(
+        "app",
+        "export component Main() { let bad: Length = true; col { row(box_shadow: bad); row(box_shadow: [bad, true]) } }",
+    );
+    rejects(&out, "E205", "invalid box_shadow layer");
+    assert_eq!(
+        out.diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count(),
+        2,
+        "{:?}",
+        out.diagnostics
+    );
+}
+
+#[test]
+fn delegated_bounds_use_the_controller_contract() {
+    for expr in ["0", "lo+1", "lo"] {
+        clean(&package(
+            "app",
+            &format!(
+                "component Surface(lo: Number) {{ row(min:{expr}) {{ row @wire(headless::Slider::Track); row @wire(headless::Slider::Thumb) }} }}\nexport component App(lo: Number) wraps headless::Slider {{ Surface(lo: lo) }}"
+            ),
+        ));
+    }
+    rejects(
+        &package("app", "export component Main(lo:Number) { row(min:lo+1) }"),
+        "E205",
+        "",
+    );
+}
+
+#[test]
+fn structured_domains_reject_bad_sources_before_emit() {
+    for prop in [
+        "bg:false",
+        "text_style:true",
+        "text_style:{unknown:1}",
+        "transform:{pivot:(true,1.0)}",
+        "transform:{x:.unbounded}",
+        "line_height:12px",
+        "outline:{width:.unbounded,color:#fff}",
+        "text_outline:{width:true,color:#fff}",
+        "display:k",
+        "display:42u64",
+        "display:b ? k : .auto",
+        "outline:bad",
+        "transform:{...bad}",
+        "pad:{start:1px,left:2px}",
+        "pad:{...bad}",
+        "border:{style:.fit}",
+    ] {
+        rejects(
+            &package(
+                "app",
+                &format!(
+                    "export component Main(b:Bool) {{ let k=.fit; let bad={{width:.unbounded}}; row({prop}) }}"
+                ),
+            ),
+            "E205",
+            "",
+        );
+    }
+}
+
+#[test]
+fn loader_rejects_retargeted_builtin_bindings() {
+    use fret_compiler::blake3_128_domain;
+    use fret_loader::{
+        DOMAIN_CONTENT, DagOwnerKind, MountProfile, ROM_BINDING_LEN, RomOwnerHeader, RomTree,
+        verify_fretb_envelope,
+    };
+    for (source, from, to) in [
+        ("row(visible:true,bg:.transparent)", "visible", "bg"),
+        ("row &min(z_index:1)", "z_index", "min"),
+        (
+            "row(pad:{top:1px},text_style:{font_weight:400})",
+            "pad",
+            "text_style",
+        ),
+        (
+            "text(\"a\",key:42u64,text_style:{font_weight:400})",
+            "key",
+            "text_style",
+        ),
+    ] {
+        let out = package("app", &format!("export component Main(){{ {source} }}"));
+        clean(&out);
+        let mut bytes = out.fretb.unwrap();
+        let bundle = Bundle::verify(&bytes, BundleRole::App, None);
+        let strings = SafeBytes(bundle.require_section(SectionKind::StringAndSymPool));
+        let count = strings.u32_le(0).unwrap() as usize;
+        let symbol = |name: &str| {
+            (0..count)
+                .find(|i| {
+                    let off = strings.u32_le(32 + i * 8).unwrap() as usize;
+                    let len = strings.u32_le(36 + i * 8).unwrap() as usize;
+                    strings.slice(32 + count * 8 + off, len) == Some(name.as_bytes())
+                })
+                .unwrap() as u32
+        };
+        let mut rom = &bundle.require_section(SectionKind::TemplateRom)[16..];
+        let owner = RomOwnerHeader::read(&mut rom, DagOwnerKind::AppComponent).unwrap();
+        let mut tree = RomTree::new(&mut rom, owner.binding_count).unwrap();
+        for _ in 0..tree.record_count() {
+            tree.read_record().unwrap();
+        }
+        let slot = rom
+            .as_chunks::<ROM_BINDING_LEN>()
+            .0
+            .iter()
+            .take(owner.binding_count)
+            .find(|row| SafeBytes(*row).u32_le(0) == Some(symbol(from)))
+            .unwrap();
+        let offset = slot.as_ptr() as usize - bytes.as_ptr() as usize;
+        let dest = symbol(to).to_le_bytes();
+        bytes[offset..offset + 4].copy_from_slice(&dest);
+        let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
+        bytes[48..64].copy_from_slice(&digest);
+        assert!(
+            verify_fretb_envelope(
+                &bytes,
+                None,
+                &MountProfile::default(),
+                blake3_128_domain,
+                |_, _| false
+            )
+            .is_err(),
+            "{from} -> {to}"
+        );
+    }
+}
+
+#[test]
+fn property_domain_matrix_rejects_incompatible_sources() {
+    use fret_loader::schema::{BuiltinProp, PropertyDomain as D};
+    for (domain, host, key, value) in [
+        (D::Size, "row", "w", "true"),
+        (D::Number, "row", "scale", "true"),
+        (D::Keyword, "row", "display", "42u64"),
+        (D::Record, "row", "outline", "false"),
+        (D::Toggle, "row", "wrap", "2dp"),
+        (D::Int, "row", "z_index", "true"),
+        (D::Bool, "row", "visible", "2dp"),
+        (D::Length, "row", "gap", "true"),
+        (D::Insets, "row", "pad", "true"),
+        (D::Skin, "row", "skin", "true"),
+        (D::Paint, "row", "bg", "true"),
+        (D::Opacity, "row", "opacity", "true"),
+        (D::Color, "row", "border_color", "true"),
+        (D::Gradient, "row", "border_gradient", "true"),
+        (D::Radius, "row", "radius", "true"),
+        (D::Ratio, "row", "corner_smoothing", "true"),
+        (D::Shadows, "row", "box_shadow", "true"),
+        (D::Contextual, "row", "clip_path", "true"),
+        (D::String, "row", "lang", "true"),
+        (D::Angle, "row", "rotate", "true"),
+        (D::RatioScale, "row", "line_height", "12px"),
+        (D::TextStyle, "row", "text_style", "true"),
+        (D::References, "row", "labelled_by", "true"),
+        (D::U64, "row", "forward_focus", "true"),
+        (D::Cursor, "row", "cursor", "true"),
+        (D::Key, "row", "key", "true"),
+        (D::Tracks, "grid", "cols", "true"),
+        (D::Tolerance, "grid_lanes", "fit_tolerance", "true"),
+        (D::RichText, "rich_text", "rich", "true"),
+        (D::AssetImage, "image", "src", "true"),
+        (D::AssetIcon, "icon", "icon", "true"),
+    ] {
+        assert_eq!(
+            BuiltinProp::from_name(key).map(BuiltinProp::domain),
+            Some(domain)
+        );
+        let source = format!("export component Main(){{ {host}({key}:{value}) }}");
+        let out = package("app", &source);
+        let code = if domain == D::Skin { "E416" } else { "E205" };
+        assert!(out.fretb.is_none(), "{source}");
+        assert!(
+            out.diagnostics.iter().any(|d| d.code == code
+                && d.severity == Severity::Error
+                && d.span.is_some_and(|(start, end)| start < end)),
+            "{source}: {:?}",
+            out.diagnostics
+        );
+    }
+    // These two domains occur in signatures without a standalone property.
+    for ty in ["UpperBound", "Duration"] {
+        rejects(
+            &package(
+                "app",
+                &format!("export component Main(){{ let bad:{ty}=true; row }}"),
+            ),
+            "E205",
+            ty,
+        );
+    }
+}

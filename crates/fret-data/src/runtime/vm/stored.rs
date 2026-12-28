@@ -141,6 +141,7 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             && let Some(items) = Arc::get_mut(list)
         {
             match slot.get()? {
+                Payload::Collection(Collection::TextStyle(..)) => {}
                 Payload::Collection(collection)
                     if !matches!(collection, Collection::Ui(value) if value.as_vector().is_some())
                         && self.read.collection_len(slot)? == items.len() =>
@@ -290,6 +291,9 @@ impl<'a, T: ResolveText> Encoder<'_, 'a, T> {
             Payload::Gradient(gradient) => encode_gradient(gradient.project(read)?),
             Payload::Span(span) => self.span(span, next)?,
             Payload::Rich(_) => self.rich(slot, next)?,
+            Payload::Collection(Collection::TextStyle(_, _, address)) if !action => {
+                UiValue::U64(address)
+            }
             Payload::Collection(Collection::Ui(value))
                 if !action && value.as_vector().is_some() =>
             {

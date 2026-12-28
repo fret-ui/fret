@@ -504,3 +504,17 @@ async fn wrapper_rewrite_handles_semicolon_calls_private_part_mappings_and_colli
     assert!(text.contains("export part child_caption = caption"), "{text}");
     assert!(!text.contains("; {"), "{text}");
 }
+
+#[tokio::test]
+async fn clamp_order_fix_swaps_only_operand_spans() {
+    let (_directory,root)=temp_workspace();
+    let file=uri(&root.join("bounds.fret"));
+    let mut lsp=Session::new(&root).await;
+    let source="@fret(1)\nexport component Main(v:Length){row(gap:clamp(v, 2dp, 8dp))}\n";
+    lsp.open(&file,1,source).await;
+    let diagnostics=lsp.diagnostics(&file,Some(1)).await;
+    let issue=diagnostics.iter().find(|d|d["code"]=="E215").unwrap_or_else(||panic!("{diagnostics:?}"));
+    let result=lsp.request("textDocument/codeAction",json!({"textDocument":{"uri":file},"range":issue["range"],"context":{"diagnostics":[issue]}})).await;
+    let edits=&result[0]["edit"]["documentChanges"][0]["edits"];
+    assert_eq!(edits[0]["newText"],"2dp","{result}");assert_eq!(edits[1]["newText"],"v");
+}

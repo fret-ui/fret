@@ -596,7 +596,8 @@ fn animation(
     let units = PixelUnits {
         density: key.density,
         view,
-        percent_basis: 0.0,
+        basis: fret_core::layout::PercentBasis::MinEdge,
+        bounds: [0.; 2],
     };
     let mod_blur_limit = input.layer.map(|layer| layer.summary.max_blur_radius_dp);
     for point in &frames.frames {
@@ -987,9 +988,13 @@ fn sample(
                 _ => return None,
             }
         }
-        P::TranslateX | P::TranslateY | P::TranslateZ | P::Perspective => {
-            units.value_pixels(value)?
-        }
+        P::TranslateX => units
+            .with_basis(fret_core::layout::PercentBasis::Width)
+            .value_pixels(value)?,
+        P::TranslateY => units
+            .with_basis(fret_core::layout::PercentBasis::Height)
+            .value_pixels(value)?,
+        P::TranslateZ | P::Perspective => units.value_pixels(value)?,
         P::OriginX => style::number(value.field(0).unwrap_or(value))?,
         P::OriginY => style::number(value.field(1).unwrap_or(value))?,
         _ => style::number(value)?,

@@ -20,6 +20,36 @@ const SHAPE: &str = "action.payload-shape";
 const TYPE: &str = "action.payload-type";
 
 pub(crate) fn decorate(index: &Index, issue: &mut Diagnostic) -> Option<Location> {
+    if issue.code == "E215" {
+        let uri = AssetUri::new(&issue.uri).ok()?;
+        let document = index.semantic(&uri)?;
+        let source = index.source(&uri)?;
+        if issue.version.as_deref() != Some(source.version()) {
+            return None;
+        }
+        let node = context(document, issue.span.start);
+        let call = ancestors(&node).find_map(|n| {
+            fret_syntax::ast::CallExpr::cast(n.clone())
+                .filter(|call| spelling(call.syntax()).1 == issue.span)
+        })?;
+        let args = call
+            .arguments()
+            .map(|arg| Some(spelling(arg.value()?.syntax()).1))
+            .collect::<Option<Vec<_>>>()?;
+        let [first, middle, last] = args.as_slice() else {
+            return None;
+        };
+        let other = match issue.message.as_str() {
+            "clamp minimum exceeds maximum" => last,
+            "clamp expects minimum, value, maximum" => middle,
+            _ => return None,
+        };
+        let text = |span: &ByteSpan| source.text().get(span.start..span.end);
+        issue.edits = vec![edit(*first, text(other)?), edit(*other, text(first)?)];
+        issue.fix = Some("Swap clamp arguments".into());
+        issue.applicability = Some(Applicability::MachineApplicable);
+        return None;
+    }
     let message = issue
         .message
         .split_once(": expected ")

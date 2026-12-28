@@ -1174,3 +1174,19 @@ async fn sema_poison_has_one_precise_range_and_recovers_on_edit() {
     let issues = lsp.diagnostics(&file, Some(2)).await;
     assert!(!issues.iter().any(|d| d["severity"] == 1), "{issues:?}");
 }
+
+#[tokio::test]
+async fn layout_bounds_never_recover_controller_docs() {
+    let (_directory,root)=temp_workspace();
+    let mut lsp=Session::new(&root).await;
+    for (name,extra) in [("valid",""),("partial",",gap: 1dp + ")] {
+        let file=uri(&root.join(format!("{name}.fret")));
+        let source=format!("@fret(1)\nexport component Main() {{ row(min: 1{extra}) }}\n");
+        lsp.open(&file,1,&source).await;
+        let at=source.find("min:").unwrap()+2;
+        let hover=lsp.request_at("textDocument/hover",&file,&source,at).await;
+        assert!(!hover.to_string().contains("Numeric controller"),"{hover}");
+        let items=lsp.request_at("textDocument/completion",&file,&source,at).await;
+        assert!(items.as_array().unwrap().iter().all(|item| item["label"]!="min"),"{items}");
+    }
+}
