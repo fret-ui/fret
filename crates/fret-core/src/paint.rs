@@ -745,13 +745,21 @@ impl<'a> EditorPaintContext<'a> {
 
     /// Strokes the inside of a rectangle.
     pub fn stroke_rect(&mut self, rect: Rect, width: f32, color: Color) {
+        self.stroke_rounded_rect(rect, 0., width, color);
+    }
+
+    /// Strokes the inside of a rounded rectangle, preserving the outer radius.
+    pub fn stroke_rounded_rect(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
         if width.is_finite() && width > 0.0 && self.record(rect, color.a) {
             self.out.push_quad(
                 rect,
                 Color::TRANSPARENT,
                 BorderWidths::all(width),
                 self.state.opacity,
-                QuadPaint::default().with(|p| p.border_color = color),
+                QuadPaint::default().with(|p| {
+                    p.border_color = color;
+                    p.corners = Corners::all(radius.max(0.));
+                }),
             );
         }
     }

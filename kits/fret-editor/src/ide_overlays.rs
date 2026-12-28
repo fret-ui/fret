@@ -350,6 +350,13 @@ impl CompletionSession {
     pub fn selected(&self) -> Option<&CompletionItem> {
         self.item(self.selected)
     }
+    pub(crate) fn select_row(&mut self, row: usize) -> bool {
+        if row >= self.matches.len() {
+            return false;
+        }
+        self.selected = row;
+        true
+    }
     /// Moves within the visible list, clamping at either end.
     pub fn navigate(&mut self, key: IdeKey, page_size: usize) -> bool {
         let step = match key {
@@ -403,11 +410,19 @@ pub struct HoverCard {
 }
 
 /// Borrowed native portal content in surface coordinates.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OverlaySnapshot<'a, T: ?Sized> {
     pub(crate) anchor: Rect,
     pub(crate) content: &'a T,
     pub(crate) token: Option<Range<usize>>,
+}
+impl<T: ?Sized> std::fmt::Debug for OverlaySnapshot<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OverlaySnapshot")
+            .field("anchor", &self.anchor)
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
 }
 impl<'a, T: ?Sized> OverlaySnapshot<'a, T> {
     /// Live anchor for positioning the portal.
@@ -475,7 +490,7 @@ impl InlayHint {
             ..Self::default()
         }
     }
-    pub(crate) fn ink(&self, theme: crate::EditorSurfaceTheme) -> fret_render::Color {
+    pub(crate) fn ink(&self, theme: crate::EditorTheme) -> fret_render::Color {
         if self.themed {
             theme.inlay_ink
         } else {
@@ -516,7 +531,7 @@ impl SnippetSession {
     pub fn active(&self) -> bool {
         !self.stops.is_empty()
     }
-    pub fn advance(&mut self) -> Option<SelectionSet> {
+    pub fn advance(&mut self, rope: &crate::Rope) -> Option<SelectionSet> {
         let index = self
             .stops
             .iter()
@@ -530,7 +545,7 @@ impl SnippetSession {
             selected.push((SelectionRange::new(s.range.start, s.range.end), *primary));
             false
         });
-        let selection = SelectionSet::normalize_tagged_heap(selected);
+        let selection = crate::tagged_selection(rope, selected);
         self.linked = (index != 0 && !selection.is_single()).then(|| selection.clone());
         Some(selection)
     }

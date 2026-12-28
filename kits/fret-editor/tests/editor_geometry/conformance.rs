@@ -19,7 +19,7 @@ fn styled_node(
 }
 
 fn check_boundary(
-    layout: &EditorGeometry,
+    layout: &MountedLeafGeometry,
     key: EditorLeafKey,
     byte: usize,
     line: usize,
@@ -131,7 +131,7 @@ fn bidi_crlf_cjk_and_unicode_grapheme_boundaries() {
 
 #[test]
 fn tight_lines_and_mixed_height_objects_use_their_own_rows() {
-    let mut b = EditorGeometryBuilder::new(REV);
+    let mut b = MountedLeafGeometryBuilder::new(REV);
     b.push_inline(TITLE, Rect::new(0., 0., 10., 4.), 3., Direction::Ltr)
         .unwrap();
     b.push_inline(CHIP, Rect::new(10., 0., 20., 20.), 14., Direction::Ltr)
@@ -158,7 +158,7 @@ fn tight_lines_and_mixed_height_objects_use_their_own_rows() {
         120.,
         TextStyle::default().with(|s| s.line_height = LineHeight::Absolute(8.)),
     );
-    let mut b = EditorGeometryBuilder::new(REV);
+    let mut b = MountedLeafGeometryBuilder::new(REV);
     b.push_text(TITLE, &tree, node, &mut cache).unwrap();
     let layout = b.build();
     for line in 0..3 {
@@ -177,7 +177,7 @@ fn tight_lines_and_mixed_height_objects_use_their_own_rows() {
 
 #[test]
 fn extreme_coordinates_clamp_to_exact_edges_and_reject_lost_extents() {
-    let mut b = EditorGeometryBuilder::new(REV);
+    let mut b = MountedLeafGeometryBuilder::new(REV);
     for bounds in [
         Rect::new(0., 16_777_216., 2., 1.),
         Rect::new(16_777_216., 0., 1., 2.),
@@ -225,7 +225,7 @@ fn hidden_source_rejected_before_any_callback_or_mutation() {
         TextStyle::default().with(|s| s.reveal = RevealLimit::Ratio(0.5)),
     ] {
         let (tree, node, mut cache) = styled_node("one two three four", 40., style);
-        let mut b = EditorGeometryBuilder::new(REV);
+        let mut b = MountedLeafGeometryBuilder::new(REV);
         b.push_inline(CHIP, BOX, 14., Direction::Ltr).unwrap();
         let before = b.clone();
         assert_eq!(
@@ -247,7 +247,7 @@ fn hidden_source_rejected_before_any_callback_or_mutation() {
             s.max_lines = std::num::NonZeroU32::new(1);
         }),
     );
-    EditorGeometryBuilder::new(REV)
+    MountedLeafGeometryBuilder::new(REV)
         .push_text(TITLE, &tree, node, &mut cache)
         .unwrap();
 }
@@ -259,7 +259,7 @@ fn collapsed_spaces_share_a_single_soft_wrap() {
         16.,
         TextStyle::default().with(|s| s.white_space = WhiteSpace::Normal),
     );
-    let mut b = EditorGeometryBuilder::new(REV);
+    let mut b = MountedLeafGeometryBuilder::new(REV);
     b.push_text(TITLE, &tree, node, &mut cache).unwrap();
     let layout = b.build();
     for byte in 2..=5 {
@@ -312,7 +312,7 @@ fn focused_single_line_and_multiline_ime_match_the_scanned_carets() {
                 Some(fret_core::Utf16Range::new(units, units))
             );
             let query = tree.ime_query(node, &mut cache).unwrap();
-            let mut b = EditorGeometryBuilder::new(REV);
+            let mut b = MountedLeafGeometryBuilder::new(REV);
             b.push_text(TITLE, &tree, node, &mut cache).unwrap();
             let caret = b
                 .build()
@@ -343,7 +343,7 @@ fn invalid_late_caret_rolls_back_the_joined_row_and_stops() {
         })
         .unwrap();
     assert!(first_valid && lost_width);
-    let mut builder = EditorGeometryBuilder::new(REV);
+    let mut builder = MountedLeafGeometryBuilder::new(REV);
     builder.push_inline(CHIP, BOX, 12., Direction::Ltr).unwrap();
     let before = builder.clone();
     assert_eq!(

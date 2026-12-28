@@ -1,0 +1,1149 @@
+//! Prepare geometry once, then expose only read-only frame queries.
+use super::*;
+#[path = "transform.rs"]
+mod transform;
+use fret_core::{
+    layout::Length,
+    text::{
+        FontStyle, FontWeight, LineHeight, OverflowWrap, ParagraphPaintSpan, ParagraphPaintStyle,
+        ParagraphShapeRequest, WhiteSpace,
+    },
+};
+use std::collections::BTreeMap;
+use transform::{leading_indent_columns, paint_spans, transform};
+#[derive(Default)]
+pub(super) struct LayoutWork {
+    column_widths: Vec<f32>,
+    style: Option<TextStyle>,
+    navigation: ShapedParagraphCache,
+    bracket_scratch: BracketScratch,
+    pub bracket_key: Option<(u64, usize, &'static str)>,
+    bracket: Option<[usize; 2]>,
+    pub custom_width: f32,
+    pub seek: Option<usize>,
+    spacers: Vec<BlockSpacer>,
+    lines: Vec<Range<usize>>,
+    text: String,
+    map: TransformMap,
+    metrics: Vec<ParagraphMetricSpan>,
+    features: BTreeMap<u32, fret_core::text::FontFeatureSettings>,
+    probe: ShapedParagraph,
+    pub line_widths: BTreeMap<usize, f64>,
+    chunks: BTreeMap<usize, Vec<Chunk>>,
+    pub queue: OffViewportMeasureQueue,
+    width: Option<f32>,
+    pub move_tagged: Vec<(SelectionRange, bool)>,
+    pub standalone: Vec<(Rect, fret_render::Color)>,
+    pub minimap: MinimapRenderer,
+    paint: transform::PaintScratch,
+}
+#[derive(Clone)]
+struct Chunk {
+    start_col: usize,
+    rows: usize,
+    bytes: Range<usize>,
+    height: f32,
+    width: f32,
+    estimated: bool,
+    queued: bool,
+    plain: bool,
+}
+impl LayoutWork {
+    pub fn remap_spacers(&mut self, old: &Rope, new: &Rope, changes: &ChangeDesc) {
+        // Anchor each gap to the following line, just like its extent override.
+        // Deleting that anchor retires the gap. Merging rows keeps one gap.
+        self.spacers.retain_mut(|gap| {
+            let Some(at) = old
+                .line_start_byte(gap.line())
+                .and_then(|p| changes.map_pos_opt(p, MapAssoc::After))
+            else {
+                return false;
+            };
+            *gap = BlockSpacer::new(new.byte_to_line(at), gap.height()).unwrap();
+            true
+        });
+        self.spacers.dedup_by_key(|gap| gap.line());
+    }
+    pub fn invalidate_chunks(&mut self) {
+        self.line_widths.clear();
+        self.chunks.clear();
+        self.queue.0.clear();
+    }
+}
+impl EditorView {
+    pub(super) fn reset_metrics(&mut self) {
+        self.work.style = None;
+        self.work.navigation = Default::default();
+        self.work.probe = Default::default();
+        self.work.invalidate_chunks();
+        self.viewport.extents_mut().clear_overrides();
+        self.max_content_width = 0.;
+        self.needs_layout = true;
+    }
+    /// Resolve a kernel style token to OpenType features for shaping metric spans.
+    pub fn set_font_features(
+        &mut self,
+        token: StyleTokenId,
+        features: fret_core::text::FontFeatureSettings,
+    ) {
+        self.work.features.insert(token.0, features);
+        self.work.invalidate_chunks();
+        self.needs_layout = true;
+    }
+    /// Replaces the gap table atomically. Duplicate and out-of-range rows are refused.
+    pub fn set_block_spacers(&mut self, mut spacers: Vec<BlockSpacer>) -> bool {
+        spacers.sort_by_key(|s| s.line());
+        if spacers.windows(2).any(|w| w[0].line() == w[1].line())
+            || spacers
+                .last()
+                .is_some_and(|s| s.line() >= self.rope.line_count())
+        {
+            return false;
+        }
+        self.work.spacers = spacers;
+        self.viewport.extents_mut().clear_overrides();
+        self.needs_layout = true;
+        true
+    }
+    fn spacer(&self, line: usize) -> Option<BlockSpacer> {
+        self.work
+            .spacers
+            .binary_search_by_key(&line, |s| s.line())
+            .ok()
+            .map(|i| self.work.spacers[i])
+    }
+    pub(super) fn ensure_frame(&mut self, cache: &mut TextLayoutCache) {
+        if !self.is_attached() || self.needs_layout || !self.work.probe.is_compatible_with(cache) {
+            self.prepare_frame(self.surface_bounds, cache);
+        }
+    }
+    /// Freeze a complete publication. Scroll, theme and store changes take effect here.
+    pub fn prepare_frame(
+        &mut self,
+        bounds: Rect,
+        cache: &mut TextLayoutCache,
+    ) -> &PreparedViewportSnapshot {
+        self.synchronize();
+        if self.detached {
+            return &self.frame;
+        }
+        if !self.needs_layout
+            && bounds == self.surface_bounds
+            && self.work.probe.is_compatible_with(cache)
+            && self.work.queue.0.is_empty()
+            && self.extensions.columns.is_empty()
+            && self.extensions.contributors.is_empty()
+        {
+            return &self.frame;
+        }
+        self.work.move_tagged.clear();
+        self.work.move_tagged.reserve(self.selection.len());
+        self.surface_bounds = bounds;
+        self.work.column_widths.clear();
+        self.work
+            .column_widths
+            .extend(self.extensions.columns.iter().map(|c| c.width(&self.frame)));
+        let style = self
+            .work
+            .style
+            .take()
+            .unwrap_or_else(|| self.build_code_text_style(self.config.word_wrap, false));
+        if !self.work.probe.is_compatible_with(cache) {
+            self.frame.completion = Default::default();
+            self.frame.map.visible.clear();
+            self.frame.map.semantic.clear();
+            self.frame.map.cache.slots.clear();
+            self.max_content_width = 0.;
+            self.work.invalidate_chunks();
+            self.viewport.extents_mut().clear_overrides();
+            cache.shape_paragraph(
+                &ParagraphShapeRequest::new("0", style.clone())
+                    .with_scale_factor(self.config.effective_scale_factor()),
+                &mut self.work.probe,
+            );
+            self.mono_advance = self.work.probe.width().max(1.);
+            self.default_line_height = self.work.probe.height().max(1.);
+            self.viewport
+                .set_default_line_height(self.default_line_height);
+        }
+        self.frame.scope = Some(cache.font_scope());
+        self.frame.theme = self.theme;
+        self.frame.rope = self.rope.clone();
+        self.frame.revision = self.revision;
+        self.frame.primary = self.selection.primary();
+        self.frame.active_line = self.rope.byte_to_line(self.frame.primary.head);
+        self.frame.projection = self.config.projection;
+        self.frame.preedit.clone_from(&self.input.ime_preedit);
+        self.frame.clauses.clone_from(&self.input.clauses);
+        self.frame.protected = self.input.protected;
+        self.frame.numbers = self.config.show_line_numbers;
+        self.frame.highlight_line = self.config.highlight_active_line;
+        self.frame.indent_step = if self.config.show_indent_guides {
+            self.mono_advance * self.config.effective_tab_width() as f32
+        } else {
+            0.
+        };
+        self.work.custom_width = 0.;
+        self.frame.regions = self.layout_regions();
+        self.frame.columns.clear();
+        for &requested in &self.work.column_widths {
+            let w = requested
+                .max(0.)
+                .min((self.frame.regions.code_rect.width - self.work.custom_width).max(0.));
+            self.frame.columns.push(Rect::new(
+                self.frame.regions.code_rect.x + self.work.custom_width,
+                bounds.y,
+                w,
+                bounds.height,
+            ));
+            self.work.custom_width += w;
+        }
+        self.frame.regions = self.layout_regions();
+        let code = self.frame.regions.code_rect;
+        let width = self.config.word_wrap.then(|| {
+            (code.width - self.config.code_padding_left - self.config.code_padding_right).max(32.)
+        });
+        if self.work.width != width {
+            self.work.width = width;
+            self.frame.incarnation = super::target::next_incarnation();
+            self.viewport.extents_mut().clear_overrides();
+            self.work.invalidate_chunks();
+        }
+        for gap in &self.work.spacers {
+            if !self.viewport.folds().is_line_hidden(gap.line()) {
+                let row = self.viewport.folds().doc_line_to_visible(gap.line());
+                if self.viewport.extents().line_height(row)
+                    < gap.height() + self.default_line_height
+                {
+                    self.viewport
+                        .extents_mut()
+                        .set_line_height(row, gap.height() + self.default_line_height);
+                }
+            }
+        }
+        self.frame.map.cache.begin(self.config.max_cached_lines);
+        self.frame.measured = 0;
+        for _ in 0..self.config.max_off_viewport_measurements_per_frame {
+            let Some((line, index)) = self.work.queue.0.pop_front() else {
+                break;
+            };
+            if let Some(c) = self.work.chunks.get(&line).and_then(|v| v.get(index))
+                && c.estimated
+            {
+                let bytes = c.bytes.clone();
+                let height = c.height;
+                let row = self.viewport.folds().doc_line_to_visible(line);
+                let offset = self.viewport.extents().line_offset(row);
+                let end = offset
+                    + f64::from(
+                        self.spacer(line).map_or(0., BlockSpacer::height)
+                            + self.work.chunks[&line][..=index]
+                                .iter()
+                                .map(|c| c.height)
+                                .sum::<f32>(),
+                    );
+                let within = self.scroll_y >= end
+                    && self.scroll_y < offset + f64::from(self.viewport.extents().line_height(row))
+                    && !self.viewport.folds().is_line_hidden(line);
+                self.shape(line, index, bytes, &style, cache);
+                self.frame.measured += 1;
+                let before = self.scroll_y;
+                self.update_chunk_height(line);
+                if within {
+                    self.scroll_y =
+                        before + f64::from(self.work.chunks[&line][index].height - height);
+                }
+            }
+        }
+        self.clamp_scroll_to_extents();
+        for pass in 0..3 {
+            self.project();
+            let rows = self.viewport.window_lines();
+            self.frame.map.visible.clear();
+            self.frame.map.gaps.clear();
+            let old_y = self.scroll_y;
+            let old_x = self.scroll_x;
+            for row in rows.clone() {
+                let line = self.viewport.folds().visible_line_to_doc(row);
+                self.prepare_line(row, line, &style, cache);
+            }
+            self.clamp_scroll_to_extents();
+            self.project();
+            if pass == 2
+                || self.viewport.window_lines() == rows
+                    && old_y == self.scroll_y
+                    && old_x == self.scroll_x
+            {
+                break;
+            }
+        }
+        self.frame.scroll = (self.scroll_x, self.scroll_y);
+        self.frame.pending = self.work.queue.0.len();
+        let (mx, my) = self.scroll_limits(&self.frame.regions);
+        let thumb = |length: f32, limit: f64, pos: f64| {
+            let size = (length * length / (limit as f32 + length))
+                .max(16.)
+                .min(length);
+            ((length - size) * (pos / limit) as f32, size)
+        };
+        self.frame.scrollbars = [
+            (mx > 0.).then(|| {
+                let (x, w) = thumb(code.width, mx, self.scroll_x);
+                Rect::new(code.x + x, code.y + code.height - 4., w, 4.)
+            }),
+            (my > 0. && self.frame.regions.minimap_rect.width == 0.).then(|| {
+                let (y, h) = thumb(code.height, my, self.scroll_y);
+                Rect::new(code.x + code.width - 4., code.y + y, 4., h)
+            }),
+        ];
+        self.frame.window = self.viewport.window_bytes();
+        self.pin_semantic_caret(&style, cache);
+        if self.search.is_active() {
+            self.sync_visible_search();
+        }
+        self.decorate();
+        self.frame.completion.bounds = None;
+        if self.config.show_completion_menu
+            && !self.input.protected
+            && self.input.ime_preedit.is_none()
+            && let Some(session) = &self.ide.completion
+            && let Some(caret) = self.frame.caret
+        {
+            self.frame.completion.prepare(
+                session,
+                caret,
+                code,
+                cache,
+                &style,
+                self.config.effective_scale_factor(),
+            );
+        }
+        self.work.style = Some(style);
+        self.frame.map.trim();
+        self.freeze_minimap();
+        self.freeze_target();
+        self.needs_layout = false;
+        &self.frame
+    }
+    // Keep the primary TextRun alive as the viewport slides past it. A semantic
+    // pin is intentionally excluded from drawing, pointer hits and scroll limits.
+    fn pin_semantic_caret(&mut self, style: &TextStyle, cache: &mut TextLayoutCache) {
+        self.frame.map.semantic.clone_from(&self.frame.map.visible);
+        let pre = self.frame.preedit.as_ref();
+        let focus = pre.map_or(self.frame.primary.head, |p| {
+            p.adjacent_stop(&self.rope)
+                .map_or(p.anchor_byte, |stop| stop.0)
+        });
+        let line = self.rope.byte_to_line(focus);
+        if self.frame.protected || self.viewport.folds().is_line_hidden(line) {
+            return;
+        }
+        let Some(mut bytes) = self.rope.line_content_range(line) else {
+            return;
+        };
+        let composing = pre.filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
+        if let Some(p) = composing {
+            bytes.end = self
+                .rope
+                .line_content_range(self.rope.byte_to_line(p.replace_range().end))
+                .unwrap()
+                .end;
+        }
+        let wrap = self.config.word_wrap;
+        let limit = if wrap {
+            EXACT_WRAP_CEILING_BYTES
+        } else {
+            self.config.horizontal_slice_threshold_bytes.max(512)
+        };
+        let mut chunk = 0;
+        let mut dx = 0.;
+        let mut dy = 0.;
+        let mut visual_start = 0;
+        if bytes.len() > limit
+            && composing.is_none_or(|p| {
+                bytes.len() - p.replace_range().len()
+                    > if wrap { EXACT_WRAP_CEILING_BYTES } else { 512 }
+            })
+        {
+            let affinity = if composing.is_some() {
+                VisualAffinity::Downstream
+            } else {
+                self.frame.primary.affinity
+            };
+            self.ensure_chunks(line, bytes);
+            let parts = &self.work.chunks[&line];
+            chunk = resolve_seam(0..parts.len(), focus, affinity, |&k| parts[k].bytes.clone())
+                .unwrap_or_default();
+            bytes = parts[chunk].bytes.clone();
+            for part in &parts[..chunk] {
+                if wrap {
+                    dy += part.height;
+                    visual_start += part.rows;
+                } else {
+                    dx += part.width;
+                    dy += part.height - self.default_line_height;
+                }
+            }
+        }
+        if self
+            .frame
+            .map
+            .rows()
+            .any(|s| s.line == line && s.chunk == chunk)
+        {
+            return;
+        }
+        let row = self.viewport.folds().doc_line_to_visible(line);
+        let y = (self.viewport.extents().line_offset(row) - self.scroll_y) as f32
+            + self.spacer(line).map_or(0., BlockSpacer::height);
+        let i = self.shape(line, chunk, bytes, style, cache);
+        let code = self.frame.regions.code_rect;
+        let map = &mut self.frame.map;
+        map.cache.slots[i].visual_start = visual_start;
+        map.cache.slots[i].origin = [
+            code.x + self.config.code_padding_left - self.scroll_x as f32 + dx,
+            code.y + y + dy,
+        ];
+        let pos = map.semantic.partition_point(|&j| {
+            let s = &map.cache.slots[j];
+            (s.line, s.chunk) < (line, chunk)
+        });
+        map.semantic.insert(pos, i);
+    }
+    fn project(&mut self) {
+        self.viewport.project_with_doc_id(
+            self.doc_id,
+            &self.rope,
+            self.revision,
+            ViewportWindow::new(self.scroll_y, f64::from(self.surface_bounds.height)),
+            std::slice::from_ref(&self.ide.diagnostics),
+            &self.selection,
+        );
+    }
+    fn update_chunk_height(&mut self, line: usize) {
+        if self.viewport.folds().is_line_hidden(line) {
+            return;
+        }
+        let row = self.viewport.folds().doc_line_to_visible(line);
+        let h = self.work.chunks[&line]
+            .iter()
+            .map(|c| c.height)
+            .sum::<f32>()
+            + self.spacer(line).map_or(0., BlockSpacer::height);
+        self.update_height(row, h);
+    }
+    fn update_height(&mut self, row: usize, h: f32) {
+        if self.viewport.extents().line_height(row) != h {
+            let max = self.scroll_limits(&self.frame.regions).1;
+            let bottom = self.scroll_y > 0. && self.scroll_y >= max - 0.01;
+            self.scroll_y += self.viewport.set_line_height_anchored(row, h);
+            if bottom {
+                self.scroll_y = self.scroll_limits(&self.frame.regions).1;
+            }
+        }
+    }
+    fn ensure_chunks(&mut self, line: usize, bytes: Range<usize>) {
+        let wrap = self.config.word_wrap;
+        let composing = self
+            .input
+            .ime_preedit
+            .as_ref()
+            .filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
+        let size = if wrap { 4096 } else { 512 };
+        if !self.work.chunks.contains_key(&line) {
+            let mut parts = Vec::new();
+            let mut at = bytes.start;
+            let mut col = 0;
+            let tab = self.config.effective_tab_width();
+            while at < bytes.end {
+                let mut end = self.rope.grapheme_chunk_end(at, size).min(bytes.end);
+                if let Some(p) = composing
+                    && at <= p.anchor_byte
+                    && end > p.anchor_byte
+                {
+                    end = end.max(snap_grapheme_ceil_rope(&self.rope, p.replace_range().end));
+                }
+                let start_col = col;
+                self.work.text.clear();
+                if let Some(p) = composing.filter(|p| (at..end).contains(&p.anchor_byte)) {
+                    self.rope
+                        .write_range_to(at..p.anchor_byte, &mut self.work.text)
+                        .unwrap();
+                    self.work
+                        .text
+                        .push_str(&p.text[p.display_range(&self.rope)]);
+                    self.rope
+                        .write_range_to(p.replace_range().end..end, &mut self.work.text)
+                        .unwrap();
+                } else {
+                    self.rope
+                        .write_range_to(at..end, &mut self.work.text)
+                        .unwrap();
+                }
+                col = transform::advance_columns(&self.work.text, col, tab);
+                let width = col.saturating_sub(start_col).max(1) as f32 * self.mono_advance;
+                let height = self.default_line_height
+                    * (width / self.work.width.unwrap_or(f32::MAX)).ceil().max(1.);
+                parts.push(Chunk {
+                    start_col,
+                    rows: (height / self.default_line_height) as usize,
+                    bytes: at..end,
+                    width,
+                    height,
+                    estimated: true,
+                    queued: false,
+                    plain: false,
+                });
+                at = end;
+            }
+            self.work.chunks.insert(line, parts);
+        }
+    }
+    fn prepare_line(
+        &mut self,
+        row: usize,
+        line: usize,
+        style: &TextStyle,
+        cache: &mut TextLayoutCache,
+    ) {
+        let Some(mut bytes) = self.rope.line_content_range(line) else {
+            return;
+        };
+        let y = self.frame.regions.code_rect.y
+            + (self.viewport.extents().line_offset(row) - self.scroll_y) as f32;
+        let x =
+            self.frame.regions.code_rect.x + self.config.code_padding_left - self.scroll_x as f32;
+        let gap = self.spacer(line).map_or(0., BlockSpacer::height);
+        if let Some(s) = self.spacer(line) {
+            let code = self.frame.regions.code_rect;
+            self.frame
+                .map
+                .gaps
+                .push((s, Rect::new(code.x, y, code.width, gap)));
+        }
+        let composing = self
+            .input
+            .ime_preedit
+            .as_ref()
+            .filter(|p| self.rope.byte_to_line(p.anchor_byte) == line);
+        if let Some(p) = composing {
+            bytes.end = self
+                .rope
+                .line_content_range(self.rope.byte_to_line(p.replace_range().end))
+                .unwrap()
+                .end;
+        }
+        let wrap = self.config.word_wrap;
+        let split = if wrap {
+            bytes.len() > EXACT_WRAP_CEILING_BYTES
+        } else {
+            bytes.len() > self.config.horizontal_slice_threshold_bytes.max(512)
+        };
+        if !split
+            || composing.is_some_and(|p| {
+                bytes.len() - p.replace_range().len()
+                    <= if wrap { EXACT_WRAP_CEILING_BYTES } else { 512 }
+            })
+        {
+            let i = self.shape(line, 0, bytes, style, cache);
+            let s = &mut self.frame.map.cache.slots[i];
+            s.origin = [x, y + gap];
+            let h = s.paragraph.height().max(self.default_line_height);
+            self.max_content_width = self.max_content_width.max(f64::from(s.paragraph.width()));
+            self.frame.map.visible.push(i);
+            self.update_height(row, h + gap);
+            return;
+        }
+        self.ensure_chunks(line, bytes);
+        let mut dy = 0.;
+        let mut dx = 0.;
+        let mut height = self.default_line_height;
+        let mut first = true;
+        let mut visual_start = 0;
+        for k in 0..self.work.chunks[&line].len() {
+            let c = &self.work.chunks[&line][k];
+            let code = self.frame.regions.code_rect;
+            let margin = self.config.horizontal_slice_margin_px.max(0.);
+            let visible = if wrap {
+                y + gap + dy + c.height >= code.y && y + gap + dy <= code.y + code.height
+            } else {
+                x + dx + c.width >= code.x - margin && x + dx <= code.x + code.width + margin
+            };
+            if visible || (!wrap && self.work.seek.is_some_and(|b| c.bytes.contains(&b))) {
+                let i = self.shape(line, k, c.bytes.clone(), style, cache);
+                let s = &mut self.frame.map.cache.slots[i];
+                s.origin = [x + dx, y + gap + dy];
+                s.visual_start = visual_start;
+                s.first = first;
+                first = false;
+                self.frame.map.visible.push(i);
+            } else if wrap && c.estimated && !c.queued {
+                self.work.chunks.get_mut(&line).unwrap()[k].queued = true;
+                self.work.queue.0.push_back((line, k));
+            }
+            let c = &self.work.chunks[&line][k];
+            if wrap {
+                visual_start += c.rows;
+                dy += c.height;
+            } else {
+                dx += c.width;
+                dy += c.height - self.default_line_height;
+            }
+            height = height.max(dy + self.default_line_height);
+        }
+        if !wrap {
+            self.work.line_widths.insert(line, f64::from(dx));
+        }
+        self.update_height(row, gap + if wrap { dy } else { height });
+    }
+    fn shape(
+        &mut self,
+        line: usize,
+        chunk: usize,
+        bytes: Range<usize>,
+        style: &TextStyle,
+        cache: &mut TextLayoutCache,
+    ) -> usize {
+        self.shape_into(line, chunk, bytes, style, cache, false)
+    }
+    // A single transient paragraph covers offscreen navigation without evicting
+    // or moving any slot in the published frame.
+    pub(super) fn navigation_slot(
+        &mut self,
+        line: usize,
+        chunk: usize,
+        cache: &mut TextLayoutCache,
+    ) -> Option<&ParagraphSlot> {
+        if let Some(&i) = self.frame.map.semantic.iter().find(|&&i| {
+            let s = &self.frame.map.cache.slots[i];
+            s.line == line && s.chunk == chunk
+        }) {
+            return self.frame.map.cache.slots.get(i);
+        }
+        let bytes = if let Some(parts) = self.work.chunks.get(&line) {
+            parts.get(chunk)?.bytes.clone()
+        } else {
+            self.rope.line_content_range(line)?
+        };
+        let style = self.work.style.take()?;
+        self.work.navigation.begin(1);
+        let i = self.shape_into(line, chunk, bytes, &style, cache, true);
+        self.work.style = Some(style);
+        self.work.navigation.slots.get(i)
+    }
+    pub(super) fn navigation_chunks(&mut self, line: usize) -> usize {
+        if let Some(bytes) = self.rope.line_content_range(line) {
+            let limit = if self.config.word_wrap {
+                EXACT_WRAP_CEILING_BYTES
+            } else {
+                self.config.horizontal_slice_threshold_bytes.max(512)
+            };
+            if bytes.len() > limit {
+                self.ensure_chunks(line, bytes);
+            }
+        }
+        self.work.chunks.get(&line).map_or(1, Vec::len)
+    }
+    pub(super) fn chunk_at_byte(
+        &mut self,
+        line: usize,
+        byte: usize,
+        affinity: VisualAffinity,
+    ) -> (usize, f32) {
+        self.navigation_chunks(line);
+        let Some(parts) = self.work.chunks.get(&line) else {
+            return (0, 0.);
+        };
+        let chunk = resolve_seam(0..parts.len(), byte, affinity, |&i| parts[i].bytes.clone())
+            .unwrap_or_default();
+        let x = if self.config.word_wrap {
+            0.
+        } else {
+            parts[..chunk].iter().map(|c| c.width).sum()
+        };
+        (chunk, x)
+    }
+    pub(super) fn chunk_at_x(&mut self, line: usize, x: f32) -> (usize, f32) {
+        self.navigation_chunks(line);
+        let Some(parts) = self.work.chunks.get(&line) else {
+            return (0, x);
+        };
+        let mut local = x;
+        for (i, c) in parts.iter().enumerate() {
+            if local < c.width || i + 1 == parts.len() {
+                return (i, local);
+            }
+            local -= c.width;
+        }
+        (0, x)
+    }
+    fn shape_into(
+        &mut self,
+        line: usize,
+        chunk: usize,
+        bytes: Range<usize>,
+        style: &TextStyle,
+        cache: &mut TextLayoutCache,
+        navigation: bool,
+    ) -> usize {
+        let last = self
+            .rope
+            .line_content_range(self.rope.byte_to_line(bytes.end))
+            .is_some_and(|r| r.end == bytes.end);
+        let pre = self.input.ime_preedit.as_ref().filter(|p| {
+            p.anchor_byte >= bytes.start
+                && (p.anchor_byte < bytes.end || last && p.anchor_byte == bytes.end)
+                && self.rope.byte_to_line(p.anchor_byte) == line
+        });
+        let fold = self.viewport.folds().ranges().find(|r| {
+            last && r.start_line == line
+                && pre.is_none()
+                && !self.input.ime_preedit.as_ref().is_some_and(|p| {
+                    p.joins_base_break(&self.rope)
+                        && self.rope.byte_to_line(p.anchor_byte) == line + 1
+                })
+        });
+        let ghost = self
+            .ghost_text()
+            .is_some()
+            .then_some(self.selection.primary().head);
+        let w = &mut self.work;
+        transform(
+            transform::TransformInput {
+                rope: &self.rope,
+                bytes: bytes.clone(),
+                pre,
+                hints: &self.ide.hints,
+                ghost: ghost.map(|p| (p, self.ide.ghost.as_str())),
+                fold,
+                marks: &self.ide.diagnostics,
+                tab: self.config.effective_tab_width(),
+                start_col: w
+                    .chunks
+                    .get(&line)
+                    .map_or(0, |parts| parts[chunk].start_col),
+            },
+            w,
+        );
+        let slots = if navigation {
+            &mut w.navigation
+        } else {
+            &mut self.frame.map.cache
+        };
+        let i = slots.acquire(
+            ParagraphInput {
+                line,
+                chunk,
+                style,
+                scale: self.config.effective_scale_factor(),
+                width: w.width,
+                private: self.input.protected,
+            },
+            &mut w.map,
+            &mut w.metrics,
+            cache,
+        );
+        let s = &mut slots.slots[i];
+        s.source = bytes.clone();
+        if navigation {
+            return i;
+        }
+        s.fold = fold;
+        s.visual_start = 0;
+        s.first = true;
+        s.indent = leading_indent_columns(&s.map.text, self.config.effective_tab_width())
+            / self.config.effective_tab_width();
+        s.accent = self
+            .ide
+            .diagnostics
+            .iter_between(bytes.start, bytes.end)
+            .find_map(|(a, b, d)| {
+                (a == b && d.label.is_none())
+                    .then_some(d.paint.foreground)
+                    .flatten()
+                    .map(ink)
+            });
+        s.diff = self
+            .ide
+            .git_diffs
+            .binary_search_by_key(&line, |m| m.line)
+            .ok()
+            .map(|i| self.ide.git_diffs[i].kind);
+        s.foldable = fold.is_some()
+            || self
+                .structural_folds
+                .binary_search_by_key(&line, |f| f.range.start_line)
+                .is_ok();
+        s.mode = LineWrapMode::Exact;
+        if let Some(c) = w.chunks.get_mut(&line).and_then(|v| v.get_mut(chunk)) {
+            c.plain = s.map.runs.iter().all(|r| r.kind == TransformKind::Text);
+            c.estimated = false;
+            c.height = s.paragraph.height().max(self.default_line_height);
+            c.rows = s.paragraph.visual_lines().len().max(1);
+            c.width =
+                if !self.config.word_wrap && c.rows > 1 && s.map.text.contains(['\r', '\n']) {
+                    // Only a hard break inside a preview changes the continuation pen.
+                    s.paragraph
+                        .caret_rect(s.map.text.len(), fret_core::text::Affinity::Upstream)
+                        .map_or(s.paragraph.width(), |r| r.x)
+                } else {
+                    s.paragraph.width()
+                }
+                .max(1.);
+            if self.config.word_wrap {
+                s.mode = LineWrapMode::DegradedChunked;
+            }
+        }
+        s.tokens.clear();
+        // Tokens always come from the revision-bound source pass. Synthetic
+        // fragments must never restart the lexer in a guessed lexical state.
+        if let Some(pass) = &self.background.pass {
+            for t in pass.spans_in(bytes.clone()) {
+                let r = s.map.interval(t.range());
+                if !r.is_empty() {
+                    s.tokens.push(HighlightSpan::new(r.start, r.end, t.kind));
+                }
+            }
+        }
+        paint_spans(
+            s,
+            &self.ide.diagnostics,
+            &self.ide.hints,
+            &self.theme,
+            &mut w.paint,
+        );
+        i
+    }
+    fn build_code_text_style(&self, wrap: bool, tabular_nums: bool) -> TextStyle {
+        let font_size = self.config.effective_font_size();
+        let lh_mult = self.config.effective_line_height_mult();
+        TextStyle::default().with(|ts| {
+            ts.font_family = self.config.font_family.as_str().into();
+            ts.font_size = Length::Px(font_size);
+            ts.line_height = LineHeight::FontSizeRelative(lh_mult);
+            ts.wrap = wrap;
+            ts.white_space = if wrap {
+                WhiteSpace::PreWrap
+            } else {
+                WhiteSpace::Pre
+            };
+            ts.overflow_wrap = if wrap {
+                OverflowWrap::BreakWord
+            } else {
+                OverflowWrap::Normal
+            };
+            ts.tabular_nums = tabular_nums;
+        })
+    }
+    fn sync_visible_search(&mut self) {
+        self.work.lines.clear();
+        for run in self
+            .frame
+            .map
+            .rows()
+            .flat_map(|s| &s.map.runs)
+            .filter(|r| r.is_source())
+        {
+            if let Some(last) = self.work.lines.last_mut()
+                && last.end == run.doc.start
+            {
+                last.end = run.doc.end;
+            } else {
+                self.work.lines.push(run.doc.clone());
+            }
+        }
+        self.search.sync_byte_ranges(
+            &self.rope,
+            self.revision,
+            &self.work.lines,
+            DEFAULT_MAX_WINDOW_MATCHES,
+        );
+    }
+    fn decorate(&mut self) {
+        let f = &mut self.frame;
+        let t = self.theme;
+        f.fills.clear();
+        f.underlines.clear();
+        f.carets.clear();
+        f.caret = None;
+        f.mark = None;
+        let adjacent = f
+            .preedit
+            .as_ref()
+            .and_then(|pre| pre.adjacent_stop(&f.rope));
+        if let Some((byte, affinity)) = adjacent {
+            f.caret = f.byte_rect(byte, affinity);
+            if let Some(mut c) = f.caret
+                && self.blink.focused
+            {
+                c.width = self.config.caret_width;
+                f.carets.push((c, t.caret_primary));
+            }
+        }
+        for (i, r) in self.selection.iter().enumerate() {
+            let primary = i == self.selection.primary_index();
+            if primary && f.preedit.is_some() {
+                continue;
+            }
+            if let Some(mut caret) = f.byte_rect(r.head, r.affinity) {
+                if primary {
+                    f.caret = Some(caret);
+                }
+                if self.blink.focused && self.blink.caret_blink_visible {
+                    caret.width = self.config.caret_width;
+                    f.carets.push((
+                        caret,
+                        if primary {
+                            t.caret_primary
+                        } else {
+                            t.caret_secondary
+                        },
+                    ));
+                }
+            }
+        }
+        let head = f.primary.head;
+        let key = (self.revision, head, self.grammar.id());
+        if self.config.highlight_matching_brackets && self.work.bracket_key != Some(key) {
+            self.work.bracket_key = Some(key);
+            self.work.bracket = [head, head.saturating_sub(1)].into_iter().find_map(|p| {
+                let ch = self.rope.char_at(p)?;
+                if !"()[]{}<>".contains(ch) {
+                    return None;
+                }
+                self.work
+                    .bracket_scratch
+                    .find(self.grammar.as_ref(), &self.rope, p, 16384)
+                    .map(|q| [p, q])
+            });
+        }
+        let bracket = self
+            .work
+            .bracket
+            .filter(|_| self.config.highlight_matching_brackets);
+        for s in f.map.rows() {
+            let mut fill = |r: Range<usize>, color| {
+                if !r.is_empty() {
+                    s.paragraph.selection_rects(r, |rect| {
+                        f.fills.push((rect.translated(s.origin), color))
+                    });
+                }
+            };
+            if let Some(pair) = bracket {
+                for p in pair {
+                    fill(
+                        s.map.interval(p..p + 1),
+                        HighlightBox::bordered(t.matching_bracket_bg, t.matching_bracket_border),
+                    );
+                }
+            }
+            for source in s.map.runs.iter().filter(|r| r.is_source()) {
+                for m in self.search.window_matches_intersecting(source.doc.clone()) {
+                    fill(
+                        s.map
+                            .interval(m.start.max(source.doc.start)..m.end.min(source.doc.end)),
+                        if Some(*m) == self.search.active_match() {
+                            HighlightBox::bordered(
+                                t.search_active_match_bg,
+                                t.search_active_match_border,
+                            )
+                        } else {
+                            HighlightBox::solid(t.search_match_bg)
+                        },
+                    );
+                }
+            }
+            for (i, r) in self.selection.iter().enumerate() {
+                let primary = i == self.selection.primary_index();
+                if primary && f.preedit.is_some() {
+                    continue;
+                }
+                if !r.is_collapsed() {
+                    fill(
+                        s.map.interval(r.range()),
+                        HighlightBox::solid(if primary {
+                            t.selection_bg
+                        } else {
+                            t.secondary_selection_bg
+                        }),
+                    );
+                }
+            }
+            let decorate_ink =
+                |underlines: &mut Vec<_>, range: Range<usize>, style: &PaintStyle| {
+                    if !range.is_empty() && (style.strikethrough || style.underline.is_some()) {
+                        s.paragraph.selection_rects(range, |r| {
+                            let r = r.translated(s.origin);
+                            if style.strikethrough {
+                                underlines.push((
+                                    Rect::new(r.x, r.y, r.width, r.height * 0.5 + 2.),
+                                    style.foreground.map(ink).unwrap_or(t.foreground),
+                                    UnderlineStyle::Solid,
+                                ));
+                            }
+                            if let Some(ul) = style.underline {
+                                underlines.push((
+                                    r,
+                                    style.foreground.map(ink).unwrap_or(t.syntax_error),
+                                    ul,
+                                ));
+                            }
+                        });
+                    }
+                };
+            for run in &s.map.runs {
+                if let Some(paint) = &run.decoration {
+                    decorate_ink(&mut f.underlines, run.display.clone(), paint);
+                }
+                match run.kind {
+                    TransformKind::Inlay => {
+                        if let Some(i) = run.hint {
+                            let h = &self.ide.hints[i];
+                            let end = run.display.end
+                                - usize::from(h.kind == InlayHintKind::Parameter)
+                                    * '\u{202f}'.len_utf8();
+                            fill(
+                                run.display.start..end,
+                                HighlightBox {
+                                    fill: if h.themed {
+                                        t.inlay_fill
+                                    } else {
+                                        h.visual.fill
+                                    },
+                                    border: h.visual.border,
+                                    width: h.visual.border_width,
+                                    radius: h.visual.radius,
+                                },
+                            );
+                        }
+                    }
+                    TransformKind::Fold => fill(
+                        run.display.clone(),
+                        HighlightBox::solid(t.fold_placeholder_bg),
+                    ),
+                    TransformKind::Preedit => {
+                        let pre = f.preedit.as_ref().unwrap();
+                        let raw = pre.display_range(&f.rope);
+                        let offset = s.map.preedit_display(
+                            run,
+                            (if pre.reversed {
+                                pre.cursor_utf8.start
+                            } else {
+                                pre.cursor_utf8.end
+                            })
+                            .clamp(raw.start, raw.end)
+                                - raw.start,
+                        );
+                        if adjacent.is_none() {
+                            f.caret = s.display_caret(offset, VisualAffinity::Downstream);
+                            if let Some(mut c) = f.caret
+                                && self.blink.focused
+                            {
+                                c.width = self.config.caret_width;
+                                f.carets.push((c, t.caret_primary));
+                            }
+                        }
+                        s.paragraph.selection_rects(run.display.clone(), |r| {
+                            let r = r.translated(s.origin);
+                            if f.mark.is_none() || f.caret.is_some_and(|c| (c.y - r.y).abs() < 1.) {
+                                f.mark = Some(r);
+                            }
+                            f.underlines
+                                .push((r, t.ime_preedit_underline, UnderlineStyle::Solid));
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            self.ide
+                .diagnostics
+                .between(s.source.start, s.source.end, |a, b, d| {
+                    if d.is_point() {
+                        return;
+                    }
+                    if a == b {
+                        if let Some(bg) = d.paint.background {
+                            let code = f.regions.code_rect;
+                            f.fills.push((
+                                Rect::new(code.x, s.origin[1], code.width, s.paragraph.height()),
+                                HighlightBox::solid(ink(bg)),
+                            ));
+                        }
+                        return;
+                    }
+                    if d.paint.strikethrough || d.paint.underline.is_some() {
+                        decorate_ink(&mut f.underlines, s.map.interval(a..b), &d.paint);
+                    }
+                });
+        }
+    }
+    pub(super) fn estimate(&self, byte: usize) -> Option<Rect> {
+        if !self.is_attached() {
+            return None;
+        }
+        let line = self.rope.byte_to_line(byte);
+        if byte > self.rope.len_bytes() || self.viewport.folds().is_line_hidden(line) {
+            return None;
+        }
+        let code = self.frame.regions.code_rect;
+        let mut x = code.x + self.config.code_padding_left - self.scroll_x as f32;
+        let mut y = code.y
+            + (self
+                .viewport
+                .extents()
+                .line_offset(self.viewport.folds().doc_line_to_visible(line))
+                - self.scroll_y) as f32;
+        let mut offset = byte - self.rope.line_start_byte(line)?;
+        if let Some(chunks) = self.work.chunks.get(&line) {
+            for c in chunks {
+                if byte <= c.bytes.end {
+                    if !c.estimated
+                        && let Some(s) = self
+                            .frame
+                            .map
+                            .cache
+                            .slots
+                            .iter()
+                            .filter(|s| s.line == line && s.source == c.bytes)
+                            .max_by_key(|s| s.used())
+                        && let Some(r) = s.caret(byte, VisualAffinity::Downstream)
+                    {
+                        return Some(r.translated([x - s.origin[0], y - s.origin[1]]));
+                    }
+                    offset = byte - c.bytes.start;
+                    if !self.config.word_wrap {
+                        // Estimate the local advance from the closest measured slice. The
+                        // prefix still uses the structural widths that preparation will use.
+                        let measured = chunks
+                            .iter()
+                            .filter(|v| !v.estimated && v.plain)
+                            .min_by_key(|v| v.bytes.start.abs_diff(byte));
+                        let advance =
+                            measured.map_or(self.mono_advance, |v| v.width / v.bytes.len() as f32);
+                        return Some(Rect::new(
+                            x + advance * offset as f32,
+                            y,
+                            1.,
+                            self.default_line_height,
+                        ));
+                    }
+                    break;
+                }
+                if self.config.word_wrap {
+                    y += c.height;
+                } else {
+                    x += c.width;
+                    y += c.height - self.default_line_height;
+                }
+            }
+        }
+        let distance = offset as f32 * self.mono_advance;
+        if let Some(w) = self.work.width {
+            y += (distance / w).floor() * self.default_line_height;
+            x += distance % w;
+        } else {
+            x += distance;
+        }
+        Some(Rect::new(x, y, 1., self.default_line_height))
+    }
+}

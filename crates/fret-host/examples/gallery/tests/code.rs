@@ -217,7 +217,7 @@ fn code_view_uses_the_gallery_font_scope_and_palette() -> Result<()> {
         None
     };
 
-    let doc_id = gallery.app.editors[&id].surface.document().doc_id();
+    let doc_id = gallery.app.editors[&id].surface.document_key();
     let node = gallery.app.editors[&id].node;
     for theme in [
         GalleryTheme::Dark,
@@ -232,7 +232,7 @@ fn code_view_uses_the_gallery_font_scope_and_palette() -> Result<()> {
         gallery.app.theme = theme;
         settle_headless(&mut gallery, id, &mut ui, SCREEN)?;
         assert_eq!(node, gallery.app.editors[&id].node);
-        assert_eq!(doc_id, gallery.app.editors[&id].surface.document().doc_id());
+        assert_eq!(doc_id, gallery.app.editors[&id].surface.document_key());
         verify_code_view(&mut gallery, id, &ui)?;
         if let Some((dir, device, queue, renderer)) = capture.as_mut()
             && matches!(theme, GalleryTheme::Dark | GalleryTheme::Light)
@@ -807,7 +807,7 @@ fn code_multi_cursor_ctrl_d_and_alt_click_edit_in_parallel() -> Result<()> {
         let word_rect = surface
             .byte_rect(
                 pos + 1,
-                fret_editor::EditorAffinity::Downstream,
+                fret_editor::VisualAffinity::Downstream,
                 &mut gallery.text_cache,
             )
             .ok_or("missing byte_rect for word")?;
@@ -1331,7 +1331,7 @@ fn code_escape_cascades_and_releases_tab_for_forward_and_backward_focus_exit() -
         let rect = surface
             .byte_rect(
                 pos + 1,
-                fret_editor::EditorAffinity::Downstream,
+                fret_editor::VisualAffinity::Downstream,
                 &mut gallery.text_cache,
             )
             .ok_or("missing byte_rect")?;

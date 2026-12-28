@@ -38,6 +38,8 @@ pub struct TextContentStamp {
     pub doc_rev: u64,
     /// Absolute UTF-8 offset of the excerpt.
     pub window_origin_byte: usize,
+    /// Revision of the projected text, including uncommitted splices.
+    pub window_rev: u64,
 }
 
 impl TextContentStamp {
@@ -47,7 +49,13 @@ impl TextContentStamp {
             doc_id,
             doc_rev,
             window_origin_byte,
+            window_rev: 0,
         }
+    }
+    /// Fence absolute ranges when marked text changes independently of the document.
+    pub const fn with_window_revision(mut self, revision: u64) -> Self {
+        self.window_rev = revision;
+        self
     }
 }
 

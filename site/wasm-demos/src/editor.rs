@@ -8,10 +8,10 @@ use fret_core::{
 };
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_editor::{
-    ActivePreedit, ChangeSet, Decoration, DiagnosticSeverity, EditorModifiers, EditorSurfaceConfig,
-    EditorSurfaceTheme, EditorViewportSurface, FretGrammar, HighlightSpan, HighlightTokenKind,
-    HistoryGroupKind, LanguageGrammar, LineDecorationSpec, OverviewMarker, RangeSetBuilder,
-    SelectionRange, SelectionSet, TextEdit,
+    ActivePreedit, ChangeSet, Decoration, DiagnosticSeverity, EditorModifiers, EditorTheme,
+    EditorView, EditorViewConfig, FretGrammar, HighlightSpan, HighlightTokenKind, HistoryGroupKind,
+    OverviewMarker, RangeSetBuilder, SelectionRange, SelectionSet, SyntaxProvider, TextEdit,
+    palette_color,
 };
 use fret_render::{Color, DamageRegion, DrawList, Rect};
 #[cfg(target_arch = "wasm32")]
@@ -73,7 +73,7 @@ impl EditorSize {
 #[derive(Debug)]
 struct PlaygroundGrammar;
 
-impl LanguageGrammar for PlaygroundGrammar {
+impl SyntaxProvider for PlaygroundGrammar {
     fn id(&self) -> &'static str {
         FretGrammar.id()
     }
@@ -112,7 +112,7 @@ impl LanguageGrammar for PlaygroundGrammar {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct PlaygroundEditor {
-    surface: EditorViewportSurface,
+    surface: EditorView,
     tree: UiTree,
     root: NodeId,
     bounds: Rect,
@@ -135,7 +135,7 @@ impl PlaygroundEditor {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(width: f32, height: f32, dpr: f32, dark: bool) -> Result<Self, EditorError> {
         let size = EditorSize::new(width, height, dpr)?;
-        let config = EditorSurfaceConfig::default().with(|config| {
+        let config = EditorViewConfig::default().with(|config| {
             config.font_family = "JetBrains Mono, monospace".into();
             config.font_size = 13.0;
             config.scale_factor = size.scale;
@@ -154,7 +154,7 @@ impl PlaygroundEditor {
             }),
         );
         let mut editor = Self {
-            surface: EditorViewportSurface::with_grammar(
+            surface: EditorView::with_grammar(
                 "",
                 Box::new(PlaygroundGrammar),
                 config,
@@ -190,7 +190,7 @@ impl PlaygroundEditor {
 
     pub fn set_source(&mut self, text: &str) -> Result<(), EditorError> {
         let text = normalized_source(text)?;
-        let mut surface = EditorViewportSurface::with_grammar(
+        let mut surface = EditorView::with_grammar(
             &text,
             Box::new(PlaygroundGrammar),
             self.surface.config().clone(),
@@ -283,7 +283,7 @@ impl PlaygroundEditor {
             self.surface.set_focused(focused, self.now_ns());
             if !focused {
                 self.surface.pointer_up();
-                self.surface.ime_set_preedit(None);
+                let _ = self.surface.ime_set_preedit(None);
             }
             self.dirty = true;
         }
@@ -344,7 +344,7 @@ impl PlaygroundEditor {
         shift: bool,
         alt: bool,
     ) -> Result<bool, EditorError> {
-        let before = self.surface.document().revision();
+        let before = self.surface.revision();
         let now = self.now_ns() / 1_000_000;
         let result = match key {
             "a" | "A" if primary && !alt && !shift => {
@@ -444,7 +444,9 @@ impl PlaygroundEditor {
                 end..end,
             ))
         };
-        self.surface.ime_set_preedit(preedit);
+        self.surface
+            .ime_set_preedit(preedit)
+            .map_err(editor_error)?;
         self.reveal_caret();
         Ok(())
     }
@@ -466,7 +468,7 @@ impl PlaygroundEditor {
                 return Err(error);
             }
         };
-        let before = self.surface.document().revision();
+        let before = self.surface.revision();
         self.surface
             .ime_commit(&text, self.now_ns() / 1_000_000)
             .map_err(editor_error)?;
@@ -523,7 +525,7 @@ impl PlaygroundEditor {
         )
         .map_err(editor_error)?;
         let next = SelectionSet::single(SelectionRange::caret(range.from() + text.len()));
-        let before = self.surface.document().revision();
+        let before = self.surface.revision();
         self.surface
             .apply_change_set(
                 &changes,
@@ -533,6 +535,11 @@ impl PlaygroundEditor {
             )
             .map_err(editor_error)?;
         Ok(self.finish_edit(before))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn background_pending(&self) -> bool {
+        self.surface.background_pending()
     }
 
     pub fn caret_position(&mut self) -> Vec<f32> {
@@ -589,6 +596,11 @@ impl PlaygroundEditor {
     }
 
     fn rasterize(&mut self) -> Result<bool, EditorError> {
+        if self.surface.background_pending() {
+            self.surface
+                .advance_background_work(fret_editor::StepBudget::new(256, 65536, 65536));
+            self.dirty = true;
+        }
         if !self.dirty {
             return Ok(false);
         }
@@ -600,6 +612,7 @@ impl PlaygroundEditor {
             .map_err(editor_error)?;
         self.pixels.resize(len, 0);
         self.surface.prepare_frame(self.bounds, &mut self.text);
+        self.surface.mount_overlay(self.root);
         self.tree.mark_dirty(self.root, DirtyFlags::PAINT);
         extract_draw_list_with_overlay(
             &self.tree,
@@ -608,7 +621,7 @@ impl PlaygroundEditor {
             &mut self.paint,
             self.size.scale,
             &mut self.list,
-            &mut self.surface.prepared_overlay(self.root),
+            &mut self.surface,
         );
         self.renderer
             .render(
@@ -625,7 +638,7 @@ impl PlaygroundEditor {
                 &self.text,
             )
             .map_err(editor_error)?;
-        self.dirty = false;
+        self.dirty = self.surface.background_pending();
         Ok(true)
     }
 
@@ -634,14 +647,13 @@ impl PlaygroundEditor {
         let mut markers = Vec::with_capacity(self.diagnostics.len());
         let rope = self.surface.rope();
         let ink = self.surface.theme().syntax_error;
-        let line_style = LineDecorationSpec::default().with(|style| {
-            style.gutter_accent = Some(ink);
-            style.background = Some(if self.dark {
-                Color::from_srgb8(244, 107, 125, 25)
-            } else {
-                Color::from_srgb8(181, 44, 65, 21)
-            });
-        });
+        let mut line_style = fret_editor::line_highlight(ink);
+        line_style.paint.foreground = Some(palette_color(ink));
+        line_style.paint.background = Some(palette_color(if self.dark {
+            Color::from_srgb8(244, 107, 125, 25)
+        } else {
+            Color::from_srgb8(181, 44, 65, 21)
+        }));
         let mut lines = std::collections::BTreeSet::new();
         for range in &self.diagnostics {
             let line = rope.byte_to_line(range.start);
@@ -649,9 +661,13 @@ impl PlaygroundEditor {
             if lines.insert(line)
                 && let Some(start) = rope.line_start_byte(line)
             {
-                decorations.add_point(start, Decoration::Line(line_style));
+                decorations.add_point(start, line_style.clone());
             }
-            decorations.add(range.start, range.end, Decoration::wavy_underline(ink));
+            decorations.add(
+                range.start,
+                range.end,
+                Decoration::wavy_underline(palette_color(ink)),
+            );
         }
         self.surface.set_diagnostics(decorations.build(), markers);
         self.dirty = true;
@@ -707,7 +723,7 @@ impl PlaygroundEditor {
             }
         }
         self.check_replacement(removed, added)?;
-        let before = self.surface.document().revision();
+        let before = self.surface.revision();
         let now = self.now_ns() / 1_000_000;
         if paste {
             self.surface.paste(&text, now)
@@ -719,7 +735,7 @@ impl PlaygroundEditor {
     }
 
     fn finish_edit(&mut self, before: u64) -> bool {
-        if self.surface.document().revision() == before {
+        if self.surface.revision() == before {
             return false;
         }
         self.revision = self.revision.saturating_add(1);
@@ -743,15 +759,15 @@ fn normalized_source(text: &str) -> Result<Cow<'_, str>, EditorError> {
     })
 }
 
-fn editor_theme(dark: bool) -> EditorSurfaceTheme {
+fn editor_theme(dark: bool) -> EditorTheme {
     let color = |light: u32, dark_rgb| {
         let rgb = if dark { dark_rgb } else { light };
         Color::from_srgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255)
     };
     let base = if dark {
-        EditorSurfaceTheme::dark()
+        EditorTheme::dark()
     } else {
-        EditorSurfaceTheme::light()
+        EditorTheme::light()
     };
     base.with(|theme| {
         theme.background = color(0xf8f8fa, 0x141418);
@@ -781,7 +797,7 @@ fn editor_theme(dark: bool) -> EditorSurfaceTheme {
 
 #[cfg(test)]
 mod tests {
-    use fret_editor::EditorAffinity;
+    use fret_editor::VisualAffinity;
     use fret_render::{DrawCmd, QuadPattern};
 
     use super::*;
@@ -916,12 +932,12 @@ mod tests {
         let region = editor.surface.layout_regions().code_rect;
         let start = editor
             .surface
-            .byte_rect(0, EditorAffinity::Downstream, &mut editor.text)
+            .byte_rect(0, VisualAffinity::Downstream, &mut editor.text)
             .unwrap();
         assert_eq!(editor.caret_position(), [start.x, start.y, start.height]);
         let end = editor
             .surface
-            .byte_rect(5, EditorAffinity::Downstream, &mut editor.text)
+            .byte_rect(5, VisualAffinity::Downstream, &mut editor.text)
             .unwrap();
         let y = start.y + start.height / 2.0;
         assert!(start.x >= region.x);

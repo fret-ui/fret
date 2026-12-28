@@ -4,7 +4,7 @@
 #[path = "rich_document/host.rs"]
 mod host;
 
-use fret_editor::{EditorAffinity, EditorError, EditorPosition, EditorRange};
+use fret_editor::mounted_leaf::{EditorAffinity, EditorError, EditorPosition, EditorRange};
 use host::{BODY, Host, TITLE};
 
 fn main() -> Result<(), EditorError> {

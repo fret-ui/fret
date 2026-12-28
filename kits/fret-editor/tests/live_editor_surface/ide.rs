@@ -4,14 +4,14 @@ use fret_editor::{
     InlayHint, InlayHintKind, InlayVisual, LineEnding, QuickFix, SignatureHelp,
 };
 
-fn surface(text: &str) -> EditorViewportSurface {
-    EditorViewportSurface::new(
+fn surface(text: &str) -> EditorView {
+    EditorView::new(
         text,
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.show_minimap = false;
             c.word_wrap = false;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     )
 }
 fn hint(anchor: usize) -> InlayHint {
@@ -22,7 +22,7 @@ fn hint(anchor: usize) -> InlayHint {
     )
     .with_payload(43)
 }
-fn key(s: &mut EditorViewportSurface, k: IdeKey) -> bool {
+fn key(s: &mut EditorView, k: IdeKey) -> bool {
     s.handle_ide_key(k, 4, 100).unwrap()
 }
 #[test]
@@ -67,7 +67,7 @@ fn snippet_stops_remap_across_multi_cursor_edits_and_undo() {
     assert_eq!(s.rope(), "f(数据, 数据) f(数据, 数据)");
     assert_eq!(s.selection().ranges()[0].head, "f(数据, 数据)".len());
     assert_eq!(s.selection().ranges()[1].head, s.rope().len_bytes());
-    assert_eq!(s.document().history().undo_depth(), 3);
+    assert_eq!(s.document().unwrap().history().undo_depth(), 3);
     for _ in 0..3 {
         assert!(s.undo().unwrap());
     }
@@ -87,10 +87,10 @@ fn inlay_geometry_and_click_snap_to_real_byte() {
     s.set_inlay_hints(vec![h]);
     s.prewarm(bounds, &mut cache, &mut out);
     let before = s
-        .byte_rect(1, EditorAffinity::Upstream, &mut cache)
+        .byte_rect(1, VisualAffinity::Upstream, &mut cache)
         .unwrap();
     let after = s
-        .byte_rect(1, EditorAffinity::Downstream, &mut cache)
+        .byte_rect(1, VisualAffinity::Downstream, &mut cache)
         .unwrap();
     assert!(after.x - before.x > 20., "{before:?} {after:?}");
     let pill = out
@@ -106,7 +106,7 @@ fn inlay_geometry_and_click_snap_to_real_byte() {
     let pos = [pill.x + pill.width * 0.65, pill.y + pill.height * 0.5];
     assert!(matches!(
         s.hit_test(pos, &mut cache),
-        EditorSurfaceHit::Text { byte: 1, .. }
+        EditorViewHit::Text { byte: 1, .. }
     ));
     assert_eq!(s.inlay_hit(pos, &mut cache).unwrap().payload, Some(43));
     assert!(s.hovered_token_rect(pos, &mut cache).is_none());
@@ -132,7 +132,7 @@ fn ghost_paint_accept_word_and_dismiss() {
     s.prewarm(bounds, &mut cache, &mut out);
     assert_eq!(s.primary_caret_rect(&mut cache).unwrap(), initial);
     assert!(
-        s.byte_rect(1, EditorAffinity::Downstream, &mut cache)
+        s.byte_rect(1, VisualAffinity::Downstream, &mut cache)
             .unwrap()
             .y
             > initial.y
@@ -181,7 +181,8 @@ fn ime_owns_keys_and_projection_while_portals_are_open() {
         vec![CompletionItem::snippet("print", "print($1)$0")],
         "",
     ));
-    s.ime_set_preedit(Some(ActivePreedit::new(0, "拼", 3..3)));
+    s.ime_set_preedit(Some(ActivePreedit::new(0, "拼", 3..3)))
+        .unwrap();
     out.clear();
     s.paint(bounds, 1., &mut cache, &mut out);
     assert!(
@@ -216,7 +217,7 @@ fn ime_owns_keys_and_projection_while_portals_are_open() {
     }
     assert!(s.active_preedit().is_some());
     assert_eq!(s.rope(), "token");
-    s.ime_set_preedit(None);
+    s.ime_set_preedit(None).unwrap();
     assert_eq!(s.ghost_text(), Some("ghost"));
     assert!(key(&mut s, IdeKey::Escape));
     assert!(key(&mut s, IdeKey::Tab));
@@ -238,8 +239,7 @@ fn status_coordinates_diagnostics_and_eol_history() {
         (st.error_count, st.warning_count, st.is_dirty),
         (1, 1, false)
     );
-    let mut command =
-        |s: &mut EditorViewportSurface, c| assert!(s.status_command(c, 1, &mut cache).unwrap());
+    let mut command = |s: &mut EditorView, c| assert!(s.status_command(c, 1, &mut cache).unwrap());
     command(&mut s, EditorStatusCommand::JumpNextDiagnostic);
     assert_eq!(s.status_snapshot().line, 2);
     command(&mut s, EditorStatusCommand::JumpPrevDiagnostic);
@@ -332,7 +332,7 @@ fn ghost_rows_skip_on_vertical_motion_and_snap_on_click() {
     let caret = s.primary_caret_rect(&mut cache).unwrap();
     let hit = s.hit_test([caret.x + 12., caret.y + 1.5 * caret.height], &mut cache);
     assert!(
-        matches!(hit, EditorSurfaceHit::Text { byte: 0, .. }),
+        matches!(hit, EditorViewHit::Text { byte: 0, .. }),
         "{hit:?}"
     );
     s.move_vertical(1, false, &mut cache);
@@ -372,7 +372,8 @@ fn provider_commit_respects_policy_and_real_replacement_span() {
     s.clear_before_input_hook();
     assert!(key(&mut s, IdeKey::Tab));
     assert_eq!(s.selection().primary().head, 6);
-    s.ime_set_preedit(Some(ActivePreedit::new(6, "漢", 3..3)));
+    s.ime_set_preedit(Some(ActivePreedit::new(6, "漢", 3..3)))
+        .unwrap();
     assert!(!key(&mut s, IdeKey::Tab));
     assert!(s.ime_commit("漢", 2).unwrap());
     assert!(key(&mut s, IdeKey::Tab));
@@ -408,7 +409,7 @@ fn updating_earlier_pills_preserves_unaffected_wrapped_hits() {
     assert!(
         matches!(
             hit,
-            EditorSurfaceHit::Text {
+            EditorViewHit::Text {
                 byte: 28,
                 visual_line: 1..,
                 ..
@@ -427,14 +428,14 @@ fn updating_earlier_pills_preserves_unaffected_wrapped_hits() {
     assert!(s.inlay_hit(pos, &mut cache).is_none());
 }
 
-fn commit_template(s: &mut EditorViewportSurface, template: &str) {
+fn commit_template(s: &mut EditorView, template: &str) {
     s.start_completion(CompletionSession::new(
         vec![CompletionItem::snippet("test", template)],
         "",
     ));
     assert!(key(s, IdeKey::Tab));
 }
-fn select(s: &mut EditorViewportSurface, ranges: &[SelectionRange]) {
+fn select(s: &mut EditorView, ranges: &[SelectionRange]) {
     s.apply_change_set(
         &fret_editor::ChangeSet::empty(s.rope().len_bytes()),
         SelectionSet::from_ranges(ranges.iter().copied(), 0, s.rope()),
@@ -453,7 +454,7 @@ fn ghost_trailing_edge_hits_first_half_of_following_source() {
         let bounds = Rect::new(0., 0., 500., 160.);
         let start = s.primary_caret_rect(&mut cache).unwrap();
         let w = s
-            .byte_rect(source.len(), EditorAffinity::Upstream, &mut cache)
+            .byte_rect(source.len(), VisualAffinity::Upstream, &mut cache)
             .unwrap()
             .x
             - start.x;
@@ -462,10 +463,10 @@ fn ghost_trailing_edge_hits_first_half_of_following_source() {
         s.prewarm(bounds, &mut cache, &mut out);
         assert_eq!(s.primary_caret_rect(&mut cache).unwrap(), start);
         let end = s
-            .byte_rect(source.len(), EditorAffinity::Upstream, &mut cache)
+            .byte_rect(source.len(), VisualAffinity::Upstream, &mut cache)
             .unwrap();
         let pos = [end.x - w * 0.75, end.y + end.height * 0.5];
-        let EditorSurfaceHit::Text {
+        let EditorViewHit::Text {
             byte,
             affinity: _,
             doc_line,
@@ -522,14 +523,14 @@ fn eol_checks_replacement_budget_and_hook_atomically() {
                 }
             });
         }
-        let rev = s.document().revision();
+        let rev = s.revision();
         assert!(
             !s.status_command(EditorStatusCommand::SetEol(LineEnding::CrLf), 1, &mut cache)
                 .unwrap()
         );
         assert_eq!(s.rope(), "a\n\nb");
-        assert_eq!(s.document().revision(), rev);
-        assert!(!s.document().history().can_undo());
+        assert_eq!(s.revision(), rev);
+        assert!(!s.document().unwrap().history().can_undo());
         assert!(!s.status_snapshot().is_dirty);
         s.clear_before_input_hook();
         s.set_before_input_policy(BeforeInputPolicy::AllowAll);
@@ -558,7 +559,8 @@ fn adjacent_instances_keep_separate_exits_after_merged_changes() {
 fn linked_ime_replaces_only_active_mirrors_and_undoes_once() {
     let mut s = surface("");
     commit_template(&mut s, "${1:x} + $1$0");
-    s.ime_set_preedit(Some(ActivePreedit::new(0, "拼", 3..3)));
+    s.ime_set_preedit(Some(ActivePreedit::new(0, "拼", 3..3)))
+        .unwrap();
     assert!(s.ime_commit("拼", 1).unwrap());
     assert_eq!(s.rope(), "拼 + 拼");
     assert_eq!(
@@ -575,7 +577,9 @@ fn linked_ime_replaces_only_active_mirrors_and_undoes_once() {
         &mut unrelated,
         &[SelectionRange::caret(0), SelectionRange::caret(2)],
     );
-    unrelated.ime_set_preedit(Some(ActivePreedit::new(0, "拼", 3..3)));
+    unrelated
+        .ime_set_preedit(Some(ActivePreedit::new(0, "拼", 3..3)))
+        .unwrap();
     unrelated.ime_commit("拼", 1).unwrap();
     assert_eq!(unrelated.rope(), "拼abc");
 }
@@ -615,14 +619,18 @@ fn eol_maps_pills_stops_and_markers_through_empty_lines_and_history() {
     commit_template(&mut s, "${1:a}\n$2\n$0b");
     s.set_inlay_hints(vec![hint(1), hint(2), hint(3)]);
     let mut diagnostics = RangeSetBuilder::new();
-    diagnostics.add(3, 4, Decoration::wavy_underline(Color::WHITE));
+    diagnostics.add(
+        3,
+        4,
+        Decoration::wavy_underline(fret_editor::palette_color(Color::WHITE)),
+    );
     s.set_diagnostics(
         diagnostics.build(),
         vec![OverviewMarker::new(1, DiagnosticSeverity::Warning)],
     );
     let convert = EditorStatusCommand::SetEol(LineEnding::CrLf);
     assert!(s.status_command(convert, 1, &mut cache).unwrap());
-    let anchors = |surface: &EditorViewportSurface| {
+    let anchors = |surface: &EditorView| {
         surface
             .inlay_hints()
             .iter()
@@ -674,7 +682,7 @@ fn horizontal_slices_share_measured_virtual_prefixes() {
         s.prewarm(bounds, &mut cache, &mut out);
         let target = 600;
         let before = s
-            .byte_rect(target, EditorAffinity::Downstream, &mut cache)
+            .byte_rect(target, VisualAffinity::Downstream, &mut cache)
             .unwrap();
         assert!(before.x > 3000.);
         s.set_scroll(f64::from(before.x - 210.), 0.);
@@ -682,25 +690,21 @@ fn horizontal_slices_share_measured_virtual_prefixes() {
         s.paint(bounds, 1., &mut cache, &mut out);
         assert!(s.cached_line_slice(0).unwrap().start > 0);
         let after = s
-            .byte_rect(target, EditorAffinity::Downstream, &mut cache)
+            .byte_rect(target, VisualAffinity::Downstream, &mut cache)
             .unwrap();
         assert!(
             (after.x - 210.).abs() < 0.75 && (before.y - after.y).abs() < 0.5,
             "{ghost}: {before:?} -> {after:?}"
         );
         let pos = [after.x + 0.1, after.y + after.height * 0.5];
-        assert!(
-            matches!(s.hit_test(pos,&mut cache),EditorSurfaceHit::Text{byte, ..} if byte==target)
-        );
-        s.byte_rect(13_000, EditorAffinity::Downstream, &mut cache)
+        assert!(matches!(s.hit_test(pos,&mut cache),EditorViewHit::Text{byte, ..} if byte==target));
+        s.byte_rect(13_000, VisualAffinity::Downstream, &mut cache)
             .unwrap();
-        assert!(
-            matches!(s.hit_test(pos,&mut cache),EditorSurfaceHit::Text{byte, ..} if byte==target)
-        );
-        s.byte_rect(13_000, EditorAffinity::Downstream, &mut cache)
+        assert!(matches!(s.hit_test(pos,&mut cache),EditorViewHit::Text{byte, ..} if byte==target));
+        s.byte_rect(13_000, VisualAffinity::Downstream, &mut cache)
             .unwrap();
         let explicit = s
-            .byte_rect(target, EditorAffinity::Downstream, &mut cache)
+            .byte_rect(target, VisualAffinity::Downstream, &mut cache)
             .unwrap();
         assert!(
             (explicit.x - after.x).abs() < 0.75 && (explicit.y - after.y).abs() < 0.5,
@@ -716,7 +720,7 @@ fn themed_inlays_follow_light_palette_and_leave_parameter_gap() {
     let mut out = DrawList::new();
     let bounds = Rect::new(0., 0., 320., 100.);
     s.set_inlay_hints(vec![InlayHint::themed(0, InlayHintKind::Parameter, "a:")]);
-    for theme in [EditorSurfaceTheme::dark(), EditorSurfaceTheme::light()] {
+    for theme in [EditorTheme::dark(), EditorTheme::light()] {
         s.set_theme(theme);
         out.clear();
         s.paint(bounds, 1., &mut cache, &mut out);

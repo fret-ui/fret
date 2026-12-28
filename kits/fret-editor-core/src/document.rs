@@ -199,3 +199,55 @@ impl EditorDocument {
         ))
     }
 }
+
+/// The target side of a history entry. View generations prevent restoration into a reused slot.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TrackedChannels {
+    entries: BTreeMap<(Option<ViewKey>, String), DecorationChannel>,
+    pub bytes: usize,
+}
+impl TrackedChannels {
+    pub fn capture(
+        &mut self,
+        owner: Option<ViewKey>,
+        channels: &BTreeMap<String, DecorationChannel>,
+    ) {
+        for (name, c) in channels {
+            if c.kind() == DecorationChannelKind::UserTracked {
+                self.bytes = self
+                    .bytes
+                    .saturating_add(c.retained_bytes())
+                    .saturating_add(name.len())
+                    .saturating_add(192);
+                self.entries.insert((owner, name.clone()), c.clone());
+            }
+        }
+    }
+    pub fn restore(self, store: &mut EditorStore, doc: DocumentKey) {
+        for ((owner, name), saved) in self.entries {
+            let current = match owner {
+                Some(key) => store.view_channel(key, &name),
+                None => store.document_channel(doc, &name),
+            };
+            if let Some(current) = current
+                && current.kind() == DecorationChannelKind::UserTracked
+                && current.generation() == saved.generation()
+            {
+                *current = saved;
+            }
+        }
+    }
+    pub fn remap(&mut self, desc: &ChangeDesc) {
+        for c in self.entries.values_mut() {
+            c.map(desc);
+        }
+    }
+    pub fn same_generations(&self, other: &Self) -> bool {
+        self.entries.len() == other.entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(&other.entries)
+                .all(|((k, a), (l, b))| k == l && a.generation() == b.generation())
+    }
+}

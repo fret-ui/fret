@@ -1454,6 +1454,7 @@ impl UiTree {
         if changed {
             focus.engaged = false;
             self.focus.restores.retain(|request| request.seat != seat);
+            self.prune_key_chord();
         }
         self.with_cue_origin((source, seat), |tree| {
             if was_visible != visible {

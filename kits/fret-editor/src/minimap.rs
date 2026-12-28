@@ -3,16 +3,14 @@
 //!
 //! Sources code density bars, diagnostic error/warning ticks, search-hit ticks, git-diff
 //! markers, primary caret position, and the translucent viewport slider thumb directly from
-//! [`Rope`], [`RangeSet<Decoration>`], [`SearchSession`], and [`FoldMap`] with **`0 B`
+//! [`Rope`], [`RangeSet<Decoration>`], [`SearchSession`], and [`FoldTree`] with **`0 B`
 //! steady-state heap allocations** and `O(minimap_height)` work even on 100k-line documents.
 
 use std::ops::Range;
 
-use fret_render::{
-    BorderWidths, ClipBox, ClipShape, Color, Corners, DrawCmd, DrawList, QuadPaint, Rect,
-};
+use fret_render::{Color, Rect};
 
-use crate::{Decoration, FoldMap, RangeSet, Rope, SearchSession, UnderlineStyle};
+use crate::{Decoration, FoldTree, RangeSet, Rope, SearchSession, UnderlineStyle};
 
 /// Line-level VCS diff status rendered in the gutter and minimap overview ruler.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -476,7 +474,7 @@ impl MinimapInteraction {
 pub struct MinimapPaintInput<'a> {
     bounds: Rect,
     rope: &'a Rope,
-    folds: &'a FoldMap,
+    folds: &'a FoldTree,
     total_height: f64,
     viewport_height: f64,
     scroll_y: f64,
@@ -497,7 +495,7 @@ impl<'a> MinimapPaintInput<'a> {
     pub fn new(
         bounds: Rect,
         rope: &'a Rope,
-        folds: &'a FoldMap,
+        folds: &'a FoldTree,
         search: &'a SearchSession,
     ) -> Self {
         Self {
@@ -616,7 +614,11 @@ impl MinimapRenderer {
     /// Emits minimap background, downsampled code density bars, overview ruler ticks (errors,
     /// warnings, search hits, git diffs, primary caret), and translucent viewport slider thumb
     /// directly into `out`.
-    pub fn paint(&mut self, input: MinimapPaintInput<'_>, out: &mut DrawList) -> MinimapMetrics {
+    pub fn prepare(
+        &mut self,
+        input: MinimapPaintInput<'_>,
+        out: &mut Vec<(Rect, Color)>,
+    ) -> MinimapMetrics {
         let total_doc_lines = input.rope.line_count();
         let total_visible_rows = input.folds.visible_line_count(total_doc_lines);
         let metrics = MinimapMetrics::compute(
@@ -632,25 +634,14 @@ impl MinimapRenderer {
         }
 
         let opacity = input.opacity.clamp(0.0, 1.0);
-        out.push(DrawCmd::PushClip(ClipShape::Box(ClipBox::rect(
-            input.bounds,
-        ))));
+        out.clear();
 
         // 1. Background and subtle divider line.
-        out.push_quad(
-            input.bounds,
-            input.theme.background,
-            BorderWidths::default(),
-            opacity,
-            QuadPaint::default(),
-        );
-        out.push_quad(
+        out.push((input.bounds, input.theme.background.modulate_alpha(opacity)));
+        out.push((
             Rect::new(input.bounds.x, input.bounds.y, 1.0, input.bounds.height),
-            input.theme.divider,
-            BorderWidths::default(),
-            opacity,
-            QuadPaint::default(),
-        );
+            input.theme.divider.modulate_alpha(opacity),
+        ));
 
         // 2. Downsampled code density bars directly from `Rope` (O(minimap_height), 0 B alloc).
         self.paint_code_density(&input, &metrics, opacity, out);
@@ -664,16 +655,7 @@ impl MinimapRenderer {
             } else {
                 input.theme.slider_fill
             };
-            out.push_quad(
-                metrics.thumb_rect,
-                slider_fill,
-                BorderWidths::all(1.0),
-                opacity,
-                QuadPaint::default().with(|p| {
-                    p.border_color = input.theme.slider_border;
-                    p.corners = Corners::all(2.0);
-                }),
-            );
+            out.push((metrics.thumb_rect, slider_fill.modulate_alpha(opacity)));
         }
 
         // 4. Overview ruler ticks (git diffs, diagnostics, search hits, caret).
@@ -681,7 +663,6 @@ impl MinimapRenderer {
             self.paint_overview_ruler(&input, &metrics, total_doc_lines, opacity, out);
         }
 
-        out.push(DrawCmd::PopClip);
         metrics
     }
 
@@ -690,7 +671,7 @@ impl MinimapRenderer {
         input: &MinimapPaintInput<'_>,
         metrics: &MinimapMetrics,
         opacity: f32,
-        out: &mut DrawList,
+        out: &mut Vec<(Rect, Color)>,
     ) {
         if metrics.code_rect.width <= 4.0 || metrics.first_sampled_row >= metrics.end_sampled_row {
             return;
@@ -787,7 +768,7 @@ impl MinimapRenderer {
         metrics: &MinimapMetrics,
         total_doc_lines: usize,
         opacity: f32,
-        out: &mut DrawList,
+        out: &mut Vec<(Rect, Color)>,
     ) {
         let ruler = metrics.ruler_rect;
         let half_w = (ruler.width * 0.5).max(2.0);
@@ -806,13 +787,10 @@ impl MinimapRenderer {
                 GitDiffKind::Modified => input.theme.git_modified,
                 GitDiffKind::Deleted => input.theme.git_deleted,
             };
-            out.push_quad(
+            out.push((
                 Rect::new(ruler.x, y, 2.0f32.min(half_w), 2.0),
-                color,
-                BorderWidths::default(),
-                opacity,
-                QuadPaint::default(),
-            );
+                color.modulate_alpha(opacity),
+            ));
         }
 
         // Search hit ticks (prefer document-wide index; fall back to visible window matches).
@@ -832,13 +810,10 @@ impl MinimapRenderer {
                 let py = y.round() as i32;
                 if py != last_search_px {
                     last_search_px = py;
-                    out.push_quad(
+                    out.push((
                         Rect::new(ruler.x + 2.0, y, (ruler.width - 4.0).max(2.0), 2.0),
-                        input.theme.search_tick,
-                        BorderWidths::default(),
-                        opacity,
-                        QuadPaint::default(),
-                    );
+                        input.theme.search_tick.modulate_alpha(opacity),
+                    ));
                 }
                 idx += step;
             }
@@ -858,13 +833,10 @@ impl MinimapRenderer {
                 DiagnosticSeverity::Warning => input.theme.warning_tick,
                 DiagnosticSeverity::Info | DiagnosticSeverity::Hint => input.theme.info_tick,
             };
-            out.push_quad(
+            out.push((
                 Rect::new(ruler.x + ruler.width - half_w, y, half_w, 2.5),
-                color,
-                BorderWidths::default(),
-                opacity,
-                QuadPaint::default(),
-            );
+                color.modulate_alpha(opacity),
+            ));
         }
 
         // Also sample underline decorations directly from `RangeSet<Decoration>` layers when
@@ -881,29 +853,24 @@ impl MinimapRenderer {
                     if emitted >= 256 {
                         return;
                     }
-                    if let Decoration::Mark(spec) = dec
-                        && let Some(ul) = spec.underline
-                    {
+                    if let Some(ul) = dec.paint.underline {
                         let line = input.rope.byte_to_line(from.min(doc_len));
                         let y = metrics.y_for_doc_line(line, total_doc_lines);
                         let py = y.round() as i32;
                         if py != last_dec_px {
                             last_dec_px = py;
                             emitted += 1;
-                            let color = spec.underline_color.unwrap_or(match ul {
+                            let color = dec.paint.foreground.map(crate::ink).unwrap_or(match ul {
                                 UnderlineStyle::Wavy => input.theme.error_tick,
                                 UnderlineStyle::Dotted => input.theme.warning_tick,
                                 UnderlineStyle::Dashed | UnderlineStyle::Solid => {
                                     input.theme.info_tick
                                 }
                             });
-                            out.push_quad(
+                            out.push((
                                 Rect::new(ruler.x + ruler.width - half_w, y, half_w, 2.5),
-                                color,
-                                BorderWidths::default(),
-                                opacity,
-                                QuadPaint::default(),
-                            );
+                                color.modulate_alpha(opacity),
+                            ));
                         }
                     }
                 });
@@ -912,13 +879,10 @@ impl MinimapRenderer {
 
         // Primary caret position marker across full ruler width.
         let caret_y = metrics.y_for_doc_line(input.primary_caret_line, total_doc_lines);
-        out.push_quad(
+        out.push((
             Rect::new(ruler.x, caret_y, ruler.width, 2.0),
-            input.theme.caret_tick,
-            BorderWidths::default(),
-            opacity,
-            QuadPaint::default(),
-        );
+            input.theme.caret_tick.modulate_alpha(opacity),
+        ));
     }
 }
 
@@ -936,7 +900,7 @@ fn emit_density_bar(
     start_col: usize,
     end_col: usize,
     theme: MinimapTheme,
-    out: &mut DrawList,
+    out: &mut Vec<(Rect, Color)>,
 ) {
     if end_col <= start_col {
         return;
@@ -948,13 +912,10 @@ fn emit_density_bar(
     } else {
         theme.code_ink
     };
-    out.push_quad(
+    out.push((
         Rect::new(x, row.y, w, row.row_h),
-        color,
-        BorderWidths::default(),
-        row.opacity,
-        QuadPaint::default(),
-    );
+        color.modulate_alpha(row.opacity),
+    ));
 }
 
 #[inline]

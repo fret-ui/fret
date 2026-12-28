@@ -1,0 +1,1092 @@
+//! Public and protected input publications. No live store borrow escapes a mutation.
+use super::*;
+// Keep native requests tied to the exact window they observed until layout catches up.
+pub(super) struct PendingInput {
+    stamp: TextInputStamp,
+    window: Option<WindowedImeSnapshot>,
+    base: usize,
+    clauses: Vec<fret_core::text::PreeditClause>,
+}
+pub(super) struct InputSession {
+    pub(super) ime_preedit: Option<ActivePreedit>,
+    pub(super) ime_saved_folds: Option<FoldTree>,
+    pub(super) generation: Option<CompositionGeneration>,
+    pub(super) linked: Vec<Range<DocByte>>,
+    pub(super) pending: Option<Box<PendingInput>>,
+    pub(super) session: fret_core::text::TextTargetStamp,
+    pub(super) selection_gen: u64,
+    pub(super) composition_gen: u64,
+    pub(super) clauses: Vec<fret_core::text::PreeditClause>,
+    pub(super) protected: bool,
+}
+use TextInputError as Error;
+use fret_core::text::{Affinity, SemanticTextRun, Utf16Range, target::*};
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT: AtomicU64 = AtomicU64::new(1);
+pub(super) fn next_incarnation() -> u64 {
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+fn offset(text: &str, units: usize) -> Result<usize, Error> {
+    let mut at = 0;
+    for (byte, ch) in text.char_indices() {
+        if at == units {
+            return Ok(byte);
+        }
+        at += ch.len_utf16();
+        if at > units {
+            return Err(Error::InvalidBoundary);
+        }
+    }
+    (at == units)
+        .then_some(text.len())
+        .ok_or(Error::OutOfWindow)
+}
+impl PreparedViewportSnapshot {
+    fn ime(&self) -> WindowedImeSnapshot {
+        if self.protected {
+            return WindowedImeSnapshot::project(
+                WindowedImeRequest::new(&Rope::new(), self.revision, SelectionRange::default())
+                    .with_caret_rect(self.caret.unwrap_or_default()),
+            );
+        }
+        WindowedImeSnapshot::project(
+            WindowedImeRequest::new(&self.rope, self.revision, self.primary)
+                .with_visible_bytes(self.window.clone())
+                .with_caret_rect(self.caret.unwrap_or_default())
+                .with_preedit(self.preedit.as_ref(), self.mark)
+                .with_config(self.projection),
+        )
+    }
+    fn public(&self) -> Result<(), Error> {
+        if self.protected {
+            Err(Error::Protected)
+        } else {
+            Ok(())
+        }
+    }
+    fn base(&self) -> usize {
+        self.rope
+            .byte_to_utf16(self.stamp.content.window_origin_byte)
+            .unwrap_or_default()
+    }
+    fn local_range(&self, range: Utf16Range) -> Result<Utf16Range, Error> {
+        self.public()?;
+        let base = self.base();
+        if range.start > range.end {
+            return Err(Error::InvalidBoundary);
+        }
+        Ok(Utf16Range::new(
+            range.start.checked_sub(base).ok_or(Error::OutOfWindow)?,
+            range.end.checked_sub(base).ok_or(Error::OutOfWindow)?,
+        ))
+    }
+    fn window_edge(
+        &self,
+        ime: &WindowedImeSnapshot,
+        s: &ParagraphSlot,
+        p: usize,
+        end: bool,
+    ) -> usize {
+        let window = ime.window_rope_bytes();
+
+        if let Some(pre) = &self.preedit
+            && let Some(mark) = ime.preedit_window_bytes()
+            && let Some(run) = s
+                .map
+                .runs
+                .iter()
+                .find(|v| v.kind == TransformKind::Preedit && v.display.contains(&p))
+        {
+            let raw = pre.display_range(&self.rope);
+            let rel =
+                (s.map.preedit_raw(run, p) + raw.start).saturating_sub(ime.preedit_clip_start());
+            return mark.start + rel.min(mark.len());
+        }
+        let doc = s
+            .map
+            .transform_to_doc(DisplayByte(p), if end { Bias::Left } else { Bias::Right })
+            .0;
+        ime.run_edge(doc.clamp(window.start, window.end), end)
+            .unwrap_or_else(|| {
+                if doc <= window.start {
+                    0
+                } else {
+                    ime.window_text().len()
+                }
+            })
+    }
+    fn display_edge(
+        &self,
+        ime: &WindowedImeSnapshot,
+        s: &ParagraphSlot,
+        window_byte: usize,
+        bias: Bias,
+    ) -> Option<usize> {
+        if let Some(pre) = &self.preedit
+            && let Some(mark) = ime.preedit_window_bytes()
+            && (mark.start..=mark.end).contains(&window_byte)
+            && let Some(run) = s.map.runs.iter().find(|r| r.kind == TransformKind::Preedit)
+        {
+            let raw = window_byte - mark.start + ime.preedit_clip_start();
+            return Some(
+                s.map
+                    .preedit_display(run, raw.saturating_sub(pre.display_range(&self.rope).start)),
+            );
+        }
+        let doc = ime.window_byte_to_rope_byte(window_byte)?;
+        Some(s.map.doc_to_transform(DocByte(doc), bias).0)
+    }
+}
+impl EditorView {
+    fn live_stamp(&self) -> TextInputStamp {
+        self.input
+            .pending
+            .as_ref()
+            .map_or(self.frame.stamp, |p| p.stamp)
+    }
+    fn live_ime(&self) -> std::borrow::Cow<'_, WindowedImeSnapshot> {
+        match self.input.pending.as_ref().and_then(|p| p.window.as_ref()) {
+            Some(window) => std::borrow::Cow::Borrowed(window),
+            None => std::borrow::Cow::Owned(self.frame.ime()),
+        }
+    }
+    fn refresh_input(&mut self) {
+        let window = (!self.input.protected).then(|| {
+            let mut config = self.config.projection;
+            config.max_window_bytes = config.max_window_bytes.min(DEFAULT_MAX_WINDOW_BYTES);
+            WindowedImeSnapshot::project(
+                WindowedImeRequest::new(&self.rope, self.revision, self.selection.primary())
+                    .with_visible_bytes(self.frame.window.clone())
+                    .with_preedit(self.input.ime_preedit.as_ref(), None)
+                    .with_config(config),
+            )
+        });
+        let origin = window.as_ref().map_or(0, |w| w.window_rope_bytes().start);
+        let stamp = TextInputStamp::new(
+            self.input.session,
+            TextContentStamp::new(self.doc_id, self.revision, origin)
+                .with_window_revision(self.input.composition_gen),
+            TextCompositionStamp::new(self.input.selection_gen, self.input.composition_gen),
+            TextGeometryStamp::default(),
+        );
+        self.input.pending = Some(Box::new(PendingInput {
+            stamp,
+            window,
+            base: self.rope.byte_to_utf16(origin).unwrap_or_default(),
+            clauses: self.input.clauses.clone(),
+        }));
+        self.needs_layout = true;
+    }
+    fn live_base(&self) -> usize {
+        self.input
+            .pending
+            .as_ref()
+            .map_or_else(|| self.frame.base(), |p| p.base)
+    }
+    fn check_public(&self) -> Result<(), Error> {
+        if !self.is_attached() {
+            return Err(Error::Unavailable);
+        }
+        if self.input.protected || self.input.pending.is_none() && self.frame.protected {
+            return Err(Error::Protected);
+        }
+        Ok(())
+    }
+    fn live_range(&self, range: Utf16Range) -> Result<Utf16Range, Error> {
+        self.check_public()?;
+        if range.start > range.end {
+            return Err(Error::InvalidBoundary);
+        }
+        let base = self.live_base();
+        Ok(Utf16Range::new(
+            range.start.checked_sub(base).ok_or(Error::OutOfWindow)?,
+            range.end.checked_sub(base).ok_or(Error::OutOfWindow)?,
+        ))
+    }
+    fn original(&self, range: Utf16Range) -> Result<Range<usize>, Error> {
+        let r = self.live_range(range)?;
+        self.live_ime()
+            .window_utf16_to_rope_range(r)
+            .ok_or(Error::InvalidBoundary)
+    }
+    pub(super) fn initialize_target(&mut self) {
+        self.input.session =
+            TextTargetStamp::new(NEXT.fetch_add(1, Ordering::Relaxed), 1, Default::default());
+        self.frame.rope = self.rope.clone();
+        self.frame.revision = self.revision;
+        self.frame.primary = self.selection.primary();
+        self.frame.projection = self.config.projection;
+        self.frame.preedit.clone_from(&self.input.ime_preedit);
+        self.freeze_target();
+    }
+    /// Attach a host-issued target and seat identity.
+    pub fn attach_input(&mut self, target: TextTargetStamp) {
+        self.input.session = target;
+        self.frame.stamp.target = target;
+        if let Some(p) = &mut self.input.pending {
+            p.stamp.target = target;
+        }
+        self.frame.incarnation += 1;
+    }
+    /// Suppress all surrounding-text and accessible-text exports immediately.
+    pub fn set_protected(&mut self, value: bool) {
+        if value == self.input.protected {
+            return;
+        }
+        self.cancel_preedit();
+        self.input.protected = value;
+        self.input.session.session_gen += 1;
+        // Do not re-expose a previously protected publication before a fresh
+        // layout. Cancelled marked text must never survive a privacy transition.
+        self.frame.map = Default::default();
+        self.frame.completion = Default::default();
+        self.frame.protected = true;
+        self.frame.preedit = None;
+        self.frame.clauses.clear();
+        self.reset_metrics();
+        self.freeze_target();
+    }
+    pub(super) fn freeze_target(&mut self) {
+        self.input.pending = None;
+        let f = &mut self.frame;
+        f.projection.max_window_bytes = f.projection.max_window_bytes.min(DEFAULT_MAX_WINDOW_BYTES);
+        let origin = if f.protected {
+            0
+        } else if f.preedit.is_some() {
+            f.ime().window_rope_bytes().start
+        } else {
+            crate::projection::compute_bounded_window_bytes(
+                &f.rope,
+                f.window.clone(),
+                f.primary,
+                f.projection.max_window_bytes,
+                f.projection,
+            )
+            .start
+        };
+        let stamp = TextInputStamp::new(
+            self.input.session,
+            TextContentStamp::new(self.doc_id, self.revision, origin)
+                .with_window_revision(self.input.composition_gen),
+            TextCompositionStamp::new(self.input.selection_gen, self.input.composition_gen),
+            TextGeometryStamp::new(f.map.cache.generation, f.map.cache.generation),
+        );
+        if stamp.target != f.stamp.target
+            || stamp.content.doc_rev != f.stamp.content.doc_rev
+            || stamp.composition != f.stamp.composition
+        {
+            f.incarnation = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        f.stamp = stamp;
+    }
+    /// Bounded platform surrounding text with reversible document offsets.
+    pub fn project_windowed_ime(&mut self, cache: &mut TextLayoutCache) -> WindowedImeSnapshot {
+        self.ensure_frame(cache);
+        self.frame.ime()
+    }
+    fn replace_primary(&mut self, r: Range<usize>, text: &str) -> Result<(), Error> {
+        if text.len() > self.config.max_paste_expanded_bytes {
+            return Err(Error::Rejected);
+        }
+        let ranges = [r.clone()];
+        let proposed = [text.to_owned()];
+        let value = match self.evaluate_hook_decision(
+            BeforeInputKind::InsertReplacement,
+            text,
+            &ranges,
+            &proposed,
+        ) {
+            BeforeInputDecision::Reject => return Err(Error::Rejected),
+            BeforeInputDecision::Replace(s)
+                if s.as_str().len() > self.config.max_paste_expanded_bytes =>
+            {
+                return Err(Error::Rejected);
+            }
+            BeforeInputDecision::Replace(s) => s.as_str().to_owned(),
+            _ => text.to_owned(),
+        };
+        if value.len() > self.config.max_paste_expanded_bytes {
+            return Err(Error::Rejected);
+        }
+        let values = self
+            .enforce_policy_on_edits(BeforeInputKind::InsertReplacement, &ranges, vec![value])
+            .ok_or(Error::Rejected)?;
+        let value = &values[0];
+        let cs = ChangeSet::from_edits(
+            self.rope.len_bytes(),
+            [TextEdit::replace(r.start, r.end, value)],
+        )
+        .map_err(|_| Error::InvalidBoundary)?;
+        let next = self.after(&cs).map_err(|_| Error::InvalidBoundary)?;
+        let primary = self.selection.primary_index();
+        let selection = SelectionSet::from_ranges(
+            self.selection.iter().enumerate().map(|(i, s)| {
+                if i == primary {
+                    SelectionRange::caret(next.snap_boundary_ceil(r.start + value.len()))
+                } else {
+                    SelectionRange::new(
+                        cs.desc().map_pos(s.anchor, MapAssoc::After),
+                        cs.desc().map_pos(s.head, MapAssoc::After),
+                    )
+                }
+            }),
+            primary,
+            &next,
+        );
+        self.submit(
+            &cs,
+            selection,
+            0,
+            HistoryGroupKind::Isolated,
+            ide::EditMapping::Ordinary,
+        )
+        .map_err(|_| Error::Rejected)?;
+        Ok(())
+    }
+    fn select_primary(&mut self, a: usize, b: usize) {
+        let primary = self.selection.primary_index();
+        let set = SelectionSet::from_ranges(
+            self.selection.iter().enumerate().map(|(i, r)| {
+                if i == primary {
+                    SelectionRange::new(a, b)
+                } else {
+                    *r
+                }
+            }),
+            primary,
+            &self.rope,
+        );
+        self.set_selection(set);
+    }
+    fn check_current(&self) -> Result<(), Error> {
+        let store = self.store.try_borrow().map_err(|_| Error::Unavailable)?;
+        let view = store.view(self.key).ok_or(Error::Unavailable)?;
+        if self.revision != self.live_stamp().content.doc_rev
+            || store
+                .document(self.doc)
+                .ok_or(Error::Unavailable)?
+                .revision()
+                != self.live_stamp().content.doc_rev
+        {
+            return Err(Error::StaleContent);
+        }
+        if !self.matches_composition(view.composition())
+            || self.live_stamp().composition
+                != TextCompositionStamp::new(self.input.selection_gen, self.input.composition_gen)
+            || !self.pending_selection && view.selection() != &self.selection
+        {
+            return Err(Error::StaleComposition);
+        }
+        Ok(())
+    }
+}
+impl TextInputTarget for EditorView {
+    fn input_projection(&self) -> TextInputProjection {
+        let f = &self.frame;
+        let stamp = self.live_stamp();
+        let ready = self.input.pending.is_none();
+        let caret = if ready {
+            f.caret.unwrap_or_default()
+        } else {
+            Rect::default()
+        };
+        if !self.is_attached() {
+            return TextInputProjection::Protected(ProtectedTextInputProjection::new(
+                Default::default(),
+                Rect::default(),
+                ProtectedTextPurpose::Secret,
+            ));
+        }
+        if self.input.protected || ready && f.protected {
+            return TextInputProjection::Protected(ProtectedTextInputProjection::new(
+                stamp,
+                caret,
+                ProtectedTextPurpose::Secret,
+            ));
+        }
+        let ime = self.live_ime();
+        let base = self.live_base();
+        let first = stamp.content.window_origin_byte;
+        let selection = [
+            ime.selection_anchor_window_byte(),
+            ime.selection_focus_window_byte(),
+        ]
+        .map(|b| first + b.unwrap_or(ime.selection_window_bytes().start));
+        let mut p = PublicTextInputProjection::new(
+            stamp,
+            ime.window_text().to_owned(),
+            base,
+            selection,
+            DEFAULT_MAX_WINDOW_BYTES,
+        )
+        .expect("bounded UTF-8 window")
+        .with_capabilities(true, false)
+        .with_geometry(
+            caret,
+            ime.composition_rect(),
+            !ready || ime.is_preedit_clipped() || f.caret.is_none(),
+        );
+        if let Some(r) = ime.marked_range_utf16() {
+            let mark = MarkedRange::new(
+                Utf16Range::new(r.start + base, r.end + base),
+                if ime.is_preedit_clipped() {
+                    vec![]
+                } else {
+                    self.input
+                        .pending
+                        .as_ref()
+                        .map_or(&f.clauses, |p| &p.clauses)
+                        .clone()
+                },
+            );
+            if let Ok(next) = p.clone().with_marked(mark) {
+                p = next;
+            }
+        }
+        TextInputProjection::Public(p)
+    }
+    fn text_for_range(&self, range: Utf16Range) -> Result<TextInputWindowSlice, Error> {
+        let r = self.live_range(range)?;
+        let ime = self.live_ime();
+        let t = ime.window_text();
+        let a = offset(t, r.start)?;
+        let b = offset(t, r.end)?;
+        if [a, b]
+            .into_iter()
+            .any(|i| crate::projection::is_crlf_interior(t, i))
+        {
+            return Err(Error::InvalidBoundary);
+        }
+        Ok(TextInputWindowSlice::new(t[a..b].to_owned(), range))
+    }
+    fn bounds_for_range(&self, range: Utf16Range) -> Result<TextRangeBounds, Error> {
+        let f = &self.frame;
+        self.check_public()?;
+        if self.input.pending.is_some() {
+            return Err(Error::PendingLayout);
+        }
+        let local = f.local_range(range)?;
+        let ime = f.ime();
+        let text = ime.window_text();
+        let a = offset(text, local.start)?;
+        let b = offset(text, local.end)?;
+        let start = ime
+            .window_byte_to_rope_byte(a)
+            .ok_or(Error::InvalidBoundary)?;
+        ime.window_byte_to_rope_byte(b)
+            .ok_or(Error::InvalidBoundary)?;
+        if a == b && f.preedit.is_none() {
+            let affinity = if start == f.primary.head {
+                f.primary.affinity
+            } else {
+                VisualAffinity::Downstream
+            };
+            let caret = f.byte_rect(start, affinity).ok_or(Error::PendingLayout)?;
+            return Ok(TextRangeBounds::new(
+                caret,
+                range,
+                TextGeometryPrecision::Exact,
+            ));
+        }
+        for s in f
+            .map
+            .rows()
+            .filter(|s| s.source.start <= start && start <= s.source.end)
+        {
+            let Some(from) = f.display_edge(&ime, s, a, Bias::Right) else {
+                continue;
+            };
+            let Some(to) = f.display_edge(&ime, s, b, Bias::Left) else {
+                continue;
+            };
+            let joined = ime.joined_break_affinity(a);
+            let Some(caret) = s.display_caret(from, joined.unwrap_or(VisualAffinity::Downstream))
+            else {
+                continue;
+            };
+            if a == b || joined == Some(VisualAffinity::Upstream) {
+                let actual = Utf16Range::new(range.start, range.end.min(range.start + 2));
+                return Ok(TextRangeBounds::new(
+                    caret,
+                    actual,
+                    TextGeometryPrecision::Exact,
+                ));
+            }
+            let Some(line) = s
+                .paragraph
+                .visual_lines()
+                .iter()
+                .find(|l| l.bytes.contains(&from))
+            else {
+                continue;
+            };
+            let end = to.min(line.bytes.end);
+            if end <= from {
+                continue;
+            }
+            if let Some(bounds) = s.paragraph.selection_bounds(from..end) {
+                let edge = f.window_edge(&ime, s, end, true).clamp(a, b);
+                let covered = text
+                    .get(a..edge)
+                    .ok_or(Error::InvalidBoundary)?
+                    .encode_utf16()
+                    .count();
+                return Ok(TextRangeBounds::new(
+                    bounds.translated(s.origin),
+                    Utf16Range::new(range.start, range.start + covered),
+                    TextGeometryPrecision::Exact,
+                ));
+            }
+        }
+        Err(Error::PendingLayout)
+    }
+    fn position_at_point(&self, pos: [f32; 2]) -> Result<TextHitPosition, Error> {
+        let f = &self.frame;
+        self.check_public()?;
+        if self.input.pending.is_some() {
+            return Err(Error::PendingLayout);
+        }
+        let EditorViewHit::Text { byte, affinity, .. } = f.hit_test(pos) else {
+            return Err(Error::OutOfWindow);
+        };
+        let ime = f.ime();
+        let window_byte = if let Some(pre) = &f.preedit
+            && let Some(mark) = ime.preedit_window_bytes()
+            && let Some(s) = f.nearest(pos)
+            && let Some(hit) = s.hit(pos)
+            && let Some(run) = s.map.runs.iter().find(|r| {
+                r.kind == TransformKind::Preedit
+                    && (r.display.start..=r.display.end).contains(&hit.byte_offset)
+            }) {
+            let raw = pre.display_range(&f.rope).start + s.map.preedit_raw(run, hit.byte_offset);
+            mark.start + raw.saturating_sub(ime.preedit_clip_start()).min(mark.len())
+        } else {
+            ime.rope_byte_to_window_byte(byte)
+                .ok_or(Error::OutOfWindow)?
+        };
+        let units = ime
+            .window_text()
+            .get(..window_byte)
+            .ok_or(Error::InvalidBoundary)?
+            .encode_utf16()
+            .count();
+        let affinity = ime.joined_break_affinity(window_byte).unwrap_or(affinity);
+        Ok(TextHitPosition::new(
+            units + f.base(),
+            if affinity == VisualAffinity::Downstream {
+                Affinity::Downstream
+            } else {
+                Affinity::Upstream
+            },
+            TextGeometryPrecision::Exact,
+        ))
+    }
+    fn apply_input(&mut self, request: TextInputRequest) -> Result<TextInputOutcome, Error> {
+        self.check_current()?;
+        request.validate_stamp(self.live_stamp())?;
+        use TextInputRequest::*;
+        match request {
+            InsertText { text, .. } => {
+                let r = self.input.ime_preedit.as_ref().map_or(
+                    self.selection.primary().range(),
+                    ActivePreedit::replace_range,
+                );
+                self.replace_primary(r, text.as_str())?;
+            }
+            ReplaceRange {
+                range_utf16, text, ..
+            } => self.replace_primary(self.original(range_utf16)?, text.as_str())?,
+            SetSelection {
+                selection_utf16: [a, b],
+                ..
+            } => {
+                let r = self.original(Utf16Range::new(a.min(b), a.max(b)))?;
+                if a <= b {
+                    self.select_primary(r.start, r.end)
+                } else {
+                    self.select_primary(r.end, r.start)
+                }
+            }
+            SetMarkedText {
+                replace_range_utf16,
+                text,
+                relative_selection_utf16: [a, b],
+                clauses,
+                ..
+            } => {
+                let value = text.as_str();
+                if value.len() > self.config.max_paste_expanded_bytes {
+                    return Err(Error::Rejected);
+                }
+                let start = offset(value, a.min(b))?;
+                let end = offset(value, a.max(b))?;
+                for clause in &clauses {
+                    let r = clause.range();
+                    if r.start > r.end {
+                        return Err(Error::InvalidBoundary);
+                    }
+                    offset(value, r.start)?;
+                    offset(value, r.end)?;
+                }
+                let r = if let Some(range) = replace_range_utf16 {
+                    self.original(range)?
+                } else {
+                    self.input.ime_preedit.as_ref().map_or(
+                        self.selection.primary().range(),
+                        ActivePreedit::replace_range,
+                    )
+                };
+                let mut pre = ActivePreedit::new(r.start, value, start..end).with_replace_range(r);
+                pre.reversed = a > b;
+                self.ime_begin_or_update(pre).map_err(|_| Error::Rejected)?;
+                self.input.clauses = clauses;
+            }
+            CommitComposition { text, .. } => {
+                if self.input.ime_preedit.is_none() {
+                    return Err(Error::StaleComposition);
+                }
+                if !self
+                    .ime_commit(text.as_str(), 0)
+                    .map_err(|_| Error::Rejected)?
+                {
+                    return Err(Error::Rejected);
+                }
+            }
+            UnmarkText { .. } => {
+                let text = self
+                    .input
+                    .ime_preedit
+                    .as_ref()
+                    .ok_or(Error::StaleComposition)?
+                    .text
+                    .as_str();
+                if !self.within_expanded_byte_budget(
+                    text.len().checked_mul(1 + self.input.linked.len()),
+                ) {
+                    return Err(Error::Rejected);
+                }
+                let text = text.to_owned();
+                if !self.ime_commit(&text, 0).map_err(|_| Error::Rejected)? {
+                    return Err(Error::Rejected);
+                }
+            }
+            CancelComposition { .. } => {
+                if self.input.ime_preedit.is_none() {
+                    return Ok(TextInputOutcome::Unchanged);
+                }
+                self.ime_set_preedit(None)
+                    .map_err(|_| Error::StaleComposition)?;
+            }
+            DeleteSurrounding {
+                before_bytes,
+                after_bytes,
+                ..
+            } => {
+                self.check_public()?;
+                let ime = self.live_ime();
+                let anchor = ime
+                    .selection_anchor_window_byte()
+                    .ok_or(Error::OutOfWindow)?;
+                let focus = ime
+                    .selection_focus_window_byte()
+                    .ok_or(Error::OutOfWindow)?;
+                let a = anchor
+                    .min(focus)
+                    .checked_sub(before_bytes)
+                    .ok_or(Error::InvalidBoundary)?;
+                let b = anchor
+                    .max(focus)
+                    .checked_add(after_bytes)
+                    .ok_or(Error::InvalidBoundary)?;
+                let range = ime
+                    .translate_window_edit(a..b)
+                    .ok_or(Error::InvalidBoundary)?;
+                self.replace_primary(range, "")?;
+            }
+            _ => return Err(Error::Rejected),
+        }
+        self.refresh_input();
+        Ok(TextInputOutcome::Applied)
+    }
+}
+struct AccessibleRun {
+    key: u64,
+    placeholder: bool,
+    line: usize,
+    visual: usize,
+    doc: Range<usize>,
+    run: SemanticTextRun,
+}
+struct Publication {
+    ime: WindowedImeSnapshot,
+    runs: Vec<AccessibleRun>,
+}
+impl Publication {
+    fn endpoint_index(
+        runs: &[AccessibleRun],
+        byte: usize,
+        affinity: VisualAffinity,
+    ) -> Option<usize> {
+        resolve_seam(
+            (0..runs.len()).filter(|&i| !runs[i].placeholder),
+            byte,
+            affinity,
+            |&i| runs[i].run.bytes.clone(),
+        )
+        .or_else(|| {
+            runs.iter()
+                .position(|r| r.placeholder && r.run.bytes.start == byte)
+        })
+    }
+    fn endpoint(&self, byte: usize, affinity: VisualAffinity) -> Option<(u64, usize)> {
+        let r = &self.runs[Self::endpoint_index(&self.runs, byte, affinity)?];
+        let mut at = r.run.bytes.start;
+        for (i, &n) in r.run.lengths.iter().enumerate() {
+            if at >= byte {
+                return Some((r.key, i));
+            }
+            at += n as usize;
+        }
+        Some((r.key, r.run.lengths.len()))
+    }
+    fn byte(&self, (key, i): (u64, usize)) -> Result<usize, Error> {
+        let r = &self
+            .runs
+            .iter()
+            .find(|r| r.key == key)
+            .ok_or(Error::OutOfWindow)?;
+        if r.placeholder {
+            return (i <= 1)
+                .then_some(r.doc.start)
+                .ok_or(Error::InvalidBoundary);
+        }
+        let r = &r.run;
+        let p = r.bytes.start
+            + r.lengths
+                .get(..i)
+                .ok_or(Error::InvalidBoundary)?
+                .iter()
+                .map(|n| *n as usize)
+                .sum::<usize>();
+        self.ime
+            .window_byte_to_rope_byte(p)
+            .ok_or(Error::InvalidBoundary)
+    }
+}
+/// Maps one shaped visual run into the bounded, unexpanded native window.
+struct SemanticLine<'a> {
+    frame: &'a PreparedViewportSnapshot,
+    ime: &'a WindowedImeSnapshot,
+    slot: &'a ParagraphSlot,
+    original: &'a SemanticTextRun,
+    index: usize,
+    first: usize,
+    accesskit: bool,
+}
+impl SemanticLine<'_> {
+    fn edge(&self, segment: Option<&TransformRun>, p: usize, end: bool) -> usize {
+        let (s, ime) = (self.slot, self.ime);
+        let window = ime.window_rope_bytes();
+        if let Some(seg) = segment {
+            if seg.kind == TransformKind::Preedit
+                && let Some(mark) = ime.preedit_window_bytes()
+                && let Some(pre) = &self.frame.preedit
+            {
+                let raw = pre.display_range(&self.frame.rope).start + s.map.preedit_raw(seg, p);
+                return mark.start + raw.saturating_sub(ime.preedit_clip_start()).min(mark.len());
+            }
+            let byte = if seg.kind == TransformKind::Text {
+                seg.doc.start + p - seg.display.start
+            } else if p == seg.display.start {
+                seg.doc.start
+            } else {
+                seg.doc.end
+            };
+            return ime
+                .run_edge(byte.clamp(window.start, window.end), end)
+                .unwrap_or_default();
+        }
+        self.frame.window_edge(ime, s, p, end)
+    }
+    fn fragment(
+        &self,
+        part: Range<usize>,
+        segment: Option<&TransformRun>,
+    ) -> Option<AccessibleRun> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (s, ime, original) = (self.slot, self.ime, self.original);
+        let kind = segment.map_or(TransformKind::Text, |r| r.kind);
+        if matches!(kind, TransformKind::Inlay | TransformKind::Ghost) {
+            return None;
+        }
+        let placeholder = kind == TransformKind::Fold;
+        if placeholder && (!self.accesskit || !part.contains(&(segment?.display.start + 1))) {
+            return None;
+        }
+        let doc_edge = |p, end| {
+            s.map
+                .transform_to_doc(DisplayByte(p), if end { Bias::Left } else { Bias::Right })
+                .0
+        };
+        let doc = if let Some(seg) = segment
+            && !matches!(seg.kind, TransformKind::Text)
+        {
+            seg.doc.clone()
+        } else {
+            doc_edge(part.start, false)..doc_edge(part.end, true)
+        };
+        let edge = |p, end| self.edge(segment, p, end);
+        let start = edge(part.start, false);
+        let end = if placeholder {
+            start
+        } else {
+            edge(part.end, true)
+        };
+        let text = ime.window_text().get(start..end)?;
+        if !placeholder && text.is_empty() && !part.is_empty() {
+            return None;
+        }
+        let mut bounds = original.bounds;
+        let mut positions = Vec::new();
+        let mut widths = Vec::new();
+        let mut lengths = Vec::new();
+        let mut cursor = start;
+        let mut p = original.bytes.start;
+        for (i, &n) in original.lengths.iter().enumerate() {
+            let from = p;
+            p += n as usize;
+            if p <= part.start || from >= part.end {
+                continue;
+            }
+            let next = edge(p.min(part.end), true).clamp(cursor, end);
+            if !placeholder
+                && next > cursor
+                && next - cursor <= 255
+                && ime.window_text().is_char_boundary(next)
+            {
+                lengths.push((next - cursor) as u8);
+                positions.push(original.positions[i]);
+                widths.push(original.widths[i]);
+                cursor = next;
+            }
+        }
+        if cursor != end {
+            return None;
+        }
+        if placeholder {
+            lengths.push(3);
+            positions.push(0.);
+            if let Some(rect) = s.paragraph.selection_bounds(part.clone()) {
+                bounds = rect.translated(s.origin);
+            }
+            widths.push(bounds.width);
+        } else if part != original.bytes && !positions.is_empty() {
+            let left = positions.iter().copied().fold(f32::INFINITY, f32::min);
+            let right = positions
+                .iter()
+                .zip(&widths)
+                .map(|(p, w)| p + w)
+                .fold(left, f32::max);
+            bounds.x += left;
+            bounds.width = right - left;
+            for x in &mut positions {
+                *x -= left;
+            }
+        }
+        let mut identity = DefaultHasher::new();
+        (
+            s.line, s.chunk, self.index, &doc, &part, kind as u8, &lengths,
+        )
+            .hash(&mut identity);
+        let run = SemanticTextRun {
+            bytes: start..end,
+            line: original.line,
+            bounds,
+            direction: original.direction,
+            word_starts: crate::projection::compute_cluster_word_starts(
+                if placeholder { "…" } else { text },
+                &lengths,
+            ),
+            lengths,
+            positions,
+            widths,
+            hard_break: original.hard_break && original.bytes.end == part.end,
+        };
+        Some(AccessibleRun {
+            key: identity.finish(),
+            placeholder,
+            line: s.line,
+            visual: s.visual_start + run.line - self.first,
+            doc,
+            run,
+        })
+    }
+}
+impl PreparedViewportSnapshot {
+    fn publication(&self, accesskit: bool) -> Publication {
+        let ime = self.ime();
+        let mut runs = Vec::new();
+        let mut base = 0;
+        let mut scratch = Vec::new();
+        if !self.protected {
+            for s in self.map.semantic_rows() {
+                let window = ime.window_rope_bytes();
+                if s.source.start > window.end || s.source.end < window.start {
+                    continue;
+                }
+                let first = base;
+                base = s
+                    .paragraph
+                    .collect_semantic_runs_at_line(s.origin, base, &mut scratch);
+                for (index, original) in scratch.drain(..).enumerate() {
+                    // The byte-window API groups contiguous source and preedit fragments on
+                    // one visual line. AccessKit needs distinct identities for each transform.
+                    let line = SemanticLine {
+                        frame: self,
+                        ime: &ime,
+                        slot: s,
+                        original: &original,
+                        index,
+                        first,
+                        accesskit,
+                    };
+                    if original.bytes.is_empty()
+                        || !accesskit
+                            && !s.map.runs.iter().any(|r| {
+                                matches!(
+                                    r.kind,
+                                    TransformKind::Inlay
+                                        | TransformKind::Ghost
+                                        | TransformKind::Fold
+                                )
+                            })
+                    {
+                        runs.extend(line.fragment(original.bytes.clone(), None));
+                    } else {
+                        let from = s
+                            .map
+                            .runs
+                            .partition_point(|r| r.display.end <= original.bytes.start);
+                        for seg in &s.map.runs[from..] {
+                            if seg.display.start >= original.bytes.end {
+                                break;
+                            }
+                            let part = seg.display.start.max(original.bytes.start)
+                                ..seg.display.end.min(original.bytes.end);
+                            if !part.is_empty() {
+                                runs.extend(line.fragment(part, Some(seg)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let limit = self.projection.max_runs;
+        if runs.len() > limit {
+            let focus = ime.selection_focus_window_byte().unwrap_or_default();
+            let pos = Publication::endpoint_index(&runs, focus, self.primary.affinity)
+                .unwrap_or_else(|| runs.partition_point(|r| r.run.bytes.end < focus));
+            let start = pos.saturating_sub(limit / 2).min(runs.len() - limit);
+            runs.drain(..start);
+            runs.truncate(limit);
+        }
+        Publication { ime, runs }
+    }
+}
+impl EditorView {
+    /// Window descriptors for hosts exposing byte-based selection APIs.
+    pub fn project_windowed_a11y(&mut self, cache: &mut TextLayoutCache) -> WindowedA11yProjection {
+        self.ensure_frame(cache);
+        let p = self.frame.publication(false);
+        let runs = p
+            .runs
+            .into_iter()
+            .map(|s| {
+                let r = s.run;
+                WindowedTextRun {
+                    doc_line: s.line,
+                    visual_line: s.visual,
+                    window_bytes: r.bytes,
+                    rope_bytes: s.doc,
+                    bounds: r.bounds,
+                    direction: r.direction,
+                    character_lengths: r.lengths,
+                    character_positions: r.positions,
+                    character_widths: r.widths,
+                    word_starts: r.word_starts,
+                    hard_break: r.hard_break,
+                }
+            })
+            .collect();
+        WindowedA11yProjection::new(p.ime, runs)
+    }
+}
+impl TextA11ySource for EditorView {
+    fn a11y_meta(&self) -> TextA11yProjectionMeta {
+        let f = &self.frame;
+        if !self.is_attached() {
+            return TextA11yProjectionMeta::new(Default::default(), 0, Rect::default())
+                .with_protected(true);
+        }
+        TextA11yProjectionMeta::new(f.stamp, f.incarnation, f.regions.code_rect)
+            .with_windowed(true)
+            .with_multiline(true)
+            .with_set_value(false)
+            .with_protected(f.protected)
+    }
+    fn visit_a11y_runs(&self, visit: &mut dyn FnMut(TextA11yRunRef<'_>)) {
+        if self.frame.protected || self.input.pending.is_some() || !self.is_attached() {
+            return;
+        }
+        let p = self.frame.publication(true);
+        for r in &p.runs {
+            visit(TextA11yRunRef::new(
+                r.key,
+                if r.placeholder {
+                    "…"
+                } else {
+                    &p.ime.window_text()[r.run.bytes.clone()]
+                },
+                &r.run,
+            ));
+        }
+    }
+    fn a11y_selection(&self) -> Option<TextA11ySelection> {
+        if self.frame.protected || self.input.pending.is_some() || !self.is_attached() {
+            return None;
+        }
+        let p = self.frame.publication(true);
+        Some(TextA11ySelection::new(
+            p.endpoint(
+                p.ime.selection_anchor_window_byte()?,
+                self.frame.primary.affinity,
+            )?,
+            p.endpoint(
+                p.ime.selection_focus_window_byte()?,
+                self.frame.primary.affinity,
+            )?,
+        ))
+    }
+    fn apply_a11y_action(&mut self, action: TextA11yAction) -> Result<TextInputOutcome, Error> {
+        if self.input.pending.is_some() {
+            return Err(Error::PendingLayout);
+        }
+        self.frame.public()?;
+        self.check_current()?;
+        if action.expected_action_incarnation() != self.frame.incarnation {
+            return Err(Error::StaleSession);
+        }
+        match action {
+            TextA11yAction::SetSelection { selection, .. } => {
+                let p = self.frame.publication(true);
+                self.select_primary(p.byte(selection.anchor)?, p.byte(selection.focus)?);
+            }
+            TextA11yAction::ReplaceSelectedText { text, .. } => {
+                self.replace_primary(self.selection.primary().range(), text.as_str())?
+            }
+            _ => return Err(Error::Rejected),
+        }
+        self.refresh_input();
+        Ok(TextInputOutcome::Applied)
+    }
+}

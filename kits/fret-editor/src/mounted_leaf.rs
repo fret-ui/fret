@@ -1,3 +1,379 @@
+//! Cross-block geometry for leaves mounted in a host tree.
+use fret_core::UiValue;
+use std::{cmp::Ordering, fmt};
+/// Stable host identity, independent of document order and mounted node IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EditorLeafKey(u64);
+
+impl EditorLeafKey {
+    /// Wraps a host key.
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the host key.
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// Type of content under a caret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum EditorLeafKind {
+    /// Plain or styled text.
+    #[default]
+    Text,
+    /// A single atomic host object.
+    InlineObject,
+}
+
+/// Visual side of an ambiguous insertion point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum EditorAffinity {
+    /// Attach to the preceding grapheme, before a soft wrap.
+    Upstream,
+    /// Attach to the following grapheme, after a soft wrap.
+    #[default]
+    Downstream,
+}
+
+/// A logical document position. Text offsets count UTF-8 bytes.
+/// Object offsets are zero before the object and one after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorPosition {
+    leaf: EditorLeafKey,
+    offset: usize,
+    affinity: EditorAffinity,
+}
+
+impl EditorPosition {
+    /// Constructs a position. Geometry queries validate its key and boundary.
+    pub const fn new(leaf: EditorLeafKey, offset: usize, affinity: EditorAffinity) -> Self {
+        Self {
+            leaf,
+            offset,
+            affinity,
+        }
+    }
+
+    /// Host identity of the containing leaf.
+    pub const fn leaf(self) -> EditorLeafKey {
+        self.leaf
+    }
+
+    /// Logical offset within the leaf.
+    pub const fn offset(self) -> usize {
+        self.offset
+    }
+
+    /// Preferred side of a visual boundary.
+    pub const fn affinity(self) -> EditorAffinity {
+        self.affinity
+    }
+
+    /// Encodes the position as [leaf key, UTF-8 byte offset, affinity].
+    ///
+    /// Affinity uses the stable binding ordinals 0 for Upstream and 1 for Downstream.
+    pub fn to_ui_value(self) -> UiValue {
+        UiValue::List(
+            [
+                UiValue::U64(self.leaf.raw()),
+                UiValue::U64(self.offset as u64),
+                UiValue::U64(affinity_ordinal(self.affinity)),
+            ]
+            .into(),
+        )
+    }
+
+    /// Decodes a value produced by to_ui_value.
+    pub fn from_ui_value(value: &UiValue) -> Option<Self> {
+        let UiValue::List(fields) = value else {
+            return None;
+        };
+        let [
+            UiValue::U64(leaf),
+            UiValue::U64(offset),
+            UiValue::U64(affinity),
+        ] = fields.as_ref()
+        else {
+            return None;
+        };
+        Some(Self::new(
+            EditorLeafKey::new(*leaf),
+            usize::try_from(*offset).ok()?,
+            affinity_from_ordinal(*affinity)?,
+        ))
+    }
+
+    /// Compares validated positions in mounted document order, ignoring affinity.
+    pub fn compare(
+        self,
+        other: Self,
+        layout: &MountedLeafGeometry,
+    ) -> Result<Ordering, EditorError> {
+        Ok(layout.index(self)?.cmp(&layout.index(other)?))
+    }
+}
+
+/// Directed selection from a fixed anchor to a moving focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorRange {
+    anchor: EditorPosition,
+    focus: EditorPosition,
+}
+
+impl EditorRange {
+    /// Preserves both endpoints and their affinities.
+    pub const fn new(anchor: EditorPosition, focus: EditorPosition) -> Self {
+        Self { anchor, focus }
+    }
+
+    /// Fixed end of the selection.
+    pub const fn anchor(self) -> EditorPosition {
+        self.anchor
+    }
+
+    /// Active end of the selection.
+    pub const fn focus(self) -> EditorPosition {
+        self.focus
+    }
+
+    /// Encodes the directed range as [anchor, focus].
+    pub fn to_ui_value(self) -> UiValue {
+        UiValue::List([self.anchor.to_ui_value(), self.focus.to_ui_value()].into())
+    }
+
+    /// Decodes a value produced by to_ui_value.
+    pub fn from_ui_value(value: &UiValue) -> Option<Self> {
+        let UiValue::List(fields) = value else {
+            return None;
+        };
+        let [anchor, focus] = fields.as_ref() else {
+            return None;
+        };
+        Some(Self::new(
+            EditorPosition::from_ui_value(anchor)?,
+            EditorPosition::from_ui_value(focus)?,
+        ))
+    }
+
+    /// Whether both endpoints identify the same logical position.
+    pub fn is_collapsed(self) -> bool {
+        self.anchor.leaf == self.focus.leaf && self.anchor.offset == self.focus.offset
+    }
+
+    /// Whether the focus precedes the anchor in the mounted sequence.
+    pub fn is_backward(self, layout: &MountedLeafGeometry) -> Result<bool, EditorError> {
+        Ok(self.anchor.compare(self.focus, layout)?.is_gt())
+    }
+
+    /// Validates both endpoints and returns them in document order.
+    pub fn ordered(
+        self,
+        layout: &MountedLeafGeometry,
+    ) -> Result<(EditorPosition, EditorPosition), EditorError> {
+        if self.is_backward(layout)? {
+            Ok((self.focus, self.anchor))
+        } else {
+            Ok((self.anchor, self.focus))
+        }
+    }
+}
+
+const fn affinity_ordinal(affinity: EditorAffinity) -> u64 {
+    match affinity {
+        EditorAffinity::Upstream => 0,
+        EditorAffinity::Downstream => 1,
+    }
+}
+
+const fn affinity_from_ordinal(ordinal: u64) -> Option<EditorAffinity> {
+    match ordinal {
+        0 => Some(EditorAffinity::Upstream),
+        1 => Some(EditorAffinity::Downstream),
+        _ => None,
+    }
+}
+
+/// Host generation for a document and its layout, including placement and scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EditorLayoutRevision(u64);
+
+impl EditorLayoutRevision {
+    /// Wraps a monotonically increasing generation for one editor.
+    pub const fn new(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// Returns the original generation.
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// A revision-stamped result of a pointer query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorHit {
+    position: EditorPosition,
+    leaf_kind: EditorLeafKind,
+    line_index: usize,
+    is_inside: bool,
+    revision: EditorLayoutRevision,
+}
+
+impl EditorHit {
+    /// Nearest legal insertion point.
+    pub const fn position(self) -> EditorPosition {
+        self.position
+    }
+
+    /// Kind of the resolved leaf.
+    pub const fn leaf_kind(self) -> EditorLeafKind {
+        self.leaf_kind
+    }
+
+    /// Zero-based visual line.
+    pub const fn line_index(self) -> usize {
+        self.line_index
+    }
+
+    /// Whether the point fell inside a shaped text cell or object bounds.
+    pub const fn is_inside(self) -> bool {
+        self.is_inside
+    }
+
+    /// Generation to validate before applying a deferred hit.
+    pub const fn revision(self) -> EditorLayoutRevision {
+        self.revision
+    }
+}
+
+/// A visual insertion point with enough information to distinguish coincident leaf edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorDisplayPoint {
+    line: usize,
+    column: usize,
+    offset: usize,
+    affinity: EditorAffinity,
+    revision: EditorLayoutRevision,
+}
+
+impl EditorDisplayPoint {
+    /// Constructs a point from display coordinates. The inverse mapping checks all fields.
+    pub const fn new(
+        line: usize,
+        column: usize,
+        offset: usize,
+        affinity: EditorAffinity,
+        revision: EditorLayoutRevision,
+    ) -> Self {
+        Self {
+            line,
+            column,
+            offset,
+            affinity,
+            revision,
+        }
+    }
+
+    /// Zero-based visual line in document order.
+    pub const fn line(self) -> usize {
+        self.line
+    }
+
+    /// Grapheme count from the start of this visual line in logical order.
+    pub const fn column(self) -> usize {
+        self.column
+    }
+
+    /// Global caret-stop ordinal. Adjacent leaves each retain their own edge.
+    pub const fn offset(self) -> usize {
+        self.offset
+    }
+
+    /// Side of the insertion point used to place the caret.
+    pub const fn affinity(self) -> EditorAffinity {
+        self.affinity
+    }
+
+    /// Generation of the visual coordinates.
+    pub const fn revision(self) -> EditorLayoutRevision {
+        self.revision
+    }
+}
+
+/// Directed display selection. Both endpoints must belong to the queried snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditorDisplayRange {
+    anchor: EditorDisplayPoint,
+    focus: EditorDisplayPoint,
+}
+
+impl EditorDisplayRange {
+    /// Pairs two display points without reordering them.
+    pub const fn new(anchor: EditorDisplayPoint, focus: EditorDisplayPoint) -> Self {
+        Self { anchor, focus }
+    }
+
+    /// Fixed display point.
+    pub const fn anchor(self) -> EditorDisplayPoint {
+        self.anchor
+    }
+
+    /// Active display point.
+    pub const fn focus(self) -> EditorDisplayPoint {
+        self.focus
+    }
+}
+
+/// Invalid input to a layout build or geometry query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum EditorError {
+    /// A query used another generation or a replacement failed to advance it.
+    #[non_exhaustive]
+    StaleRevision {
+        /// Installed generation.
+        current: EditorLayoutRevision,
+        /// Supplied generation.
+        supplied: EditorLayoutRevision,
+    },
+    /// The key is already mounted.
+    DuplicateLeaf(EditorLeafKey),
+    /// No leaf has this key in the snapshot.
+    UnknownLeaf(EditorLeafKey),
+    /// A node has no public text layout or an object has invalid bounds.
+    InvalidGeometry(EditorLeafKey),
+    /// The supplied byte or UTF-16 offset is outside the leaf or splits a grapheme.
+    InvalidOffset(EditorLeafKey, usize),
+    /// Display coordinates disagree with the indexed caret stop.
+    #[default]
+    InvalidDisplayPoint,
+}
+
+impl fmt::Display for EditorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StaleRevision { current, supplied } => write!(
+                f,
+                "layout generation {} conflicts with {}",
+                supplied.raw(),
+                current.raw()
+            ),
+            Self::DuplicateLeaf(key) => write!(f, "duplicate leaf {}", key.raw()),
+            Self::UnknownLeaf(key) => write!(f, "unknown leaf {}", key.raw()),
+            Self::InvalidGeometry(key) => write!(f, "invalid geometry for leaf {}", key.raw()),
+            Self::InvalidOffset(key, offset) => {
+                write!(f, "invalid offset {offset} in leaf {}", key.raw())
+            }
+            Self::InvalidDisplayPoint => f.write_str("inconsistent display coordinates"),
+        }
+    }
+}
+
+impl std::error::Error for EditorError {}
 use std::collections::HashMap;
 
 use fret_core::{
@@ -5,11 +381,6 @@ use fret_core::{
     text::{CaretPlacement, TextLayoutCache},
 };
 use fret_render::Rect;
-
-use super::{
-    EditorAffinity, EditorDisplayPoint, EditorDisplayRange, EditorError, EditorHit,
-    EditorLayoutRevision, EditorLeafKey, EditorLeafKind, EditorPosition, EditorRange,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Placement {
@@ -86,15 +457,15 @@ impl Line {
 /// Collects text nodes and atomic boxes from one completed host layout.
 /// Append leaves in logical document order.
 #[derive(Debug, Clone, PartialEq)]
-pub struct EditorGeometryBuilder {
-    layout: EditorGeometry,
+pub struct MountedLeafGeometryBuilder {
+    layout: MountedLeafGeometry,
 }
 
-impl EditorGeometryBuilder {
+impl MountedLeafGeometryBuilder {
     /// Starts a snapshot for one host generation.
     pub fn new(revision: EditorLayoutRevision) -> Self {
         Self {
-            layout: EditorGeometry {
+            layout: MountedLeafGeometry {
                 revision,
                 indices: HashMap::new(),
                 leaves: Vec::new(),
@@ -268,8 +639,8 @@ impl EditorGeometryBuilder {
         self.layout.lines.clear();
     }
 
-    /// Publishes the initial layout. Use [`EditorGeometry::replace`] for later generations.
-    pub fn build(self) -> EditorGeometry {
+    /// Publishes the initial layout. Use [`MountedLeafGeometry::replace`] for later generations.
+    pub fn build(self) -> MountedLeafGeometry {
         self.layout
     }
 }
@@ -277,7 +648,7 @@ impl EditorGeometryBuilder {
 /// Read-only geometry for one generation. All lines and stops share its revision.
 /// Building captures geometry only. Queries borrow it and use caller-owned output.
 #[derive(Debug, Clone, PartialEq)]
-pub struct EditorGeometry {
+pub struct MountedLeafGeometry {
     revision: EditorLayoutRevision,
     indices: HashMap<EditorLeafKey, usize>,
     leaves: Vec<Leaf>,
@@ -306,7 +677,7 @@ fn retained(len: usize, capacity: usize) -> usize {
     }
 }
 
-impl EditorGeometry {
+impl MountedLeafGeometry {
     /// Generation of every cached line and caret in this snapshot.
     pub const fn revision(&self) -> EditorLayoutRevision {
         self.revision
@@ -324,15 +695,18 @@ impl EditorGeometry {
     }
 
     /// Installs a completed, strictly newer layout. A rejected update keeps the current snapshot.
-    pub fn replace(&mut self, next: EditorGeometryBuilder) -> Result<(), EditorError> {
+    pub fn replace(&mut self, next: MountedLeafGeometryBuilder) -> Result<(), EditorError> {
         self.check_newer(next.layout.revision)?;
         *self = next.build();
         Ok(())
     }
 
     /// Installs a newer snapshot and returns the old buffers to the builder.
-    /// Call [`EditorGeometryBuilder::clear`] to set the next build revision.
-    pub fn replace_reusing(&mut self, next: &mut EditorGeometryBuilder) -> Result<(), EditorError> {
+    /// Call [`MountedLeafGeometryBuilder::clear`] to set the next build revision.
+    pub fn replace_reusing(
+        &mut self,
+        next: &mut MountedLeafGeometryBuilder,
+    ) -> Result<(), EditorError> {
         self.check_newer(next.layout.revision)?;
         std::mem::swap(self, &mut next.layout);
         next.clear(self.revision);
@@ -648,7 +1022,7 @@ mod tests {
     #[test]
     fn selection_merges_shared_edges_even_when_the_width_rounds_down() {
         let key = EditorLeafKey::new(1);
-        let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(1));
+        let mut builder = MountedLeafGeometryBuilder::new(EditorLayoutRevision::new(1));
         for (byte, x) in [0.3, 1.4, 2.5].into_iter().enumerate() {
             let placement = Placement {
                 rect: Rect::new(x, 0., 1., 12.),
@@ -677,7 +1051,7 @@ mod tests {
     #[test]
     fn a_smaller_snapshot_reclaims_oversized_spare_storage() {
         let build = |count, revision| {
-            let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(revision));
+            let mut builder = MountedLeafGeometryBuilder::new(EditorLayoutRevision::new(revision));
             for index in 0..count {
                 let bounds = Rect::new(0., index as f32 * 20., 10., 18.);
                 builder

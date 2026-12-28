@@ -1,5 +1,5 @@
 use fret_core::UiValue;
-use fret_editor::{EditorAffinity, EditorLeafKey, EditorPosition, EditorRange};
+use fret_editor::mounted_leaf::{EditorAffinity, EditorLeafKey, EditorPosition, EditorRange};
 
 #[test]
 fn editor_positions_and_ranges_round_trip_with_stable_ordinals() {

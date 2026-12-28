@@ -11,8 +11,7 @@ use fret_core::text::{TextDirection, Utf16Range};
 use fret_render::Rect;
 
 use crate::{
-    Rope, SelectionRange,
-    selection::{is_word_char, snap_grapheme_ceil_rope, snap_grapheme_floor_rope},
+    Rope, SelectionRange, is_word_char, snap_grapheme_ceil_rope, snap_grapheme_floor_rope,
 };
 
 /// Default byte budget for windowed IME and AccessKit projection (`16 KiB`).
@@ -61,7 +60,7 @@ impl WindowedProjectionConfig {
 
 /// Active OS IME composition (preedit) attached to the editor surface without committing to the
 /// backing [`Rope`] until the IME finalizes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ActivePreedit {
     /// Document UTF-8 byte offset where the active composition is anchored.
@@ -71,6 +70,7 @@ pub struct ActivePreedit {
     pub text: String,
     /// Highlighted subrange within [`Self::text`] (UTF-8 byte offsets).
     pub cursor_utf8: Range<usize>,
+    pub(crate) reversed: bool,
 }
 
 impl ActivePreedit {
@@ -87,6 +87,7 @@ impl ActivePreedit {
             replace_range: None,
             text,
             cursor_utf8: start..end,
+            reversed: false,
         }
     }
 
@@ -113,6 +114,30 @@ impl ActivePreedit {
             .filter(|r| r.start == self.anchor_byte)
     }
 
+    pub(crate) fn joins_base_break(&self, rope: &Rope) -> bool {
+        let r = self.replace_range();
+        self.text.is_empty()
+            && rope.char_before(r.start) == Some('\r')
+            && rope.char_at(r.end) == Some('\n')
+    }
+    // A synthesized hard break has two visual stops. The neighboring paragraph
+    // owns the stop outside the shaped splice, even when the splice is empty.
+    pub(crate) fn adjacent_stop(&self, rope: &Rope) -> Option<(usize, crate::VisualAffinity)> {
+        let raw = self.display_range(rope);
+        let focus = if self.reversed {
+            self.cursor_utf8.start
+        } else {
+            self.cursor_utf8.end
+        };
+        let range = self.replace_range();
+        if focus < raw.start {
+            Some((range.start - 1, crate::VisualAffinity::Upstream))
+        } else if focus > raw.end || self.joins_base_break(rope) {
+            Some((range.end + 1, crate::VisualAffinity::Downstream))
+        } else {
+            None
+        }
+    }
     // The adjacent document line already owns a hard break at a CRLF join.
     // Shape it exactly once, retaining raw offsets for the exposed composition.
     pub(crate) fn display_range(&self, rope: &Rope) -> Range<usize> {
@@ -139,7 +164,7 @@ impl ActivePreedit {
 }
 
 /// Input parameters for constructing a bounded [`WindowedImeSnapshot`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WindowedImeRequest<'a> {
     rope: &'a Rope,
     doc_revision: u64,
@@ -203,7 +228,7 @@ impl<'a> WindowedImeRequest<'a> {
 
 /// Bounded windowed IME snapshot exposing bidirectional `window <-> rope` byte and UTF-16
 /// coordinate mapping, surrounding-text slicing, and composition anchor geometry.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct WindowedImeSnapshot {
     window_text: String,
     window_rope_bytes: Range<usize>,
@@ -222,6 +247,13 @@ pub struct WindowedImeSnapshot {
     doc_revision: u64,
 }
 
+/// A window edit either belongs to the base, lies inside marked text, or
+/// encounters a seam. Only a complete mark can replace the original target.
+pub(crate) enum CompositionDelta {
+    Base(Range<usize>),
+    Interior,
+    Seam(Option<Range<usize>>),
+}
 impl WindowedImeSnapshot {
     /// Builds a bounded IME snapshot covering `visible_bytes` and `primary_selection` from `rope`
     /// without ever exceeding `config.max_window_bytes`, validating and snapping all boundaries
@@ -273,7 +305,7 @@ impl WindowedImeSnapshot {
                 (Some(range), comp.text.as_str(), cur_s..cur_e, false, 0)
             } else {
                 let (clip_range, rel_cur) =
-                    clip_str_around_cursor(&comp.text, cur_s..cur_e, budget);
+                    clip_str_around_cursor(&comp.text, cur_s..cur_e, comp.reversed, budget);
                 (
                     Some(range),
                     &comp.text[clip_range.clone()],
@@ -341,7 +373,11 @@ impl WindowedImeSnapshot {
             let a = p_range.start + clipped_cursor.start.min(p_range.end - p_range.start);
             let f = p_range.start + clipped_cursor.end.min(p_range.end - p_range.start);
             let bias = |byte| splice_boundary(&window_text, byte, p_range);
-            (Some(bias(a)), Some(bias(f)))
+            if preedit.is_some_and(|p| p.reversed) {
+                (Some(bias(f)), Some(bias(a)))
+            } else {
+                (Some(bias(a)), Some(bias(f)))
+            }
         } else {
             let map = |byte| {
                 (window_rope_bytes.start..=window_rope_bytes.end)
@@ -513,6 +549,10 @@ impl WindowedImeSnapshot {
         if let (Some(pre), Some(range)) =
             (&self.preedit_window_bytes, &self.preedit_replace_rope_bytes)
         {
+            if range.is_empty() && byte == range.start {
+                let edge = if end { pre.start } else { pre.end };
+                return Some(splice_boundary(&self.window_text, edge, pre));
+            }
             if end && byte == range.end {
                 return Some(pre.end - usize::from(is_crlf_interior(&self.window_text, pre.end)));
             }
@@ -596,19 +636,56 @@ impl WindowedImeSnapshot {
     /// original selection, even if clipping collapsed both endpoints onto one byte.
     #[must_use]
     pub fn translate_window_edit(&self, window_range: Range<usize>) -> Option<Range<usize>> {
-        if window_range.start > window_range.end {
+        match self.classify(window_range)? {
+            CompositionDelta::Base(range) | CompositionDelta::Seam(Some(range)) => Some(range),
+            CompositionDelta::Interior | CompositionDelta::Seam(None) => None,
+        }
+    }
+    // At a splice joining two scalars into CRLF the two outer edges live on
+    // different rows. Never advertise the interior as a native caret stop.
+    pub(crate) fn joined_break_affinity(&self, at: usize) -> Option<crate::VisualAffinity> {
+        let mark = self.preedit_window_bytes.as_ref()?;
+        for edge in [mark.start, mark.end] {
+            if is_crlf_interior(&self.window_text, edge) {
+                if at == edge - 1 {
+                    return Some(crate::VisualAffinity::Upstream);
+                }
+                if at == edge + 1 {
+                    return Some(crate::VisualAffinity::Downstream);
+                }
+            }
+        }
+        None
+    }
+    fn classify(&self, r: Range<usize>) -> Option<CompositionDelta> {
+        let start = self.window_byte_to_rope_byte(r.start)?;
+        let end = self.window_byte_to_rope_byte(r.end)?;
+        if r.start > r.end {
             return None;
         }
-        if let Some(pre) = &self.preedit_window_bytes
-            && window_range
-                == (pre.start - usize::from(is_crlf_interior(&self.window_text, pre.start))
-                    ..pre.end + usize::from(is_crlf_interior(&self.window_text, pre.end)))
-        {
-            return self.preedit_replace_rope_bytes();
+        if let Some(pre) = &self.preedit_window_bytes {
+            let mark = pre.start - usize::from(is_crlf_interior(&self.window_text, pre.start))
+                ..pre.end + usize::from(is_crlf_interior(&self.window_text, pre.end));
+            if r == mark {
+                return Some(CompositionDelta::Seam(self.preedit_replace_rope_bytes()));
+            }
+            if r.start >= mark.start
+                && r.end <= mark.end
+                && r.start != mark.end
+                && r.end != mark.start
+            {
+                return Some(CompositionDelta::Interior);
+            }
+            if r.start < mark.end && r.end > mark.start {
+                return Some(CompositionDelta::Seam(None));
+            }
+            if mark.is_empty() && r.end == mark.start {
+                return Some(CompositionDelta::Base(
+                    start..self.preedit_replace_rope_bytes.as_ref()?.start,
+                ));
+            }
         }
-        let start = self.window_byte_to_rope_byte(window_range.start)?;
-        let end = self.window_byte_to_rope_byte(window_range.end)?;
-        (start <= end).then_some(start..end)
+        Some(CompositionDelta::Base(start..end))
     }
 
     /// Returns a bounded IME surrounding-text slice `(slice, selection_start, selection_end)`
@@ -684,7 +761,7 @@ pub struct WindowedTextRun {
 
 /// Complete bounded IME + AccessKit `TextRun` projection covering only the visible viewport and
 /// active selection neighborhood (`O(viewport)` memory and time).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct WindowedA11yProjection {
     ime: WindowedImeSnapshot,
     runs: Vec<WindowedTextRun>,
@@ -774,12 +851,13 @@ fn append_rope_slice_safe(rope: &Rope, range: Range<usize>, out: &mut String) {
 fn clip_str_around_cursor(
     text: &str,
     cursor: Range<usize>,
+    reversed: bool,
     budget: usize,
 ) -> (Range<usize>, Range<usize>) {
     if budget == 0 || text.is_empty() {
         return (0..0, 0..0);
     }
-    let focus = cursor.end.min(text.len());
+    let focus = if reversed { cursor.start } else { cursor.end }.min(text.len());
     let half = budget / 2;
     let raw_start = focus.saturating_sub(half);
     let raw_end = raw_start.saturating_add(budget).min(text.len());
@@ -905,49 +983,6 @@ fn utf16_to_utf8(text: &str, target_u16: usize) -> Option<usize> {
     (u16_acc == target_u16).then_some(text.len())
 }
 
-/// Detects the primary BiDi direction for a projected run from its first strong directional scalar.
-#[must_use]
-pub(crate) fn detect_run_direction(run_text: &str) -> TextDirection {
-    for ch in run_text.chars() {
-        if is_strong_rtl(ch) {
-            return TextDirection::Rtl;
-        }
-        if is_strong_ltr(ch) {
-            return TextDirection::Ltr;
-        }
-    }
-    TextDirection::Ltr
-}
-
-#[inline]
-fn is_strong_rtl(ch: char) -> bool {
-    let cp = ch as u32;
-    matches!(
-        cp,
-        0x0590..=0x05FF // Hebrew
-            | 0x0600..=0x06FF // Arabic
-            | 0x0700..=0x074F // Syriac
-            | 0x0750..=0x077F // Arabic Supplement
-            | 0x0780..=0x07BF // Thaana
-            | 0x08A0..=0x08FF // Arabic Extended-A
-            | 0xFB1D..=0xFDFF // Hebrew/Arabic Presentation Forms-A
-            | 0xFE70..=0xFEFF // Arabic Presentation Forms-B
-    )
-}
-
-#[inline]
-fn is_strong_ltr(ch: char) -> bool {
-    ch.is_ascii_alphabetic()
-        || matches!(
-            ch as u32,
-            0x00C0..=0x02AF
-                | 0x0370..=0x052F
-                | 0x3040..=0x30FF
-                | 0x4E00..=0x9FFF
-                | 0xAC00..=0xD7AF
-        )
-}
-
 /// Computes `word_starts` cluster indices for a run string matching AccessKit word boundaries.
 pub(crate) fn compute_cluster_word_starts(run_text: &str, lengths: &[u8]) -> Vec<u8> {
     let mut starts = Vec::new();
@@ -966,4 +1001,28 @@ pub(crate) fn compute_cluster_word_starts(run_text: &str, lengths: &[u8]) -> Vec
         byte = byte.saturating_add(len);
     }
     starts
+}
+
+impl std::fmt::Debug for ActivePreedit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActivePreedit { <redacted> }")
+    }
+}
+
+impl std::fmt::Debug for WindowedImeRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WindowedImeRequest { <redacted> }")
+    }
+}
+
+impl std::fmt::Debug for WindowedImeSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WindowedImeSnapshot { <redacted> }")
+    }
+}
+
+impl std::fmt::Debug for WindowedA11yProjection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WindowedA11yProjection { <redacted> }")
+    }
 }

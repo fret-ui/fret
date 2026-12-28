@@ -42,6 +42,7 @@ pub struct EditorStore {
     docs: Vec<Slot<Document>>,
     views: Vec<Slot<View>>,
     proposal_seq: u64,
+    selection_scratch: Vec<(SelectionRange, bool)>,
     observers: Vec<Observer>,
     validators: Vec<Box<dyn TransactionValidator>>,
     rewriters: Vec<Box<dyn TransactionRewriter>>,
@@ -196,17 +197,54 @@ impl EditorStore {
     }
     /// Normalizes a view selection. Explicit cursor movement ends any preedit.
     pub fn set_selection(&mut self, k: ViewKey, s: SelectionSet) -> Result<(), TransactionError> {
+        self.set_selection_ref(k, &s)
+    }
+    /// Normalize borrowed cursor ranges into the retained view buffers.
+    pub fn set_selection_ref(
+        &mut self,
+        k: ViewKey,
+        selection: &SelectionSet,
+    ) -> Result<(), TransactionError> {
+        self.map_selection(k, Some(selection), |_, r| *r)
+    }
+    pub(crate) fn map_selection(
+        &mut self,
+        k: ViewKey,
+        selection: Option<&SelectionSet>,
+        map: impl Fn(&Rope, &SelectionRange) -> SelectionRange,
+    ) -> Result<(), TransactionError> {
         let v = self.view(k).ok_or(TransactionError::InvalidHandle)?;
         let doc = v.doc;
-        let s = s.normalize(&self.document(doc).unwrap().rope);
-        let moved = s != v.selection;
-        self.view_mut(k).unwrap().selection_generation += 1;
+        let rope = self.document(doc).unwrap().rope.clone();
+        let mut scratch = std::mem::take(&mut self.selection_scratch);
+        let v = self.view_mut(k).unwrap();
+        let source = selection.unwrap_or(&v.selection);
+        v.selection_generation += 1;
+        let moved = if source.len() <= 4 {
+            let next = SelectionSet::from_ranges(
+                source.iter().map(|r| map(&rope, r)),
+                source.primary_index(),
+                &rope,
+            );
+            let changed = next != v.selection;
+            v.selection = next;
+            changed
+        } else {
+            scratch.clear();
+            scratch.extend(
+                source
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (map(&rope, r), i == source.primary_index())),
+            );
+            v.selection
+                .replace_from_tagged_in_place(&mut scratch, &rope)
+        };
         if moved {
-            self.doc_mut(doc).unwrap().history.break_history_group();
-            let v = self.view_mut(k).unwrap();
-            v.selection = s;
             v.composition = None;
+            self.doc_mut(doc).unwrap().history.break_history_group();
         }
+        self.selection_scratch = scratch;
         Ok(())
     }
     /// Register a synchronous read-only observer.
@@ -425,6 +463,27 @@ impl EditorStore {
             .and_then(|k| self.view(k))
             .map(|v| v.selection.clone())
             .unwrap_or_default();
+        let mut channels = TrackedChannels::default();
+        if traversal.is_some()
+            || matches!(
+                tx.policy,
+                HistoryPolicy::Record(_) | HistoryPolicy::RecordSeparate
+            )
+        {
+            channels.capture(None, &self.document(doc).unwrap().channels);
+            for (index, slot) in self.views.iter().enumerate() {
+                if let Some(view) = slot.value.as_ref().filter(|v| v.doc == doc) {
+                    channels.capture(
+                        Some(ViewKey {
+                            index,
+                            generation: slot.generation,
+                        }),
+                        &view.channels,
+                    );
+                }
+            }
+        }
+        let mut restore = TrackedChannels::default();
         let d = self.doc_mut(doc).unwrap();
         let desc = tx.changes.desc();
         let mut barrier = ConflictBarrier::default();
@@ -433,7 +492,7 @@ impl EditorStore {
         }
         d.last_writer = source;
         if let Some(redo) = traversal {
-            d.history.advance(redo, inverse);
+            restore = d.history.advance(redo, inverse, channels);
         } else if d.mode == SettlementMode::Standalone {
             match tx.policy {
                 HistoryPolicy::Clear => d.history.clear(),
@@ -446,13 +505,13 @@ impl EditorStore {
                     } else {
                         HistoryGroupKind::Isolated
                     };
-                    d.history.record(
+                    d.history.record_channels(
                         &tx.changes,
                         inverse,
-                        before,
-                        selection.clone(),
+                        (before, selection.clone()),
                         tx.timestamp_ms,
                         group,
+                        channels,
                     );
                 }
             }
@@ -486,6 +545,7 @@ impl EditorStore {
             };
             v.selection_generation += 1;
         }
+        restore.restore(self, doc);
         StoreDelta {
             doc,
             source,
@@ -670,6 +730,7 @@ impl EditorStore {
             replacement,
             text: String::new(),
             relative_selection: None,
+            reversed: false,
             linked,
         });
         Ok(generation)
@@ -681,6 +742,17 @@ impl EditorStore {
         g: CompositionGeneration,
         text: &str,
         relative: Option<Range<DocByte>>,
+    ) -> Result<(), TransactionError> {
+        self.update_directed_composition(key, g, text, relative, false)
+    }
+    /// Update preedit text and retain the direction of the relative selection.
+    pub fn update_directed_composition(
+        &mut self,
+        key: ViewKey,
+        g: CompositionGeneration,
+        text: &str,
+        relative: Option<Range<DocByte>>,
+        reversed: bool,
     ) -> Result<(), TransactionError> {
         let v = self
             .view_mut(key)
@@ -698,6 +770,7 @@ impl EditorStore {
         v.selection_generation += 1;
         c.text.clear();
         c.text.push_str(text);
+        c.reversed = reversed;
         c.relative_selection = relative;
         Ok(())
     }

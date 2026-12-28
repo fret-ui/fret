@@ -1,21 +1,31 @@
 # fret-editor
 
-Headless caret, selection, hit-test, and IME geometry for host-owned rich documents.
-
-## Overview
-
-- **`EditorGeometryBuilder`** reads mounted plain and rich text through Fret's text layout cache. Append text nodes and inline boxes in document order using stable `EditorLeafKey` values.
-- **`EditorGeometry`** maps directed ranges and individual positions between the document and visual lines. The host owns the document, formatting spans, object identities, composition, and undo history.
+`EditorView` presents a rope-backed code document using standalone shaped paragraphs. The crate re-exports `fret-editor-core` for editing, syntax, folds and search. Hosts supply time, fonts and a render target.
 
 ## Code documents
 
-Use `EditorDocument` for rope-backed text. All search results and edit offsets use UTF-8 bytes. `SearchOptions::find_all_in_range` scans a half-open window. Navigation wraps once and matches complete grapheme clusters. Case-insensitive mode compares Unicode lowercase expansions without normalization. Build a single replacement from a `SearchMatch` or prepare all replacements with `SearchOptions::build_replace_all`. Pass the resulting `MultiCursorEdit` to `EditorDocument::apply_edit` for one undo step.
+Use `EditorView::from_text` for one editor. For split panes, open one document and two views in `EditorStore`, then attach each `ViewKey` with `EditorView::from_store` using the same `Rc<RefCell<EditorStore>>`. Release the store borrow before driving the views. Each pane synchronizes on `prepare_frame` and retains its own selection, scroll position and collapsed folds.
 
-Fold ranges use zero-based inclusive endpoints. Only the header stays visible. Each `VirtualLineViewport` owns its folds and measured heights. Window indices refer to visible rows. Use `VisibleLineSlot::line_index` for the original document line. Use `update_folds_anchored` to edit the fold map and add the returned pixel delta to the current scroll position before projecting again. Surviving rows keep their measured heights. Prewarm the viewport for the largest expected window, line and overlay capacities.
+Call `prepare_frame` after changing input, scroll or configuration. The returned `PreparedViewportSnapshot` pins its paragraphs until the next preparation. Use `snapshot`, `paint_prepared`, `TextInputTarget` and `TextA11ySource` to query the same publication. A mounted host can use `mount_overlay` and `PaintOverlay`. Register an `EditorLayer`, `GutterColumn` or `OverviewContributor` to extend the six paint passes. The built-in completion menu supports keyboard and pointer selection. Disable `show_completion_menu` for a native popup. Hosts receive anchors from the completion, signature, hover and quick-fix snapshots.
 
-Keep the old rope snapshot across edits. Pass the forward change descriptor to both `VirtualLineViewport::apply_change_desc` and `HighlightState::apply_change_desc`. Document commands return the inverse change set, so use `inverse.desc().invert()` for the forward descriptor. Initialize highlighting with `HighlightState::rebuild`, `FretTokenizer` and a palette such as `FretTokenizer::decoration`. Publish the resulting decoration layer after each update. Rebuild if the language, palette or document changes without a corresponding descriptor.
+### Coordinates and shaping
 
-## Usage
+The structural index combines nested folds, validated spacers and a Fenwick tree of row extents. `TransformMap` maps absolute document bytes to paragraph-local UTF-8 bytes. `VisualAffinity` independently chooses the visual side at a soft break or bidi boundary.
+
+| Source | Forward mapping | Reverse mapping |
+| --- | --- | --- |
+| Ordinary text | Translate byte offset | Exact inverse |
+| Tab | Map endpoints to expanded spaces | Bias chooses the edge inside a tab |
+| Inlay or ghost | Bias selects before or after the insertion | Collapse to its anchor |
+| Fold or preedit | Bias selects the edge of replaced text | Bias selects the source edge. Native input also resolves positions inside the mark |
+
+`EditorViewConfig` sets metrics and the measurement budget. `EditorTheme` only changes paint. Width changes reuse shaped glyphs. Soft wrapping is exact through 32 KiB of source per logical line. Larger lines use independent 4 KiB UTF-8 chunks, so bidi reordering and line breaking restart at each chunk. The viewport measures visible chunks immediately and refines queued estimates within `max_off_viewport_measurements_per_frame`. Read `pending_measurements` and `offscreen_measurements` on the snapshot to monitor convergence.
+
+Install `EditorKeymap` on the host keymap and dispatch resolved actions with the caller's timestamp. Use `schedule_background_work` and `advance_background_work` to step through syntax and search on the host's budget. `wake_demand` reports idle, blink deadlines and pending work.
+
+## Mounted rich documents
+
+`mounted_leaf::MountedLeafGeometryBuilder` collects host text and inline objects. `mounted_leaf::MountedLeafGeometry` maps cross-block positions to visual lines. The host owns formatting, object identity, composition and history.
 
 After layout, call `push_text` for each mounted text leaf and `push_inline` for each atomic object. Supply object bounds in the same logical tree coordinates as the text, a baseline measured from the box top, and the resolved writing direction. Append leaves in logical reading order. `push_text` returns `EditorError::InvalidGeometry` for masked, truncated, ellipsized, or partially revealed nodes. The core visitor returns `None` for these nodes before emitting any boundaries.
 

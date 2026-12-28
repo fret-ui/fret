@@ -1077,6 +1077,22 @@ impl Rope {
         true
     }
 
+    /// Nearest extended grapheme boundary at or before a byte offset.
+    pub fn snap_grapheme_floor(&self, byte: usize) -> usize {
+        crate::selection::snap_grapheme_floor_rope(self, byte)
+    }
+
+    /// A bounded prefix ending on an extended grapheme boundary. An oversized
+    /// first cluster is indivisible. `start` must already be a cluster boundary.
+    pub fn grapheme_chunk_end(&self, start: usize, budget: usize) -> usize {
+        let end = self.snap_grapheme_floor(start.saturating_add(budget));
+        if end > start {
+            end
+        } else {
+            crate::next_grapheme_boundary_rope(self, start)
+        }
+    }
+
     /// Clamps `offset` downward to the nearest valid UTF-8 char boundary that does NOT split
     /// `\r\n`.
     #[must_use]

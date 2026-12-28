@@ -15,10 +15,10 @@ use fret_core::{
     layout::{LayoutPass, ViewportMetrics},
     text::{FontStyle, FontWeight, TextLayoutCache, TextSpan},
 };
-use fret_editor::{
+use fret_editor::mounted_leaf::{
     EditorAffinity::{Downstream, Upstream},
-    EditorDisplayPoint, EditorError, EditorGeometry, EditorGeometryBuilder, EditorHit,
-    EditorLayoutRevision, EditorLeafKey, EditorLeafKind, EditorPosition, EditorRange,
+    EditorDisplayPoint, EditorError, EditorHit, EditorLayoutRevision, EditorLeafKey,
+    EditorLeafKind, EditorPosition, EditorRange, MountedLeafGeometry, MountedLeafGeometryBuilder,
 };
 use fret_render::Rect;
 use host::{BODY, Host, TITLE};
@@ -31,12 +31,12 @@ fn pos(leaf: EditorLeafKey, offset: usize) -> EditorPosition {
     EditorPosition::new(leaf, offset, Downstream)
 }
 
-fn text_layout(value: &str, width: f32) -> EditorGeometry {
+fn text_layout(value: &str, width: f32) -> MountedLeafGeometry {
     let mut tree = UiTree::new();
     let node = tree.spawn(NodeKind::Text(value.into()), NodeStyle::default());
     let mut cache = TextLayoutCache::with_bundled_fonts();
     tree.layout(LayoutPass::new(ViewportMetrics::new([width, 480.0])).with_text(&mut cache, 1.0));
-    let mut builder = EditorGeometryBuilder::new(REV);
+    let mut builder = MountedLeafGeometryBuilder::new(REV);
     builder.push_text(TITLE, &tree, node, &mut cache).unwrap();
     builder.build()
 }
@@ -202,7 +202,7 @@ fn wrapped_affinities_round_trip_and_ime_follows_only_the_active_line() {
 #[test]
 fn atomic_inline_edges_mirror_and_invalid_bounds_do_not_mount() {
     for direction in [Direction::Ltr, Direction::Rtl] {
-        let mut builder = EditorGeometryBuilder::new(REV);
+        let mut builder = MountedLeafGeometryBuilder::new(REV);
         assert_eq!(
             builder.push_inline(CHIP, BOX, f32::NAN, direction),
             Err(EditorError::InvalidGeometry(CHIP))
@@ -305,13 +305,17 @@ fn rejected_revisions_and_bad_display_points_preserve_the_snapshot() {
     );
     for raw in [11, 12] {
         assert!(matches!(
-            layout.replace(EditorGeometryBuilder::new(EditorLayoutRevision::new(raw))),
+            layout.replace(MountedLeafGeometryBuilder::new(EditorLayoutRevision::new(
+                raw
+            ))),
             Err(EditorError::StaleRevision { .. })
         ));
         assert_eq!(layout.display_to_document(point), Ok(hit.position()));
     }
     layout
-        .replace(EditorGeometryBuilder::new(EditorLayoutRevision::new(13)))
+        .replace(MountedLeafGeometryBuilder::new(EditorLayoutRevision::new(
+            13,
+        )))
         .unwrap();
     assert!(matches!(
         layout.validate_revision(hit.revision()),
@@ -383,7 +387,7 @@ fn mounted_preedit_matches_core_and_masked_text_exposes_no_stops() {
         query.marked_range_utf16,
         Some(Utf16Range::new(0, value.len()))
     );
-    let mut builder = EditorGeometryBuilder::new(REV);
+    let mut builder = MountedLeafGeometryBuilder::new(REV);
     builder.push_text(TITLE, &tree, node, &mut cache).unwrap();
     let layout = builder.build();
     let mark = EditorRange::new(pos(TITLE, 0), pos(TITLE, value.len()));
@@ -398,7 +402,7 @@ fn mounted_preedit_matches_core_and_masked_text_exposes_no_stops() {
             SemanticsNode::default().with(|node| node.flags = SemanticsFlags::SECRET),
         ))
         .unwrap();
-    let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(13));
+    let mut builder = MountedLeafGeometryBuilder::new(EditorLayoutRevision::new(13));
     assert_eq!(
         builder.push_text(TITLE, &tree, node, &mut cache),
         Err(EditorError::InvalidGeometry(TITLE))
@@ -409,7 +413,7 @@ fn mounted_preedit_matches_core_and_masked_text_exposes_no_stops() {
 #[test]
 fn warmed_geometry_queries_allocate_nothing() {
     fn shared<T: Send + Sync + Clone + PartialEq + std::fmt::Debug>() {}
-    shared::<EditorGeometry>();
+    shared::<MountedLeafGeometry>();
     shared::<EditorHit>();
     let layout = Host::new().layout().unwrap();
     let range = EditorRange::new(pos(TITLE, 1), pos(BODY, 3));

@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 
 use crate::{
-    ChangeDesc, ChangeSpec,
+    ChangeDesc, ChangeSpec, TrackedChannels,
     change::{ChangeError, ChangeSet},
     rope::Rope,
     selection::SelectionSet,
@@ -110,6 +110,7 @@ impl HistoryStep {
 
 #[derive(Debug, Clone)]
 struct HistoryEntry {
+    channels: TrackedChannels,
     /// Inverse change set:
     /// - On `undo_stack`: maps current document -> previous document.
     /// - On `redo_stack`: maps previous document -> next document.
@@ -128,9 +129,12 @@ impl HistoryEntry {
         after_selection: SelectionSet,
         timestamp_ms: u64,
         group_kind: HistoryGroupKind,
+        channels: TrackedChannels,
     ) -> Self {
-        let approx_bytes = estimate_entry_bytes(&changes, &before_selection, &after_selection);
+        let approx_bytes = estimate_entry_bytes(&changes, &before_selection, &after_selection)
+            .saturating_add(channels.bytes);
         Self {
+            channels,
             changes,
             before_selection,
             after_selection,
@@ -267,12 +271,31 @@ impl UndoHistory {
     pub fn record(
         &mut self,
         forward_changes: &ChangeSet,
-        mut inverse_changes: ChangeSet,
+        inverse_changes: ChangeSet,
         before_selection: SelectionSet,
         after_selection: SelectionSet,
         timestamp_ms: u64,
         group_kind: HistoryGroupKind,
     ) {
+        self.record_channels(
+            forward_changes,
+            inverse_changes,
+            (before_selection, after_selection),
+            timestamp_ms,
+            group_kind,
+            TrackedChannels::default(),
+        );
+    }
+    pub(crate) fn record_channels(
+        &mut self,
+        forward_changes: &ChangeSet,
+        mut inverse_changes: ChangeSet,
+        selections: (SelectionSet, SelectionSet),
+        timestamp_ms: u64,
+        group_kind: HistoryGroupKind,
+        channels: TrackedChannels,
+    ) {
+        let (before_selection, after_selection) = selections;
         if inverse_changes.is_empty() {
             self.break_history_group();
             return;
@@ -292,7 +315,8 @@ impl UndoHistory {
             && group_kind.is_coalesceable()
             && !touches_newline
             && self.undo_stack.back().is_some_and(|prev| {
-                prev.group_kind == group_kind
+                prev.channels.same_generations(&channels)
+                    && prev.group_kind == group_kind
                     && prev.after_selection == before_selection
                     && timestamp_ms
                         .checked_sub(prev.timestamp_ms)
@@ -304,7 +328,8 @@ impl UndoHistory {
             if let Ok(mut composed_inv) = inverse_changes.compose(&prev.changes) {
                 composed_inv.clear_verified_split_boundaries();
                 let new_bytes =
-                    estimate_entry_bytes(&composed_inv, &prev.before_selection, &after_selection);
+                    estimate_entry_bytes(&composed_inv, &prev.before_selection, &after_selection)
+                        .saturating_add(prev.channels.bytes);
                 if new_bytes <= self.config.max_bytes {
                     self.total_bytes = self
                         .total_bytes
@@ -327,6 +352,7 @@ impl UndoHistory {
             after_selection,
             timestamp_ms,
             group_kind,
+            channels,
         );
         self.total_bytes = self.total_bytes.saturating_add(entry.approx_bytes);
         self.undo_stack.push_back(entry);
@@ -365,10 +391,15 @@ impl UndoHistory {
             changes: changes.clone(),
             selection: selection.normalize(rope),
         };
-        self.advance(redo, inverse);
+        self.advance(redo, inverse, TrackedChannels::default());
         Ok(Some(step))
     }
-    pub(crate) fn advance(&mut self, redo: bool, mut inverse: ChangeSet) {
+    pub(crate) fn advance(
+        &mut self,
+        redo: bool,
+        mut inverse: ChangeSet,
+        channels: TrackedChannels,
+    ) -> TrackedChannels {
         let (src, dst) = if redo {
             (&mut self.redo_stack, &mut self.undo_stack)
         } else {
@@ -377,17 +408,20 @@ impl UndoHistory {
         let mut entry = src.pop_back().expect("validated history step");
         self.total_bytes -= entry.approx_bytes;
         inverse.clear_verified_split_boundaries();
+        let restore = std::mem::replace(&mut entry.channels, channels);
         entry.changes = inverse;
         entry.group_kind = HistoryGroupKind::Isolated;
         entry.approx_bytes = estimate_entry_bytes(
             &entry.changes,
             &entry.before_selection,
             &entry.after_selection,
-        );
+        )
+        .saturating_add(entry.channels.bytes);
         self.total_bytes += entry.approx_bytes;
         dst.push_back(entry);
         self.group_broken = true;
         self.enforce_budget(!redo);
+        restore
     }
 
     /// Enforces `max_depth` and `max_bytes` across BOTH `undo_stack` and `redo_stack`, evicting
@@ -421,6 +455,18 @@ impl UndoHistory {
             } else {
                 break;
             }
+        }
+        // The single-entry exception applies only to the text inverse. A layer
+        // larger than the remaining budget falls back to ordinary remapping.
+        if self.total_bytes > max_bytes
+            && let Some(entry) = self
+                .undo_stack
+                .back_mut()
+                .or_else(|| self.redo_stack.back_mut())
+        {
+            self.total_bytes -= entry.channels.bytes;
+            entry.approx_bytes -= entry.channels.bytes;
+            entry.channels = TrackedChannels::default();
         }
     }
 }
@@ -468,12 +514,14 @@ fn rebase_branch(stack: &mut VecDeque<HistoryEntry>, remote: &ChangeDesc, redo: 
         };
         here.map_owned_in_place(&through);
         there.map_owned_in_place(&next);
+        entry.channels.remap(&next);
         entry.changes.replace_desc(mapped);
         entry.approx_bytes = estimate_entry_bytes(
             &entry.changes,
             &entry.before_selection,
             &entry.after_selection,
-        );
+        )
+        .saturating_add(entry.channels.bytes);
         through = next;
     }
     0

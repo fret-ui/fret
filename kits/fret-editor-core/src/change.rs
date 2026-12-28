@@ -14,6 +14,8 @@ pub(crate) use crate::coords::MapAssoc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChangeError {
+    /// A generated edit exceeds its caller-supplied insertion budget.
+    ExpansionLimit,
     /// An edit range had `from > to`.
     InvalidRange {
         /// Supplied start byte offset.
@@ -64,6 +66,7 @@ pub enum ChangeError {
 impl fmt::Display for ChangeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::ExpansionLimit => f.write_str("expanded edit exceeds its byte budget"),
             Self::InvalidRange { from, to } => write!(f, "invalid edit range {from}..{to}"),
             Self::OutOfBounds { offset, doc_len } => {
                 write!(f, "edit offset {offset} exceeds document length {doc_len}")

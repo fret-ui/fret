@@ -14,9 +14,9 @@ use fret_core::{
 };
 use fret_data::patch::MountDelta;
 use fret_editor::{
-    ActivePreedit, ChangeSet, EditorModifiers, EditorSurfaceConfig, EditorViewportSurface,
-    FretGrammar, HistoryGroupKind, LineEnding, Rope, SearchQuery, SelectionRange, SelectionSet,
-    TextEdit, WindowedA11yProjection,
+    ActivePreedit, ChangeSet, EditorModifiers, EditorView, EditorViewConfig, FretGrammar,
+    HistoryGroupKind, LineEnding, Rope, SearchQuery, SelectionRange, SelectionSet, TextEdit,
+    WindowedA11yProjection,
 };
 use fret_host::{CustomImeSnapshot, a11y::Accessibility};
 use fret_render::{DrawList, Rect};
@@ -183,7 +183,7 @@ impl A11yState {
 
 pub(super) struct Inspector {
     pub(super) node: NodeId,
-    pub(super) surface: EditorViewportSurface,
+    pub(super) surface: EditorView,
     canonical_source: String,
     canonical_matches_saved: bool,
     last_modified_rev: u64,
@@ -384,7 +384,7 @@ impl Inspector {
         theme: GalleryTheme,
     ) -> Box<Self> {
         tree.set_control_keys(node, editor_control_keys(true));
-        let config = EditorSurfaceConfig::default().with(|c| {
+        let config = EditorViewConfig::default().with(|c| {
             c.font_family = "JetBrains Mono, monospace".into();
             c.word_wrap = true;
             // A steady caret keeps focused and unfocused idle frames parked with 0 B allocs.
@@ -392,13 +392,9 @@ impl Inspector {
         });
         let canonical_source = normalize_lf(source).into_owned();
         let palette = code_highlight::editor_theme(theme, tree.style(node).unwrap().background);
-        let surface = EditorViewportSurface::with_grammar(
-            &canonical_source,
-            Box::new(FretGrammar),
-            config,
-            palette,
-        );
-        let rev = surface.document().revision();
+        let surface =
+            EditorView::with_grammar(&canonical_source, Box::new(FretGrammar), config, palette);
+        let rev = surface.revision();
         Box::new(Self {
             node,
             surface,
@@ -444,8 +440,14 @@ impl Inspector {
 
     pub(super) fn has_preserved_session(&mut self) -> bool {
         self.is_modified()
-            || self.surface.document().history().can_undo()
-            || self.surface.document().history().can_redo()
+            || self
+                .surface
+                .try_document()
+                .is_some_and(|d| d.history().can_undo())
+            || self
+                .surface
+                .try_document()
+                .is_some_and(|d| d.history().can_redo())
             || !self.query.is_empty()
     }
 
@@ -456,7 +458,7 @@ impl Inspector {
         self.alt_click = None;
         self.surface.pointer_up();
         if self.surface.active_preedit().is_some() {
-            self.surface.ime_set_preedit(None);
+            let _ = self.surface.ime_set_preedit(None);
             self.ime_epoch = self.ime_epoch.wrapping_add(1);
         }
         self.surface.set_focused(false, tree.frame_monotonic_ns());
@@ -493,7 +495,7 @@ impl Inspector {
         if self.canonical_matches_saved {
             self.surface.status_snapshot().is_dirty
         } else {
-            let rev = self.surface.document().revision();
+            let rev = self.surface.revision();
             if rev != self.last_modified_rev {
                 self.last_modified_value =
                     !rope_equals_str(self.surface.rope(), &self.canonical_source);
@@ -524,7 +526,7 @@ impl Inspector {
                 self.surface.mark_saved();
                 self.surface.search_mut().set_active_match(None);
                 self.canonical_matches_saved = true;
-                self.last_modified_rev = self.surface.document().revision();
+                self.last_modified_rev = self.surface.revision();
                 self.last_modified_value = false;
             }
         } else {
@@ -560,7 +562,7 @@ impl Inspector {
                 self.surface.mark_saved();
                 self.surface.search_mut().set_active_match(None);
                 self.canonical_matches_saved = true;
-                self.last_modified_rev = self.surface.document().revision();
+                self.last_modified_rev = self.surface.revision();
                 self.last_modified_value = false;
                 self.last_ime_sync = None;
                 self.a11y.last_stamp = None;
@@ -577,8 +579,14 @@ impl Inspector {
         let modified = self.is_modified();
         if !modified
             && self.canonical_matches_saved
-            && !self.surface.document().history().can_undo()
-            && !self.surface.document().history().can_redo()
+            && !self
+                .surface
+                .try_document()
+                .is_some_and(|d| d.history().can_undo())
+            && !self
+                .surface
+                .try_document()
+                .is_some_and(|d| d.history().can_redo())
         {
             return false;
         }
@@ -586,7 +594,7 @@ impl Inspector {
         let palette = *self.surface.theme();
         let bounds = self.surface.layout_regions().surface_bounds;
         let focused = self.surface.is_focused();
-        let mut rebuilt = EditorViewportSurface::with_grammar(
+        let mut rebuilt = EditorView::with_grammar(
             &self.canonical_source,
             Box::new(FretGrammar),
             config,
@@ -600,7 +608,7 @@ impl Inspector {
         rebuilt.prepare_frame(bounds, text);
         self.surface = rebuilt;
         self.canonical_matches_saved = true;
-        self.last_modified_rev = self.surface.document().revision();
+        self.last_modified_rev = self.surface.revision();
         self.last_modified_value = false;
         self.no_matches_shown = false;
         self.transient_error = None;
@@ -652,6 +660,15 @@ impl Inspector {
         }
         self.sync_focus(frame.tree, root);
         self.surface.set_bounds(bounds);
+        if self.surface.background_pending() {
+            if self
+                .surface
+                .advance_background_work(fret_editor::StepBudget::new(256, 65536, 65536))
+            {
+                frame.tree.request_anim_frame(self.node);
+            }
+            frame.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+        }
         self.surface.prepare_frame(bounds, frame.text);
     }
 
@@ -664,7 +681,7 @@ impl Inspector {
                 self.alt_click = None;
                 self.set_tab_escape(tree, false);
                 if self.surface.active_preedit().is_some() {
-                    self.surface.ime_set_preedit(None);
+                    let _ = self.surface.ime_set_preedit(None);
                     self.ime_epoch = self.ime_epoch.wrapping_add(1);
                 }
             }
@@ -686,7 +703,7 @@ impl Inspector {
     pub(super) fn sync_custom_ime(&mut self, ui: &mut HostedSurface, text: &mut TextLayoutCache) {
         if ui.take_custom_ime_discard() == Some(self.node) {
             if self.surface.active_preedit().is_some() {
-                self.surface.ime_set_preedit(None);
+                let _ = self.surface.ime_set_preedit(None);
                 self.ime_epoch = self.ime_epoch.wrapping_add(1);
                 ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
             }
@@ -711,7 +728,7 @@ impl Inspector {
         let bounds = self.surface.layout_regions().surface_bounds;
         let key = ImeSyncKey {
             node: self.node,
-            doc_rev: self.surface.document().revision(),
+            doc_rev: self.surface.revision(),
             ime_epoch: self.ime_epoch,
             sel_anchor: primary.anchor,
             sel_head: primary.head,
@@ -757,7 +774,7 @@ impl Inspector {
         let bounds = self.surface.layout_regions().surface_bounds;
         A11yStamp {
             target_access_id: target_access_id.0,
-            doc_rev: self.surface.document().revision(),
+            doc_rev: self.surface.revision(),
             ime_epoch: self.ime_epoch,
             sel_anchor: primary.anchor,
             sel_head: primary.head,
@@ -979,7 +996,7 @@ impl Inspector {
                     return true;
                 }
                 if self.surface.active_preedit().is_some() {
-                    self.surface.ime_set_preedit(None);
+                    let _ = self.surface.ime_set_preedit(None);
                     self.ime_epoch = self.ime_epoch.wrapping_add(1);
                 }
                 if self
@@ -1006,7 +1023,7 @@ impl Inspector {
                     return true;
                 }
                 if self.surface.active_preedit().is_some() {
-                    self.surface.ime_set_preedit(None);
+                    let _ = self.surface.ime_set_preedit(None);
                     self.ime_epoch = self.ime_epoch.wrapping_add(1);
                 }
                 let len = self.surface.rope().len_bytes();
@@ -1356,7 +1373,7 @@ impl Inspector {
                 }
                 if self.surface.active_preedit().is_some() {
                     if stroke.key == KeyCode::Escape {
-                        self.surface.ime_set_preedit(None);
+                        let _ = self.surface.ime_set_preedit(None);
                         self.ime_epoch = self.ime_epoch.wrapping_add(1);
                         self.last_ime_sync = None;
                         true
@@ -1408,7 +1425,7 @@ impl Inspector {
                 self.set_tab_escape(&mut ui.tree, false);
                 if preedit_text.is_empty() {
                     if self.surface.active_preedit().is_some() {
-                        self.surface.ime_set_preedit(None);
+                        let _ = self.surface.ime_set_preedit(None);
                         self.ime_epoch = self.ime_epoch.wrapping_add(1);
                     }
                 } else {
@@ -1421,11 +1438,17 @@ impl Inspector {
                         }
                         None => preedit_text.len()..preedit_text.len(),
                     };
-                    self.surface.ime_set_preedit(Some(ActivePreedit::new(
-                        anchor,
-                        preedit_text.as_str(),
-                        cursor,
-                    )));
+                    if self
+                        .surface
+                        .ime_set_preedit(Some(ActivePreedit::new(
+                            anchor,
+                            preedit_text.as_str(),
+                            cursor,
+                        )))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
                 self.last_ime_sync = None;
                 true
@@ -1680,7 +1703,7 @@ impl Inspector {
             }
             KeyCode::Escape => {
                 if self.surface.active_preedit().is_some() {
-                    self.surface.ime_set_preedit(None);
+                    let _ = self.surface.ime_set_preedit(None);
                     self.ime_epoch = self.ime_epoch.wrapping_add(1);
                     self.last_ime_sync = None;
                 } else if self.surface.selection().len() > 1 {
@@ -1770,8 +1793,7 @@ impl PaintOverlay for Inspector {
     }
 
     fn paint(&mut self, tree: &UiTree, context: PaintOverlayContext, out: &mut DrawList) {
-        self.surface
-            .prepared_overlay(self.node)
-            .paint(tree, context, out);
+        self.surface.mount_overlay(self.node);
+        PaintOverlay::paint(&mut self.surface, tree, context, out);
     }
 }

@@ -1371,7 +1371,15 @@ name = "fret-editor"
 version = "0.1.0"
 dependencies = [
  "fret-core",
+ "fret-editor-core",
  "fret-render",
+]
+
+[[package]]
+name = "fret-editor-core"
+version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
 ]
 
 [[package]]

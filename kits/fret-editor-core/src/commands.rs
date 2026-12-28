@@ -164,28 +164,31 @@ impl EditorStore {
                 }
                 return Ok(TransactionOutcome::Unchanged);
             }
-            Move(m) | Extend(m) => Some(mapped(&|r| {
-                let p = match (command, r.is_collapsed()) {
-                    (Move(Movement::Left), false) => r.from(),
-                    (Move(Movement::Right), false) => r.to(),
-                    _ => destination(rope, r, m),
-                };
-                let mut next = SelectionRange::new(
-                    if matches!(command, Extend(_)) {
-                        r.anchor
-                    } else {
-                        p
-                    },
-                    p,
-                )
-                .with_affinity(r.affinity);
-                if matches!(m, Movement::Up | Movement::Down) {
-                    next.goal_x = r
-                        .goal_x
-                        .or_else(|| Some(rope.byte_to_line_col(r.head).unwrap().col as f32));
-                }
-                next
-            })),
+            Move(m) | Extend(m) => {
+                self.map_selection(key, None, |rope, r| {
+                    let p = match (command, r.is_collapsed()) {
+                        (Move(Movement::Left), false) => r.from(),
+                        (Move(Movement::Right), false) => r.to(),
+                        _ => destination(rope, r, m),
+                    };
+                    let mut next = SelectionRange::new(
+                        if matches!(command, Extend(_)) {
+                            r.anchor
+                        } else {
+                            p
+                        },
+                        p,
+                    )
+                    .with_affinity(r.affinity);
+                    if matches!(m, Movement::Up | Movement::Down) {
+                        next.goal_x = r
+                            .goal_x
+                            .or_else(|| Some(rope.byte_to_line_col(r.head).unwrap().col as f32));
+                    }
+                    next
+                })?;
+                return Ok(TransactionOutcome::Unchanged);
+            }
             SelectAll => Some(SelectionSet::single(SelectionRange::new(
                 0,
                 rope.len_bytes(),
@@ -206,59 +209,7 @@ impl EditorStore {
             self.set_selection(key, s)?;
             return Ok(TransactionOutcome::Unchanged);
         }
-        let edit = match command {
-            DeleteBackward => s.build_backspace(rope)?,
-            DeleteForward => s.build_delete_forward(rope)?,
-            DeleteWordBackward | DeleteWordForward => {
-                let m = if command == DeleteWordBackward {
-                    Movement::WordLeft
-                } else {
-                    Movement::WordRight
-                };
-                mapped(&|r| {
-                    if r.is_collapsed() {
-                        SelectionRange::new(r.head, destination(rope, r, m))
-                    } else {
-                        *r
-                    }
-                })
-                .build_insert_text(rope, "")?
-            }
-            DeleteLine => {
-                // Group whole adjacent lines before assigning the final run
-                // ownership of its preceding terminator.
-                let mut runs: Vec<(usize, usize)> = Vec::new();
-                let mut primary = 0;
-                for (i, r) in s.iter().enumerate() {
-                    let first = rope.byte_to_line(r.from());
-                    let last = rope.byte_to_line(r.to().saturating_sub(1).max(r.from()));
-                    if let Some((_, end)) = runs.last_mut()
-                        && first <= *end + 1
-                    {
-                        *end = last.max(*end);
-                    } else {
-                        runs.push((first, last));
-                    }
-                    if i == s.primary_index() {
-                        primary = runs.len() - 1;
-                    }
-                }
-                let ranges = runs.into_iter().map(|(first, last)| {
-                    let start = if first > 0 && last + 1 == rope.line_count() {
-                        rope.line_content_range(first - 1).unwrap().end
-                    } else {
-                        rope.line_start_byte(first).unwrap()
-                    };
-                    SelectionRange::new(start, rope.line_range(last).unwrap().end)
-                });
-                SelectionSet::from_ranges(ranges, primary, rope).build_insert_text(rope, "")?
-            }
-            InsertNewline => s.build_insert_text(rope, "\n")?,
-            InsertTab => s.build_insert_text(rope, "\t")?,
-            Indent => s.build_indent(rope, "\t")?,
-            Outdent => s.build_outdent(rope, 4)?,
-            _ => unreachable!(),
-        };
+        let edit = plan_command_edit(rope, s, command, usize::MAX)?.expect("editing command");
         let group = match command {
             DeleteBackward => HistoryGroupKind::DeleteBackward,
             DeleteForward => HistoryGroupKind::DeleteForward,
@@ -273,4 +224,74 @@ impl EditorStore {
                 .with_selection(selection),
         )
     }
+}
+
+/// Plan text mutations without touching the store. Navigation, history and folds return `None`.
+pub fn plan_command_edit(
+    rope: &Rope,
+    s: &SelectionSet,
+    command: CommandId,
+    budget: usize,
+) -> Result<Option<MultiCursorEdit>, ChangeError> {
+    use CommandId::*;
+    if matches!(command, InsertNewline | InsertTab) && s.len() > budget {
+        return Err(ChangeError::ExpansionLimit);
+    }
+    let mapped = |f: &dyn Fn(&SelectionRange) -> SelectionRange| {
+        SelectionSet::from_ranges(s.iter().map(f), s.primary_index(), rope)
+    };
+    let edit = match command {
+        DeleteBackward => s.build_backspace(rope)?,
+        DeleteForward => s.build_delete_forward(rope)?,
+        DeleteWordBackward | DeleteWordForward => {
+            let m = if command == DeleteWordBackward {
+                Movement::WordLeft
+            } else {
+                Movement::WordRight
+            };
+            mapped(&|r| {
+                if r.is_collapsed() {
+                    SelectionRange::new(r.head, destination(rope, r, m))
+                } else {
+                    *r
+                }
+            })
+            .build_insert_text(rope, "")?
+        }
+        DeleteLine => {
+            // Group whole adjacent lines before assigning the final run
+            // ownership of its preceding terminator.
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            let mut primary = 0;
+            for (i, r) in s.iter().enumerate() {
+                let first = rope.byte_to_line(r.from());
+                let last = rope.byte_to_line(r.to().saturating_sub(1).max(r.from()));
+                if let Some((_, end)) = runs.last_mut()
+                    && first <= *end + 1
+                {
+                    *end = last.max(*end);
+                } else {
+                    runs.push((first, last));
+                }
+                if i == s.primary_index() {
+                    primary = runs.len() - 1;
+                }
+            }
+            let ranges = runs.into_iter().map(|(first, last)| {
+                let start = if first > 0 && last + 1 == rope.line_count() {
+                    rope.line_content_range(first - 1).unwrap().end
+                } else {
+                    rope.line_start_byte(first).unwrap()
+                };
+                SelectionRange::new(start, rope.line_range(last).unwrap().end)
+            });
+            SelectionSet::from_ranges(ranges, primary, rope).build_insert_text(rope, "")?
+        }
+        InsertNewline => s.build_insert_text(rope, "\n")?,
+        InsertTab => s.build_insert_text(rope, "\t")?,
+        Indent => s.build_indent_bounded(rope, "\t", budget)?,
+        Outdent => s.build_outdent(rope, 4)?,
+        _ => return Ok(None),
+    };
+    Ok(Some(edit))
 }

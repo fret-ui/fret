@@ -15,7 +15,7 @@ use fret_data::{
     },
     schema::{AdapterDescriptor, AdapterTopology},
 };
-use fret_editor::EditorSurfaceTheme;
+use fret_editor::EditorTheme;
 use fret_render::{Color, DrawList, UiSurface};
 
 use super::{GalleryTheme, Result, package, render_draw_list_png};
@@ -129,11 +129,11 @@ pub(super) fn all_scope_colors(theme: GalleryTheme) -> Vec<(&'static str, Color)
     .collect()
 }
 
-pub(super) fn editor_theme(theme: GalleryTheme, background: Color) -> EditorSurfaceTheme {
+pub(super) fn editor_theme(theme: GalleryTheme, background: Color) -> EditorTheme {
     let base = match theme {
-        GalleryTheme::Light | GalleryTheme::Pine => EditorSurfaceTheme::light(),
-        GalleryTheme::HighContrast => EditorSurfaceTheme::high_contrast(),
-        _ => EditorSurfaceTheme::dark(),
+        GalleryTheme::Light | GalleryTheme::Pine => EditorTheme::light(),
+        GalleryTheme::HighContrast => EditorTheme::high_contrast(),
+        _ => EditorTheme::dark(),
     };
     let ink = |scope| scope_color(scope, theme);
     base.with(|t| {

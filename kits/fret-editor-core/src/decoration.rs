@@ -194,11 +194,22 @@ impl DecorationChangeSummary {
         self.affects_metrics |= class == StyleClass::MetricAffecting;
     }
 }
-/// Independently replaceable, generation-fenced provider output.
+/// Lifetime of a generation-fenced decoration publication.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DecorationChannelKind {
+    /// Recomputed by a provider, mapped through edits and history replay.
+    #[default]
+    Provider,
+    /// User-authored marks participate in document history until republished.
+    UserTracked,
+}
+/// Independently replaceable generation-fenced decorations.
 #[derive(Debug, Default, Clone)]
 pub struct DecorationChannel {
     generation: u64,
-    values: RangeSet<Decoration>,
+    values: Arc<RangeSet<Decoration>>,
+    kind: DecorationChannelKind,
+    retained: usize,
 }
 impl DecorationChannel {
     /// Current publication generation.
@@ -214,6 +225,19 @@ impl DecorationChannel {
         &mut self,
         generation: u64,
         values: RangeSet<Decoration>,
+    ) -> Option<DecorationChangeSummary> {
+        self.publish_as(generation, values, DecorationChannelKind::Provider)
+    }
+    /// Lifetime of the current publication.
+    pub fn kind(&self) -> DecorationChannelKind {
+        self.kind
+    }
+    /// Publish a fresh generation with explicit history participation.
+    pub fn publish_as(
+        &mut self,
+        generation: u64,
+        values: RangeSet<Decoration>,
+        kind: DecorationChannelKind,
     ) -> Option<DecorationChangeSummary> {
         if generation <= self.generation {
             return None;
@@ -251,10 +275,26 @@ impl DecorationChannel {
             }
         }
         self.generation = generation;
-        self.values = values;
+        self.kind = kind;
+        // Charge the complete publication conservatively even when chunks are shared.
+        self.retained = if kind == DecorationChannelKind::UserTracked {
+            values.iter().fold(
+                std::mem::size_of::<RangeSet<Decoration>>(),
+                |n, (_, _, d)| {
+                    n.saturating_add(2 * std::mem::size_of::<Decoration>() + 128)
+                        .saturating_add(d.label.as_ref().map_or(0, |s| s.len()))
+                },
+            )
+        } else {
+            0
+        };
+        self.values = Arc::new(values);
         Some(summary)
     }
     pub(crate) fn map(&mut self, desc: &ChangeDesc) {
-        self.values = self.values.map(desc);
+        self.values = Arc::new(self.values.map(desc));
+    }
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.retained
     }
 }

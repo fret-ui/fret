@@ -367,6 +367,7 @@ impl Default for KeymapOwnerId {
 
 #[derive(Debug)]
 pub(super) struct HostBinding {
+    focus_bound: bool,
     token: KeymapBindingToken,
     owner: Option<KeymapOwnerId>,
     pub(super) binding: KeyBinding,
@@ -502,24 +503,32 @@ impl Keymap {
         self.bind_tracked(binding);
     }
 
+    /// Bind a shortcut whose pending strokes and fallback expire when the seat
+    /// leaves its original focus node. Other bindings retain their captured route.
+    pub fn bind_to_focus(&mut self, binding: KeyBinding) -> KeymapBindingToken {
+        self.insert_host(None, binding, true)
+    }
+
     /// Adds a host binding and returns a handle for exact removal.
     pub fn bind_tracked(&mut self, binding: KeyBinding) -> KeymapBindingToken {
-        self.insert_host(None, binding)
+        self.insert_host(None, binding, false)
     }
 
     /// Adds a binding removable individually or with the owner's other bindings.
     pub fn bind_owned(&mut self, owner: KeymapOwnerId, binding: KeyBinding) -> KeymapBindingToken {
-        self.insert_host(Some(owner), binding)
+        self.insert_host(Some(owner), binding, false)
     }
 
     fn insert_host(
         &mut self,
         owner: Option<KeymapOwnerId>,
         binding: KeyBinding,
+        focus_bound: bool,
     ) -> KeymapBindingToken {
         let token = KeymapBindingToken(next_identity());
         let registered = self.commands.get(binding.action).is_some();
         self.commands.host_bindings.push(HostBinding {
+            focus_bound,
             binding,
             registered,
             owner,
@@ -1052,7 +1061,7 @@ impl UiTree {
         !cancelled_seats.is_empty()
     }
 
-    pub(super) fn prune_key_chord(&mut self) -> bool {
+    pub(crate) fn prune_key_chord(&mut self) -> bool {
         let mut changed = false;
         for index in (0..self.input.keymap.pending.len()).rev() {
             let context_live = {
@@ -1894,6 +1903,18 @@ impl UiTree {
         id: BindingId,
         pending: &PendingChord,
     ) -> Option<Binding<'tree>> {
+        if let BindingId::Host(position) = id
+            && self
+                .input
+                .keymap
+                .commands
+                .host_bindings
+                .get(position)?
+                .focus_bound
+            && self.focused_for_seat(pending.context.seat) != pending.context.focus()
+        {
+            return None;
+        }
         let binding = self.input.keymap.live_binding(id, &pending.context)?;
         (binding.spec.allow_in_text_input
             || !self.shortcut_is_editing(pending.context.surface, pending.context.seat))

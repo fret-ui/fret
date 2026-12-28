@@ -158,7 +158,7 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-dopesheet": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-editor-core": set(),
-    "fret-editor": {"fret-core", "fret-render"},
+    "fret-editor": {"fret-editor-core", "fret-core", "fret-render"},
     "fret-fluent": {"fret-core", "fret-data"},
     "fret-game": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-graph": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
@@ -850,7 +850,72 @@ def scan_production_rust_file(
     return [(bisect_right(newlines, offset) + 1, api) for offset, api in violations], modules
 
 
+def scratch_tree_uses(tokens: list[tuple[str, int]]) -> Iterator[int]:
+    """Track tree type names and mutable bindings separately from borrowed uses."""
+    words = [word for word, _ in tokens]
+    aliases = {"UiTree"}
+    groups = rust_groups(words)
+    memory_modules = {"mem"}
+    extractors = set()
+    imports = set()
+    for i, word in enumerate(words):
+        if word == "use":
+            end = rust_decl_end(words, groups, i + 1, {";"})
+            imports.update(range(i, end))
+            for alias, path in _collect_use_bindings(words, groups, i + 1, end):
+                if path[-1] == "UiTree":
+                    aliases.add(alias)
+                elif path in {("std", "mem"), ("core", "mem")}:
+                    memory_modules.add(alias)
+                elif path[-2:] in {("mem", "take"), ("mem", "replace")}:
+                    extractors.add(alias)
+    mutable = set()
+    for i, (word, pos) in enumerate(tokens):
+        if i in imports:
+            continue
+        if word == "fn" and i + 1 < len(words) and words[i + 1].isidentifier():
+            mutable.clear()
+        if word in aliases:
+            if words[i + 1:i + 2] == ["::"]:
+                # Borrowing the result of a constructor still creates a scratch tree.
+                yield pos
+                continue
+            start = i
+            while start and words[start - 1] == "::":
+                start -= 1
+                if not start or not words[start - 1].isidentifier() or words[start - 1] in {"mut", "pub"}:
+                    break
+                start -= 1
+            before = words[max(0, start - 6):start]
+            if before[-1:] == ["&"]:
+                continue
+            if before[-1:] == ["mut"] and "&" in before:
+                ref = start - 1 - before[::-1].index("&")
+                if ref >= 2 and words[ref - 1] == ":":
+                    mutable.add(words[ref - 2])
+                continue
+            if (words[i + 1:i + 2] == ["{"] or before[-1:] in
+                    ([":"], ["="], ["<"], ["("], [","], ["["], ["pub"]) or before[-2:] == ["-", ">"]):
+                yield pos
+        qualified = i >= 2 and words[i - 1] == "::" and words[i - 2] in memory_modules
+        imported = word in extractors and (not i or words[i - 1] not in {".", "::"})
+        if (imported or (qualified and word in {"take", "replace"})) and i + 1 in groups:
+            args = words[i + 2:groups[i + 1]]
+            first = args[:args.index(",")] if "," in args else args
+            binding = [t for t in first if t not in {"&", "mut", "*", "(", ")"}]
+            if len(binding) == 1 and binding[0] in mutable:
+                yield pos
+
+
 def check_runtime_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
+    # Mounted leaves and PaintOverlay borrow host trees. The editor must never own one.
+    for path, source in sources.items():
+        if not path.is_relative_to(ROOT / "kits/fret-editor/src"):
+            continue
+        tokens = list(rust_tokens(source))
+        for pos in scratch_tree_uses(tokens):
+            line = source.count("\n", 0, pos) + 1
+            errors.append(f"{path.relative_to(ROOT)}:{line}: scratch UiTree forbidden in fret-editor; borrow host geometry or shape a paragraph")
     if not any(RUNTIME_API.search(source) for source in sources.values()):
         return
     for path, line, api in production_rust_violations(sources, ambient_runtime_api):

@@ -131,6 +131,7 @@ function paint() {
     live.resize(width, height, dpr);
     live.set_theme(darkTheme());
     live.render_to_canvas(context);
+    if (live.background_pending()) schedulePaint();
     if (document.activeElement === proxy) {
       const [left = 0, top = 0, lineHeight = 0] = live.caret_position();
       proxy.style.left = Math.max(0, Math.min(left, width - 1)) + 'px';

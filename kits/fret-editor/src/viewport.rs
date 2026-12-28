@@ -17,13 +17,7 @@ use std::{collections::VecDeque, ops::Range};
 
 use fret_core::{NodeId, UiTree};
 
-use crate::{
-    change::ChangeDesc,
-    decoration::{Decoration, LineDecorationSpec, MarkDecorationSpec, WidgetDecorationSpec},
-    range_set::RangeSet,
-    rope::{LineEnding, Rope},
-    selection::SelectionSet,
-};
+use crate::{ChangeDesc, Decoration, LineEnding, RangeSet, Rope, SelectionSet, ink};
 
 /// Compact newline offset index for `O(log L)` byte-to-line lookup with reusable storage.
 ///
@@ -163,33 +157,41 @@ fn project_sets_impl(
             return;
         }
         for &set in sets {
-            set.between(
-                visible_bytes.start,
-                visible_bytes.end,
-                |from, to, dec| match dec {
-                    Decoration::Mark(spec) => {
-                        let clamped_from = from.max(visible_bytes.start);
-                        let clamped_to = to.min(visible_bytes.end);
-                        if clamped_from < clamped_to {
-                            overlay.push_mark(spec.to_core_mark(clamped_from, clamped_to));
+            set.between(visible_bytes.start, visible_bytes.end, |from, to, dec| {
+                if !point_in_window(from, &visible_bytes, include_eof_end) && from == to {
+                    return;
+                }
+                if let Some(label) = &dec.label {
+                    overlay.push_inlay(
+                        fret_core::text::InlayDecoration::new(from, label.clone()).with(|d| {
+                            if let Some(color) = dec.paint.foreground {
+                                d.ink = ink(color);
+                            }
+                            if let Some(color) = dec.paint.background {
+                                d.fill = ink(color);
+                            }
+                        }),
+                    );
+                } else if from == to {
+                    overlay.push_line(fret_core::text::LineDecoration::new(from).with(|line| {
+                        line.background = dec.paint.background.map(ink);
+                        line.gutter_accent = dec.paint.foreground.map(ink);
+                        if let Some(r) = line_source.line_range_of(from) {
+                            line.byte_offset = r.start;
+                            line.byte_end = Some(r.end);
                         }
+                    }));
+                } else {
+                    let r = from.max(visible_bytes.start)..to.min(visible_bytes.end);
+                    if !r.is_empty() {
+                        overlay.push_mark(fret_core::text::MarkDecoration::new(r).with(|m| {
+                            m.foreground = dec.paint.foreground.map(ink);
+                            m.background = dec.paint.background.map(ink);
+                            m.underline = dec.paint.underline.map(crate::layers::underline);
+                        }));
                     }
-                    Decoration::Line(spec) => {
-                        if point_in_window(from, &visible_bytes, include_eof_end) {
-                            let core_line = match line_source.line_range_of(from) {
-                                Some(range) => spec.to_core_line_range(range),
-                                None => spec.to_core_line(from),
-                            };
-                            overlay.push_line(core_line);
-                        }
-                    }
-                    Decoration::Widget(spec) => {
-                        if point_in_window(from, &visible_bytes, include_eof_end) {
-                            overlay.push_inlay(spec.to_core_inlay(from));
-                        }
-                    }
-                },
-            );
+                }
+            });
         }
     })
 }
@@ -788,7 +790,7 @@ impl LineExtentIndex {
 ///
 /// Its internal `String` text buffer is cleared and refilled in place across scroll frames so
 /// steady-state scrolling allocates `0 B`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct VisibleLineSlot {
     line_index: usize,
     byte_range: Range<usize>,
@@ -799,6 +801,14 @@ pub struct VisibleLineSlot {
     text: String,
 }
 
+impl std::fmt::Debug for VisibleLineSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisibleLineSlot")
+            .field("line_index", &self.line_index)
+            .field("byte_range", &self.byte_range)
+            .finish_non_exhaustive()
+    }
+}
 impl VisibleLineSlot {
     fn with_text_capacity(cap: usize) -> Self {
         Self {
@@ -857,6 +867,8 @@ impl VisibleLineSlot {
     /// Borrowed line text (excluding line terminator) stored in the recycled slot buffer.
     #[inline]
     #[must_use]
+    /// Slots exposed by `EditorView::viewport` contain only structural data. Use
+    /// `DisplayMap::paragraphs` for the text of a shaped slice.
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -873,11 +885,11 @@ pub struct ProjectedMark {
     /// Document-absolute UTF-8 byte range clipped to this line.
     pub doc_range: Range<usize>,
     /// Mark visual specification.
-    pub spec: MarkDecorationSpec,
+    pub spec: Decoration,
 }
 
 /// One full-width line decoration intersecting the visible window.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ProjectedLineDecoration {
     /// Zero-based logical line index.
@@ -885,7 +897,7 @@ pub struct ProjectedLineDecoration {
     /// Document-absolute anchor byte offset.
     pub doc_byte: usize,
     /// Line decoration visual specification.
-    pub spec: LineDecorationSpec,
+    pub spec: Decoration,
 }
 
 /// One inline widget/inlay decoration anchored inside a visible line.
@@ -899,7 +911,7 @@ pub struct ProjectedInlay {
     /// Document-absolute byte offset.
     pub doc_byte: usize,
     /// Widget/inlay visual specification (`Arc<str>` label clones in `0 B`).
-    pub spec: WidgetDecorationSpec,
+    pub spec: Decoration,
 }
 
 /// One visible cursor caret projected onto a visible line.
@@ -946,10 +958,13 @@ pub struct ProjectedSelectionSpan {
 /// - Retains and slides [`VisibleLineSlot`]s in place so scrolling by any delta (1 line, page,
 ///   reverse scroll, shrink-to-0 & restore, or 100k-line thumb jump) incurs **`0 B` steady-state
 ///   heap allocations** once warmed.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VirtualLineViewport {
+    // EditorView projects marks directly against pinned paragraphs. Avoid
+    // duplicating line strings, especially on multi-megabyte logical lines.
+    pub(crate) structural_only: bool,
     config: ViewportConfig,
-    folds: crate::FoldMap,
+    folds: crate::FoldTree,
     extents: LineExtentIndex,
     slots: VecDeque<VisibleLineSlot>,
     spare_slots: Vec<VisibleLineSlot>,
@@ -970,12 +985,20 @@ pub struct VirtualLineViewport {
     selection_spans: Vec<ProjectedSelectionSpan>,
 }
 
+impl std::fmt::Debug for VirtualLineViewport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualLineViewport")
+            .field("visible_lines", &self.visible_lines)
+            .field("window_bytes", &self.window_bytes)
+            .finish_non_exhaustive()
+    }
+}
 struct FoldEdit<'a> {
-    old: crate::FoldMap,
+    old: crate::FoldTree,
     view: &'a mut VirtualLineViewport,
 }
 impl std::ops::Deref for FoldEdit<'_> {
-    type Target = crate::FoldMap;
+    type Target = crate::FoldTree;
     fn deref(&self) -> &Self::Target {
         &self.view.folds
     }
@@ -997,6 +1020,19 @@ impl Default for VirtualLineViewport {
     }
 }
 
+/// Vertical viewport in document-space logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewportWindow {
+    scroll_y: f64,
+    height: f64,
+}
+impl ViewportWindow {
+    /// Pairs the scroll origin with the visible height.
+    pub const fn new(scroll_y: f64, height: f64) -> Self {
+        Self { scroll_y, height }
+    }
+}
+
 impl VirtualLineViewport {
     /// Creates an empty virtual viewport with `config`.
     #[must_use]
@@ -1007,7 +1043,8 @@ impl VirtualLineViewport {
                 default_line_height: line_height,
                 ..config
             },
-            folds: crate::FoldMap::default(),
+            structural_only: false,
+            folds: crate::FoldTree::default(),
             extents: LineExtentIndex::new(line_height),
             slots: VecDeque::new(),
             spare_slots: Vec::new(),
@@ -1086,19 +1123,19 @@ impl VirtualLineViewport {
 
     /// Fold index for this view. Extents and window ranges use visible rows.
     /// Slot indices, byte ranges and projected overlays retain document coordinates.
-    pub fn folds(&self) -> &crate::FoldMap {
+    pub fn folds(&self) -> &crate::FoldTree {
         &self.folds
     }
 
     /// Remaps surviving measurements and returns the scroll delta that keeps
     /// the same document line (or its new header) and intra-line pixel offset.
-    pub fn update_folds_anchored(&mut self, edit: impl FnOnce(&mut crate::FoldMap)) -> f64 {
+    pub fn update_folds_anchored(&mut self, edit: impl FnOnce(&mut crate::FoldTree)) -> f64 {
         let old = self.folds.clone();
         edit(&mut self.folds);
         self.finish_fold_edit(&old)
     }
 
-    fn finish_fold_edit(&mut self, old: &crate::FoldMap) -> f64 {
+    fn finish_fold_edit(&mut self, old: &crate::FoldTree) -> f64 {
         if old.ranges().eq(self.folds.ranges()) {
             return 0.;
         }
@@ -1114,7 +1151,7 @@ impl VirtualLineViewport {
     }
 
     /// Edits folds without scroll compensation. No-op edits preserve measurements.
-    pub fn folds_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::FoldMap> + '_ {
+    pub fn folds_mut(&mut self) -> impl std::ops::DerefMut<Target = crate::FoldTree> + '_ {
         FoldEdit {
             old: self.folds.clone(),
             view: self,
@@ -1358,23 +1395,20 @@ impl VirtualLineViewport {
             None,
             rope,
             rope_revision,
-            scroll_y,
-            viewport_height,
+            ViewportWindow::new(scroll_y, viewport_height),
             decorations,
             selection,
         );
     }
 
     /// Like [`Self::project`], additionally keying cached slots and height overrides by a globally
-    /// unique `doc_id` (used automatically by [`crate::EditorDocument::project_viewport`]).
-    #[allow(clippy::too_many_arguments)]
+    /// unique `doc_id`.
     pub fn project_with_doc_id(
         &mut self,
         doc_id: u64,
         rope: &Rope,
         rope_revision: u64,
-        scroll_y: f64,
-        viewport_height: f64,
+        window: ViewportWindow,
         decorations: &[RangeSet<Decoration>],
         selection: &SelectionSet,
     ) {
@@ -1382,24 +1416,25 @@ impl VirtualLineViewport {
             Some(doc_id),
             rope,
             rope_revision,
-            scroll_y,
-            viewport_height,
+            window,
             decorations,
             selection,
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn project_internal(
         &mut self,
         doc_id: Option<u64>,
         rope: &Rope,
         rope_revision: u64,
-        scroll_y: f64,
-        viewport_height: f64,
+        window: ViewportWindow,
         decorations: &[RangeSet<Decoration>],
         selection: &SelectionSet,
     ) {
+        let ViewportWindow {
+            scroll_y,
+            height: viewport_height,
+        } = window;
         // Detect cross-document switches cleanly (preventing stale slot reuse AND stale line
         // height overrides when switching between documents that share `revision == 1`).
         let switched_doc_id = match (self.last_doc_id, doc_id) {
@@ -1502,6 +1537,9 @@ impl VirtualLineViewport {
         self.inlays.clear();
         self.carets.clear();
         self.selection_spans.clear();
+        if self.structural_only {
+            return;
+        }
         // Query disjoint byte runs so even dense syntax layers skip hidden lines.
         let mut first = 0;
         while first < self.slots.len() {
@@ -1532,7 +1570,8 @@ impl VirtualLineViewport {
     }
 
     fn populate_slot(
-        folds: &crate::FoldMap,
+        structural_only: bool,
+        folds: &crate::FoldTree,
         extents: &LineExtentIndex,
         rope: &Rope,
         slot: &mut VisibleLineSlot,
@@ -1549,7 +1588,9 @@ impl VirtualLineViewport {
         slot.line_ending = ending;
         slot.y_offset = extents.line_offset(row);
         slot.height = extents.line_height(row);
-        let _ = rope.write_line_to(line, false, &mut slot.text);
+        if !structural_only {
+            let _ = rope.write_line_to(line, false, &mut slot.text);
+        }
     }
 
     /// Slides or refills `self.slots` to cover `new_window` while recycling existing buffers
@@ -1575,7 +1616,14 @@ impl VirtualLineViewport {
 
             while cur_start < new_window.start && cur_end < new_window.end {
                 if let Some(mut slot) = self.slots.pop_front() {
-                    Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_end);
+                    Self::populate_slot(
+                        self.structural_only,
+                        &self.folds,
+                        &self.extents,
+                        rope,
+                        &mut slot,
+                        cur_end,
+                    );
                     self.slots.push_back(slot);
                 }
                 cur_start += 1;
@@ -1585,7 +1633,14 @@ impl VirtualLineViewport {
                 cur_start -= 1;
                 cur_end -= 1;
                 if let Some(mut slot) = self.slots.pop_back() {
-                    Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_start);
+                    Self::populate_slot(
+                        self.structural_only,
+                        &self.folds,
+                        &self.extents,
+                        rope,
+                        &mut slot,
+                        cur_start,
+                    );
                     self.slots.push_front(slot);
                 }
             }
@@ -1604,12 +1659,26 @@ impl VirtualLineViewport {
             while cur_start > new_window.start {
                 cur_start -= 1;
                 let mut slot = self.pop_spare_or_alloc();
-                Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_start);
+                Self::populate_slot(
+                    self.structural_only,
+                    &self.folds,
+                    &self.extents,
+                    rope,
+                    &mut slot,
+                    cur_start,
+                );
                 self.slots.push_front(slot);
             }
             while cur_end < new_window.end {
                 let mut slot = self.pop_spare_or_alloc();
-                Self::populate_slot(&self.folds, &self.extents, rope, &mut slot, cur_end);
+                Self::populate_slot(
+                    self.structural_only,
+                    &self.folds,
+                    &self.extents,
+                    rope,
+                    &mut slot,
+                    cur_end,
+                );
                 self.slots.push_back(slot);
                 cur_end += 1;
             }
@@ -1627,7 +1696,14 @@ impl VirtualLineViewport {
             self.slots.push_back(slot);
         }
         for (slot, line) in self.slots.iter_mut().zip(new_window) {
-            Self::populate_slot(&self.folds, &self.extents, rope, slot, line);
+            Self::populate_slot(
+                self.structural_only,
+                &self.folds,
+                &self.extents,
+                rope,
+                slot,
+                line,
+            );
         }
     }
 
@@ -1672,8 +1748,8 @@ impl VirtualLineViewport {
             set.between(
                 window_bytes.start,
                 window_bytes.end,
-                |from, to, dec| match dec {
-                    Decoration::Mark(spec) => {
+                |from, to, spec| match () {
+                    _ if from != to => {
                         let clamped_from = from.max(window_bytes.start);
                         let clamped_to = to.min(window_bytes.end);
                         if clamped_from >= clamped_to {
@@ -1709,7 +1785,7 @@ impl VirtualLineViewport {
                             slot_idx += 1;
                         }
                     }
-                    Decoration::Line(spec) => {
+                    _ if spec.label.is_none() => {
                         if point_in_window(from, window_bytes, include_eof_end)
                             && let Some(slot_idx) = self.slot_index_for_byte(from, include_eof_end)
                         {
@@ -1717,11 +1793,11 @@ impl VirtualLineViewport {
                             self.line_decorations.push(ProjectedLineDecoration {
                                 line_index: slot.line_index,
                                 doc_byte: from,
-                                spec: *spec,
+                                spec: spec.clone(),
                             });
                         }
                     }
-                    Decoration::Widget(spec) => {
+                    _ => {
                         if point_in_window(from, window_bytes, include_eof_end)
                             && let Some(slot_idx) = self.slot_index_for_byte(from, include_eof_end)
                         {

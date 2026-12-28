@@ -128,7 +128,7 @@ fn empty_text_between_objects_preserves_document_steps() {
     let node = tree.spawn(NodeKind::Text("".into()), NodeStyle::default());
     let mut cache = TextLayoutCache::with_bundled_fonts();
     tree.layout(LayoutPass::new(ViewportMetrics::new([100., 40.])).with_text(&mut cache, 1.));
-    let mut b = EditorGeometryBuilder::new(REV);
+    let mut b = MountedLeafGeometryBuilder::new(REV);
     b.push_inline(TITLE, Rect::new(-20., 0., 20., 16.), 12., Direction::Ltr)
         .unwrap();
     b.push_text(BODY, &tree, node, &mut cache).unwrap();
@@ -159,8 +159,8 @@ fn rebuilt_text_and_objects_allocate_nothing_after_both_buffers_warm() {
     );
     let mut cache = TextLayoutCache::with_bundled_fonts();
     tree.layout(LayoutPass::new(ViewportMetrics::new([100., 80.])).with_text(&mut cache, 1.));
-    let mut layout = EditorGeometryBuilder::new(REV).build();
-    let mut b = EditorGeometryBuilder::new(REV);
+    let mut layout = MountedLeafGeometryBuilder::new(REV).build();
+    let mut b = MountedLeafGeometryBuilder::new(REV);
     let mut rebuild = |generation| {
         b.clear(EditorLayoutRevision::new(generation));
         b.push_text(TITLE, &tree, node, &mut cache).unwrap();

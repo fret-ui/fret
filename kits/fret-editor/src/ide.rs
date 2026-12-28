@@ -1,5 +1,19 @@
 //! IDE transactions and native overlay projections.
 use super::*;
+pub(super) struct IdeState {
+    pub(super) completion: Option<CompletionSession>,
+    pub(super) snippet: SnippetSession,
+    pub(super) hints: Vec<InlayHint>,
+    pub(super) ghost: String,
+    pub(super) dirty: bool,
+    pub(super) preferred_eol: LineEnding,
+    pub(super) diagnostic_counts: (usize, usize),
+    pub(super) diagnostics: RangeSet<Decoration>,
+    pub(super) overview_markers: Vec<OverviewMarker>,
+    pub(super) git_diffs: Vec<GitDiffMarker>,
+    pub(super) saved: Rope,
+    pub(super) indent_label: String,
+}
 use crate::{
     DiagnosticSeverity, HistoryGroupKind, HoverCard, IdeKey, OverlaySnapshot, QuickFix,
     SignatureHelp,
@@ -65,12 +79,12 @@ impl Boundaries {
     }
 }
 
-impl EditorViewportSurface {
+impl EditorView {
     /// Updates the saved history boundary after a successful host save.
     pub fn mark_saved(&mut self) {
-        self.saved = self.rope().clone();
-        self.dirty = false;
-        self.document.break_history_group();
+        self.ide.saved = self.rope().clone();
+        self.ide.dirty = false;
+        self.isolate = true;
     }
 
     /// Borrows a status row without allocating or walking diagnostic lists.
@@ -93,39 +107,40 @@ impl EditorViewportSurface {
             column: pos.col + 1,
             selection_count: self.selection().len(),
             selected_chars,
-            error_count: self.diagnostic_counts.0,
-            warning_count: self.diagnostic_counts.1,
+            error_count: self.ide.diagnostic_counts.0,
+            warning_count: self.ide.diagnostic_counts.1,
             encoding: "UTF-8",
             eol: if rope.line_count() == 1 {
-                self.preferred_eol
+                self.ide.preferred_eol
             } else {
                 rope.line_ending(0).unwrap_or_default()
             },
             language_id: self.grammar.id(),
-            indent_label: &self.indent_label,
-            is_dirty: self.dirty,
+            indent_label: &self.ide.indent_label,
+            is_dirty: self.ide.dirty,
         }
     }
 
     pub(super) fn refresh_diagnostics(&mut self) {
-        self.diagnostic_counts = (0, 0);
-        if self.overview_markers.is_empty() {
-            for (_, _, dec) in self.diagnostics.iter() {
-                if let Decoration::Mark(mark) = dec {
+        self.ide.diagnostic_counts = (0, 0);
+        if self.ide.overview_markers.is_empty() {
+            for (_, _, dec) in self.ide.diagnostics.iter() {
+                {
+                    let mark = &dec.paint;
                     match mark.underline {
-                        Some(UnderlineStyle::Wavy) => self.diagnostic_counts.0 += 1,
+                        Some(UnderlineStyle::Wavy) => self.ide.diagnostic_counts.0 += 1,
                         Some(UnderlineStyle::Dotted | UnderlineStyle::Dashed) => {
-                            self.diagnostic_counts.1 += 1
+                            self.ide.diagnostic_counts.1 += 1
                         }
                         _ => {}
                     }
                 }
             }
         } else {
-            for marker in &self.overview_markers {
+            for marker in &self.ide.overview_markers {
                 match marker.severity {
-                    DiagnosticSeverity::Error => self.diagnostic_counts.0 += 1,
-                    DiagnosticSeverity::Warning => self.diagnostic_counts.1 += 1,
+                    DiagnosticSeverity::Error => self.ide.diagnostic_counts.0 += 1,
+                    DiagnosticSeverity::Warning => self.ide.diagnostic_counts.1 += 1,
                     _ => {}
                 }
             }
@@ -138,7 +153,7 @@ impl EditorViewportSurface {
         command: EditorStatusCommand,
         time_ms: u64,
         cache: &mut TextLayoutCache,
-    ) -> Result<bool, ChangeError> {
+    ) -> Result<bool, TransactionError> {
         if self.active_preedit().is_some() {
             return Ok(false);
         }
@@ -156,15 +171,17 @@ impl EditorViewportSurface {
                 let head = self.selection().primary().head;
                 let forward = command == EditorStatusCommand::JumpNextDiagnostic;
                 let marks = self
+                    .ide
                     .diagnostics
                     .iter()
                     .map(|(start, _, _)| start)
                     .filter(|&start| start <= rope.len_bytes());
                 let lines = self
+                    .ide
                     .overview_markers
                     .iter()
                     .filter_map(|m| rope.line_start_byte(m.line));
-                if self.diagnostics.is_empty() {
+                if self.ide.diagnostics.is_empty() {
                     nearest(lines, head, forward)
                 } else {
                     nearest(marks, head, forward)
@@ -174,12 +191,11 @@ impl EditorViewportSurface {
         let Some(byte) = byte else {
             return Ok(false);
         };
-        self.primary_affinity = EditorAffinity::Downstream;
         self.unfold_and_select(byte, byte, cache);
         Ok(true)
     }
 
-    fn convert_eol(&mut self, eol: LineEnding, time_ms: u64) -> Result<bool, ChangeError> {
+    fn convert_eol(&mut self, eol: LineEnding, time_ms: u64) -> Result<bool, TransactionError> {
         if eol == LineEnding::None {
             return Ok(false);
         }
@@ -205,7 +221,9 @@ impl EditorViewportSurface {
             for edit in &edits {
                 boundaries.push(edit.from, edit.to, edit.insert.len());
             }
-            let next = SelectionSet::normalize_tagged_heap(
+            let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
+            let next = tagged_selection(
+                &self.after(&changes)?,
                 self.selection()
                     .iter()
                     .enumerate()
@@ -223,13 +241,15 @@ impl EditorViewportSurface {
                     })
                     .collect(),
             );
-            let changes = ChangeSet::from_edits(rope.len_bytes(), edits)?;
-            let old = rope.clone();
-            self.document
-                .apply_change_set(&changes, next, time_ms, HistoryGroupKind::Isolated)?;
-            self.sync_edit(&old, changes.desc(), EditMapping::Endings(boundaries));
+            self.submit(
+                &changes,
+                next,
+                time_ms,
+                HistoryGroupKind::Isolated,
+                EditMapping::Endings(boundaries),
+            )?;
         }
-        self.preferred_eol = eol;
+        self.ide.preferred_eol = eol;
         Ok(true)
     }
 
@@ -276,24 +296,25 @@ impl EditorViewportSurface {
         &mut self,
         cache: &mut TextLayoutCache,
     ) -> Option<OverlaySnapshot<'_, CompletionSession>> {
-        self.completion.as_ref()?;
+        self.ide.completion.as_ref()?;
         Some(OverlaySnapshot {
             anchor: self.primary_caret_rect(cache)?,
-            content: self.completion.as_ref()?,
+            content: self.ide.completion.as_ref()?,
             token: None,
         })
     }
     /// Installs a provider response. The query is the replacement prefix before each caret.
     pub fn start_completion(&mut self, session: CompletionSession) {
-        self.completion = Some(session);
+        self.needs_layout = true;
+        self.ide.completion = Some(session);
     }
     /// Current candidate list.
     pub fn completion(&self) -> Option<&CompletionSession> {
-        self.completion.as_ref()
+        self.ide.completion.as_ref()
     }
     /// Whether Tab can visit another placeholder or the final exit.
     pub fn snippet_active(&self) -> bool {
-        self.snippet.active()
+        self.ide.snippet.active()
     }
 
     /// Dispatches a semantic IDE key. False leaves the key to the host (including IME).
@@ -302,16 +323,17 @@ impl EditorViewportSurface {
         key: IdeKey,
         page_size: usize,
         time_ms: u64,
-    ) -> Result<bool, ChangeError> {
+    ) -> Result<bool, TransactionError> {
         if self.active_preedit().is_some() {
             return Ok(false);
         }
-        if let Some(session) = &mut self.completion {
+        if let Some(session) = &mut self.ide.completion {
+            self.needs_layout = true;
             if session.navigate(key, page_size) {
                 return Ok(true);
             }
             if key == IdeKey::Escape {
-                self.completion = None;
+                self.ide.completion = None;
                 return Ok(true);
             }
             if matches!(key, IdeKey::Tab | IdeKey::Enter) && session.selected().is_some() {
@@ -319,31 +341,31 @@ impl EditorViewportSurface {
             }
         }
         match key {
-            IdeKey::Tab if self.snippet.active() => {
-                if let Some(selection) = self.snippet.advance() {
-                    self.document.break_history_group();
-                    self.document.set_selection(selection);
-                    self.caret_blink_visible = true;
+            IdeKey::Tab if self.ide.snippet.active() => {
+                if let Some(selection) = self.ide.snippet.advance(&self.rope) {
+                    self.isolate = true;
+                    self.set_selection(selection);
+                    self.blink.caret_blink_visible = true;
                 }
                 Ok(true)
             }
             IdeKey::Tab | IdeKey::CtrlRight if self.ghost_text().is_some() => {
                 self.accept_ghost(key == IdeKey::CtrlRight, time_ms)
             }
-            IdeKey::Escape if !self.ghost.is_empty() => {
+            IdeKey::Escape if !self.ide.ghost.is_empty() => {
                 self.set_ghost_text("");
                 Ok(true)
             }
-            IdeKey::Escape if self.snippet.active() => {
-                self.snippet = SnippetSession::default();
+            IdeKey::Escape if self.ide.snippet.active() => {
+                self.ide.snippet = SnippetSession::default();
                 Ok(true)
             }
             _ => Ok(false),
         }
     }
 
-    fn commit_completion(&mut self, time_ms: u64) -> Result<bool, ChangeError> {
-        let Some(session) = self.completion.as_ref() else {
+    pub(super) fn commit_completion(&mut self, time_ms: u64) -> Result<bool, TransactionError> {
+        let Some(session) = self.ide.completion.as_ref() else {
             return Ok(false);
         };
         let Some(item) = session.selected() else {
@@ -387,19 +409,35 @@ impl EditorViewportSurface {
             edits.push(TextEdit::replace(r.start, r.end, text));
         }
         let changes = ChangeSet::from_edits(self.rope().len_bytes(), edits)?;
-        let Some(selection) = snippet.advance() else {
+        let Some(selection) = snippet.advance(&self.after(&changes)?) else {
             return Ok(false);
         };
-        self.unfold_at_selections();
-        self.apply_change_set(&changes, selection, time_ms, HistoryGroupKind::Isolated)?;
-        self.completion = None;
-        self.snippet = snippet;
+
+        self.submit(
+            &changes,
+            selection,
+            time_ms,
+            HistoryGroupKind::Isolated,
+            EditMapping::Ordinary,
+        )?;
+        self.ide.completion = None;
+        self.ide.snippet = snippet;
         Ok(true)
     }
 
     // Stripping or rewriting a completion would invalidate the provider's byte ranges.
     fn allow_exact_insert(&self, ranges: &[Range<usize>], text: &str) -> bool {
-        let proposed = vec![text.to_owned(); ranges.len()];
+        if !self.within_expanded_byte_budget(text.len().checked_mul(ranges.len())) {
+            return false;
+        }
+        self.allow_exact_batch(ranges, text, vec![text.to_owned(); ranges.len()])
+    }
+    pub(super) fn allow_exact_batch(
+        &self,
+        ranges: &[Range<usize>],
+        text: &str,
+        proposed: Vec<String>,
+    ) -> bool {
         match self.evaluate_hook_decision(
             BeforeInputKind::InsertReplacement,
             text,
@@ -410,36 +448,29 @@ impl EditorViewportSurface {
             BeforeInputDecision::Replace(_) => return false,
             _ => {}
         }
-        self.enforce_policy_on_edits(ranges, proposed)
-            .is_some_and(|v| v.iter().all(|s| s == text))
+        self.enforce_policy_on_edits(BeforeInputKind::InsertReplacement, ranges, proposed.clone())
+            .is_some_and(|v| v == proposed)
     }
 
     /// Replaces the inline preview. It follows the primary caret and pauses during IME.
     pub fn set_ghost_text(&mut self, text: impl Into<String>) {
         let text = text.into();
-        if self.ghost == text {
+        if self.ide.ghost == text {
             return;
         }
-        self.inline_prefixes.retain(|p| !p.has_ghost());
-        self.ghost = text;
-        self.prepared_overflow.clear();
-        for slot in &mut self.shaped_cache.slots {
-            if matches!(slot.display_key, DisplayKey::Ghost(_)) {
-                slot.occupied = false;
-            }
-        }
-        self.shaped_cache.rebuild_index();
-        self.recompute_max_content_width();
+        self.work.invalidate_chunks();
+        self.ide.ghost = text;
+        self.needs_layout = true;
     }
     /// Visible inline suggestion, suppressed during composition or range selection.
     pub fn ghost_text(&self) -> Option<&str> {
-        (!self.ghost.is_empty()
+        (!self.ide.ghost.is_empty()
             && self.active_preedit().is_none()
             && self.selection().primary().is_collapsed())
-        .then_some(&self.ghost)
+        .then_some(&self.ide.ghost)
     }
-    fn accept_ghost(&mut self, word: bool, time_ms: u64) -> Result<bool, ChangeError> {
-        let text = &self.ghost;
+    fn accept_ghost(&mut self, word: bool, time_ms: u64) -> Result<bool, TransactionError> {
+        let text = &self.ide.ghost;
         let mut end = text.len();
         if word {
             let mut in_word = false;
@@ -460,7 +491,8 @@ impl EditorViewportSurface {
             self.rope().len_bytes(),
             [TextEdit::replace(at, at, &text[..end])],
         )?;
-        let next = SelectionSet::normalize_tagged_heap(
+        let next = tagged_selection(
+            &self.after(&changes)?,
             self.selection()
                 .iter()
                 .enumerate()
@@ -474,7 +506,13 @@ impl EditorViewportSurface {
                 .collect(),
         );
         let remaining = text[end..].to_owned();
-        self.apply_change_set(&changes, next, time_ms, HistoryGroupKind::Isolated)?;
+        self.submit(
+            &changes,
+            next,
+            time_ms,
+            HistoryGroupKind::Isolated,
+            EditMapping::Ordinary,
+        )?;
         self.set_ghost_text(remaining);
         Ok(true)
     }
@@ -486,44 +524,24 @@ impl EditorViewportSurface {
                 snap_grapheme_floor_rope(self.rope(), hint.anchor.min(self.rope().len_bytes()));
         }
         hints.sort_by_key(|h| h.anchor);
-        if hints == self.hints {
+        if hints == self.ide.hints {
             return;
         }
-        // An index into the host list is cached on each shaped fragment. Keep unaffected
-        // lines and rebase those indices if a provider inserted hints on earlier lines.
-        for slot in &mut self.shaped_cache.slots {
-            if !slot.occupied {
-                continue;
-            }
-            let Some(start) = self.document.rope().line_start_byte(slot.line_index) else {
-                continue;
-            };
-            let covered = |items: &[InlayHint]| {
-                let first = items.partition_point(|h| h.anchor < start + slot.slice_start);
-                let last = items.partition_point(|h| h.anchor <= start + slot.slice_end);
-                first..last
-            };
-            let old = covered(&self.hints);
-            let new = covered(&hints);
-            if slot.slice_is_partial || self.hints[old.clone()] != hints[new.clone()] {
-                slot.occupied = false;
-            } else if old.start != new.start {
-                for fragment in &mut slot.inline_boxes {
-                    if let Some(i) = &mut fragment.hint {
-                        *i = (*i - old.start) + new.start;
-                    }
-                }
-            }
-        }
-        self.inline_prefixes.clear();
-        self.hints = hints;
-        self.shaped_cache.rebuild_index();
-        self.prepared_overflow.clear();
-        self.recompute_max_content_width();
+        self.work.invalidate_chunks();
+        self.ide.hints = hints;
+        self.needs_layout = true;
+    }
+    /// View-local diagnostic spans at the synchronized revision.
+    pub fn diagnostics(&self) -> &RangeSet<Decoration> {
+        &self.ide.diagnostics
+    }
+    /// View-local diagnostic summary after document mapping.
+    pub fn overview_markers(&self) -> &[OverviewMarker] {
+        &self.ide.overview_markers
     }
     /// Sorted hints after document mapping.
     pub fn inlay_hints(&self) -> &[InlayHint] {
-        &self.hints
+        &self.ide.hints
     }
 
     pub(super) fn sync_ide_after_edit(
@@ -532,9 +550,8 @@ impl EditorViewportSurface {
         desc: &ChangeDesc,
         mapping: EditMapping,
     ) {
-        self.inline_prefixes.clear();
-        self.dirty = self.saved != *self.rope();
-        self.completion = None;
+        self.ide.dirty = self.ide.saved != *self.rope();
+        self.ide.completion = None;
         self.set_ghost_text("");
         let recovered;
         let endings = match &mapping {
@@ -546,46 +563,45 @@ impl EditorViewportSurface {
             _ => None,
         };
         if let Some(map) = endings {
-            self.snippet
-                .map_boundaries(|p| map.map(p), self.document.selection());
-            for hint in &mut self.hints {
+            self.ide
+                .snippet
+                .map_boundaries(|p| map.map(p), &self.selection);
+            for hint in &mut self.ide.hints {
                 hint.anchor = map.map(hint.anchor);
             }
             // Overview markers already use logical lines, which are invariant here.
-            let mut diagnostics = crate::RangeSetBuilder::with_capacity(self.diagnostics.len());
-            for (from, to, value) in self.diagnostics.iter() {
+            let mut diagnostics = crate::RangeSetBuilder::with_capacity(self.ide.diagnostics.len());
+            for (from, to, value) in self.ide.diagnostics.iter() {
                 diagnostics.add(map.map(from), map.map(to), value.clone());
             }
-            self.diagnostics = diagnostics.build();
+            self.ide.diagnostics = diagnostics.build();
             self.refresh_diagnostics();
             return;
         }
-        self.diagnostics = self.diagnostics.map(desc);
+        self.ide.diagnostics = self.ide.diagnostics.map(desc);
         match mapping {
-            EditMapping::History => self.snippet = SnippetSession::default(),
-            EditMapping::Parallel(ranges, texts) if self.snippet.active() => {
+            EditMapping::History => self.ide.snippet = SnippetSession::default(),
+            EditMapping::Parallel(ranges, texts) if self.ide.snippet.active() => {
                 let mut boundaries = Boundaries::default();
                 for (r, text) in ranges.iter().zip(texts) {
                     boundaries.push(r.start, r.end, text.len());
                 }
-                self.snippet
-                    .map_boundaries(|p| boundaries.map(p), self.document.selection());
+                self.ide
+                    .snippet
+                    .map_boundaries(|p| boundaries.map(p), &self.selection);
             }
-            _ => self.snippet.map(desc),
+            _ => self.ide.snippet.map(desc),
         }
         let mut cursor = desc.map_cursor();
-        for hint in &mut self.hints {
-            hint.anchor = snap_grapheme_floor_rope(
-                self.document.rope(),
-                cursor.map_pos(hint.anchor, MapAssoc::After),
-            );
+        for hint in &mut self.ide.hints {
+            hint.anchor =
+                snap_grapheme_floor_rope(&self.rope, cursor.map_pos(hint.anchor, MapAssoc::After));
         }
         let mut cursor = desc.map_cursor();
-        for marker in &mut self.overview_markers {
+        for marker in &mut self.ide.overview_markers {
             if let Some(start) = old.line_start_byte(marker.line) {
                 marker.line = self
-                    .document
-                    .rope()
+                    .rope
                     .byte_to_line(cursor.map_pos(start, MapAssoc::After));
             }
         }

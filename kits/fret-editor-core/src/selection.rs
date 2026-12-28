@@ -302,12 +302,29 @@ impl MultiCursorEdit {
 
 /// Non-empty, sorted, disjoint set of directed [`SelectionRange`]s with a designated primary
 /// cursor and inline 4-cursor stack capacity (`0 B` heap allocation for 1–4 cursors).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct SelectionSet {
     storage: SelectionStorage,
     primary_index: usize,
 }
 
+impl Clone for SelectionSet {
+    fn clone(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            primary_index: self.primary_index,
+        }
+    }
+    fn clone_from(&mut self, other: &Self) {
+        self.primary_index = other.primary_index;
+        match (&mut self.storage, &other.storage) {
+            (SelectionStorage::Heap(target), SelectionStorage::Heap(source)) => {
+                target.clone_from(source)
+            }
+            (target, source) => *target = source.clone(),
+        }
+    }
+}
 impl Default for SelectionSet {
     fn default() -> Self {
         Self::caret(0)
@@ -1121,6 +1138,14 @@ impl SelectionSet {
     /// Builds one atomic [`ChangeSet`] indenting every unique logical line touched by any cursor
     /// in `self` by prepending `indent` at each line's start, mapping all cursors in `O(K + S)`.
     pub fn build_indent(&self, rope: &Rope, indent: &str) -> Result<MultiCursorEdit, ChangeError> {
+        self.build_indent_bounded(rope, indent, usize::MAX)
+    }
+    pub(crate) fn build_indent_bounded(
+        &self,
+        rope: &Rope,
+        indent: &str,
+        budget: usize,
+    ) -> Result<MultiCursorEdit, ChangeError> {
         let normalized = self.normalize(rope);
         if indent.is_empty() {
             return Ok(MultiCursorEdit {
@@ -1129,6 +1154,13 @@ impl SelectionSet {
             });
         }
         let touched = touched_lines(rope, &normalized);
+        if touched
+            .len()
+            .checked_mul(indent.len())
+            .is_none_or(|n| n > budget)
+        {
+            return Err(ChangeError::ExpansionLimit);
+        }
         let mut edits = Vec::with_capacity(touched.len());
         for &line in &touched {
             if let Some(start) = rope.line_start_byte(line) {
@@ -1243,7 +1275,7 @@ fn split_clipboard_lines(text: &str) -> Vec<&str> {
 /// `cursor_count` logical lines (recognizing LF, CRLF, and CR, and allowing one trailing
 /// line terminator after the final line). Returns `None` when the full clipboard text should
 /// be inserted verbatim at every cursor.
-pub(crate) fn distribute_paste_lines(clipboard: &str, cursor_count: usize) -> Option<Vec<&str>> {
+pub fn distribute_paste_lines(clipboard: &str, cursor_count: usize) -> Option<Vec<&str>> {
     if cursor_count <= 1 {
         return None;
     }
@@ -1400,12 +1432,19 @@ impl SelectionSet {
 /// Monotonic per-view composition identity.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CompositionGeneration(pub(crate) u64);
+impl CompositionGeneration {
+    /// Monotonic token for asynchronous IME events on this view.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
 /// View-local preedit. Authoritative selections are untouched until commit.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ActiveComposition {
     pub(crate) generation: CompositionGeneration,
     pub(crate) replacement: Option<Range<DocByte>>,
     pub(crate) text: String,
+    pub(crate) reversed: bool,
     pub(crate) relative_selection: Option<Range<DocByte>>,
     pub(crate) linked: Vec<Range<DocByte>>,
 }
@@ -1425,6 +1464,10 @@ impl ActiveComposition {
     /// Selection relative to the preedit start.
     pub fn relative_selection(&self) -> Option<Range<DocByte>> {
         self.relative_selection.clone()
+    }
+    /// Whether the focus is at the start of the relative selection.
+    pub fn reversed(&self) -> bool {
+        self.reversed
     }
     /// Explicitly linked snippet targets.
     pub fn linked(&self) -> &[Range<DocByte>] {
@@ -1487,4 +1530,15 @@ impl ActiveComposition {
         }
         true
     }
+}
+
+impl std::fmt::Debug for ActiveComposition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActiveComposition { <redacted> }")
+    }
+}
+
+/// Extended grapheme clusters and UTF-8 offsets using the same rules as cursor motion.
+pub fn grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    unicode_segmentation::UnicodeSegmentation::grapheme_indices(text, true)
 }

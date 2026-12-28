@@ -101,23 +101,122 @@ pub fn find_matching_bracket(rope: &Rope, byte: usize, radius: usize) -> Option<
     None
 }
 
-fn type_at_cursors(
+/// Delete an adjacent unescaped empty pair or the preceding grapheme.
+pub fn plan_smart_backspace(
     rope: &Rope,
     selection: &SelectionSet,
-    mut build: impl FnMut(&Rope, usize, usize) -> (String, usize),
+) -> Result<MultiCursorEdit, ChangeError> {
+    selection.build_delete_direction(rope, true, true)
+}
+
+// Keep only source ranges and borrowed units until the entire batch fits.
+enum Insert<'a> {
+    Skip,
+    Scalar(char),
+    Pair(char, char),
+    Newline {
+        eol: &'static str,
+        indent: std::ops::Range<usize>,
+        unit: &'a str,
+        split: bool,
+    },
+}
+fn type_at_cursors<'a>(
+    rope: &Rope,
+    selection: &SelectionSet,
+    budget: usize,
+    mut build: impl FnMut(&Rope, usize, usize) -> Insert<'a>,
 ) -> Result<MultiCursorEdit, ChangeError> {
     let selection = selection.normalize(rope);
-    let mut inserts = Vec::new();
+    let mut plans = Vec::new();
     let mut carets = Vec::new();
-    let mut inserted = 0;
+    let mut inserted = 0usize;
     let mut removed = 0;
     for r in selection.ranges() {
-        let (text, advance) = build(rope, r.from(), r.to());
-        carets.push(r.from() - removed + inserted + advance);
-        inserted += text.len();
+        let plan = build(rope, r.from(), r.to());
+        let (len, advance) = match &plan {
+            Insert::Skip => (0, 1),
+            Insert::Scalar(ch) => (ch.len_utf8(), ch.len_utf8()),
+            Insert::Pair(open, close) => {
+                let a = open
+                    .len_utf8()
+                    .checked_add(r.to() - r.from())
+                    .ok_or(ChangeError::LengthOverflow)?;
+                (
+                    a.checked_add(close.len_utf8())
+                        .ok_or(ChangeError::LengthOverflow)?,
+                    a,
+                )
+            }
+            Insert::Newline {
+                eol,
+                indent,
+                unit,
+                split,
+            } => {
+                let base = eol
+                    .len()
+                    .checked_add(indent.len())
+                    .ok_or(ChangeError::LengthOverflow)?;
+                let a = base
+                    .checked_add(unit.len())
+                    .ok_or(ChangeError::LengthOverflow)?;
+                (
+                    a.checked_add(if *split { base } else { 0 })
+                        .ok_or(ChangeError::LengthOverflow)?,
+                    a,
+                )
+            }
+        };
+        let offset = r.from() - removed;
+        inserted = inserted
+            .checked_add(len)
+            .filter(|n| *n <= budget)
+            .ok_or(ChangeError::ExpansionLimit)?;
+        carets.push(
+            offset
+                .checked_add(inserted - len)
+                .and_then(|n| n.checked_add(advance))
+                .ok_or(ChangeError::LengthOverflow)?,
+        );
         removed += r.to() - r.from();
-        inserts.push(text);
+        plans.push((plan, len));
     }
+    let inserts: Vec<_> = plans
+        .into_iter()
+        .zip(selection.iter())
+        .map(|((plan, len), r)| {
+            let mut text = String::with_capacity(len);
+            match plan {
+                Insert::Skip => (),
+                Insert::Scalar(c) => text.push(c),
+                Insert::Pair(c, close) => {
+                    text.push(c);
+                    rope.slice(r.range())
+                        .expect("normalized selection")
+                        .append_to(&mut text);
+                    text.push(close);
+                }
+                Insert::Newline {
+                    eol,
+                    indent,
+                    unit,
+                    split,
+                } => {
+                    text.push_str(eol);
+                    rope.slice(indent)
+                        .expect("line indentation")
+                        .append_to(&mut text);
+                    let base = text.len();
+                    text.push_str(unit);
+                    if split {
+                        text.extend_from_within(..base);
+                    }
+                }
+            }
+            text
+        })
+        .collect();
     let edits: Vec<_> = selection
         .iter()
         .zip(&inserts)
@@ -134,7 +233,16 @@ pub fn plan_insert_pair_or_skip(
     selection: &SelectionSet,
     c: char,
 ) -> Result<MultiCursorEdit, ChangeError> {
-    type_at_cursors(rope, selection, |rope, a, b| {
+    plan_insert_pair_or_skip_bounded(rope, selection, c, usize::MAX)
+}
+/// Plan this operation with an aggregate UTF-8 insertion limit.
+pub fn plan_insert_pair_or_skip_bounded(
+    rope: &Rope,
+    selection: &SelectionSet,
+    c: char,
+    budget: usize,
+) -> Result<MultiCursorEdit, ChangeError> {
+    type_at_cursors(rope, selection, budget, |rope, a, b| {
         let next = rope.char_at(b);
         let quote = matches!(c, '"' | '\'');
         let escaped = escaped_quote(rope, a, c);
@@ -143,7 +251,7 @@ pub fn plan_insert_pair_or_skip(
             && standalone(rope, b, c)
             && (quote || matches!(c, ')' | ']' | '}' | '>'))
         {
-            return (String::new(), 1);
+            return Insert::Skip;
         }
         if let Some(close) = closing(c)
             && (a != b
@@ -154,15 +262,9 @@ pub fn plan_insert_pair_or_skip(
                             .char_before(a)
                             .is_some_and(crate::selection::is_word_char)))
         {
-            let mut s = c.to_string();
-            if let Ok(body) = rope.slice(a..b) {
-                body.append_to(&mut s);
-            }
-            let advance = s.len();
-            s.push(close);
-            (s, advance)
+            Insert::Pair(c, close)
         } else {
-            (c.to_string(), c.len_utf8())
+            Insert::Scalar(c)
         }
     })
 }
@@ -173,7 +275,16 @@ pub fn plan_smart_newline(
     selection: &SelectionSet,
     unit: &str,
 ) -> Result<MultiCursorEdit, ChangeError> {
-    type_at_cursors(rope, selection, |rope, a, b| {
+    plan_smart_newline_bounded(rope, selection, unit, usize::MAX)
+}
+/// Plan this operation with an aggregate UTF-8 insertion limit.
+pub fn plan_smart_newline_bounded(
+    rope: &Rope,
+    selection: &SelectionSet,
+    unit: &str,
+    budget: usize,
+) -> Result<MultiCursorEdit, ChangeError> {
+    type_at_cursors(rope, selection, budget, |rope, a, b| {
         let line = rope.byte_to_line(a);
         let mut eol = rope.line_ending(line).unwrap_or_default().as_str();
         if eol.is_empty() {
@@ -184,19 +295,24 @@ pub fn plan_smart_newline(
             };
         }
         let start = rope.line_start_byte(line).unwrap_or_default();
-        let prefix = rope.slice(start..a).expect("normalized range").to_cow();
-        let indent = &prefix[..prefix.len() - prefix.trim_start_matches([' ', '\t']).len()];
-        let mut text = format!("{eol}{indent}");
-        let mut advance = text.len();
-        if let Some(c @ ('(' | '[' | '{')) = prefix.trim_end().chars().next_back() {
-            text.push_str(unit);
-            advance = text.len();
-            if closing(c) == rope.char_at(b) {
-                text.push_str(eol);
-                text.push_str(indent);
-            }
+        let prefix = rope.slice(start..a).expect("normalized range");
+        let indent_len = prefix
+            .chunks()
+            .flat_map(str::bytes)
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        let opener = prefix
+            .chunks()
+            .flat_map(str::chars)
+            .filter(|c| !c.is_whitespace())
+            .last()
+            .filter(|c| matches!(c, '(' | '[' | '{'));
+        Insert::Newline {
+            eol,
+            indent: start..start + indent_len,
+            unit: if opener.is_some() { unit } else { "" },
+            split: opener.is_some_and(|c| closing(c) == rope.char_at(b)),
         }
-        (text, advance)
     })
 }
 
@@ -205,6 +321,15 @@ pub fn plan_toggle_line_comment(
     rope: &Rope,
     selection: &SelectionSet,
     prefix: &str,
+) -> Result<MultiCursorEdit, ChangeError> {
+    plan_toggle_line_comment_bounded(rope, selection, prefix, usize::MAX)
+}
+/// Plan this operation with an aggregate UTF-8 insertion limit.
+pub fn plan_toggle_line_comment_bounded(
+    rope: &Rope,
+    selection: &SelectionSet,
+    prefix: &str,
+    budget: usize,
 ) -> Result<MultiCursorEdit, ChangeError> {
     let normalized = selection.normalize(rope);
     let selection = &normalized;
@@ -237,7 +362,18 @@ pub fn plan_toggle_line_comment(
         lines.push((at, remove));
     }
     let undo = lines.iter().all(|(_, n)| n.is_some());
-    let insert = if prefix.ends_with(' ') {
+    if !undo
+        && prefix
+            .len()
+            .checked_add(usize::from(!prefix.ends_with(' ')))
+            .and_then(|n| n.checked_mul(lines.len()))
+            .is_none_or(|n| n > budget)
+    {
+        return Err(ChangeError::ExpansionLimit);
+    }
+    let insert = if undo {
+        String::new()
+    } else if prefix.ends_with(' ') {
         prefix.to_owned()
     } else {
         format!("{prefix} ")
@@ -260,8 +396,7 @@ impl EditorDocument {
     /// Deletes empty pairs or falls back to grapheme-aware backspace.
     pub fn smart_backspace(&mut self, time_ms: u64) -> Result<ChangeSet, ChangeError> {
         self.apply_edit(
-            self.selection()
-                .build_delete_direction(self.rope(), true, true)?,
+            plan_smart_backspace(self.rope(), self.selection())?,
             time_ms,
         )
     }

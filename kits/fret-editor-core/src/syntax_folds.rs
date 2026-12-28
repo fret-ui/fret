@@ -5,6 +5,12 @@ use std::collections::BTreeMap;
 
 /// One resumable pass. Callbacks should do bounded work per token or line.
 pub trait FoldScanner: Send {
+    /// Whether the scanner is at a fresh structural boundary. Opt in only if
+    /// skipping a single line bracketed by two fresh boundaries cannot affect
+    /// any later event or produce a fold. Stateful providers replay by default.
+    fn at_boundary(&self) -> bool {
+        false
+    }
     /// Starts a logical line with its incoming lexical state and bounded header preview.
     fn begin(
         &mut self,
@@ -103,6 +109,12 @@ impl LineGrammar {
     }
 }
 impl FoldScanner for LineGrammar {
+    fn at_boundary(&self) -> bool {
+        self.stack.is_empty()
+            && self.block_comment_start.is_none()
+            && self.line_comment_run.is_none()
+            && self.import_run.is_none()
+    }
     fn begin(
         &mut self,
         line: usize,

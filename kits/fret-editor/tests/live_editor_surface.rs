@@ -13,12 +13,12 @@ use fret_render::{Color, DrawCmd, DrawList, GlyphRunSource, QuadPattern, Rect};
 
 use fret_editor::{
     ActivePreedit, BuiltInLanguage, DEFAULT_MAX_WINDOW_MATCHES, Decoration, DiagnosticSeverity,
-    EditorAffinity, EditorDocument, EditorModifiers, EditorSurfaceConfig, EditorSurfaceHit,
-    EditorSurfaceTheme, EditorViewportSurface, FoldKind, FoldRange, FretGrammar, GitDiffKind,
-    GitDiffMarker, HighlightSpan, HighlightTokenKind, JsonGrammar, LanguageGrammar, LinearRegex,
-    MinimapConfig, MinimapMetrics, OverviewMarker, PlainTextGrammar, RangeSetBuilder, RegexError,
-    RegexOptions, RegexScratch, Rope, RustGrammar, SearchOptions, SearchQuery, SearchSession,
-    SelectionRange, SelectionSet, WgslGrammar, WindowedImeRequest, WindowedImeSnapshot,
+    EditorDocument, EditorModifiers, EditorTheme, EditorView, EditorViewConfig, EditorViewHit,
+    FoldKind, FoldRange, FretGrammar, GitDiffKind, GitDiffMarker, HighlightSpan,
+    HighlightTokenKind, JsonGrammar, LinearRegex, MinimapConfig, MinimapMetrics, OverviewMarker,
+    PlainTextGrammar, RangeSetBuilder, RegexError, RegexOptions, RegexScratch, Rope, RustGrammar,
+    SearchOptions, SearchQuery, SearchSession, SelectionRange, SelectionSet, SyntaxFolds,
+    SyntaxProvider, VisualAffinity, WgslGrammar, WindowedImeRequest, WindowedImeSnapshot,
     WindowedProjectionConfig, grammar_for_language,
 };
 
@@ -27,7 +27,7 @@ fn bundled_text_cache() -> TextLayoutCache {
 }
 
 // ============================================================================
-// 1. Pluggable LanguageGrammar Tests (Fret, Rust, JSON, WGSL, PlainText + Custom)
+// 1. Pluggable SyntaxProvider Tests (Fret, Rust, JSON, WGSL, PlainText + Custom)
 // ============================================================================
 
 #[test]
@@ -188,10 +188,10 @@ pub fn greet<'a>(name: &'a str) -> usize {\n\
     assert!(plain.extract_folds(&plain_rope).is_empty());
     assert_eq!(plain.expand_selection(&plain_rope, 2..2), 0..5);
 
-    // Custom third-party LanguageGrammar implementation (Wave 2B Tree-sitter readiness proof)
+    // Custom third-party SyntaxProvider implementation (Wave 2B Tree-sitter readiness proof)
     #[derive(Debug)]
     struct CustomGrammar;
-    impl LanguageGrammar for CustomGrammar {
+    impl SyntaxProvider for CustomGrammar {
         fn id(&self) -> &'static str {
             "custom"
         }
@@ -214,11 +214,11 @@ pub fn greet<'a>(name: &'a str) -> usize {\n\
             0
         }
     }
-    let surface = EditorViewportSurface::with_grammar(
+    let surface = EditorView::with_grammar(
         "// TODO: hook tree-sitter",
         Box::new(CustomGrammar),
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::default(),
+        EditorViewConfig::default(),
+        EditorTheme::default(),
     );
     assert_eq!(surface.grammar().id(), "custom");
 }
@@ -371,15 +371,21 @@ fn hundred_thousand_line_zero_alloc_scroll_caret_blink_and_minimap() {
         let _ = writeln!(text, "let line_{i:05} = {i}; // fret");
     }
 
-    let config = EditorSurfaceConfig::default().with(|c| {
+    let config = EditorViewConfig::default().with(|c| {
         c.max_cached_lines = 256;
         c.show_minimap = true;
         c.caret_blink_interval_ms = 530;
     });
-    let mut surface = EditorViewportSurface::new(&text, config, EditorSurfaceTheme::dark());
+    let mut surface = EditorView::new(&text, config, EditorTheme::dark());
     let mut text_cache = bundled_text_cache();
     let mut draw_list = DrawList::new();
     let bounds = Rect::new(0.0, 0.0, 1024.0, 640.0);
+
+    // Drive the automatically scheduled grammar before measuring steady-state
+    // painting, including the real syntax spans and the idle deadline transition.
+    assert_eq!(surface.wake_demand(0), WakeDemand::ContinuousFrame);
+    while surface.advance_background_work(fret_editor::StepBudget::new(1024, 65536, 65536)) {}
+    assert_eq!(surface.syntax_lines_scanned(), surface.rope().line_count());
 
     // Jump to middle of 100k-line file (line 50,000) and place primary caret there.
     let line_50k_byte = surface.rope().line_start_byte(50_000).unwrap();
@@ -590,12 +596,12 @@ fn fifty_thousand_char_single_line_horizontal_slicing_and_hit_testing() {
     }
     assert_eq!(line.len(), 50_000);
 
-    let config = EditorSurfaceConfig::default().with(|c| {
+    let config = EditorViewConfig::default().with(|c| {
         c.word_wrap = false;
         c.horizontal_slice_threshold_bytes = 2_048;
         c.horizontal_slice_margin_px = 256.0;
     });
-    let mut surface = EditorViewportSurface::new(&line, config, EditorSurfaceTheme::dark());
+    let mut surface = EditorView::new(&line, config, EditorTheme::dark());
     let mut text_cache = bundled_text_cache();
     let mut draw_list = DrawList::new();
     let bounds = Rect::new(0.0, 0.0, 800.0, 200.0);
@@ -613,7 +619,7 @@ fn fifty_thousand_char_single_line_horizontal_slicing_and_hit_testing() {
 
     // 2. Scroll to middle (~25,000 chars) and paint: slice shifts cleanly, never shapes all 50k.
     let mid_rect = surface
-        .byte_rect(25_000, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(25_000, VisualAffinity::Downstream, &mut text_cache)
         .expect("mid rect");
     let regions = surface.layout_regions();
     let target_scroll_x = f64::from((mid_rect.x - regions.code_rect.x - 100.0).max(0.0));
@@ -634,14 +640,14 @@ fn fifty_thousand_char_single_line_horizontal_slicing_and_hit_testing() {
     // 3. Round-trip hit-test accuracy at start (byte 10), middle (byte 25,000), and tail (49,950).
     for target_byte in [10usize, 25_000, 49_950] {
         let rect = surface
-            .byte_rect(target_byte, EditorAffinity::Downstream, &mut text_cache)
+            .byte_rect(target_byte, VisualAffinity::Downstream, &mut text_cache)
             .expect("target byte rect");
         // Scroll so `rect` is cleanly inside `code_rect`.
         let desired_x = f64::from(rect.x - regions.code_rect.x - 120.0);
         let next_scroll_x = (surface.scroll_offset().0 + desired_x).max(0.0);
         surface.set_scroll(next_scroll_x, 0.0);
         let visible_rect = surface
-            .byte_rect(target_byte, EditorAffinity::Downstream, &mut text_cache)
+            .byte_rect(target_byte, VisualAffinity::Downstream, &mut text_cache)
             .expect("visible rect");
         let hit = surface.hit_test(
             [
@@ -651,7 +657,7 @@ fn fifty_thousand_char_single_line_horizontal_slicing_and_hit_testing() {
             &mut text_cache,
         );
         match hit {
-            EditorSurfaceHit::Text { byte, doc_line, .. } => {
+            EditorViewHit::Text { byte, doc_line, .. } => {
                 assert_eq!(doc_line, 0);
                 assert!(
                     byte.abs_diff(target_byte) <= 1,
@@ -684,13 +690,12 @@ component Short {\n\
 
     for word_wrap in [false, true] {
         for text_scale in [1.0f32, 1.5, 2.0] {
-            let config = EditorSurfaceConfig::default().with(|c| {
+            let config = EditorViewConfig::default().with(|c| {
                 c.word_wrap = word_wrap;
                 c.text_scale = text_scale;
                 c.show_minimap = false;
             });
-            let mut surface =
-                EditorViewportSurface::new(source, config, EditorSurfaceTheme::dark());
+            let mut surface = EditorView::new(source, config, EditorTheme::dark());
             draw_list.clear();
             surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
             assert!(draw_list.is_balanced());
@@ -789,13 +794,13 @@ fn windowed_ime_and_accesskit_projection_at_100k_lines() {
         }
     }
     let max_window_bytes = 8 * 1024;
-    let config = EditorSurfaceConfig::default().with(|c| {
+    let config = EditorViewConfig::default().with(|c| {
         c.projection = WindowedProjectionConfig::default().with(|p| {
             p.max_window_bytes = max_window_bytes;
             p.selection_padding_bytes = 512;
         });
     });
-    let mut surface = EditorViewportSurface::new(&text, config, EditorSurfaceTheme::dark());
+    let mut surface = EditorView::new(&text, config, EditorTheme::dark());
     let mut text_cache = bundled_text_cache();
     let bounds = Rect::new(0.0, 0.0, 900.0, 600.0);
     surface.set_bounds(bounds);
@@ -892,7 +897,9 @@ fn windowed_ime_and_accesskit_projection_at_100k_lines() {
         )
         .unwrap();
     let before_len = surface.rope().len_bytes();
-    surface.ime_set_preedit(Some(ActivePreedit::new(line_50k_start, "漢字入力", 0..12)));
+    surface
+        .ime_set_preedit(Some(ActivePreedit::new(line_50k_start, "漢字入力", 0..12)))
+        .unwrap();
     assert_eq!(
         surface.rope().len_bytes(),
         before_len,
@@ -934,13 +941,13 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
 \tlet beta  = alpha + 1;\n\
 \tlet gamma = beta  + 2;\n\
 \tlet delta = gamma + 3;\n";
-    let mut surface = EditorViewportSurface::new(
+    let mut surface = EditorView::new(
         sample,
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.tab_width = 4;
             c.show_minimap = true;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     );
     let mut text_cache = bundled_text_cache();
     let mut draw_list = DrawList::new();
@@ -954,18 +961,24 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
     diag_builder.add(
         alpha_pos,
         alpha_pos + 5,
-        Decoration::wavy_underline(Color::from_srgb8(255, 90, 100, 255)),
+        Decoration::wavy_underline(fret_editor::palette_color(Color::from_srgb8(
+            255, 90, 100, 255,
+        ))),
     );
-    diag_builder.add(
-        beta_pos,
-        beta_pos + 4,
-        Decoration::dotted_underline(Color::from_srgb8(255, 200, 80, 255)),
-    );
-    diag_builder.add(
-        gamma_pos,
-        gamma_pos + 5,
-        Decoration::dashed_underline(Color::from_srgb8(110, 190, 255, 255)),
-    );
+    diag_builder.add(beta_pos, beta_pos + 4, {
+        let mut d = Decoration::syntax(fret_editor::palette_color(Color::from_srgb8(
+            255, 200, 80, 255,
+        )));
+        d.paint.underline = Some(fret_editor::UnderlineStyle::Dotted);
+        d
+    });
+    diag_builder.add(gamma_pos, gamma_pos + 5, {
+        let mut d = Decoration::syntax(fret_editor::palette_color(Color::from_srgb8(
+            110, 190, 255, 255,
+        )));
+        d.paint.underline = Some(fret_editor::UnderlineStyle::Dashed);
+        d
+    });
     surface.set_diagnostics(
         diag_builder.build(),
         vec![
@@ -1008,13 +1021,13 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
     // Hit-test across tabs, CJK, and emoji ZWJ (`👩‍💻`) — never splits ZWJ grapheme!
     let zwj_start = sample.find("👩‍💻").unwrap();
     let zwj_rect = surface
-        .byte_rect(zwj_start, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(zwj_start, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     let zwj_hit = surface.hit_test(
         [zwj_rect.x + 2.0, zwj_rect.y + zwj_rect.height * 0.5],
         &mut text_cache,
     );
-    if let EditorSurfaceHit::Text { byte, .. } = zwj_hit {
+    if let EditorViewHit::Text { byte, .. } = zwj_hit {
         assert!(
             byte == zwj_start || byte == zwj_start + "👩‍💻".len(),
             "hit inside ZWJ emoji must snap to grapheme boundary, got {byte} (zwj={zwj_start}..{})",
@@ -1026,7 +1039,7 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
 
     // Hovered token anchor rect projection (for Wave 4 Hover Card / Completion)
     let alpha_rect = surface
-        .byte_rect(alpha_pos + 1, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(alpha_pos + 1, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     let (tok_range, tok_rect) = surface
         .hovered_token_rect(
@@ -1055,7 +1068,7 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
 
     // Ctrl/Cmd+Click adds a 3rd cursor, and clicking it again toggles it back off!
     let gamma_rect = surface
-        .byte_rect(gamma_pos, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(gamma_pos, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     let gamma_pt = [gamma_rect.x + 0.5, gamma_rect.y + gamma_rect.height * 0.5];
     surface.pointer_down(
@@ -1079,10 +1092,10 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
 
     // Alt+Drag rectangular column selection across 3 lines!
     let r0 = surface
-        .byte_rect(alpha_pos, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(alpha_pos, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     let r2 = surface
-        .byte_rect(gamma_pos + 4, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(gamma_pos + 4, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     surface.pointer_down(
         [r0.x, r0.y + r0.height * 0.5],
@@ -1155,7 +1168,8 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
     let mut host_list = DrawList::new();
     let mut host_paint_cache = PaintCache::new();
     {
-        let mut overlay = surface.overlay(slot, &mut text_cache);
+        surface.mount_overlay(slot);
+        surface.prepare_frame(Rect::new(0., 0., 640., 260.), &mut text_cache);
         extract_draw_list_with_overlay(
             &host_tree,
             slot,
@@ -1163,7 +1177,7 @@ fn interactive_editing_hit_testing_diagnostics_anchors_and_minimap_scrubbing() {
             &mut host_paint_cache,
             1.0,
             &mut host_list,
-            &mut overlay,
+            &mut surface,
         );
     }
     assert!(host_list.is_balanced());
@@ -1186,13 +1200,13 @@ fn visual_line_up_down_sticky_goal_x_incremental_cache_invalidation_and_minimap_
         let _ = writeln!(doc_text, "extra_scrollable_line_{i:03} = {i};");
     }
 
-    let mut surface = EditorViewportSurface::new(
+    let mut surface = EditorView::new(
         &doc_text,
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.word_wrap = true;
             c.show_minimap = true;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     );
     let mut text_cache = bundled_text_cache();
     let mut draw_list = DrawList::new();
@@ -1245,7 +1259,7 @@ fn visual_line_up_down_sticky_goal_x_incremental_cache_invalidation_and_minimap_
     }
 
     // 2. Incremental ChangeDesc cache invalidation preserves untouched cached lines!
-    surface.set_config(EditorSurfaceConfig::default().with(|c| c.word_wrap = false));
+    surface.set_config(EditorViewConfig::default().with(|c| c.word_wrap = false));
     surface.set_scroll(0.0, 0.0);
     draw_list.clear();
     surface.paint(bounds, 1.0, &mut text_cache, &mut draw_list);
@@ -1559,11 +1573,11 @@ fn p1_05_p2_05_06_07_grammar_rust_byte_char_checkpoints_and_noncrossing_folds() 
     src.push_str("*/\nfn real() {\n    let x = (1 + 2);\n}\n");
 
     let mut text_cache = bundled_text_cache();
-    let mut surface = EditorViewportSurface::with_grammar(
+    let mut surface = EditorView::with_grammar(
         &src,
         Box::new(RustGrammar),
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default(),
+        EditorTheme::dark(),
     );
     let bounds = Rect::new(0.0, 0.0, 900.0, 500.0);
     let mut dl = DrawList::new();
@@ -1640,10 +1654,10 @@ fn p1_06_p2_14_15_16_projection_boundary_sanitization_budget_directed_selection_
 
     // P2-14: `max_runs = 0` emits ZERO runs and `anchor_run_index() == None` (never run 0!).
     let mut text_cache = bundled_text_cache();
-    let mut surface = EditorViewportSurface::new(
+    let mut surface = EditorView::new(
         "first\nsecond\nthird",
-        EditorSurfaceConfig::default().with(|c| c.projection.max_runs = 0),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.projection.max_runs = 0),
+        EditorTheme::dark(),
     );
     let a11y_zero = surface.project_windowed_a11y(&mut text_cache);
     assert!(a11y_zero.runs().is_empty());
@@ -1651,7 +1665,7 @@ fn p1_06_p2_14_15_16_projection_boundary_sanitization_budget_directed_selection_
     assert_eq!(a11y_zero.focus_run_index(), None);
 
     // P2-15: Reverse selection `SelectionRange::new(10, 0)` preserves directed `(anchor, focus)`.
-    surface.set_config(EditorSurfaceConfig::default());
+    surface.set_config(EditorViewConfig::default());
     let _ = surface
         .apply_change_set(
             &fret_editor::ChangeSet::empty(surface.rope().len_bytes()),
@@ -1702,21 +1716,21 @@ fn p1_07_p1_14_ultra_long_unicode_cjk_tabs_zwj_slicing_and_round_trip() {
     }
     let target_byte = 30_000usize;
     let mut text_cache = bundled_text_cache();
-    let mut surface = EditorViewportSurface::with_grammar(
+    let mut surface = EditorView::with_grammar(
         &line,
         Box::new(PlainTextGrammar),
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.word_wrap = false;
             c.horizontal_slice_threshold_bytes = 2_048;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     );
     let bounds = Rect::new(0.0, 0.0, 900.0, 200.0);
     surface.set_bounds(bounds);
 
     let snapped = surface.rope().snap_boundary_floor(target_byte);
     let rect = surface
-        .byte_rect(snapped, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(snapped, VisualAffinity::Downstream, &mut text_cache)
         .expect("byte_rect on 50k Unicode line");
     let slice = surface.cached_line_slice(0).expect("line 0 cached");
     assert!(
@@ -1736,14 +1750,14 @@ fn p1_07_p1_14_ultra_long_unicode_cjk_tabs_zwj_slicing_and_round_trip() {
             .max(0.0);
     surface.set_scroll(desired_scroll_x, 0.0);
     let rect_after_scroll = surface
-        .byte_rect(snapped, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(snapped, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     let hit = surface.hit_test(
         [rect_after_scroll.x + 0.5, rect_after_scroll.y + 4.0],
         &mut text_cache,
     );
     match hit {
-        EditorSurfaceHit::Text { byte, .. } => {
+        EditorViewHit::Text { byte, .. } => {
             assert!(
                 byte.abs_diff(snapped) <= 12,
                 "round-trip hit_test on 50k CJK/tab/ZWJ line drifted: expected ~{snapped}, got {byte}"
@@ -1763,14 +1777,14 @@ fn p1_08_p1_09_p1_15_fold_unfold_wrap_height_small_cache_and_scroll_clamp() {
         "fn outer() {{\n    {}\n    let tail = 1;\n}}\n",
         "wrapped_segment ".repeat(18)
     );
-    let mut surface = EditorViewportSurface::with_grammar(
+    let mut surface = EditorView::with_grammar(
         &wrap_src,
         Box::new(RustGrammar),
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.word_wrap = true;
             c.show_minimap = false;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     );
     let bounds = Rect::new(0.0, 0.0, 320.0, 400.0);
     let mut dl = DrawList::new();
@@ -1814,14 +1828,14 @@ fn p1_08_p1_09_p1_15_fold_unfold_wrap_height_small_cache_and_scroll_clamp() {
         use std::fmt::Write;
         let _ = writeln!(forty, "line_{i:02}_token");
     }
-    let mut small_cache_surface = EditorViewportSurface::new(
+    let mut small_cache_surface = EditorView::new(
         &forty,
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.max_cached_lines = 16;
             c.show_minimap = false;
             c.show_gutter = false;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     );
     let tall_bounds = Rect::new(0.0, 0.0, 400.0, 900.0);
     dl.clear();
@@ -1838,10 +1852,10 @@ fn p1_08_p1_09_p1_15_fold_unfold_wrap_height_small_cache_and_scroll_clamp() {
 
     // P1-15: Scroll desync after shrink/fold/resize — scroll_y clamps immediately so paint and
     // hit_test read the exact same `scroll_y`!
-    let mut shrink_surf = EditorViewportSurface::new(
+    let mut shrink_surf = EditorView::new(
         &forty,
-        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.show_minimap = false),
+        EditorTheme::dark(),
     );
     let short_bounds = Rect::new(0.0, 0.0, 500.0, 200.0);
     shrink_surf.set_bounds(short_bounds);
@@ -1855,10 +1869,7 @@ fn p1_08_p1_09_p1_15_fold_unfold_wrap_height_small_cache_and_scroll_clamp() {
     shrink_surf.toggle_fold_range(FoldRange::new(0, 42));
     assert_eq!(shrink_surf.scroll_offset().1, 0.0);
     let hit_top = shrink_surf.hit_test([100.0, 8.0], &mut text_cache);
-    assert!(matches!(
-        hit_top,
-        EditorSurfaceHit::Text { doc_line: 0, .. }
-    ));
+    assert!(matches!(hit_top, EditorViewHit::Text { doc_line: 0, .. }));
 }
 
 #[test]
@@ -1886,14 +1897,14 @@ fn p1_10_overlay_shared_text_cache_preserves_host_font_scope() {
     );
     let editor_bounds = Rect::new(0.0, 0.0, 640.0, 320.0);
 
-    let mut surface = EditorViewportSurface::new(
+    let mut surface = EditorView::new(
         "fn main() { let x = 42; }",
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default(),
+        EditorTheme::dark(),
     );
     // Shared host TextLayoutCache via `prepare_frame` + `prepared_overlay`!
     surface.prepare_frame(editor_bounds, &mut host_text_cache);
-    let mut overlay = surface.prepared_overlay(editor_host);
+    surface.mount_overlay(editor_host);
     let mut paint_cache = PaintCache::new();
     let mut out = DrawList::new();
     extract_draw_list_with_overlay(
@@ -1903,7 +1914,7 @@ fn p1_10_overlay_shared_text_cache_preserves_host_font_scope() {
         &mut paint_cache,
         1.0,
         &mut out,
-        &mut overlay,
+        &mut surface,
     );
     assert_eq!(
         out.font_scope(),
@@ -1919,7 +1930,7 @@ fn p1_10_overlay_shared_text_cache_preserves_host_font_scope() {
     // NEVER clobber the host DrawList's `font_scope`!
     let mut foreign_cache = bundled_text_cache();
     assert_ne!(foreign_cache.font_scope(), expected_scope);
-    let mut foreign_overlay = surface.overlay(editor_host, &mut foreign_cache);
+    surface.prepare_frame(editor_bounds, &mut foreign_cache);
     let mut out2 = DrawList::new();
     extract_draw_list_with_overlay(
         &tree,
@@ -1928,7 +1939,7 @@ fn p1_10_overlay_shared_text_cache_preserves_host_font_scope() {
         &mut paint_cache,
         1.0,
         &mut out2,
-        &mut foreign_overlay,
+        &mut surface,
     );
     assert_eq!(
         out2.font_scope(),
@@ -1940,11 +1951,7 @@ fn p1_10_overlay_shared_text_cache_preserves_host_font_scope() {
 #[test]
 fn p1_11_before_input_policy_complete_enforcement() {
     // 1. Contextual `Decimal` rejects `"1..2"`, second dot, and insertion before leading `-`.
-    let mut surf = EditorViewportSurface::new(
-        "-1.5",
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
-    );
+    let mut surf = EditorView::new("-1.5", EditorViewConfig::default(), EditorTheme::dark());
     surf.set_before_input_policy(BeforeInputPolicy::charset(
         InputCharset::Decimal,
         FilterMode::Reject,
@@ -1981,11 +1988,7 @@ fn p1_11_before_input_policy_complete_enforcement() {
     assert_eq!(surf.rope().to_string(), "-1.5");
 
     // 2. Multi-cursor total `max_scalars` budget across ALL carets + grapheme-safe `Strip`.
-    let mut mc = EditorViewportSurface::new(
-        "ab",
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
-    );
+    let mut mc = EditorView::new("ab", EditorViewConfig::default(), EditorTheme::dark());
     mc.set_before_input_policy(BeforeInputPolicy::max_scalars(5, FilterMode::Reject));
     let _ = mc
         .apply_change_set(
@@ -2021,11 +2024,7 @@ fn p1_11_before_input_policy_complete_enforcement() {
 
     // 3. Auto-pair `(` checks actual paired payload `"()"` (2 scalars), smart newline, comment
     // toggle, paste, and IME commit all enforce `BeforeInputPolicy` + hook `Replace`!
-    let mut pair_surf = EditorViewportSurface::new(
-        "abc",
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
-    );
+    let mut pair_surf = EditorView::new("abc", EditorViewConfig::default(), EditorTheme::dark());
     // Move caret to EOF (after `"abc"`) so `(` triggers auto-pairing `"()"` (2 scalars)!
     let _ = pair_surf
         .apply_change_set(
@@ -2049,13 +2048,16 @@ fn p1_11_before_input_policy_complete_enforcement() {
     );
     assert_eq!(pair_surf.rope().to_string(), "abc");
 
-    // Opaque `BeforeInputPolicy::Custom` fails closed!
-    pair_surf.set_before_input_policy(BeforeInputPolicy::custom(|_| BeforeInputDecision::Accept));
+    // The public transformation seam can now invoke host policies on the rope.
+    pair_surf.set_before_input_policy(BeforeInputPolicy::custom(|event| {
+        assert_eq!(event.range(), 3..3);
+        BeforeInputDecision::Reject
+    }));
     assert!(
         !pair_surf
             .insert_text("x", BeforeInputKind::InsertText, 12)
             .unwrap(),
-        "opaque fret-core BeforeInputPolicy::Custom must fail closed"
+        "custom policy rejection must leave the document unchanged"
     );
 
     // Surface custom hook `Replace` works on `insert_pair_or_skip`, `smart_newline`,
@@ -2075,17 +2077,17 @@ fn p1_11_before_input_policy_complete_enforcement() {
 #[test]
 fn p1_12_p1_13_p2_17_ime_preedit_shaping_bound_commit_and_accesskit_runs() {
     let mut text_cache = bundled_text_cache();
-    let mut surface = EditorViewportSurface::new(
+    let mut surface = EditorView::new(
         "hello world",
-        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.show_minimap = false),
+        EditorTheme::dark(),
     );
     let bounds = Rect::new(0.0, 0.0, 800.0, 200.0);
     surface.set_bounds(bounds);
 
     // Measure `'w'` (byte 6) before preedit.
     let w_before = surface
-        .byte_rect(6, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(6, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
 
     // Add a second cursor at byte 11, then start IME preedit at byte 5 (after "hello").
@@ -2101,11 +2103,13 @@ fn p1_12_p1_13_p2_17_ime_preedit_shaping_bound_commit_and_accesskit_runs() {
             fret_editor::HistoryGroupKind::Isolated,
         )
         .unwrap();
-    surface.ime_set_preedit(Some(ActivePreedit::new(5, "日本語", 9..9)));
+    surface
+        .ime_set_preedit(Some(ActivePreedit::new(5, "日本語", 9..9)))
+        .unwrap();
 
     // P1-12: Spliced preedit MUST visually shift `'w'` to the right in Parley display shaping!
     let w_during = surface
-        .byte_rect(6, EditorAffinity::Downstream, &mut text_cache)
+        .byte_rect(6, VisualAffinity::Downstream, &mut text_cache)
         .unwrap();
     assert!(
         w_during.x > w_before.x + 12.0,
@@ -2131,7 +2135,9 @@ fn p1_12_p1_13_p2_17_ime_preedit_shaping_bound_commit_and_accesskit_runs() {
     assert!(surface.active_preedit().is_none());
 
     // Selection move cancels active preedit cleanly.
-    surface.ime_set_preedit(Some(ActivePreedit::new(0, "abc", 3..3)));
+    surface
+        .ime_set_preedit(Some(ActivePreedit::new(0, "abc", 3..3)))
+        .unwrap();
     assert!(surface.active_preedit().is_some());
     surface.move_horizontal(true, false);
     assert!(surface.active_preedit().is_none());
@@ -2139,11 +2145,11 @@ fn p1_12_p1_13_p2_17_ime_preedit_shaping_bound_commit_and_accesskit_runs() {
     // P1-13 & P2-17: >255-grapheme line splits into contiguous runs with exact length sum, BiDi
     // RTL detection works on Hebrew/Arabic, and trailing EOF empty line emits a valid caret run!
     let long_and_bidi = format!("{}\nשלום עולם\n", "x".repeat(600));
-    let mut a11y_surf = EditorViewportSurface::with_grammar(
+    let mut a11y_surf = EditorView::with_grammar(
         &long_and_bidi,
         Box::new(PlainTextGrammar),
-        EditorSurfaceConfig::default().with(|c| c.word_wrap = false),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.word_wrap = false),
+        EditorTheme::dark(),
     );
     a11y_surf.set_bounds(bounds);
     let eof = a11y_surf.rope().len_bytes();
@@ -2190,12 +2196,12 @@ fn p1_12_p1_13_p2_17_ime_preedit_shaping_bound_commit_and_accesskit_runs() {
 fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_search() {
     let mut text_cache = bundled_text_cache();
 
-    // P2-08: `undo`/`redo` synchronize `FoldMap` and diagnostics via returned `ChangeDesc`!
-    let mut surf = EditorViewportSurface::with_grammar(
+    // P2-08: `undo`/`redo` synchronize `FoldTree` and diagnostics via returned `ChangeDesc`!
+    let mut surf = EditorView::with_grammar(
         "fn a() {\n    let x = 1;\n}\nfn b() {\n    let y = 2;\n}\n",
         Box::new(RustGrammar),
-        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.show_minimap = false),
+        EditorTheme::dark(),
     );
     assert!(surf.toggle_fold_at(3)); // Fold `fn b() { ... }` (lines 3..=5).
     assert!(surf.viewport().folds().is_line_hidden(4));
@@ -2213,15 +2219,15 @@ fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_searc
     assert!(surf.viewport().folds().is_line_hidden(6));
 
     // P2-09: `Alt+Drag` over a soft-wrapped logical line creates cursors on actual visual lines!
-    let mut wrap_col = EditorViewportSurface::with_grammar(
+    let mut wrap_col = EditorView::with_grammar(
         &"column_token_abcdef ".repeat(14),
         Box::new(PlainTextGrammar),
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.word_wrap = true;
             c.show_minimap = false;
             c.show_gutter = false;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     );
     let col_bounds = Rect::new(0.0, 0.0, 220.0, 300.0);
     let mut dl = DrawList::new();
@@ -2272,11 +2278,7 @@ fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_searc
         use std::fmt::Write;
         let _ = writeln!(mm_doc, "let row_{i:03} = {i};");
     }
-    let mut mm_surf = EditorViewportSurface::new(
-        &mm_doc,
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
-    );
+    let mut mm_surf = EditorView::new(&mm_doc, EditorViewConfig::default(), EditorTheme::dark());
     let mm_bounds = Rect::new(0.0, 0.0, 800.0, 500.0);
     dl.clear();
     mm_surf.paint(mm_bounds, 1.0, &mut text_cache, &mut dl);
@@ -2315,11 +2317,11 @@ fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_searc
         use std::fmt::Write;
         let _ = writeln!(big, "let needle_{i:06} = {i};");
     }
-    let mut fold_search = EditorViewportSurface::with_grammar(
+    let mut fold_search = EditorView::with_grammar(
         &big,
         Box::new(PlainTextGrammar),
-        EditorSurfaceConfig::default().with(|c| c.show_minimap = false),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.show_minimap = false),
+        EditorTheme::dark(),
     );
     fold_search.toggle_fold_range(FoldRange::new(0, 99_990));
     fold_search
@@ -2348,11 +2350,11 @@ fn p2_08_09_12_13_19_undo_folds_column_wrap_focus_blink_minimap_and_folded_searc
 #[test]
 fn multi_cursor_paste_enforces_expanded_byte_budget_and_unifies_line_distribution() {
     // P1-6: Multi-cursor paste rejects over-budget total expanded bytes cleanly without clobbering.
-    let mut surface = EditorViewportSurface::with_grammar(
+    let mut surface = EditorView::with_grammar(
         "aa\nbb\ncc\ndd\n",
         Box::new(PlainTextGrammar),
-        EditorSurfaceConfig::default().with(|c| c.max_paste_expanded_bytes = 24),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default().with(|c| c.max_paste_expanded_bytes = 24),
+        EditorTheme::dark(),
     );
     let sel = SelectionSet::from_ranges(
         [
@@ -2390,11 +2392,11 @@ fn multi_cursor_paste_enforces_expanded_byte_budget_and_unifies_line_distributio
             "ALPHA\r\nBETA",
             "ALPHA\r\nBETA\r\n",
         ] {
-            let mut s = EditorViewportSurface::with_grammar(
+            let mut s = EditorView::with_grammar(
                 "one\ntwo\n",
                 Box::new(PlainTextGrammar),
-                EditorSurfaceConfig::default(),
-                EditorSurfaceTheme::dark(),
+                EditorViewConfig::default(),
+                EditorTheme::dark(),
             );
             if with_policy {
                 s.set_before_input_policy(BeforeInputPolicy::charset(
@@ -2423,11 +2425,11 @@ fn multi_cursor_paste_enforces_expanded_byte_budget_and_unifies_line_distributio
 #[test]
 fn delete_by_cut_is_isolated_from_subsequent_typing_in_undo_history() {
     // P2-4: Cut -> immediate typing within merge window must require two distinct Undo steps.
-    let mut surface = EditorViewportSurface::with_grammar(
+    let mut surface = EditorView::with_grammar(
         "hello world",
         Box::new(PlainTextGrammar),
-        EditorSurfaceConfig::default(),
-        EditorSurfaceTheme::dark(),
+        EditorViewConfig::default(),
+        EditorTheme::dark(),
     );
     let sel = SelectionSet::single(SelectionRange::new(0, 5));
     let empty = fret_editor::ChangeSet::empty(surface.rope().len_bytes());

@@ -7,7 +7,7 @@ use fret_editor::{
     ChangeDesc, ChangeError, ChangeSet, Decoration, EditorDocument, HistoryConfig,
     HistoryGroupKind, LineCol, LineEnding, LineExtentIndex, RangeSetBuilder, Rope, RopeError,
     SelectionRange, SelectionSet, TextEdit, UndoHistory, ViewportConfig, ViewportProjection,
-    VirtualLineViewport,
+    ViewportWindow, VirtualLineViewport,
 };
 use fret_render::Color;
 
@@ -237,7 +237,11 @@ fn rope_randomized_oracle_fuzz_across_lf_cr_crlf_cjk_emoji_and_decorations() {
         let from = oracle.floor_char_boundary(i);
         let to = oracle.ceil_char_boundary((from + 8).min(oracle.len()));
         if from < to {
-            dec_builder.add(from, to, Decoration::syntax(Color::WHITE));
+            dec_builder.add(
+                from,
+                to,
+                Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+            );
         }
     }
     let mut decorations = [dec_builder.build()];
@@ -346,13 +350,17 @@ fn rope_randomized_oracle_fuzz_across_lf_cr_crlf_cjk_emoji_and_decorations() {
 
 #[test]
 fn grouped_undo_redo_coalescing_breaks_and_exact_multi_cursor_selection_restore() {
-    let mut doc = EditorDocument::with_history_config(
+    let mut doc = configured_view(
         "hello world\r\nhello rust",
         HistoryConfig::default().with(|c| c.merge_window_ms = 500),
     );
     let mut dec_builder = RangeSetBuilder::new();
-    dec_builder.add(0, 5, Decoration::syntax(Color::WHITE));
-    doc.add_decoration_layer(dec_builder.build());
+    dec_builder.add(
+        0,
+        5,
+        Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+    );
+    doc.set_diagnostics(dec_builder.build(), vec![]);
 
     // Set inverted multi-cursor selection with distinct `goal_x` values.
     let initial_sel = SelectionSet::from_ranges(
@@ -368,31 +376,38 @@ fn grouped_undo_redo_coalescing_breaks_and_exact_multi_cursor_selection_restore(
     doc.set_selection(initial_sel.clone());
 
     // Typing 'f', 'o', 'o' within 500ms window coalesces into ONE undo group!
-    doc.insert_text("f", 100).unwrap();
-    doc.insert_text("o", 250).unwrap();
-    doc.insert_text("o", 400).unwrap();
+    doc.insert_text("f", fret_core::text::BeforeInputKind::InsertText, 100)
+        .unwrap();
+    doc.insert_text("o", fret_core::text::BeforeInputKind::InsertText, 250)
+        .unwrap();
+    doc.insert_text("o", fret_core::text::BeforeInputKind::InsertText, 400)
+        .unwrap();
     assert_eq!(doc.rope(), "foo world\r\nfoo rust");
-    assert_eq!(doc.history().undo_depth(), 1);
+    assert_eq!(doc.document().unwrap().history().undo_depth(), 1);
 
     // Typing after merge window expires starts a SECOND undo group.
-    doc.insert_text("!", 1200).unwrap();
+    doc.insert_text("!", fret_core::text::BeforeInputKind::InsertText, 1200)
+        .unwrap();
     assert_eq!(doc.rope(), "foo! world\r\nfoo! rust");
-    assert_eq!(doc.history().undo_depth(), 2);
+    assert_eq!(doc.document().unwrap().history().undo_depth(), 2);
 
     // Explicit `break_history_group()` forces a THIRD undo group even within 10ms.
-    doc.break_history_group();
-    doc.insert_text("?", 1210).unwrap();
+    doc.mark_saved();
+    doc.insert_text("?", fret_core::text::BeforeInputKind::InsertText, 1210)
+        .unwrap();
     assert_eq!(doc.rope(), "foo!? world\r\nfoo!? rust");
-    assert_eq!(doc.history().undo_depth(), 3);
+    assert_eq!(doc.document().unwrap().history().undo_depth(), 3);
 
     // Newline breaks coalescing immediately.
-    doc.insert_text("\n", 1220).unwrap();
-    doc.insert_text("a", 1230).unwrap();
-    assert_eq!(doc.history().undo_depth(), 5);
+    doc.insert_text("\n", fret_core::text::BeforeInputKind::InsertText, 1220)
+        .unwrap();
+    doc.insert_text("a", fret_core::text::BeforeInputKind::InsertText, 1230)
+        .unwrap();
+    assert_eq!(doc.document().unwrap().history().undo_depth(), 5);
 
     // Paste is isolated (never coalesces with prior 'a').
     doc.paste("XY", 1240).unwrap();
-    assert_eq!(doc.history().undo_depth(), 6);
+    assert_eq!(doc.document().unwrap().history().undo_depth(), 6);
 
     // Step all the way back to initial state and verify exact inverted multi-cursor & goal_x restore!
     for _ in 0..6 {
@@ -522,14 +537,21 @@ fn multi_cursor_operations_normalization_inline_zero_alloc_and_clipboard_distrib
     // 5. Multi-line clipboard distribution vs full-text paste
     let mut doc = EditorDocument::from_text("a\nb\nc");
     doc.set_selection(SelectionSet::caret(1));
-    doc.add_cursor_below();
-    doc.add_cursor_below();
+    doc.set_selection(doc.selection().add_cursor_below(doc.rope()));
+    doc.set_selection(doc.selection().add_cursor_below(doc.rope()));
     assert_eq!(doc.selection().len(), 3);
     // 3 lines for 3 cursors -> distribute 1 line per cursor (supporting mixed CRLF/LF)!
-    doc.paste("1\r\n2\n3", 10).unwrap();
+    doc.apply_edit(
+        doc.selection()
+            .build_paste(doc.rope(), "1\r\n2\n3")
+            .unwrap(),
+        10,
+    )
+    .unwrap();
     assert_eq!(doc.rope(), "a1\nb2\nc3");
     // 2 lines for 3 cursors -> insert full clipboard at every cursor!
-    doc.paste("x\ny", 20).unwrap();
+    doc.apply_edit(doc.selection().build_paste(doc.rope(), "x\ny").unwrap(), 20)
+        .unwrap();
     assert_eq!(doc.rope(), "a1x\ny\nb2x\ny\nc3x\ny");
 
     // 6. Parallel backspace (atomic CRLF & grapheme), delete_forward, indent & outdent
@@ -545,7 +567,8 @@ fn multi_cursor_operations_normalization_inline_zero_alloc_and_clipboard_distrib
         ed.rope(),
     ));
     // Backspace right after `\r\n` removes BOTH bytes atomically at both cursors!
-    ed.backspace(100).unwrap();
+    ed.apply_edit(ed.selection().build_backspace(ed.rope()).unwrap(), 100)
+        .unwrap();
     assert_eq!(ed.rope(), "alphabetagamma");
     assert_eq!(ed.rope().line_count(), 1);
 
@@ -560,15 +583,21 @@ fn multi_cursor_operations_normalization_inline_zero_alloc_and_clipboard_distrib
         0,
         ind.rope(),
     ));
-    ind.indent("  ", 200).unwrap();
+    ind.apply_edit(ind.selection().build_indent(ind.rope(), "  ").unwrap(), 200)
+        .unwrap();
     assert_eq!(ind.rope(), "  line0\nline1\n  line2");
-    ind.outdent(2, 300).unwrap();
+    ind.apply_edit(ind.selection().build_outdent(ind.rope(), 2).unwrap(), 300)
+        .unwrap();
     assert_eq!(ind.rope(), "line0\nline1\nline2");
 
     // Forward delete at `\r\n` removes CRLF atomically.
     let mut fwd = EditorDocument::from_text("hi\r\nthere");
     fwd.set_selection(SelectionSet::caret(2));
-    fwd.delete_forward(400).unwrap();
+    fwd.apply_edit(
+        fwd.selection().build_delete_forward(fwd.rope()).unwrap(),
+        400,
+    )
+    .unwrap();
     assert_eq!(fwd.rope(), "hithere");
 }
 
@@ -595,8 +624,12 @@ fn virtual_viewport_200k_lines_continuous_scroll_allocates_zero_bytes_steady_sta
         raw.push_str(ending);
 
         if line % 20 == 0 {
-            dec_builder.add(start, start + 2, Decoration::syntax(Color::WHITE));
-            dec_builder.add_point(start, Decoration::line_highlight(Color::BLACK));
+            dec_builder.add(
+                start,
+                start + 2,
+                Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+            );
+            dec_builder.add_point(start, fret_editor::line_highlight(Color::BLACK));
         }
     }
     let rope = Rope::from_text(&raw);
@@ -717,9 +750,13 @@ fn line_extent_index_variable_heights_and_rope_tree_projection_zero_alloc() {
     for line in 0..300 {
         let start = raw.len();
         raw.push_str(&format!("let x_{line:03} = {line};\r\n"));
-        builder.add(start, start + 3, Decoration::syntax(Color::WHITE));
+        builder.add(
+            start,
+            start + 3,
+            Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+        );
         if line % 10 == 0 {
-            builder.add_point(start, Decoration::line_highlight(Color::BLACK));
+            builder.add_point(start, fret_editor::line_highlight(Color::BLACK));
         }
     }
     let rope = Rope::from_text(&raw);
@@ -870,12 +907,21 @@ fn multi_cursor_backspace_and_delete_forward_handle_long_graphemes_over_64_bytes
 
     let mut doc = EditorDocument::from_text(&format!("A{long_combining}B"));
     doc.set_selection(SelectionSet::caret(1 + long_combining.len()));
-    doc.backspace(10).unwrap();
+    doc.apply_edit(doc.selection().build_backspace(doc.rope()).unwrap(), 10)
+        .unwrap();
     assert_eq!(doc.rope(), "AB");
 
     let mut doc_fwd = EditorDocument::from_text(&format!("A{long_combining}B"));
     doc_fwd.set_selection(SelectionSet::caret(1));
-    doc_fwd.delete_forward(10).unwrap();
+    doc_fwd
+        .apply_edit(
+            doc_fwd
+                .selection()
+                .build_delete_forward(doc_fwd.rope())
+                .unwrap(),
+            10,
+        )
+        .unwrap();
     assert_eq!(doc_fwd.rope(), "AB");
 
     // Long ZWJ emoji sequence (> 64 bytes): 10 emoji joined by ZWJ = 40 + 27 = 67+ bytes!
@@ -888,12 +934,25 @@ fn multi_cursor_backspace_and_delete_forward_handle_long_graphemes_over_64_bytes
 
     let mut doc_zwj = EditorDocument::from_text(&format!("X{long_zwj}Y"));
     doc_zwj.set_selection(SelectionSet::caret(1 + long_zwj.len()));
-    doc_zwj.backspace(10).unwrap();
+    doc_zwj
+        .apply_edit(
+            doc_zwj.selection().build_backspace(doc_zwj.rope()).unwrap(),
+            10,
+        )
+        .unwrap();
     assert_eq!(doc_zwj.rope(), "XY");
 
     let mut doc_zwj_fwd = EditorDocument::from_text(&format!("X{long_zwj}Y"));
     doc_zwj_fwd.set_selection(SelectionSet::caret(1));
-    doc_zwj_fwd.delete_forward(10).unwrap();
+    doc_zwj_fwd
+        .apply_edit(
+            doc_zwj_fwd
+                .selection()
+                .build_delete_forward(doc_zwj_fwd.rope())
+                .unwrap(),
+            10,
+        )
+        .unwrap();
     assert_eq!(doc_zwj_fwd.rope(), "XY");
 
     // Long regional indicator run (25 flag pairs = 200 bytes): backspace deletes strictly 1 flag
@@ -902,35 +961,69 @@ fn multi_cursor_backspace_and_delete_forward_handle_long_graphemes_over_64_bytes
     assert_eq!(flags.len(), 200);
     let mut doc_ri = EditorDocument::from_text(&flags);
     doc_ri.set_selection(SelectionSet::caret(flags.len()));
-    doc_ri.backspace(10).unwrap();
+    doc_ri
+        .apply_edit(
+            doc_ri.selection().build_backspace(doc_ri.rope()).unwrap(),
+            10,
+        )
+        .unwrap();
     assert_eq!(doc_ri.rope().len_bytes(), 192);
     assert_eq!(doc_ri.rope(), &"🇦🇧".repeat(24));
 
     let mut doc_ri_fwd = EditorDocument::from_text(&flags);
     doc_ri_fwd.set_selection(SelectionSet::caret(0));
-    doc_ri_fwd.delete_forward(10).unwrap();
+    doc_ri_fwd
+        .apply_edit(
+            doc_ri_fwd
+                .selection()
+                .build_delete_forward(doc_ri_fwd.rope())
+                .unwrap(),
+            10,
+        )
+        .unwrap();
     assert_eq!(doc_ri_fwd.rope().len_bytes(), 192);
     assert_eq!(doc_ri_fwd.rope(), &"🇦🇧".repeat(24));
 }
 
 #[test]
 fn virtual_viewport_cross_document_switch_never_reuses_stale_slots_or_overrides() {
-    // P1-5: Switching between two `EditorDocument`s that BOTH have `revision == 1` must never
+    // P1-5: Switching between two `EditorDocument`s that BOTH have `revision == 0` must never
     // serve stale text OR stale height overrides!
     let doc_a = EditorDocument::from_text("alpha-0\nalpha-1\nalpha-2");
     let doc_b = EditorDocument::from_text("beta-0\nbeta-1\nbeta-2");
-    assert_eq!(doc_a.revision(), 1);
-    assert_eq!(doc_b.revision(), 1);
+    assert_eq!(doc_a.revision(), 0);
+    assert_eq!(doc_b.revision(), 0);
 
     let mut viewport = VirtualLineViewport::new(ViewportConfig::default());
-    doc_a.project_viewport(&mut viewport, 0.0, 200.0);
+    viewport.project_with_doc_id(
+        1,
+        doc_a.rope(),
+        1,
+        ViewportWindow::new(0., 200.),
+        &[],
+        doc_a.selection(),
+    );
     assert_eq!(viewport.slot_for_line(0).unwrap().text(), "alpha-0");
     let _ = viewport.extents_mut().set_line_height(0, 64.0);
-    doc_a.project_viewport(&mut viewport, 0.0, 200.0);
+    viewport.project_with_doc_id(
+        1,
+        doc_a.rope(),
+        1,
+        ViewportWindow::new(0., 200.),
+        &[],
+        doc_a.selection(),
+    );
     assert_eq!(viewport.extents().line_height(0), 64.0);
 
     // Switch to `doc_b` on the SAME viewport instance.
-    doc_b.project_viewport(&mut viewport, 0.0, 200.0);
+    viewport.project_with_doc_id(
+        2,
+        doc_b.rope(),
+        1,
+        ViewportWindow::new(0., 200.),
+        &[],
+        doc_b.selection(),
+    );
     assert_eq!(viewport.slot_for_line(0).unwrap().text(), "beta-0");
     assert_eq!(viewport.slot_for_line(1).unwrap().text(), "beta-1");
     assert_eq!(viewport.extents().override_count(), 0);
@@ -956,7 +1049,7 @@ fn virtual_viewport_cross_document_switch_never_reuses_stale_slots_or_overrides(
 fn undo_history_coalesced_typing_streak_bounds_memory_without_quadratic_split_growth() {
     // P2-1: 2,000 coalesced single-char typing edits stay linear in memory (no O(K^2)
     // split_boundaries accumulation) and undo/redo losslessly!
-    let mut doc = EditorDocument::with_history_config(
+    let mut doc = configured_view(
         "prefix:",
         HistoryConfig::default().with(|c| {
             c.merge_window_ms = 1_000;
@@ -966,13 +1059,14 @@ fn undo_history_coalesced_typing_streak_bounds_memory_without_quadratic_split_gr
     doc.set_selection(SelectionSet::caret(doc.rope().len_bytes()));
 
     for i in 0..2_000u64 {
-        doc.insert_text("a", 100 + i).unwrap();
+        doc.insert_text("a", fret_core::text::BeforeInputKind::InsertText, 100 + i)
+            .unwrap();
     }
-    assert_eq!(doc.history().undo_depth(), 1);
+    assert_eq!(doc.document().unwrap().history().undo_depth(), 1);
     assert!(
-        doc.history().total_bytes() < 64_000,
+        doc.document().unwrap().history().total_bytes() < 64_000,
         "coalesced 2k typing streak should stay compact, got {} B",
-        doc.history().total_bytes()
+        doc.document().unwrap().history().total_bytes()
     );
     assert_eq!(doc.rope().len_bytes(), 7 + 2_000);
 
@@ -982,45 +1076,246 @@ fn undo_history_coalesced_typing_streak_bounds_memory_without_quadratic_split_gr
     assert_eq!(doc.rope().len_bytes(), 7 + 2_000);
 }
 
-#[test]
-fn editor_document_undo_and_redo_restore_deleted_decorations_losslessly() {
-    // P2-2: Deleting decorated text drops its RangeSet entry; `undo()` restores the EXACT
-    // original decoration; `redo()` removes it again; externally replaced layers map cleanly!
-    let mut doc = EditorDocument::from_text("hello world");
+fn user_decorations() -> fret_editor::RangeSet<Decoration> {
     let mut b = RangeSetBuilder::new();
-    b.add(0, 5, Decoration::syntax(Color::WHITE));
-    b.add_point(2, Decoration::inlay(": str", Color::BLACK, Color::WHITE));
-    let original_layer = b.build();
-    doc.add_decoration_layer(original_layer.clone());
+    b.add(
+        0,
+        5,
+        Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+    );
+    b.add_point(
+        2,
+        Decoration::inlay(
+            ": str",
+            fret_editor::palette_color(Color::WHITE),
+            fret_editor::palette_color(Color::BLACK),
+        ),
+    );
+    b.build()
+}
 
-    doc.set_selection(SelectionSet::single(SelectionRange::new(0, 5)));
-    doc.backspace(100).unwrap();
-    assert_eq!(doc.rope(), " world");
-    assert_eq!(doc.decorations()[0].len(), 0);
+#[test]
+fn tracked_view_channels_coalesce_and_obey_the_history_budget() {
+    use fret_editor::{DecorationChannelKind, EditorStore, EditorView};
+    use std::{cell::RefCell, rc::Rc};
+    let mut store = EditorStore::new();
+    let doc = store.open_document("hello", Default::default());
+    let owner = store.open_view(doc).unwrap();
+    let writer = store.open_view(doc).unwrap();
+    let saved = user_decorations();
+    store
+        .view_channel(owner, "notes")
+        .unwrap()
+        .publish_as(1, saved.clone(), DecorationChannelKind::UserTracked)
+        .unwrap();
+    let shared = Rc::new(RefCell::new(store));
+    let mut view = EditorView::from_store(shared.clone(), writer).unwrap();
+    view.set_selection(SelectionSet::caret(5));
+    for i in 0..5 {
+        assert!(view.backspace(i).unwrap());
+    }
+    assert_eq!(view.try_document().unwrap().history().undo_depth(), 1);
+    let notes = || {
+        shared
+            .borrow()
+            .view(owner)
+            .unwrap()
+            .channel("notes")
+            .unwrap()
+            .values()
+            .clone()
+    };
+    assert!(notes().is_empty());
+    assert!(view.undo().unwrap());
+    assert_eq!(notes(), saved);
+    assert!(view.redo().unwrap());
+    assert!(notes().is_empty());
+    let with_notes = view.try_document().unwrap().history().total_bytes();
+    shared
+        .borrow_mut()
+        .configure_history(doc, HistoryConfig::default().with(|c| c.max_bytes = 0))
+        .unwrap();
+    assert!(view.try_document().unwrap().history().total_bytes() < with_notes);
+    assert!(view.undo().unwrap());
+    assert_eq!(view.rope(), "hello");
+    assert!(notes().is_empty());
+}
 
-    assert!(doc.undo().unwrap());
-    assert_eq!(doc.rope(), "hello world");
-    assert_eq!(doc.decorations()[0], original_layer);
-
-    assert!(doc.redo().unwrap());
-    assert_eq!(doc.rope(), " world");
-    assert_eq!(doc.decorations()[0].len(), 0);
-
+#[test]
+fn tracked_undo_restores_deleted_marks_and_inlays_without_overwriting_new_generations() {
+    let mut store = fret_editor::EditorStore::new();
+    let key = store.open_document("hello world", Default::default());
+    let view = store.open_view(key).unwrap();
+    let original_layer = user_decorations();
+    store
+        .document_channel(key, "tokens")
+        .unwrap()
+        .publish_as(
+            1,
+            original_layer.clone(),
+            fret_editor::DecorationChannelKind::UserTracked,
+        )
+        .unwrap();
+    store
+        .set_selection(view, SelectionSet::single(SelectionRange::new(0, 5)))
+        .unwrap();
+    use fret_editor::CommandId;
+    store
+        .execute_command(view, CommandId::DeleteBackward, 100)
+        .unwrap();
+    assert_eq!(store.document(key).unwrap().rope(), " world");
+    assert!(
+        store
+            .document(key)
+            .unwrap()
+            .channel("tokens")
+            .unwrap()
+            .values()
+            .is_empty()
+    );
+    store.execute_command(view, CommandId::Undo, 101).unwrap();
+    assert_eq!(store.document(key).unwrap().rope(), "hello world");
+    let channel = store.document(key).unwrap().channel("tokens").unwrap();
+    assert_eq!(channel.generation(), 1);
+    assert_eq!(channel.values(), &original_layer);
+    store.execute_command(view, CommandId::Redo, 102).unwrap();
+    assert_eq!(store.document(key).unwrap().rope(), " world");
+    assert!(
+        store
+            .document(key)
+            .unwrap()
+            .channel("tokens")
+            .unwrap()
+            .values()
+            .is_empty()
+    );
     // External replacement on the layer must NOT be clobbered by stale snapshots on undo; instead
     // it maps cleanly through the inverse ChangeDesc!
     let mut ext_b = RangeSetBuilder::new();
-    ext_b.add(1, 6, Decoration::wavy_underline(Color::WHITE)); // "world" at bytes 1..6
-    assert!(doc.set_decoration_layer(0, ext_b.build()));
-
-    assert!(doc.undo().unwrap());
+    ext_b.add(
+        1,
+        6,
+        Decoration::wavy_underline(fret_editor::palette_color(Color::WHITE)),
+    ); // "world" at bytes 1..6
+    store
+        .document_channel(key, "tokens")
+        .unwrap()
+        .publish_as(
+            3,
+            ext_b.build(),
+            fret_editor::DecorationChannelKind::UserTracked,
+        )
+        .unwrap();
+    store.execute_command(view, CommandId::Undo, 103).unwrap();
+    let doc = store.document(key).unwrap();
     assert_eq!(doc.rope(), "hello world");
     let mut collected = Vec::new();
-    doc.decorations()[0].between(0, doc.rope().len_bytes(), |from, to, dec| {
-        collected.push((from, to, dec.clone()));
-    });
+    doc.channel("tokens")
+        .unwrap()
+        .values()
+        .between(0, doc.rope().len_bytes(), |from, to, dec| {
+            collected.push((from, to, dec.clone()));
+        });
     assert_eq!(
         collected,
-        vec![(6, 11, Decoration::wavy_underline(Color::WHITE))]
+        vec![(
+            6,
+            11,
+            Decoration::wavy_underline(fret_editor::palette_color(Color::WHITE))
+        )]
+    );
+}
+
+#[test]
+fn store_undo_and_redo_allow_provider_republication_and_map_fresh_decorations() {
+    // Deletion retires provider output. Undo restores the text while the channel
+    // retains its publication fence until the provider supplies fresh ranges.
+    let mut store = fret_editor::EditorStore::new();
+    let key = store.open_document("hello world", Default::default());
+    let view = store.open_view(key).unwrap();
+    let original_layer = user_decorations();
+    store
+        .document_channel(key, "tokens")
+        .unwrap()
+        .publish(1, original_layer.clone())
+        .unwrap();
+    store
+        .set_selection(view, SelectionSet::single(SelectionRange::new(0, 5)))
+        .unwrap();
+    use fret_editor::CommandId;
+    store
+        .execute_command(view, CommandId::DeleteBackward, 100)
+        .unwrap();
+    assert_eq!(store.document(key).unwrap().rope(), " world");
+    assert!(
+        store
+            .document(key)
+            .unwrap()
+            .channel("tokens")
+            .unwrap()
+            .values()
+            .is_empty()
+    );
+    store.execute_command(view, CommandId::Undo, 101).unwrap();
+    assert_eq!(store.document(key).unwrap().rope(), "hello world");
+    let channel = store.document(key).unwrap().channel("tokens").unwrap();
+    assert_eq!(channel.generation(), 1);
+    assert!(channel.values().is_empty());
+    store
+        .document_channel(key, "tokens")
+        .unwrap()
+        .publish(2, original_layer.clone())
+        .unwrap();
+    assert_eq!(
+        store
+            .document(key)
+            .unwrap()
+            .channel("tokens")
+            .unwrap()
+            .values(),
+        &original_layer
+    );
+    store.execute_command(view, CommandId::Redo, 102).unwrap();
+    assert_eq!(store.document(key).unwrap().rope(), " world");
+    assert!(
+        store
+            .document(key)
+            .unwrap()
+            .channel("tokens")
+            .unwrap()
+            .values()
+            .is_empty()
+    );
+    // External replacement on the layer must NOT be clobbered by stale snapshots on undo; instead
+    // it maps cleanly through the inverse ChangeDesc!
+    let mut ext_b = RangeSetBuilder::new();
+    ext_b.add(
+        1,
+        6,
+        Decoration::wavy_underline(fret_editor::palette_color(Color::WHITE)),
+    ); // "world" at bytes 1..6
+    store
+        .document_channel(key, "tokens")
+        .unwrap()
+        .publish(3, ext_b.build())
+        .unwrap();
+    store.execute_command(view, CommandId::Undo, 103).unwrap();
+    let doc = store.document(key).unwrap();
+    assert_eq!(doc.rope(), "hello world");
+    let mut collected = Vec::new();
+    doc.channel("tokens")
+        .unwrap()
+        .values()
+        .between(0, doc.rope().len_bytes(), |from, to, dec| {
+            collected.push((from, to, dec.clone()));
+        });
+    assert_eq!(
+        collected,
+        vec![(
+            6,
+            11,
+            Decoration::wavy_underline(fret_editor::palette_color(Color::WHITE))
+        )]
     );
 }
 
@@ -1494,8 +1789,19 @@ fn virtual_viewport_snaps_mid_utf8_mark_and_widget_offsets_safely() {
     let rope = Rope::from_text("汉字🦀abc");
     // '汉' = 0..3, '字' = 3..6, '🦀' = 6..10, "abc" = 10..13
     let mut b = RangeSetBuilder::new();
-    b.add(1, 8, Decoration::syntax(Color::WHITE)); // mid-'汉' to mid-'🦀'!
-    b.add_point(4, Decoration::inlay("hint", Color::BLACK, Color::WHITE)); // mid-'字'!
+    b.add(
+        1,
+        8,
+        Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+    ); // mid-'汉' to mid-'🦀'!
+    b.add_point(
+        4,
+        Decoration::inlay(
+            "hint",
+            fret_editor::palette_color(Color::WHITE),
+            fret_editor::palette_color(Color::BLACK),
+        ),
+    ); // mid-'字'!
     let decs = [b.build()];
 
     let sel = SelectionSet::caret(0);
@@ -1513,4 +1819,13 @@ fn virtual_viewport_snaps_mid_utf8_mark_and_widget_offsets_safely() {
     let inlay = &vp.inlays()[0];
     assert!(slot.text().is_char_boundary(inlay.local_byte));
     assert_eq!(inlay.local_byte, 3); // snapped to floor boundary before '字'
+}
+
+fn configured_view(text: &str, config: HistoryConfig) -> fret_editor::EditorView {
+    let mut store = fret_editor::EditorStore::new();
+    let key = store.open_document(text, Default::default());
+    store.configure_history(key, config).unwrap();
+    let view = store.open_view(key).unwrap();
+    fret_editor::EditorView::from_store(std::rc::Rc::new(std::cell::RefCell::new(store)), view)
+        .unwrap()
 }

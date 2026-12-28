@@ -1947,8 +1947,44 @@ class BoundaryReportTests(unittest.TestCase):
             'fn tick(now: std::time::Instant, p: &std::path::Path) { p.join("a").extension(); clock.elapsed(now); roots.canonicalize(uri); }'}, errors)
         self.assertFalse(errors)
 
-    def test_editor_geometry_only_uses_core_and_render(self):
-        edges = [{"name": name} for name in ("fret-core", "fret-render")]
+    def test_editor_rejects_scratch_trees(self):
+        path = check_boundaries.ROOT / "kits/fret-editor/src/nested.rs"
+        for code in ("UiTree::new()", "fret_core::UiTree :: default()", "let tree: UiTree = Default::default();",
+                     "struct Scratch { tree: UiTree }", "use fret_core::UiTree as Tree; Tree::new()",
+                     "let tree: fret_core::UiTree = Default::default();", "type Tree = fret_core::UiTree;",
+                     "struct Scratch(Option<fret_core::UiTree>);",
+                     "struct Scratch(fret_core::UiTree); Scratch(Default::default());",
+                     "struct Scratch(::fret_core::UiTree);", "::fret_core::UiTree::new()",
+                     "struct Scratch(pub UiTree);", "let t = &::fret_core::UiTree::new();",
+                     "let t: ::fret_core::UiTree = Default::default();",
+                     "use fret_core::UiTree as Tree; let t: Tree = Default::default();",
+                     "fn f(t: &mut UiTree) { std::mem::take(t); }",
+                     "fn f(t: &'a mut ::fret_core::UiTree) { std::mem::take(&mut *t); }",
+                     "use std::mem::{take as extract}; fn f(t: &mut UiTree, cb: fn()) { extract(t); }",
+                     "use core::mem as m; fn f(t: &mut UiTree) { m::replace(t, Default::default()); }",
+                     "use fret_core::UiTree as Tree; fn f(t: &mut Tree) { std::mem::replace(t, Default::default()); }"):
+            errors = []
+            check_boundaries.check_runtime_sources({path: code}, errors)
+            self.assertTrue(errors, code)
+        errors = []
+        check_boundaries.check_runtime_sources({path: 'fn mount(t: &UiTree) {} // UiTree::new()'}, errors)
+        self.assertFalse(errors)
+
+    def test_editor_permits_borrowed_trees(self):
+        path = check_boundaries.ROOT / "kits/fret-editor/src/nested.rs"
+        for code in ("use fret_core::UiTree as Tree; fn f(t: &Tree) {}",
+                     "struct Host<'a>(&'a ::fret_core::UiTree);",
+                     "fn f(t: &::fret_core::UiTree) { let x: &UiTree = t; }",
+                     "fn f(t: &mut UiTree) {} fn g(t: &mut usize) { std::mem::take(t); }",
+                     "use std::mem::take; fn f(t: &mut UiTree) { take(&mut t.queue); }",
+                     "fn f(t: &mut UiTree, n: &mut usize) { std::mem::take(n); borrow(t); }",
+                     "fn f(t: &mut UiTree, n: &mut usize) { std::mem::replace(n, 3); borrow(t); }"):
+            errors = []
+            check_boundaries.check_runtime_sources({path: code}, errors)
+            self.assertFalse(errors, code)
+
+    def test_editor_geometry_only_uses_kernel_core_and_render(self):
+        edges = [{"name": name} for name in ("fret-editor-core", "fret-core", "fret-render")]
         status, _, stderr, _ = self.report(dependencies={"fret-editor": edges})
         self.assertEqual(status, 0, stderr)
         status, _, stderr, _ = self.report(dependencies={

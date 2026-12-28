@@ -1,0 +1,776 @@
+use crate::ide_overlays::SnippetSession;
+use crate::*;
+use fret_core::{
+    NodeId, WakeDemand,
+    text::{
+        BeforeInputDecision, BeforeInputKind, BeforeInputPolicy, ParagraphMetricSpan,
+        ShapedParagraph, TextLayoutCache, TextStyle,
+    },
+};
+use fret_render::{DrawList, Rect};
+use std::{
+    cell::{Ref, RefCell},
+    fmt,
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
+#[path = "background.rs"]
+mod background;
+#[path = "editing.rs"]
+mod editing;
+#[path = "ide.rs"]
+mod ide;
+#[path = "input.rs"]
+mod input;
+#[path = "layout.rs"]
+mod layout;
+#[path = "paint.rs"]
+mod paint;
+#[path = "target.rs"]
+mod target;
+use background::Background;
+use input::DragMode;
+use layout::LayoutWork;
+
+/// Shared single-writer store. Views release the borrow before shaping or painting.
+pub type SharedEditorStore = Rc<RefCell<EditorStore>>;
+/// A view owns presentation, transient interactions and one generation-checked view handle.
+/// Document edits and undo history are shared through the kernel store.
+pub struct EditorView {
+    detached: bool,
+    pending_selection: bool,
+    isolate: bool,
+    store: SharedEditorStore,
+    key: ViewKey,
+    doc: DocumentKey,
+    doc_id: u64,
+    rope: Rope,
+    revision: u64,
+    selection: SelectionSet,
+    viewport: VirtualLineViewport,
+    frame: PreparedViewportSnapshot,
+    pointer: input::PointerState,
+    blink: input::CaretBlink,
+    input: target::InputSession,
+    ide: ide::IdeState,
+    work: LayoutWork,
+    extensions: Extensions,
+    background: Background,
+    config: EditorViewConfig,
+    theme: EditorTheme,
+    grammar: Arc<dyn SyntaxProvider>,
+    structural_folds: Vec<StructuralFold>,
+    search: SearchSession,
+    before_input_policy: BeforeInputPolicy,
+    before_input_hook: Option<Arc<EditorBeforeInputFn>>,
+    surface_bounds: Rect,
+    scroll_x: f64,
+    scroll_y: f64,
+    max_content_width: f64,
+    mono_advance: f32,
+    default_line_height: f32,
+    node: Option<NodeId>,
+    needs_layout: bool,
+}
+impl fmt::Debug for EditorView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EditorView")
+            .field("view", &self.key)
+            .field("revision", &self.revision)
+            .finish_non_exhaustive()
+    }
+}
+impl Default for EditorView {
+    fn default() -> Self {
+        Self::from_text("")
+    }
+}
+impl EditorView {
+    /// Opens a standalone editable document with the default palette and metrics.
+    pub fn from_text(text: &str) -> Self {
+        Self::new(text, EditorViewConfig::default(), EditorTheme::default())
+    }
+    /// Opens a standalone editable document.
+    pub fn new(text: &str, config: EditorViewConfig, theme: EditorTheme) -> Self {
+        Self::with_grammar(text, Box::new(FretGrammar), config, theme)
+    }
+    /// Standalone editor with an explicit syntax provider.
+    pub fn with_grammar(
+        text: &str,
+        grammar: Box<dyn SyntaxProvider>,
+        config: EditorViewConfig,
+        theme: EditorTheme,
+    ) -> Self {
+        let mut store = EditorStore::new();
+        let doc = store.open_document(text, SettlementMode::Standalone);
+        let key = store.open_view(doc).unwrap();
+        Self::attach(Rc::new(RefCell::new(store)), key, config, theme, grammar).unwrap()
+    }
+    /// Attaches to a live view. Other views observe committed revisions on preparation.
+    pub fn from_store(store: SharedEditorStore, key: ViewKey) -> Option<Self> {
+        Self::attach(
+            store,
+            key,
+            EditorViewConfig::default(),
+            EditorTheme::default(),
+            Box::new(FretGrammar),
+        )
+    }
+    fn attach(
+        store: SharedEditorStore,
+        key: ViewKey,
+        config: EditorViewConfig,
+        theme: EditorTheme,
+        grammar: Box<dyn SyntaxProvider>,
+    ) -> Option<Self> {
+        let state = store.try_borrow().ok()?;
+        let view = state.view(key)?;
+        let doc = view.document();
+        let d = state.document(doc)?;
+        let rope = d.rope().clone();
+        let selection = view.selection().clone();
+        let revision = d.revision();
+        let default_line_height =
+            config.effective_font_size() * config.effective_line_height_mult();
+        let mut viewport = VirtualLineViewport::new(ViewportConfig::default().with(|v| {
+            v.overscan_lines = config.overscan_lines;
+            v.default_line_height = default_line_height;
+        }));
+        viewport.structural_only = true;
+        *viewport.folds_mut() = view.folds().clone();
+        drop(state);
+        // A target can be remounted without changing document identity. Store
+        // handles alone are unique only within a single allocation.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut identity = DefaultHasher::new();
+        (Rc::as_ptr(&store), doc).hash(&mut identity);
+        let mut editor = Self {
+            doc_id: identity.finish(),
+            pointer: input::PointerState {
+                drag_mode: DragMode::None,
+                last_pointer_pos: None,
+                minimap_interaction: Default::default(),
+            },
+            blink: input::CaretBlink {
+                focused: false,
+                caret_blink_visible: false,
+                last_blink_ns: 0,
+            },
+            input: target::InputSession {
+                ime_preedit: None,
+                ime_saved_folds: None,
+                generation: None,
+                linked: Vec::new(),
+                pending: None,
+                session: Default::default(),
+                selection_gen: 0,
+                composition_gen: 0,
+                clauses: Vec::new(),
+                protected: false,
+            },
+            ide: ide::IdeState {
+                completion: None,
+                snippet: Default::default(),
+                hints: Vec::new(),
+                ghost: String::new(),
+                dirty: false,
+                preferred_eol: LineEnding::Lf,
+                diagnostic_counts: (0, 0),
+                diagnostics: Default::default(),
+                overview_markers: Vec::new(),
+                git_diffs: Vec::new(),
+                saved: rope.clone(),
+                indent_label: format!("Spaces: {}", config.effective_tab_width()),
+            },
+            detached: false,
+            pending_selection: false,
+            isolate: false,
+            store,
+            key,
+            doc,
+            selection,
+            revision,
+            viewport,
+            rope,
+            frame: Default::default(),
+            work: Default::default(),
+            extensions: Default::default(),
+            background: Default::default(),
+            config,
+            theme,
+            grammar: grammar.into(),
+            structural_folds: Vec::new(),
+            search: SearchSession::new(),
+            before_input_policy: BeforeInputPolicy::AllowAll,
+            before_input_hook: None,
+            surface_bounds: Rect::new(0., 0., 800., 600.),
+            scroll_x: 0.,
+            scroll_y: 0.,
+            max_content_width: 0.,
+            mono_advance: 8.,
+            default_line_height,
+            node: None,
+            needs_layout: true,
+        };
+        editor.reset_language();
+        editor.synchronize();
+        editor.initialize_target();
+        Some(editor)
+    }
+    /// Stable document handle in this store.
+    pub fn document_key(&self) -> DocumentKey {
+        self.doc
+    }
+    /// View-local handle.
+    pub fn view_key(&self) -> ViewKey {
+        self.key
+    }
+    /// Last synchronized revision.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Whether both handles still refer to this attachment.
+    pub fn is_attached(&self) -> bool {
+        self.try_document().is_some()
+    }
+    /// Borrow the live document only while the view and document handles are valid.
+    pub fn try_document(&self) -> Option<Ref<'_, Document>> {
+        Ref::filter_map(self.store.try_borrow().ok()?, |s| {
+            (s.view(self.key)?.document() == self.doc)
+                .then(|| s.document(self.doc))
+                .flatten()
+        })
+        .ok()
+    }
+    /// Live document, or `None` after either handle has been closed.
+    pub fn document(&self) -> Option<Ref<'_, Document>> {
+        self.try_document()
+    }
+    /// Current rope snapshot.
+    pub fn rope(&self) -> &Rope {
+        &self.rope
+    }
+    /// Current view selection.
+    pub fn selection(&self) -> &SelectionSet {
+        &self.selection
+    }
+    /// Last frame, immutable until the next preparation.
+    pub fn snapshot(&self) -> &PreparedViewportSnapshot {
+        static REVOKED: std::sync::LazyLock<PreparedViewportSnapshot> =
+            std::sync::LazyLock::new(|| PreparedViewportSnapshot {
+                protected: true,
+                ..Default::default()
+            });
+        if self.is_attached() {
+            &self.frame
+        } else {
+            &REVOKED
+        }
+    }
+    /// Replace paint-only colors.
+    pub fn set_theme(&mut self, theme: EditorTheme) {
+        self.theme = theme;
+        self.needs_layout = true;
+    }
+    /// Replace metrics, invalidating only layout-affecting settings.
+    pub fn set_config(&mut self, config: EditorViewConfig) {
+        let c = &self.config;
+        if c.horizontal_slice_threshold_bytes != config.horizontal_slice_threshold_bytes
+            || c.font_family != config.font_family
+            || c.font_size != config.font_size
+            || c.text_scale != config.text_scale
+            || c.scale_factor != config.scale_factor
+            || c.tab_width != config.tab_width
+            || c.line_height_multiplier != config.line_height_multiplier
+            || c.word_wrap != config.word_wrap
+        {
+            self.reset_metrics();
+        }
+        self.viewport.set_overscan_lines(config.overscan_lines);
+        self.ide.indent_label = format!("Spaces: {}", config.effective_tab_width());
+        self.config = config;
+        self.needs_layout = true;
+    }
+    /// Replace the language provider and restart its pass.
+    pub fn set_grammar(&mut self, grammar: Box<dyn SyntaxProvider>) {
+        self.work.bracket_key = None;
+        self.grammar = grammar.into();
+        self.reset_language();
+        self.needs_layout = true;
+    }
+    /// Set host bounds for the next publication.
+    pub fn set_bounds(&mut self, bounds: Rect) {
+        self.needs_layout |= bounds != self.surface_bounds;
+        self.surface_bounds = bounds;
+        self.clamp_scroll_to_extents();
+    }
+    /// Toggle a provider fold or a manually collapsed interval.
+    pub fn toggle_fold_at(&mut self, header_line: usize) -> bool {
+        let range = self
+            .viewport
+            .folds()
+            .ranges()
+            .find(|r| r.start_line == header_line)
+            .or_else(|| {
+                self.structural_folds
+                    .iter()
+                    .find(|f| f.range.start_line == header_line)
+                    .map(|f| f.range)
+            });
+        if let Some(r) = range {
+            self.toggle_fold_range(r);
+            true
+        } else {
+            false
+        }
+    }
+    /// Toggle a logical interval, retaining nested folds.
+    pub fn toggle_fold_range(&mut self, range: FoldRange) {
+        self.cancel_preedit();
+        if range.end_line >= self.rope.line_count() {
+            return;
+        }
+        self.scroll_y += self
+            .viewport
+            .update_folds_anchored(|f| f.toggle_fold(range));
+        self.publish_folds();
+        self.clamp_scroll_to_extents();
+    }
+    fn publish_folds(&mut self) {
+        if let Some(folds) = self.store.borrow_mut().folds_mut(self.key) {
+            *folds = self.viewport.folds().clone();
+        }
+        self.needs_layout = true;
+    }
+    /// Cumulative cache activity.
+    pub fn shaped_cache_stats(&self) -> ShapedCacheStats {
+        self.frame.stats()
+    }
+    /// Active horizontal slice relative to its logical line.
+    pub fn cached_line_slice(&self, line: usize) -> Option<Range<usize>> {
+        let s = self.frame.map.rows().rfind(|s| s.line == line)?;
+        let start = self.frame.rope.line_start_byte(line)?;
+        Some(s.source.start - start..s.source.end - start)
+    }
+    /// Prime viewport storage and draw capacity.
+    pub fn prewarm(&mut self, bounds: Rect, cache: &mut TextLayoutCache, out: &mut DrawList) {
+        out.clear();
+        self.paint(bounds, 1., cache, out);
+    }
+    /// Borrows the [`VirtualLineViewport`].
+    #[inline]
+    #[must_use]
+    pub fn viewport(&self) -> &VirtualLineViewport {
+        &self.viewport
+    }
+
+    /// Borrows the installed [`SyntaxProvider`].
+    #[inline]
+    #[must_use]
+    pub fn grammar(&self) -> &dyn SyntaxProvider {
+        &*self.grammar
+    }
+
+    /// Borrows the active [`SearchSession`].
+    #[inline]
+    #[must_use]
+    pub fn search(&self) -> &SearchSession {
+        &self.search
+    }
+
+    /// Mutably borrows the [`SearchSession`].
+    #[inline]
+    pub fn search_mut(&mut self) -> &mut SearchSession {
+        self.needs_layout = true;
+        self.background.cancel_search();
+        &mut self.search
+    }
+
+    /// Borrows the current [`EditorViewConfig`].
+    #[inline]
+    #[must_use]
+    pub fn config(&self) -> &EditorViewConfig {
+        &self.config
+    }
+
+    /// Borrows the current [`EditorTheme`].
+    #[inline]
+    #[must_use]
+    pub fn theme(&self) -> &EditorTheme {
+        &self.theme
+    }
+
+    /// Returns current `(scroll_x, scroll_y)` in logical pixels.
+    #[inline]
+    #[must_use]
+    pub const fn scroll_offset(&self) -> (f64, f64) {
+        (self.scroll_x, self.scroll_y)
+    }
+    /// Installs the shared batch input policy. Custom callbacks see the retained
+    /// text and earlier accepted edits unless the current session is protected.
+    pub fn set_before_input_policy(&mut self, policy: BeforeInputPolicy) {
+        self.before_input_policy = policy;
+    }
+
+    /// Installs a custom before-input validation/transform callback.
+    pub fn set_before_input_hook(
+        &mut self,
+        hook: impl Fn(&EditorBeforeInputEvent<'_>) -> BeforeInputDecision + Send + Sync + 'static,
+    ) {
+        self.before_input_hook = Some(Arc::new(hook));
+    }
+
+    /// Clears any custom before-input hook.
+    pub fn clear_before_input_hook(&mut self) {
+        self.before_input_hook = None;
+    }
+
+    /// Explicit overview markers supply severity counts. Without markers, wavy and
+    /// dotted/dashed underlines count as errors and warnings respectively.
+    /// Installs diagnostic underline decorations (`RangeSet<Decoration>`) and optional overview
+    /// ruler summaries.
+    pub fn set_diagnostics(
+        &mut self,
+        decorations: RangeSet<Decoration>,
+        overview_markers: Vec<OverviewMarker>,
+    ) {
+        if self
+            .ide
+            .diagnostics
+            .iter()
+            .chain(decorations.iter())
+            .any(|(_, _, d)| d.style_class() == StyleClass::MetricAffecting)
+        {
+            self.work.invalidate_chunks();
+        }
+        self.needs_layout = true;
+        self.ide.diagnostics = decorations;
+        self.ide.overview_markers = overview_markers;
+        self.ide.overview_markers.sort_by_key(|marker| marker.line);
+        self.refresh_diagnostics();
+    }
+
+    /// Installs sorted VCS diff gutter/minimap markers.
+    pub fn set_git_diffs(&mut self, mut markers: Vec<GitDiffMarker>) {
+        markers.sort_unstable_by_key(|m| m.line);
+        markers.dedup_by_key(|m| m.line);
+        self.needs_layout = true;
+        self.ide.git_diffs = markers;
+    }
+
+    /// Returns extracted structural folds for the current document.
+    #[inline]
+    #[must_use]
+    pub fn structural_folds(&self) -> &[StructuralFold] {
+        &self.structural_folds
+    }
+
+    /// Refreshes structural fold candidates using [`SyntaxFolds::extract_structural_folds_with_state`].
+    pub fn refresh_structural_folds(&mut self) {
+        let total = self.rope().line_count();
+        self.needs_layout = true;
+        self.structural_folds =
+            self.grammar
+                .extract_structural_folds_with_state(self.rope(), 0..total, 0);
+    }
+
+    /// Sets focus state; losing focus cancels active drag/minimap scrub and active IME preedit,
+    /// and parks caret blinking (`WakeDemand::Parked`).
+    pub fn set_focused(&mut self, focused: bool, now_ns: u64) {
+        self.needs_layout = true;
+        self.blink.focused = focused;
+        self.blink.caret_blink_visible = focused;
+        self.blink.last_blink_ns = now_ns;
+        if !focused {
+            self.pointer.drag_mode = DragMode::None;
+            self.pointer.minimap_interaction.pointer_up();
+            self.pointer.last_pointer_pos = None;
+            self.cancel_preedit();
+        }
+    }
+
+    /// Returns whether this editor surface currently owns keyboard focus.
+    #[inline]
+    #[must_use]
+    pub const fn is_focused(&self) -> bool {
+        self.blink.focused
+    }
+
+    /// Advances caret blink phase using caller-injected monotonic time `now_ns` (never reads an
+    /// ambient OS clock), advancing by exact integer intervals to prevent cumulative phase drift.
+    /// Returns `true` when caret visibility toggled.
+    pub fn tick_blink(&mut self, now_ns: u64) -> bool {
+        if !self.blink.focused || self.config.caret_blink_interval_ms == 0 {
+            let target = self.blink.focused;
+            let changed = self.blink.caret_blink_visible != target;
+            self.needs_layout |= changed;
+            self.blink.caret_blink_visible = target;
+            return changed;
+        }
+        let interval_ns = u64::from(self.config.caret_blink_interval_ms).saturating_mul(1_000_000);
+        let elapsed = now_ns.saturating_sub(self.blink.last_blink_ns);
+        let steps = elapsed / interval_ns;
+        if steps > 0 {
+            self.blink.last_blink_ns = self
+                .blink
+                .last_blink_ns
+                .saturating_add(steps.saturating_mul(interval_ns));
+            if steps % 2 == 1 {
+                self.needs_layout = true;
+                self.blink.caret_blink_visible = !self.blink.caret_blink_visible;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Reports the exact [`WakeDemand`] needed by the host scheduler:
+    /// - [`WakeDemand::ContinuousFrame`] during active drag edge-scrolling when the dragged edge
+    ///   still has remaining scroll travel;
+    /// - [`WakeDemand::OneShotDeadline`] for active caret blinking while focused;
+    /// - [`WakeDemand::ContinuousFrame`] during cooperative background work, even without focus.
+    /// - [`WakeDemand::Parked`] whenever idle.
+    #[must_use]
+    pub fn wake_demand(&self, now_ns: u64) -> WakeDemand {
+        if !self.is_attached() {
+            return WakeDemand::Parked;
+        }
+        if self.background.pending()
+            || (self.blink.focused
+                && self.config.max_off_viewport_measurements_per_frame > 0
+                && !self.work.queue.0.is_empty())
+        {
+            return WakeDemand::ContinuousFrame;
+        }
+        if self.pointer.drag_mode != DragMode::None
+            && self.pointer.drag_mode != DragMode::Minimap
+            && let Some(pos) = self.pointer.last_pointer_pos
+        {
+            let regions = self.layout_regions();
+            let (max_x, max_y) = self.scroll_limits(&regions);
+            let can_scroll_up = pos[1] < regions.code_rect.y && self.scroll_y > 0.0;
+            let can_scroll_down = pos[1] > regions.code_rect.y + regions.code_rect.height
+                && self.scroll_y + 0.5 < max_y;
+            let can_scroll_left =
+                !self.config.word_wrap && pos[0] < regions.code_rect.x && self.scroll_x > 0.0;
+            let can_scroll_right = !self.config.word_wrap
+                && pos[0] > regions.code_rect.x + regions.code_rect.width
+                && self.scroll_x + 0.5 < max_x;
+            if can_scroll_up || can_scroll_down || can_scroll_left || can_scroll_right {
+                return WakeDemand::ContinuousFrame;
+            }
+        }
+        if !self.blink.focused || self.config.caret_blink_interval_ms == 0 {
+            return WakeDemand::Parked;
+        }
+        let interval_ns = u64::from(self.config.caret_blink_interval_ms).saturating_mul(1_000_000);
+        let base = self
+            .blink
+            .last_blink_ns
+            .max(now_ns.saturating_sub(interval_ns));
+        WakeDemand::OneShotDeadline {
+            deadline_ns: base.saturating_add(interval_ns),
+        }
+    }
+    /// Computes the editor bands.
+    pub fn layout_regions(&self) -> EditorLayoutRegions {
+        let bounds = self.surface_bounds;
+        let minimap_w = if self.config.show_minimap && bounds.width > 180.0 {
+            self.config.minimap.width.clamp(32.0, bounds.width * 0.35)
+        } else {
+            0.0
+        };
+        let minimap_rect = Rect::new(
+            bounds.x + bounds.width - minimap_w,
+            bounds.y,
+            minimap_w,
+            bounds.height,
+        );
+
+        let (gutter_w, num_w, fold_w) = if self.config.show_gutter {
+            let digits = decimal_digits(self.rope().line_count().max(1)).max(3);
+            let num_w = if self.config.show_line_numbers {
+                (digits as f32) * self.mono_advance + 16.0
+            } else {
+                0.0
+            };
+            let fold_w = if self.config.show_fold_column {
+                (self.default_line_height * 0.85).clamp(16.0, 28.0)
+            } else {
+                0.0
+            };
+            let total = (num_w + fold_w + 4.0).min((bounds.width - minimap_w) * 0.45);
+            (
+                total,
+                num_w.min(total),
+                fold_w.min((total - num_w).max(0.0)),
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+        let gutter_rect = Rect::new(bounds.x, bounds.y, gutter_w, bounds.height);
+        let line_number_rect = Rect::new(bounds.x, bounds.y, num_w, bounds.height);
+        let fold_column_rect = Rect::new(bounds.x + num_w, bounds.y, fold_w, bounds.height);
+        let gutter_w = gutter_w + self.work.custom_width;
+        let code_x = bounds.x + gutter_w;
+        let code_w = (bounds.width - gutter_w - minimap_w).max(0.0);
+        let code_rect = Rect::new(code_x, bounds.y, code_w, bounds.height);
+
+        EditorLayoutRegions {
+            surface_bounds: bounds,
+            gutter_rect,
+            line_number_rect,
+            fold_column_rect,
+            code_rect,
+            minimap_rect,
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    fn scroll_limits(&self, regions: &EditorLayoutRegions) -> (f64, f64) {
+        let max_x = if self.config.word_wrap {
+            0.0
+        } else {
+            let code_w = f64::from(regions.code_rect.width.max(0.0));
+            let content_w = if !self.frame.map.cache.slots.is_empty() {
+                self.work
+                    .line_widths
+                    .values()
+                    .copied()
+                    .fold(self.max_content_width, f64::max)
+            } else {
+                (self.rope().len_bytes() as f64) * f64::from(self.mono_advance.max(4.0))
+            };
+            let pad = f64::from(self.config.code_padding_left + self.config.code_padding_right);
+            (content_w + pad - code_w).max(0.0)
+        };
+        let total_vis = self
+            .viewport
+            .folds()
+            .visible_line_count(self.rope().line_count());
+        let total_h = self.viewport.extents().total_height(total_vis);
+        let max_y = (total_h - f64::from(regions.code_rect.height.max(0.0))).max(0.0);
+        (max_x, max_y)
+    }
+
+    fn clamp_scroll_to_extents(&mut self) {
+        let regions = self.layout_regions();
+        let (max_x, max_y) = self.scroll_limits(&regions);
+        self.scroll_x = if self.config.word_wrap || !self.scroll_x.is_finite() {
+            0.0
+        } else {
+            self.scroll_x.clamp(0.0, max_x)
+        };
+        self.scroll_y = if self.scroll_y.is_finite() {
+            self.scroll_y.clamp(0.0, max_y)
+        } else {
+            0.0
+        };
+    }
+
+    /// Set a clamped document-space origin.
+    pub fn set_scroll(&mut self, scroll_x: f64, scroll_y: f64) {
+        self.needs_layout = true;
+        self.scroll_x = if scroll_x.is_finite() {
+            scroll_x.max(0.0)
+        } else {
+            0.0
+        };
+        self.scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        self.clamp_scroll_to_extents();
+    }
+
+    /// Applies incremental wheel/trackpad scroll deltas `(delta_x, delta_y)`.
+    pub fn scroll_by(&mut self, delta_x: f64, delta_y: f64) {
+        self.set_scroll(self.scroll_x + delta_x, self.scroll_y + delta_y);
+    }
+
+    /// Scrolls smoothly just enough to bring the primary caret into the visible code viewport.
+    pub fn ensure_primary_caret_visible(&mut self, text_cache: &mut TextLayoutCache) {
+        let Some(caret) = self.primary_caret_rect(text_cache) else {
+            return;
+        };
+        let regions = self.layout_regions();
+        if caret.y < regions.code_rect.y {
+            let delta = f64::from(caret.y - regions.code_rect.y);
+            self.set_scroll(self.scroll_x, self.scroll_y + delta);
+        } else if caret.y + caret.height > regions.code_rect.y + regions.code_rect.height {
+            let delta = f64::from(
+                (caret.y + caret.height) - (regions.code_rect.y + regions.code_rect.height),
+            );
+            self.set_scroll(self.scroll_x, self.scroll_y + delta);
+        }
+        let code_left = regions.code_rect.x + self.config.code_padding_left;
+        let code_right = regions.code_rect.x + regions.code_rect.width - 8.0;
+        if !self.config.word_wrap && code_right > code_left {
+            if caret.x < code_left {
+                let delta = f64::from(caret.x - code_left);
+                self.set_scroll(self.scroll_x + delta, self.scroll_y);
+            } else if caret.x + caret.width > code_right {
+                let delta = f64::from((caret.x + caret.width) - code_right);
+                self.set_scroll(self.scroll_x + delta, self.scroll_y);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Search Wiring
+    // ------------------------------------------------------------------------
+    /// Installs a search query (literal or linear NFA regex) on the embedded [`SearchSession`].
+    pub fn set_search_query(&mut self, query: SearchQuery) -> Result<(), RegexError> {
+        self.search.set_query(query)?;
+        self.needs_layout = true;
+        self.background.cancel_search();
+        Ok(())
+    }
+
+    /// Jumps to and selects the next search match after the primary caret.
+    pub fn find_next_match(&mut self, text_cache: &mut TextLayoutCache) -> bool {
+        let from = self.selection().primary().to();
+        let Some(hit) = self.search.find_next(&self.rope, from) else {
+            return false;
+        };
+        self.unfold_and_select(hit.start, hit.end, text_cache);
+        true
+    }
+
+    /// Jumps to and selects the previous search match before the primary caret.
+    pub fn find_prev_match(&mut self, text_cache: &mut TextLayoutCache) -> bool {
+        let from = self.selection().primary().from();
+        let Some(hit) = self.search.find_prev(&self.rope, from) else {
+            return false;
+        };
+        self.unfold_and_select(hit.start, hit.end, text_cache);
+        true
+    }
+
+    fn unfold_and_select(&mut self, from: usize, to: usize, text_cache: &mut TextLayoutCache) {
+        self.cancel_preedit();
+        self.ide.completion = None;
+        self.ide.snippet = SnippetSession::default();
+        let rope_ref = self.rope().clone();
+        let delta = self.viewport.update_folds_anchored(|folds| {
+            folds.unfold_containing(&rope_ref, from);
+            folds.unfold_containing(&rope_ref, to);
+        });
+        self.scroll_y = (self.scroll_y + delta).max(0.0);
+        self.publish_folds();
+        self.clamp_scroll_to_extents();
+        self.set_selection(SelectionSet::single(SelectionRange::new(from, to)));
+        self.ensure_primary_caret_visible(text_cache);
+    }
+}
+fn decimal_digits(mut n: usize) -> usize {
+    let mut digits = 1usize;
+    while n >= 10 {
+        n /= 10;
+        digits += 1;
+    }
+    digits
+}

@@ -44,6 +44,59 @@ impl Tokens {
             })
         })
     }
+    pub(super) fn in_range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = HighlightSpan> + '_ {
+        let first = self
+            .chunks
+            .partition_point(|c| c.base + c.spans.last().unwrap().end <= range.start);
+        self.chunks[first..]
+            .iter()
+            .take_while(move |c| c.base < range.end)
+            .flat_map(|c| {
+                c.spans.iter().map(|s| HighlightSpan {
+                    start: c.base + s.start,
+                    end: c.base + s.end,
+                    ..*s
+                })
+            })
+            .skip_while(move |s| s.end <= range.start)
+            .take_while(move |s| s.start < range.end)
+    }
+    // Shared chunks contain at most 128 tokens. Charge one step per chunk
+    // and copy only the two partial chunks on the edges of a reused range.
+    pub(super) async fn reuse(
+        &mut self,
+        source: &Self,
+        bytes: std::ops::Range<usize>,
+        meter: &super::Meter,
+    ) {
+        let first = source
+            .chunks
+            .partition_point(|c| c.base + c.spans.last().unwrap().end <= bytes.start);
+        for c in source.chunks[first..]
+            .iter()
+            .take_while(|c| c.base < bytes.end)
+        {
+            meter.work().await;
+            if c.base >= bytes.start && c.base + c.spans.last().unwrap().end <= bytes.end {
+                self.chunks.push(c.clone());
+            } else {
+                for span in c.spans.iter() {
+                    let start = c.base + span.start;
+                    let end = c.base + span.end;
+                    if start >= bytes.start && end <= bytes.end {
+                        self.push(HighlightSpan {
+                            start,
+                            end,
+                            ..*span
+                        });
+                    }
+                }
+            }
+        }
+    }
     pub(super) fn flat(&self) -> &[HighlightSpan] {
         self.flat.get_or_init(|| self.iter().collect())
     }

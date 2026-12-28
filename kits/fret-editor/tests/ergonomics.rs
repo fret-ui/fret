@@ -10,11 +10,22 @@ fn folded_100k_scroll_skips_hidden_layers_and_allocates_nothing() {
     view.folds_mut()
         .fold_all((0..100_000).step_by(10).map(|i| FoldRange::new(i, i + 5)));
     let mut layer = RangeSetBuilder::new();
-    layer.add(8, 27, Decoration::syntax(Color::WHITE));
-    layer.add_point(4, Decoration::line_highlight(Color::BLACK));
-    doc.add_decoration_layer(layer.build());
+    layer.add(
+        8,
+        27,
+        Decoration::syntax(fret_editor::palette_color(Color::WHITE)),
+    );
+    layer.add_point(4, fret_editor::line_highlight(Color::BLACK));
+    let layers = [layer.build()];
     doc.set_selection(SelectionSet::single(SelectionRange::new(27, 8)));
-    doc.project_viewport(&mut view, 0., 600.);
+    view.project(
+        doc.rope(),
+        doc.revision(),
+        0.,
+        600.,
+        &layers,
+        doc.selection(),
+    );
     assert_eq!(view.total_lines(), 50_001);
     assert_eq!(view.marks().len(), 1);
     assert_eq!(view.marks()[0].line_index, 6);
@@ -24,7 +35,14 @@ fn folded_100k_scroll_skips_hidden_layers_and_allocates_nothing() {
     assert_eq!(view.slot_for_line(6).unwrap().y_offset(), 20.);
     let info = allocation_counter::measure(|| {
         for i in 0..200 {
-            doc.project_viewport(&mut view, ((i * 19737) % 50001) as f64 * 20., 600.);
+            view.project(
+                doc.rope(),
+                doc.revision(),
+                ((i * 19737) % 50001) as f64 * 20.,
+                600.,
+                &layers,
+                doc.selection(),
+            );
             for (slot, row) in view.slots().zip(view.window_lines()) {
                 assert_eq!(slot.line_index(), view.folds().visible_line_to_doc(row));
                 assert_eq!(view.folds().doc_line_to_visible(slot.line_index()), row);
@@ -41,10 +59,10 @@ fn fold_remap_and_in_place_toggle() {
     let mut v = VirtualLineViewport::default();
     v.folds_mut().fold_all([
         FoldRange::new(2, 4),
-        FoldRange::new(1, 3),
+        FoldRange::new(1, 4),
         FoldRange::new(5, 5),
     ]);
-    doc.project_viewport(&mut v, 0., 200.);
+    v.project(doc.rope(), doc.revision(), 0., 200., &[], doc.selection());
     assert_eq!(v.total_lines(), 3);
     let old = doc.rope().clone();
     let inverse = doc.insert_text("xx\n", 0).unwrap();
@@ -55,10 +73,14 @@ fn fold_remap_and_in_place_toggle() {
     );
     assert!(v.folds_mut().unfold_containing(doc.rope(), 8));
     v.folds_mut().toggle_fold(FoldRange::new(1, 6));
-    doc.project_viewport(&mut v, 0., 200.);
+    v.project(doc.rope(), doc.revision(), 0., 200., &[], doc.selection());
     assert_eq!(v.total_lines(), 2);
     v.folds_mut().toggle_fold(FoldRange::new(1, 6));
-    doc.project_viewport(&mut v, 0., 200.);
+    v.project(doc.rope(), doc.revision(), 0., 200., &[], doc.selection());
+    assert_eq!(v.total_lines(), 5);
+    assert!(v.folds().is_line_hidden(4));
+    v.folds_mut().unfold_all();
+    v.project(doc.rope(), doc.revision(), 0., 200., &[], doc.selection());
     assert_eq!(v.total_lines(), 7);
 }
 
@@ -105,7 +127,7 @@ fn pairs_comments_and_newlines() {
     let source = "  a\r\n  b";
     let mut doc = EditorDocument::from_text(source);
     doc.set_selection(SelectionSet::caret(3));
-    doc.add_cursor_at(8, None);
+    doc.set_selection(doc.selection().add_cursor_at(doc.rope(), 8, None));
     let before = doc.selection().clone();
     doc.toggle_line_comment("//", 1).unwrap();
     assert_eq!(doc.rope().to_string(), "  // a\r\n  // b");
@@ -136,7 +158,7 @@ fn pairs_comments_and_newlines() {
 fn fret_tokens_and_state_convergence() {
     let mut seen = Vec::new();
     let line = r#"@fret(1) export component Box(w: 12dp, h: 100%, gap: 0.5fr, bg: #ffd, color: $Ui.text) f"{n}" // end"#;
-    FretTokenizer.tokenize_line(line, 0, &mut |r, k| seen.push((&line[r], k)));
+    FretGrammar.tokenize_line(line, 0, &mut |t| seen.push((&line[t.range()], t.kind)));
     use HighlightTokenKind::*;
     for pair in [
         ("@fret", Directive),
@@ -153,28 +175,19 @@ fn fret_tokens_and_state_convergence() {
         assert!(seen.contains(&pair), "{pair:?}");
     }
     let mut rope = Rope::from("let a\nlet b\n*/\nlet c\nlet d");
-    let mut cache = HighlightState::default();
-    let style = FretTokenizer::decoration;
-    cache.rebuild(&rope, &FretTokenizer, style);
-    for (s, expected) in [("/*", 3), ("x", 1), ("x\n", 2)] {
+    for s in ["/*", "x", "x\n"] {
         let edit = ChangeSet::from_edits(rope.len_bytes(), [TextEdit::insert(0, s)]).unwrap();
+        let old = rope.clone();
         rope.apply_change_set(&edit).unwrap();
-        assert_eq!(
-            cache.apply_change_desc(&rope, edit.desc(), &FretTokenizer, style),
-            expected
-        );
-        let mut fresh = HighlightState::default();
-        fresh.rebuild(&rope, &FretTokenizer, style);
-        assert!(cache.decorations().iter().eq(fresh.decorations().iter()));
+        check_incremental(&old, &rope, edit.desc());
     }
 }
 
 #[test]
 fn disjoint_edits_and_raw_fences_inside_comments() {
     let mut rope = Rope::from("/*\nr\"abc\"\n*/\nlet a\nlet b\nlet c\nlet d");
-    let mut cache = HighlightState::default();
-    cache.rebuild(&rope, &FretTokenizer, FretTokenizer::decoration);
-    assert_eq!(cache.fingerprint(1), Some(1));
+    let old = rope.clone();
+    assert_ne!(FretGrammar.tokenize_line("/*", 0, &mut |_| {}), 0);
     let a = rope.line_start_byte(3).unwrap();
     let edit = ChangeSet::from_edits(
         rope.len_bytes(),
@@ -185,18 +198,7 @@ fn disjoint_edits_and_raw_fences_inside_comments() {
     )
     .unwrap();
     rope.apply_change_set(&edit).unwrap();
-    assert_eq!(
-        cache.apply_change_desc(
-            &rope,
-            edit.desc(),
-            &FretTokenizer,
-            FretTokenizer::decoration
-        ),
-        3
-    );
-    let mut fresh = HighlightState::default();
-    fresh.rebuild(&rope, &FretTokenizer, FretTokenizer::decoration);
-    assert!(cache.decorations().iter().eq(fresh.decorations().iter()));
+    check_incremental(&old, &rope, edit.desc());
 }
 
 #[test]
@@ -227,7 +229,7 @@ fn hidden_edits_preserve_measured_rows_and_anchor() {
     let mut view = VirtualLineViewport::default();
     view.folds_mut().toggle_fold(FoldRange::new(1, 3));
     view.set_line_height_anchored(2, 45.);
-    doc.project_viewport(&mut view, 85., 20.);
+    view.project(doc.rope(), doc.revision(), 85., 20., &[], doc.selection());
     let old = doc.rope().clone();
     doc.set_selection(SelectionSet::caret(old.line_start_byte(2).unwrap()));
     let inverse = doc.insert_text("hidden\n", 1).unwrap();
@@ -235,7 +237,7 @@ fn hidden_edits_preserve_measured_rows_and_anchor() {
         view.apply_change_desc(&old, doc.rope(), &inverse.desc().invert(), doc.revision()),
         0.
     );
-    doc.project_viewport(&mut view, 85., 20.);
+    view.project(doc.rope(), doc.revision(), 85., 20., &[], doc.selection());
     assert_eq!(view.slot_for_line(5).unwrap().height(), 45.);
     assert_eq!(view.visible_lines(), 3..4);
 }
@@ -265,25 +267,28 @@ fn edit_rope(old: &Rope, edits: impl IntoIterator<Item = TextEdit<'static>>) -> 
 }
 
 #[test]
-fn fold_exclusive_body_end_survives_deletions() {
+fn fold_last_line_identity_maps_through_deletions() {
     for (source, last, from, to, expect) in [
-        ("H\nB\nT\nU", 1, 2, 4, None),
-        ("H\nB\nC\nT", 2, 2, 6, None),
-        ("H\nB\nC\nT", 2, 4, 6, Some(1)),
-        ("H\r\nB\r\nT", 1, 3, 6, None),
-        ("H\r\nB\r\nC\r\nT", 2, 6, 9, Some(1)),
-        ("H\nB", 1, 2, 3, None),
-        ("H\nB\nC", 2, 4, 5, Some(1)),
+        ("H\nB\nT\nU", 1, 2, 4, Some(1)),
+        ("H\nB\nC\nT", 2, 2, 6, Some(1)),
+        ("H\nB\nC\nT", 2, 4, 6, Some(2)),
+        ("H\r\nB\r\nT", 1, 3, 6, Some(1)),
+        ("H\r\nB\r\nC\r\nT", 2, 6, 9, Some(2)),
+        ("H\nB", 1, 2, 3, Some(1)),
+        ("H\nB\nC", 2, 4, 5, Some(2)),
         ("H\nB\n", 2, 2, 4, Some(1)),
     ] {
         let old = Rope::from(source);
         let (new, edit) = edit_rope(&old, [TextEdit::delete(from, to)]);
-        let mut f = FoldMap::default();
+        let mut f = FoldTree::default();
         f.toggle_fold(FoldRange::new(0, last));
         f.apply_change_desc(&old, &new, edit.desc());
         assert_eq!(f.ranges().next().map(|r| r.end_line), expect, "{source:?}");
         if let Some(at) = new.to_string().find('T') {
-            assert!(!f.is_line_hidden(new.byte_to_line(at)));
+            assert_eq!(
+                f.is_line_hidden(new.byte_to_line(at)),
+                new.byte_to_line(at) <= expect.unwrap()
+            );
         }
     }
 }
@@ -352,13 +357,13 @@ fn anchored_folds_preserve_intra_line_offset_and_noop_measurements() {
     assert_eq!(v.slot_for_line(3).unwrap().y_offset(), 20.);
     assert!(!v.folds_mut().unfold_containing(&r, 6));
     assert_eq!(v.extents().line_height(1), 45.);
-    assert_eq!(v.update_folds_anchored(FoldMap::unfold_all), 40.);
+    assert_eq!(v.update_folds_anchored(FoldTree::unfold_all), 40.);
     assert_eq!(v.extents().line_height(3), 45.);
 }
 
 #[test]
 fn adjacent_100k_deletions_share_surviving_crlf_neighbors() {
-    for (prefix, suffix, caret) in [("x", "", 1), ("x\r", "\ny", 1)] {
+    for (prefix, suffix, caret) in [("x", "", 1), ("x\r", "\ny", 3)] {
         let source = format!("{prefix}{}{suffix}", "a".repeat(100_000));
         let rope = Rope::from(source.as_str());
         let edit = SearchOptions::default()
@@ -436,46 +441,52 @@ fn pair_commands_respect_combining_closers_escapes_and_prefix_spaces() {
     }
 }
 
-fn check_incremental(
-    old: &Rope,
-    new: &Rope,
-    desc: &ChangeDesc,
-    style: impl Fn(HighlightTokenKind) -> Decoration,
-) -> usize {
-    let mut cache = HighlightState::default();
-    let mut fresh = HighlightState::default();
-    cache.rebuild(old, &FretTokenizer, &style);
-    let visited = cache.apply_change_desc(new, desc, &FretTokenizer, &style);
-    fresh.rebuild(new, &FretTokenizer, &style);
-    for i in 0..=new.line_count() {
-        assert_eq!(cache.fingerprint(i), fresh.fingerprint(i), "line {i}");
-    }
-    assert!(cache.decorations().iter().eq(fresh.decorations().iter()));
-    visited
+fn check_incremental(old: &Rope, new: &Rope, desc: &ChangeDesc) -> usize {
+    let StepResult::Done(mut previous) =
+        SyntaxStepper::new(old, &FretGrammar).step(StepBudget::UNLIMITED)
+    else {
+        panic!()
+    };
+    previous.map(new, desc);
+    let mut stepper = SyntaxStepper::refresh(new, std::sync::Arc::new(FretGrammar), Some(previous));
+    let mut scanned = 0;
+    let sliced = loop {
+        let step = stepper.step(StepBudget::new(128, 4096, 4096));
+        scanned += stepper.last_work().max_lines;
+        if let StepResult::Done(pass) = step {
+            break pass;
+        }
+    };
+    let StepResult::Done(full) = SyntaxStepper::new(new, &FretGrammar).step(StepBudget::UNLIMITED)
+    else {
+        panic!()
+    };
+    assert_eq!(sliced.spans(), full.spans());
+    assert_eq!(sliced.folds(), full.folds());
+    scanned
 }
-
 #[test]
 fn cancelling_crlf_seams_and_exclusive_point_ends_match_full_rebuild() {
     let old = Rope::from("a\rb\n/*\r\nz");
     let (new, edit) = edit_rope(&old, [TextEdit::insert(2, "\n"), TextEdit::delete(7, 8)]);
-    check_incremental(&old, &new, edit.desc(), FretTokenizer::decoration);
-    let mut reference = HighlightState::default();
-    reference.rebuild(&new, &FretTokenizer, FretTokenizer::decoration);
+    check_incremental(&old, &new, edit.desc());
+    let mut state = 0;
     assert_eq!(
-        [0, 1, 2, 3].map(|i| reference.fingerprint(i).unwrap()),
-        [0, 0, 1, 1]
+        [0, 1, 2, 3].map(|i| {
+            state = FretGrammar.tokenize_line(&new.line_text(i).unwrap(), state, &mut |_| {});
+            state != 0
+        }),
+        [false, false, true, true]
     );
     let old = Rope::from("a\nb\nc");
     let (new, edit) = edit_rope(&old, [TextEdit::insert(0, "x")]);
-    for style in [
-        Decoration::line_highlight(Color::WHITE),
-        Decoration::inlay("test", Color::BLACK, Color::WHITE),
-    ] {
-        assert_eq!(
-            check_incremental(&old, &new, edit.desc(), |_| style.clone()),
-            1
-        );
-    }
+    assert_eq!(check_incremental(&old, &new, edit.desc()), 1);
+    let mut points = RangeSetBuilder::new();
+    points.add_point(
+        2,
+        Decoration::inlay("test", Default::default(), Default::default()),
+    );
+    assert_eq!(points.build().map(edit.desc()).iter().next().unwrap().0, 3);
 }
 
 #[test]
@@ -488,9 +499,34 @@ fn hundred_thousand_line_sparse_and_dense_multi_hunk_work_bounds() {
                 .step_by(stride)
                 .map(|i| TextEdit::insert(2 * i, "let ")),
         );
-        let visited = check_incremental(&old, &new, edit.desc(), FretTokenizer::decoration);
-        assert_eq!(visited, if stride == 2 { new.line_count() } else { 1000 });
+        let visited = check_incremental(&old, &new, edit.desc());
+        assert_eq!(visited, 100_000 / stride);
     }
+}
+
+#[test]
+fn sparse_refresh_skips_structurally_independent_prefix_and_suffix() {
+    let old = Rope::from_text(&"let item = 123;\n".repeat(100_000));
+    let at = old.line_start_byte(75_000).unwrap() + 4;
+    let (new, edit) = edit_rope(&old, [TextEdit::insert(at, "renamed_")]);
+    let StepResult::Done(mut previous) =
+        SyntaxStepper::new(&old, &FretGrammar).step(StepBudget::UNLIMITED)
+    else {
+        panic!()
+    };
+    previous.map(&new, edit.desc());
+    let mut worker = SyntaxStepper::refresh(&new, std::sync::Arc::new(FretGrammar), Some(previous));
+    let StepResult::Done(result) = worker.step(StepBudget::new(1, 64, 16_384)) else {
+        panic!("unchanged rows exhausted the step budget")
+    };
+    assert_eq!(worker.last_work().max_lines, 1);
+    assert!(worker.last_work().max_bytes <= 32);
+    let StepResult::Done(full) = SyntaxStepper::new(&new, &FretGrammar).step(StepBudget::UNLIMITED)
+    else {
+        panic!()
+    };
+    assert!(result.iter_spans().eq(full.iter_spans()));
+    assert_eq!(result.folds(), full.folds());
 }
 
 #[test]
@@ -498,7 +534,7 @@ fn lexical_boundaries_nested_format_and_generic_brackets() {
     use HighlightTokenKind::*;
     let line = r##"#ff00gg #12345 100sec 1e5 1.2u64 1_200u64 cond ? $ui.accent:other $ui["accent"] $pkg::Ui.a"##;
     let mut tokens = Vec::new();
-    FretTokenizer.tokenize_line(line, 0, &mut |r, k| tokens.push((&line[r], k)));
+    FretGrammar.tokenize_line(line, 0, &mut |t| tokens.push((&line[t.range()], t.kind)));
     for bad in ["#ff00gg", "#12345", "100sec", "1e5", "1.2u64"] {
         assert!(tokens.contains(&(bad, DiagnosticError)));
     }
@@ -518,11 +554,11 @@ fn lexical_boundaries_nested_format_and_generic_brackets() {
         assert_eq!(find_matching_bracket(&r, end, end), Some(0));
         let mut state = 0;
         for part in expr.lines() {
-            state = FretTokenizer.tokenize_line(part, state, &mut |_, k| assert_eq!(k, String));
+            state = FretGrammar.tokenize_line(part, state, &mut |t| assert_eq!(t.kind, String));
         }
         assert_eq!(state, 0);
     }
-    let state = |s| FretTokenizer.tokenize_line(s, 0, &mut |_, _| {});
+    let state = |s| FretGrammar.tokenize_line(s, 0, &mut |_| {});
     assert_ne!(state("f\"{"), state("f\"{("));
     let r = Rope::from("a < b && b > c");
     for at in [2, 11] {

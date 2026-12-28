@@ -6,15 +6,19 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Hostless rich-text selection, caret and IME geometry for Fret"
+description = "Hostless code editor views and mounted rich-text geometry for Fret"
 readme = "README.md"
 exclude = ["/tests/"]
 
 [dependencies]
+fret-editor-core.workspace = true
 fret-core.workspace = true
 fret-render.workspace = true
 
 [dev-dependencies]
+fret-a11y.workspace = true
+fret-cpu.workspace = true
+png.workspace = true
 allocation-counter.workspace = true
 fret-core = { workspace = true, features = ["bundled-fonts"] }
 

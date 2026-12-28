@@ -1,10 +1,12 @@
 use std::ops::Range;
 
+use fret_editor::fret_editor_core::{
+    ChangeSet, EditorDocument, HistoryGroupKind, LinearRegex, RegexCaptures, RegexOptions,
+    RegexScratch, Rope, ScanOutcome, SearchOptions, SearchQuery, SearchSession, SelectionRange,
+    SelectionSet, TextEdit,
+};
 use fret_editor::{
-    ActivePreedit, ChangeSet, EditorDocument, HistoryGroupKind, LinearRegex, RegexCaptures,
-    RegexOptions, RegexScratch, Rope, ScanOutcome, SearchOptions, SearchQuery, SearchSession,
-    SelectionRange, SelectionSet, TextEdit, WindowedImeRequest, WindowedImeSnapshot,
-    WindowedProjectionConfig,
+    ActivePreedit, EditorView, WindowedImeRequest, WindowedImeSnapshot, WindowedProjectionConfig,
 };
 use fret_render::Rect;
 
@@ -353,7 +355,7 @@ pub fn editor_engine(input: &[u8]) -> Option<EditorEngineReport> {
 
     let mut report = EditorEngineReport::default();
     let initial = build_multi_leaf_seed_text();
-    let mut doc = EditorDocument::from_text(&initial);
+    let mut doc = EditorView::from_text(&initial);
     let mut reference = initial;
     let mut undo_stack: Vec<String> = Vec::new();
     let mut redo_stack: Vec<String> = Vec::new();

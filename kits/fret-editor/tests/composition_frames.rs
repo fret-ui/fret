@@ -1,25 +1,25 @@
 use fret_core::text::{TextLayoutCache, Utf16Range};
 use fret_editor::{
-    ActivePreedit, ChangeSet, EditorAffinity, EditorSurfaceConfig, EditorSurfaceTheme,
-    EditorViewportSurface, FoldRange, HistoryGroupKind, Rope, SelectionRange, SelectionSet,
-    TextEdit, WindowedImeRequest, WindowedImeSnapshot, WindowedProjectionConfig,
+    ActivePreedit, ChangeSet, EditorTheme, EditorView, EditorViewConfig, FoldRange,
+    HistoryGroupKind, Rope, SelectionRange, SelectionSet, TextEdit, VisualAffinity,
+    WindowedImeRequest, WindowedImeSnapshot, WindowedProjectionConfig,
 };
 use fret_render::{DrawList, Rect};
 use std::ops::Range;
 
 const BOUNDS: Rect = Rect::new(0., 0., 540., 160.);
 
-fn surface(text: &str) -> EditorViewportSurface {
-    EditorViewportSurface::new(
+fn surface(text: &str) -> EditorView {
+    EditorView::new(
         text,
-        EditorSurfaceConfig::default().with(|c| {
+        EditorViewConfig::default().with(|c| {
             c.show_minimap = false;
             c.show_gutter = false;
         }),
-        EditorSurfaceTheme::dark(),
+        EditorTheme::dark(),
     )
 }
-fn select(s: &mut EditorViewportSurface, range: Range<usize>) {
+fn select(s: &mut EditorView, range: Range<usize>) {
     s.apply_change_set(
         &ChangeSet::empty(s.rope().len_bytes()),
         SelectionSet::single(SelectionRange::new(range.start, range.end)),
@@ -28,7 +28,7 @@ fn select(s: &mut EditorViewportSurface, range: Range<usize>) {
     )
     .unwrap();
 }
-fn draw(s: &mut EditorViewportSurface, cache: &mut TextLayoutCache) -> DrawList {
+fn draw(s: &mut EditorView, cache: &mut TextLayoutCache) -> DrawList {
     let mut out = DrawList::new();
     s.paint(BOUNDS, 1., cache, &mut out);
     out
@@ -51,15 +51,17 @@ fn preview_runs_glyphs_cancel_commit_and_undo_share_the_same_splice() {
         select(&mut s, range.clone());
         let initial = draw(&mut s, &mut cache);
         let reference = draw(&mut surface(expected), &mut cache);
-        let revision = s.document().revision();
+        let revision = s.revision();
         for pass in 0..2 {
-            s.ime_set_preedit(Some(ActivePreedit::new(range.start, "zz", 2..2)));
+            s.ime_set_preedit(Some(ActivePreedit::new(range.start, "zz", 2..2)))
+                .unwrap();
             draw(&mut s, &mut cache);
-            s.ime_set_preedit(Some(ActivePreedit::new(range.start, "X", 1..1)));
+            s.ime_set_preedit(Some(ActivePreedit::new(range.start, "X", 1..1)))
+                .unwrap();
             assert_eq!(s.active_preedit().unwrap().replace_range(), range);
             let preview = draw(&mut s, &mut cache);
             assert_eq!(preview.glyphs(), reference.glyphs());
-            assert_eq!(s.document().revision(), revision);
+            assert_eq!(s.revision(), revision);
             assert_eq!(s.rope(), text);
             let end_line = s.rope().byte_to_line(range.end);
             for line in 1..=end_line {
@@ -83,13 +85,13 @@ fn preview_runs_glyphs_cancel_commit_and_undo_share_the_same_splice() {
                 0..s.rope().line_content_range(end_line).unwrap().end
             );
             assert_eq!(
-                s.byte_rect(range.end, EditorAffinity::Downstream, &mut cache)
+                s.byte_rect(range.end, VisualAffinity::Downstream, &mut cache)
                     .unwrap()
                     .x,
                 ime.caret_rect().x
             );
             if pass == 0 {
-                s.ime_set_preedit(None);
+                s.ime_set_preedit(None).unwrap();
                 assert_frame(&initial, &draw(&mut s, &mut cache));
                 assert_eq!(s.project_windowed_ime(&mut cache).window_text(), text);
             } else {
@@ -142,7 +144,8 @@ fn conflicting_edit_rejects_late_commit_and_restores_user_folds() {
     let mut s = surface("alpha\nbeta\ngamma\ndelta");
     s.toggle_fold_range(FoldRange::new(2, 3));
     select(&mut s, 2..8);
-    s.ime_set_preedit(Some(ActivePreedit::new(2, "X", 1..1)));
+    s.ime_set_preedit(Some(ActivePreedit::new(2, "X", 1..1)))
+        .unwrap();
     assert!(s.viewport().folds().is_line_hidden(1));
     let generation = s.composition_generation();
     let edit = ChangeSet::from_edits(s.rope().len_bytes(), [TextEdit::replace(0, 1, "Z")]).unwrap();
@@ -156,11 +159,12 @@ fn conflicting_edit_rejects_late_commit_and_restores_user_folds() {
     assert!(s.active_preedit().is_none());
     assert!(!s.viewport().folds().is_line_hidden(1));
     assert!(s.viewport().folds().is_line_hidden(3));
-    let rev = s.document().revision();
+    let rev = s.revision();
     assert!(!s.ime_commit_for_generation(generation, "stale", 2).unwrap());
-    assert_eq!(s.document().revision(), rev);
+    assert_eq!(s.revision(), rev);
     assert_eq!(s.rope(), "Zlpha\nbeta\ngamma\ndelta");
-    s.ime_set_preedit(Some(ActivePreedit::new(11, "Y", 1..1)));
+    s.ime_set_preedit(Some(ActivePreedit::new(11, "Y", 1..1)))
+        .unwrap();
     assert!(s.ime_commit("Y", 3).unwrap());
     assert_eq!(s.rope(), "Zlpha\nbeta\nY\ndelta");
 }
@@ -184,7 +188,7 @@ fn prepared_frame_survives_alternate_slices_and_lru_pressure() {
     s.prepare_frame(BOUNDS, &mut cache);
     for byte in [49000, 23000, 40000] {
         assert!(
-            s.byte_rect(byte, EditorAffinity::Downstream, &mut cache)
+            s.byte_rect(byte, VisualAffinity::Downstream, &mut cache)
                 .is_some()
         );
     }
@@ -222,14 +226,16 @@ fn moving_a_composition_restores_the_previous_paragraph_and_handles_empty_suffix
     let mut cache = TextLayoutCache::with_bundled_fonts();
     s.ime_set_preedit(Some(
         ActivePreedit::new(1, "Q", 1..1).with_replace_range(1..6),
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         draw(&mut s, &mut cache).glyphs(),
         draw(&mut surface("aQf\nghi\njkl"), &mut cache).glyphs()
     );
     s.ime_set_preedit(Some(
         ActivePreedit::new(9, "X", 1..1).with_replace_range(9..15),
-    ));
+    ))
+    .unwrap();
     assert_eq!(
         draw(&mut s, &mut cache).glyphs(),
         draw(&mut surface("abc\ndef\ngX"), &mut cache).glyphs()
@@ -238,10 +244,10 @@ fn moving_a_composition_restores_the_previous_paragraph_and_handles_empty_suffix
     assert_eq!(projection.ime().window_text(), "abc\ndef\ngX");
     assert_eq!(projection.runs().last().unwrap().rope_bytes, 8..15);
     assert_eq!(
-        s.byte_rect(15, EditorAffinity::Downstream, &mut cache),
+        s.byte_rect(15, VisualAffinity::Downstream, &mut cache),
         Some(projection.ime().caret_rect())
     );
-    s.ime_set_preedit(None);
+    s.ime_set_preedit(None).unwrap();
     assert_eq!(
         s.project_windowed_ime(&mut cache).window_text(),
         "abc\ndef\nghi\njkl"
@@ -266,18 +272,28 @@ fn standalone_snapshot_resolves_reverse_selection_and_clamps_grapheme_edges() {
 #[test]
 fn composition_generations_isolate_direct_late_and_empty_commits() {
     let mut s = surface("abc");
-    let a = s.ime_begin_or_update(ActivePreedit::new(0, "A", 1..1));
-    s.ime_set_preedit(None);
+    let a = s
+        .ime_begin_or_update(ActivePreedit::new(0, "A", 1..1))
+        .unwrap();
+    s.ime_set_preedit(None).unwrap();
     assert!(s.ime_commit("新", 1).unwrap());
     assert_eq!(s.rope(), "新abc");
     assert!(!s.ime_commit_for_generation(a, "late", 2).unwrap());
-    let a = s.ime_begin_or_update(ActivePreedit::new(3, "A", 1..1));
-    s.ime_set_preedit(None);
-    let b = s.ime_begin_or_update(ActivePreedit::new(3, "B", 1..1));
+    let a = s
+        .ime_begin_or_update(ActivePreedit::new(3, "A", 1..1))
+        .unwrap();
+    s.ime_set_preedit(None).unwrap();
+    let b = s
+        .ime_begin_or_update(ActivePreedit::new(3, "B", 1..1))
+        .unwrap();
     assert_ne!(a, b);
     assert!(!s.ime_commit_for_generation(a, "late", 3).unwrap());
     assert_eq!(s.active_preedit().unwrap().text, "B");
-    assert_eq!(s.ime_begin_or_update(ActivePreedit::new(3, "", 0..0)), b);
+    assert_eq!(
+        s.ime_begin_or_update(ActivePreedit::new(3, "", 0..0))
+            .unwrap(),
+        b
+    );
     assert!(s.ime_commit_for_generation(b, "好", 4).unwrap());
     assert!(!s.ime_commit_for_generation(b, "duplicate", 5).unwrap());
     assert_eq!(s.rope(), "新好abc");
@@ -290,10 +306,12 @@ fn explicit_insertion_supersedes_selection_and_previous_replacement() {
         let mut s = surface("abc");
         select(&mut s, 1..2);
         if update {
-            s.ime_begin_or_update(ActivePreedit::new(1, "Y", 1..1));
+            s.ime_begin_or_update(ActivePreedit::new(1, "Y", 1..1))
+                .unwrap();
             assert_eq!(s.project_windowed_ime(&mut cache).window_text(), "aYc");
         }
-        s.ime_begin_or_update(ActivePreedit::new(1, "X", 1..1).with_replace_range(1..1));
+        s.ime_begin_or_update(ActivePreedit::new(1, "X", 1..1).with_replace_range(1..1))
+            .unwrap();
         assert_eq!(s.project_windowed_ime(&mut cache).window_text(), "aXbc");
         assert_eq!(
             draw(&mut s, &mut cache).glyphs(),
@@ -335,7 +353,8 @@ fn crlf_join_marks_a_whole_break_without_repeating_the_suffix() {
     for (doc, range, pre) in [("aX\nb", 1..2, "\r"), ("a\rXb", 2..3, "\n")] {
         let mut s = surface(doc);
         select(&mut s, range.clone());
-        s.ime_begin_or_update(ActivePreedit::new(range.start, pre, 1..1));
+        s.ime_begin_or_update(ActivePreedit::new(range.start, pre, 1..1))
+            .unwrap();
         let frame = draw(&mut s, &mut cache);
         let projection = s.project_windowed_a11y(&mut cache);
         let ime = projection.ime();
@@ -379,7 +398,8 @@ fn preedit_visual_runs_partition_raw_bytes_and_use_per_row_geometry() {
         }));
         select(&mut s, 1..2);
         let cursor = text.len() / 2;
-        s.ime_begin_or_update(ActivePreedit::new(1, text, cursor..cursor));
+        s.ime_begin_or_update(ActivePreedit::new(1, text, cursor..cursor))
+            .unwrap();
         s.paint(
             Rect::new(0., 0., 86., 300.),
             1.,
@@ -426,10 +446,11 @@ fn hover_maps_suffix_tokens_back_to_original_bytes() {
     let mut s = surface("abc SELECT xyz");
     let mut cache = TextLayoutCache::with_bundled_fonts();
     select(&mut s, 4..10);
-    s.ime_begin_or_update(ActivePreedit::new(4, "猫", 3..3));
+    s.ime_begin_or_update(ActivePreedit::new(4, "猫", 3..3))
+        .unwrap();
     draw(&mut s, &mut cache);
     let rect = s
-        .byte_rect(12, EditorAffinity::Downstream, &mut cache)
+        .byte_rect(12, VisualAffinity::Downstream, &mut cache)
         .unwrap();
     let (token, bounds) = s
         .hovered_token_rect([rect.x + 0.1, rect.y + rect.height / 2.], &mut cache)
@@ -446,17 +467,18 @@ fn composing_on_a_hidden_line_temporarily_reveals_it_even_when_empty() {
         select(&mut s, 2..2);
         s.toggle_fold_range(FoldRange::new(0, 2));
         assert!(s.viewport().folds().is_line_hidden(1));
-        s.ime_begin_or_update(ActivePreedit::new(2, pre, 0..0));
+        s.ime_begin_or_update(ActivePreedit::new(2, pre, 0..0))
+            .unwrap();
         draw(&mut s, &mut cache);
         assert!(!s.viewport().folds().is_line_hidden(1));
         let caret = s.primary_caret_rect(&mut cache).unwrap();
         assert!(
             caret.y
-                > s.byte_rect(0, EditorAffinity::Downstream, &mut cache)
+                > s.byte_rect(0, VisualAffinity::Downstream, &mut cache)
                     .unwrap()
                     .y
         );
-        s.ime_set_preedit(None);
+        s.ime_set_preedit(None).unwrap();
         assert_eq!(
             s.viewport().folds().ranges().collect::<Vec<_>>(),
             [FoldRange::new(0, 2)]
@@ -466,7 +488,7 @@ fn composing_on_a_hidden_line_temporarily_reveals_it_even_when_empty() {
 
 #[test]
 fn scrolled_replacement_matches_committed_glyphs_carets_and_hits() {
-    use fret_editor::{EditorSurfaceHit, InlayHint, InlayHintKind};
+    use fret_editor::{EditorViewHit, InlayHint, InlayHintKind};
     let mut cache = TextLayoutCache::with_bundled_fonts();
     let tail = "0".repeat(12000);
     for (pre, with_hint) in [("中文\t", false), ("中文\t", true), ("中\n文\t", true)] {
@@ -487,14 +509,16 @@ fn scrolled_replacement_matches_committed_glyphs_carets_and_hits() {
             }
         }
         select(&mut preview, 6..12);
-        preview.ime_begin_or_update(ActivePreedit::new(6, pre, 0..0));
+        preview
+            .ime_begin_or_update(ActivePreedit::new(6, pre, 0..0))
+            .unwrap();
         draw(&mut preview, &mut cache);
         draw(&mut committed, &mut cache);
         for offset in [600, 1200, 2400] {
             let reference = committed
                 .byte_rect(
                     committed_start + offset,
-                    EditorAffinity::Downstream,
+                    VisualAffinity::Downstream,
                     &mut cache,
                 )
                 .unwrap();
@@ -506,14 +530,14 @@ fn scrolled_replacement_matches_committed_glyphs_carets_and_hits() {
             let actual = preview
                 .byte_rect(
                     original_start + offset,
-                    EditorAffinity::Downstream,
+                    VisualAffinity::Downstream,
                     &mut cache,
                 )
                 .unwrap();
             let expected = committed
                 .byte_rect(
                     committed_start + offset,
-                    EditorAffinity::Downstream,
+                    VisualAffinity::Downstream,
                     &mut cache,
                 )
                 .unwrap();
@@ -527,7 +551,7 @@ fn scrolled_replacement_matches_committed_glyphs_carets_and_hits() {
                 (&mut committed, committed_start),
             ] {
                 assert!(
-                    matches!(s.hit_test(pos, &mut cache), EditorSurfaceHit::Text { byte, .. } if byte == base + offset)
+                    matches!(s.hit_test(pos, &mut cache), EditorViewHit::Text { byte, .. } if byte == base + offset)
                 );
             }
             let visible = |frame: &DrawList| {

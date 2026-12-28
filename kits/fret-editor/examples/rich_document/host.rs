@@ -6,9 +6,9 @@ use fret_core::{
     layout::{AlignItems, FlexDirection, LayoutPass, Length, ViewportMetrics},
     text::{FontStyle, FontWeight, RichText, TextLayoutCache, TextSpan, grapheme_floor},
 };
-use fret_editor::{
-    EditorAffinity, EditorError, EditorGeometry, EditorGeometryBuilder, EditorLayoutRevision,
-    EditorLeafKey, EditorPosition, EditorRange,
+use fret_editor::mounted_leaf::{
+    EditorAffinity, EditorError, EditorLayoutRevision, EditorLeafKey, EditorPosition, EditorRange,
+    MountedLeafGeometry, MountedLeafGeometryBuilder,
 };
 use fret_render::{Affine2d, PixelSnap};
 
@@ -173,11 +173,15 @@ impl Host {
             .unwrap()
     }
 
-    pub fn layout(&mut self) -> Result<EditorGeometry, EditorError> {
+    pub fn layout(&mut self) -> Result<MountedLeafGeometry, EditorError> {
         self.layout_at(480.0, 1.0)
     }
 
-    pub fn layout_at(&mut self, width: f32, scale: f32) -> Result<EditorGeometry, EditorError> {
+    pub fn layout_at(
+        &mut self,
+        width: f32,
+        scale: f32,
+    ) -> Result<MountedLeafGeometry, EditorError> {
         let mut preview = self.document.clone();
         if let Some(preedit) = &self.preedit {
             preview.replace(BODY, preedit.replacement.clone(), &preedit.text)?;
@@ -230,7 +234,8 @@ impl Host {
         );
 
         self.generation += 1;
-        let mut builder = EditorGeometryBuilder::new(EditorLayoutRevision::new(self.generation));
+        let mut builder =
+            MountedLeafGeometryBuilder::new(EditorLayoutRevision::new(self.generation));
         builder.push_text(TITLE, &tree, first, &mut self.cache)?;
         let snap = PixelSnap::new(scale, Affine2d::IDENTITY)
             .ok_or(EditorError::InvalidGeometry(mention))?;

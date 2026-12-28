@@ -319,6 +319,44 @@ pub trait SyntaxProvider: fmt::Debug + Send + Sync {
     }
 }
 
+/// Reusable built-in delimiter scan buffers. Custom grammar matchers retain
+/// their own matching semantics.
+#[derive(Default)]
+pub struct BracketScratch {
+    text: String,
+    stack: Vec<(char, usize)>,
+}
+impl fmt::Debug for BracketScratch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BracketScratch").finish_non_exhaustive()
+    }
+}
+impl BracketScratch {
+    /// Match at a source byte, keeping temporary storage across queries.
+    pub fn find(
+        &mut self,
+        grammar: &dyn SyntaxProvider,
+        rope: &Rope,
+        byte: usize,
+        radius: usize,
+    ) -> Option<usize> {
+        let Some(language) = grammar.streaming_language() else {
+            return grammar.matching_bracket(rope, byte, radius);
+        };
+        grammar_matching_bracket(
+            grammar,
+            rope,
+            BracketMatchQuery {
+                byte,
+                radius,
+                allow_generic_angles: language == BuiltInLanguage::Fret,
+                initial_state: 0,
+            },
+            &mut self.text,
+            &mut self.stack,
+        )
+    }
+}
 /// Query parameters for reusable zero-allocation bracket matching.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BracketMatchQuery {
@@ -498,6 +536,7 @@ fn default_extract_structural_folds<G: SyntaxProvider + ?Sized>(
         initial_state,
         &meter,
         false,
+        None,
     ))
     .folds
 }
@@ -2238,10 +2277,20 @@ pub enum StepResult<T> {
     /// Final output.
     Done(T),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LexicalCheckpoint {
+    independent: bool,
+    incoming: u64,
+    outgoing: u64,
+    header: usize,
+}
+
 /// Output in absolute document coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxPassResult {
     pub(crate) snapshot: Rope,
+    language: &'static str,
+    checkpoints: Arc<Vec<Option<LexicalCheckpoint>>>,
     spans: Tokens,
     folds: Vec<StructuralFold>,
 }
@@ -2259,7 +2308,23 @@ impl SyntaxPassResult {
     pub fn folds(&self) -> &[StructuralFold] {
         &self.folds
     }
-    pub(crate) fn map(&mut self, rope: &Rope, desc: &ChangeDesc) {
+    /// Surviving tokens in a document interval, without flattening the pass.
+    pub fn spans_in(&self, range: Range<usize>) -> impl Iterator<Item = HighlightSpan> + '_ {
+        self.spans.in_range(range)
+    }
+    /// Rebase the publication and invalidate lexical checkpoints on touched rows.
+    /// Supply the descriptor from this result's snapshot to `rope`.
+    pub fn map(&mut self, rope: &Rope, desc: &ChangeDesc) {
+        let mut next = vec![None; rope.line_count()];
+        if let Some(runs) = desc.line_runs(&self.snapshot, rope, false) {
+            let (mut old, mut new) = (0, 0);
+            for (a, b) in runs {
+                next[new..b.start].copy_from_slice(&self.checkpoints[old..a.start]);
+                (old, new) = (a.end, b.end);
+            }
+            next[new..].copy_from_slice(&self.checkpoints[old..]);
+        }
+        self.checkpoints = Arc::new(next);
         self.spans = self.spans.map(desc);
         crate::fold::remap_folds(&mut self.folds, &self.snapshot, rope, desc, |f| {
             &mut f.range
@@ -2274,14 +2339,58 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
     mut state: u64,
     meter: &Meter,
     keep_tokens: bool,
+    previous: Option<&SyntaxPassResult>,
 ) -> SyntaxPassResult {
+    let mut checkpoints = Vec::new();
     let mut scanner = provider.fold_scanner();
     let mut spans = Tokens::default();
-    for line in lines.start..lines.end.min(rope.line_count()) {
-        meter.begin_line().await;
+    let mut remaining = lines.start..lines.end.min(rope.line_count());
+    while let Some(line) = remaining.next() {
+        let fresh = scanner.at_boundary();
+        // Copy blocks of structurally independent rows directly, including
+        // their token chunks. No rope contents or lexer callbacks are needed.
+        if fresh && let Some(pass) = previous {
+            let mut end = line;
+            let mut next = state;
+            while end < remaining.end
+                && end - line < 128
+                && let Some(c) = pass.checkpoints[end]
+                && c.independent
+                && c.incoming == next
+            {
+                next = c.outgoing;
+                end += 1;
+            }
+            if end > line {
+                meter.work().await;
+                let start_byte = rope.line_start_byte(line).unwrap();
+                let end_byte = rope.line_start_byte(end).unwrap_or(rope.len_bytes());
+                spans.reuse(&pass.spans, start_byte..end_byte, meter).await;
+                checkpoints.extend_from_slice(&pass.checkpoints[line..end]);
+                state = next;
+                remaining.start = end;
+                meter.offset.store(end_byte, Relaxed);
+                meter.processed.store(end, Relaxed);
+                continue;
+            }
+        }
         let range = rope.line_content_range(line).unwrap();
         let bytes = Bytes::tree(rope, range.clone(), meter);
-        let mut header = 0;
+        let incoming = state;
+        // Unchanged rows are reusable only after the incoming state converges.
+        // Fold scanners can be stateful across disjoint edits. Replay their events
+        // under the step budget without sending cached rows through the lexer.
+        let cached = previous.and_then(|pass| {
+            pass.checkpoints[line]
+                .filter(|c| c.incoming == state)
+                .map(|c| (pass, c))
+        });
+        if cached.is_some() {
+            meter.work().await;
+        } else {
+            meter.begin_line().await;
+        }
+        let mut header = cached.map_or(0, |(_, c)| c.header);
         while matches!(bytes.get(header), Some(b' ' | b'\t')) {
             bytes.visit(header).await;
             header += 1;
@@ -2297,6 +2406,29 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
             provider.line_comment(),
             !provider.bracket_pairs().is_empty(),
         );
+        if let Some((pass, checkpoint)) = cached {
+            for span in pass.spans.in_range(range.clone()) {
+                meter.work().await;
+                let local = HighlightSpan {
+                    start: span.start - range.start,
+                    end: span.end - range.start,
+                    ..span
+                };
+                scanner.token(line, local, bytes.char_at(local.start).unwrap());
+                spans.push(span);
+            }
+            state = checkpoint.outgoing;
+            scanner.end(line, state);
+            checkpoints.push(Some(LexicalCheckpoint {
+                independent: fresh && scanner.at_boundary(),
+                ..checkpoint
+            }));
+            meter
+                .offset
+                .store(rope.line_range(line).unwrap().end, Relaxed);
+            meter.processed.store(line + 1, Relaxed);
+            continue;
+        }
         let mut last = 0;
         let mut emit = |mut span: HighlightSpan| {
             if span.start < last
@@ -2366,6 +2498,14 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
             meter.work().await;
         }
         scanner.end(line, state);
+        if keep_tokens {
+            checkpoints.push(Some(LexicalCheckpoint {
+                independent: fresh && scanner.at_boundary(),
+                incoming,
+                outgoing: state,
+                header,
+            }));
+        }
         meter.processed.store(line + 1, Relaxed);
     }
     let ordered = scanner.finish();
@@ -2375,6 +2515,8 @@ async fn scan_pass<G: SyntaxProvider + ?Sized>(
         folds.push(fold);
     }
     SyntaxPassResult {
+        language: provider.id(),
+        checkpoints: Arc::new(checkpoints),
         snapshot: rope.clone(),
         spans,
         folds,
@@ -2402,9 +2544,41 @@ impl<'a> SyntaxStepper<'a> {
         let total_lines = rope.line_count();
         let snapshot = rope.clone();
         let task = Box::pin(async move {
-            scan_pass(&snapshot, provider, 0..total_lines, 0, &work, true).await
+            scan_pass(&snapshot, provider, 0..total_lines, 0, &work, true, None).await
         });
         Self {
+            task,
+            meter,
+            total_lines,
+            used: StepBudget::new(0, 0, 0),
+        }
+    }
+    /// Refresh a remapped publication using an owned grammar. Only changed
+    /// lines and lines whose incoming lexical state changed are re-lexed.
+    pub fn refresh(
+        rope: &Rope,
+        provider: Arc<dyn SyntaxProvider>,
+        previous: Option<SyntaxPassResult>,
+    ) -> SyntaxStepper<'static> {
+        let meter = Arc::new(Meter::default());
+        let work = meter.clone();
+        let total_lines = rope.line_count();
+        let snapshot = rope.clone();
+        let task = Box::pin(async move {
+            let previous =
+                previous.filter(|p| p.language == provider.id() && p.snapshot == snapshot);
+            scan_pass(
+                &snapshot,
+                provider.as_ref(),
+                0..total_lines,
+                0,
+                &work,
+                true,
+                previous.as_ref(),
+            )
+            .await
+        });
+        SyntaxStepper {
             task,
             meter,
             total_lines,

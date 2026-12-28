@@ -5,8 +5,9 @@ use fret_core::{
     text::{TextLayoutCache, TextStyle},
 };
 use fret_editor::{
-    CHUNK_SIZE, ChangeDesc, ChangeError, ChangeSet, ChangeSpec, Decoration, EditorTransaction,
-    MapAssoc, RangeEntry, RangeSetBuilder, TextEdit, UnderlineStyle, ViewportProjection,
+    CHUNK_SIZE, ChangeDesc, ChangeError, ChangeSet, ChangeSpec, Decoration, EditOrigin,
+    HistoryPolicy, MapAssoc, RangeEntry, RangeSetBuilder, SelectionRange, SelectionSet, TextEdit,
+    Transaction, UnderlineStyle, ViewportProjection,
 };
 use fret_render::{Color, DrawList};
 
@@ -62,8 +63,8 @@ fn change_desc_compose_and_map_pos_laws_hold_across_500_random_triples() {
         // 2. Exact homomorphism for every surviving position + containment envelope for replaced ones.
         for pos in 0..=len0 {
             for (assoc, reset) in [
-                (MapAssoc::Before, MapAssoc::BeforeReset),
-                (MapAssoc::After, MapAssoc::AfterReset),
+                (MapAssoc::Before, MapAssoc::Before),
+                (MapAssoc::After, MapAssoc::After),
             ] {
                 let stepped = c2.map_pos(c1.map_pos(pos, assoc), assoc);
                 if let Some(surviving) = c12.map_pos_opt(pos, reset) {
@@ -114,17 +115,17 @@ fn change_desc_map_pos_opt_resets_on_deletion_and_preserves_insertions() {
     assert_eq!(desc.new_length(), 11);
 
     // Pure insertion at 3 is NOT a deletion: Reset modes keep exact mapped offset.
-    assert_eq!(desc.map_pos_opt(3, MapAssoc::BeforeReset), Some(3));
-    assert_eq!(desc.map_pos_opt(3, MapAssoc::AfterReset), Some(7));
+    assert_eq!(desc.map_pos_opt(3, MapAssoc::Before), Some(3));
+    assert_eq!(desc.map_pos_opt(3, MapAssoc::After), Some(7));
 
     // Deletion 6..9 (mapped to offset 10):
-    assert_eq!(desc.map_pos_opt(6, MapAssoc::BeforeReset), Some(10));
-    assert_eq!(desc.map_pos_opt(6, MapAssoc::AfterReset), None);
-    assert_eq!(desc.map_pos_opt(7, MapAssoc::BeforeReset), None);
-    assert_eq!(desc.map_pos_opt(8, MapAssoc::AfterReset), None);
-    assert_eq!(desc.map_pos_opt(9, MapAssoc::BeforeReset), None);
-    assert_eq!(desc.map_pos_opt(9, MapAssoc::AfterReset), Some(10));
-    assert_eq!(desc.map_pos_opt(10, MapAssoc::AfterReset), Some(11));
+    assert_eq!(desc.map_pos_opt(6, MapAssoc::Before), Some(10));
+    assert_eq!(desc.map_pos_opt(6, MapAssoc::After), None);
+    assert_eq!(desc.map_pos_opt(7, MapAssoc::Before), None);
+    assert_eq!(desc.map_pos_opt(8, MapAssoc::After), None);
+    assert_eq!(desc.map_pos_opt(9, MapAssoc::Before), None);
+    assert_eq!(desc.map_pos_opt(9, MapAssoc::After), Some(10));
+    assert_eq!(desc.map_pos_opt(10, MapAssoc::After), Some(11));
 }
 
 #[test]
@@ -167,13 +168,11 @@ fn change_set_apply_compose_and_invert_round_trip_utf8_and_cjk() {
     assert_eq!(composed.apply(doc0).unwrap(), doc2);
     assert_eq!(composed.invert(doc0).unwrap().apply(&doc2).unwrap(), doc0);
 
-    let tx = EditorTransaction::new(composed)
-        .with_selection(4..12)
-        .with_user_event("input.replace")
-        .with_add_to_history(true);
-    assert_eq!(tx.selection(), Some(4..12));
-    assert_eq!(tx.user_event(), Some("input.replace"));
-    assert!(tx.add_to_history());
+    let tx = Transaction::new(composed, EditOrigin::UserInput, 0)
+        .with_selection(SelectionSet::single(SelectionRange::new(4, 12)));
+    assert_eq!(tx.selection().unwrap().primary().range(), 4..12);
+    assert_eq!(tx.origin(), EditOrigin::UserInput);
+    assert!(matches!(tx.history_policy(), HistoryPolicy::RecordSeparate));
 }
 
 #[test]
@@ -183,10 +182,24 @@ fn range_set_structural_arc_sharing_and_viewport_query_parity_at_10k_ranges() {
     for i in 0..COUNT {
         let start = i * 12;
         let dec = match i % 4 {
-            0 => Decoration::syntax(Color::from_srgb8(100, 180, 255, 255)),
-            1 => Decoration::wavy_underline(Color::from_srgb8(239, 68, 68, 255)),
-            2 => Decoration::dotted_underline(Color::from_srgb8(245, 158, 11, 255)),
-            _ => Decoration::inlay(": u32", Color::BLACK, Color::WHITE),
+            0 => Decoration::syntax(fret_editor::palette_color(Color::from_srgb8(
+                100, 180, 255, 255,
+            ))),
+            1 => Decoration::wavy_underline(fret_editor::palette_color(Color::from_srgb8(
+                239, 68, 68, 255,
+            ))),
+            2 => {
+                let mut d = Decoration::syntax(fret_editor::palette_color(Color::from_srgb8(
+                    245, 158, 11, 255,
+                )));
+                d.paint.underline = Some(fret_editor::UnderlineStyle::Dotted);
+                d
+            }
+            _ => Decoration::inlay(
+                ": u32",
+                fret_editor::palette_color(Color::WHITE),
+                fret_editor::palette_color(Color::BLACK),
+            ),
         };
         if i % 4 == 3 {
             builder.add_point(start, dec);
@@ -244,11 +257,11 @@ fn range_set_structural_arc_sharing_and_viewport_query_parity_at_10k_ranges() {
         24_000,
         24_100,
         |_, _, _| false,
-        &[RangeEntry::new(
-            24_010,
-            24_040,
-            Decoration::dashed_underline(Color::WHITE),
-        )],
+        &[RangeEntry::new(24_010, 24_040, {
+            let mut d = Decoration::syntax(fret_editor::palette_color(Color::WHITE));
+            d.paint.underline = Some(fret_editor::UnderlineStyle::Dashed);
+            d
+        })],
     );
     let shared_update = set.shared_chunk_count(&updated);
     assert!(
@@ -270,23 +283,31 @@ fn steady_state_viewport_projection_and_paint_incur_zero_heap_allocations() {
         builder.add(
             line_start,
             line_start + 3,
-            Decoration::syntax(Color::from_srgb8(192, 132, 252, 255)),
+            Decoration::syntax(fret_editor::palette_color(Color::from_srgb8(
+                192, 132, 252, 255,
+            ))),
         );
         if line % 10 == 0 {
             builder.add(
                 line_start + 15,
                 line_start + 28,
-                Decoration::wavy_underline(Color::from_srgb8(239, 68, 68, 255)),
+                Decoration::wavy_underline(fret_editor::palette_color(Color::from_srgb8(
+                    239, 68, 68, 255,
+                ))),
             );
             builder.add_point(
                 line_start,
-                Decoration::line_highlight(Color::from_srgb8(239, 68, 68, 24)),
+                fret_editor::line_highlight(Color::from_srgb8(239, 68, 68, 24)),
             );
         }
         if line % 15 == 0 {
             builder.add_point(
                 line_start + 12,
-                Decoration::inlay(": i32", Color::from_srgb8(40, 44, 52, 220), Color::WHITE),
+                Decoration::inlay(
+                    ": i32",
+                    fret_editor::palette_color(Color::WHITE),
+                    fret_editor::palette_color(Color::from_srgb8(40, 44, 52, 220)),
+                ),
             );
         }
     }
@@ -464,17 +485,28 @@ fn viewport_projection_clears_empty_or_oob_windows_and_filters_half_open_points(
     let mut builder = RangeSetBuilder::new();
     builder.add_point(
         0,
-        Decoration::line_highlight(Color::from_srgb8(10, 20, 30, 255)),
+        fret_editor::line_highlight(Color::from_srgb8(10, 20, 30, 255)),
     );
     builder.add_point(
         line1_start,
-        Decoration::line_highlight(Color::from_srgb8(40, 50, 60, 255)),
+        fret_editor::line_highlight(Color::from_srgb8(40, 50, 60, 255)),
     );
     builder.add_point(
         line1_start,
-        Decoration::inlay(": l1", Color::BLACK, Color::WHITE),
+        Decoration::inlay(
+            ": l1",
+            fret_editor::palette_color(Color::WHITE),
+            fret_editor::palette_color(Color::BLACK),
+        ),
     );
-    builder.add_point(eof, Decoration::inlay(": eof", Color::BLACK, Color::WHITE));
+    builder.add_point(
+        eof,
+        Decoration::inlay(
+            ": eof",
+            fret_editor::palette_color(Color::WHITE),
+            fret_editor::palette_color(Color::BLACK),
+        ),
+    );
     let set = builder.build();
 
     let mut tree = UiTree::new();
@@ -534,8 +566,8 @@ fn many_distinct_visible_inlays_stay_zero_alloc_and_zero_reshape_beyond_32_slots
                 start + 7,
                 Decoration::inlay(
                     format!(": Type{i:02}"),
-                    Color::from_srgb8(40, 44, 52, 220),
-                    Color::WHITE,
+                    fret_editor::palette_color(Color::WHITE),
+                    fret_editor::palette_color(Color::from_srgb8(40, 44, 52, 220)),
                 ),
             );
         }

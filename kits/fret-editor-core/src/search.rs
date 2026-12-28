@@ -878,20 +878,52 @@ impl SearchSession {
         ranges: &[Range<usize>],
         max_matches: usize,
     ) {
+        let bytes = ranges
+            .iter()
+            .filter(|r| !r.is_empty() && r.start < rope.line_count())
+            .map(|r| {
+                rope.line_start_byte(r.start).unwrap_or(0)
+                    ..rope.line_start_byte(r.end).unwrap_or(rope.len_bytes())
+            });
+        self.sync_ranges(rope, revision, bytes, max_matches);
+    }
+    /// Scan ordered, disjoint visible source intervals, excluding synthetic text.
+    pub fn sync_byte_ranges(
+        &mut self,
+        rope: &Rope,
+        revision: u64,
+        ranges: &[Range<usize>],
+        max_matches: usize,
+    ) {
+        let valid = ranges.iter().filter(|r| {
+            r.start <= r.end
+                && rope.is_valid_cursor_boundary(r.start)
+                && rope.is_valid_cursor_boundary(r.end)
+        });
+        self.sync_ranges(rope, revision, valid.cloned(), max_matches);
+    }
+    fn sync_ranges(
+        &mut self,
+        rope: &Rope,
+        revision: u64,
+        ranges: impl Iterator<Item = Range<usize>> + Clone,
+        max_matches: usize,
+    ) {
         self.last_outcome = ScanOutcome::Complete;
         if !self.is_active() {
             return;
         }
         self.bind_snapshot(rope, Some(revision));
         let key = ScanKey::new(rope, revision, self.query_gen, max_matches);
-        if self.window_key.as_ref().is_some_and(|k| k.matches(&key)) && self.window_ranges == ranges
+        if self.window_key.as_ref().is_some_and(|k| k.matches(&key))
+            && self.window_ranges.iter().cloned().eq(ranges.clone())
         {
             self.last_outcome = self.window_outcome;
             return;
         }
         self.window_key = Some(key);
         self.window_ranges.clear();
-        self.window_ranges.extend_from_slice(ranges);
+        self.window_ranges.extend(ranges.clone());
         self.window_matches.clear();
         let indexed = self.complete_index_for(rope)
             && self
@@ -899,16 +931,12 @@ impl SearchSession {
                 .as_ref()
                 .is_some_and(LinearRegex::can_match_newline);
         let mut remaining = self.step_budget;
-        for lines in ranges {
+        for Range { start, end } in ranges {
             self.literal_scratch.continuation = None;
-            if lines.is_empty() || lines.start >= rope.line_count() {
-                continue;
-            }
-            let start = rope.line_start_byte(lines.start).unwrap_or(0);
-            let end = rope.line_start_byte(lines.end).unwrap_or(rope.len_bytes());
+            let final_range = end == rope.len_bytes();
             let mut visit = |m: SearchMatch| {
                 // An empty match at the next line start belongs to that line's window.
-                if m.start == end && lines.end < rope.line_count() {
+                if m.start == end && !final_range {
                     return true;
                 }
                 push_match(&mut self.window_matches, max_matches, m)
@@ -918,7 +946,7 @@ impl SearchSession {
                     .indexed_matches
                     .partition_point(|m| m.end <= start && m.start < start);
                 for &m in &self.indexed_matches[first..] {
-                    if m.start > end || (m.start == end && lines.end < rope.line_count()) {
+                    if m.start > end || (m.start == end && !final_range) {
                         break;
                     }
                     if !visit(m) {
@@ -930,7 +958,7 @@ impl SearchSession {
                 self.last_outcome = regex.scan_window(
                     rope,
                     start..end,
-                    lines.end >= rope.line_count(),
+                    final_range,
                     &mut self.regex_scratch,
                     remaining,
                     |caps| visit(caps.full_match().into()),
