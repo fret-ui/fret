@@ -1,6 +1,6 @@
 # ADR-0028: Arena-IR Compiler, Fused Post-LUT Linter, and Demand-Driven Query Engine
 
-- **Status**: Accepted
+- **Status**: Accepted (refined by [ADR-0032](./0032-intrinsic-schema-emit-firewall-and-pso-cache-abi.md))
 - **Date**: 2026-12-26
 
 ## Context & Decision Drivers

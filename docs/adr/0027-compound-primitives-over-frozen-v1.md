@@ -1,6 +1,6 @@
 # ADR-0027: Compose Skin Primitives Without New Language Syntax
 
-- **Status**: Accepted
+- **Status**: Accepted (amended by [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md))
 - **Date**: 2026-12-25
 
 ## Context & Decision Drivers

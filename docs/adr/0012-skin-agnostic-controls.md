@@ -1,6 +1,6 @@
 # ADR-0012: Bind Headless Controls Through Semantic Parts
 
-- **Status**: Accepted
+- **Status**: Accepted (amended by [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md) — controllers now bind via `@wire`, reserving `as export part` for skins/Mods)
 - **Date**: 2026-12-04
 
 ## Context & Decision Drivers

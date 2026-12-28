@@ -1,6 +1,6 @@
 # ADR-0003: Compile Revision-Selected Source into Verified Bundles
 
-- **Status**: Accepted
+- **Status**: Accepted (amended by [ADR-0028](./0028-arena-ir-compiler-and-query-engine.md) and [ADR-0032](./0032-intrinsic-schema-emit-firewall-and-pso-cache-abi.md))
 - **Date**: 2026-12-04
 
 ## Context & Decision Drivers

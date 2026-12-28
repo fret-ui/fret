@@ -18,10 +18,10 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| [ADR-0003](./0003-fret-source-model.md) | Compile Revision-Selected Source into Verified Bundles | Accepted |
-| [ADR-0004](./0004-single-node-cascade.md) | Resolve Pure-Static Skins and Visual State Locally | Accepted |
+| [ADR-0003](./0003-fret-source-model.md) | Compile Revision-Selected Source into Verified Bundles | Accepted (amended by ADR-0028, ADR-0032) |
+| [ADR-0004](./0004-single-node-cascade.md) | Resolve Pure-Static Skins and Visual State Locally | Accepted (amended by ADR-0029) |
 | [ADR-0005](./0005-keyed-reconciliation.md) | Reconcile Compatible Instances with the Two-Level Survivor Map | Accepted |
-| [ADR-0006](./0006-reactive-state.md) | Settle Typed Bindings with Explicit Ownership and Secret Taint | Accepted |
+| [ADR-0006](./0006-reactive-state.md) | Settle Typed Bindings with Explicit Ownership and Secret Taint | Accepted (amended by ADR-0029) |
 | [ADR-0007](./0007-lexical-themes.md) | Resolve Theme Contexts Through Lexical Scope | Accepted |
 | [ADR-0008](./0008-injected-localization.md) | Inject Catalog Formatting at the Host Boundary | Accepted |
 | [ADR-0009](./0009-asset-resolution.md) | Resolve Canonical Package Imports and Host Assets Separately | Accepted |
@@ -32,7 +32,7 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | ADR | Decision | Status |
 | --- | --- | --- |
 | [ADR-0011](./0011-host-settled-edits.md) | Let Hosts Settle Domain Edits and Undo | Accepted |
-| [ADR-0012](./0012-skin-agnostic-controls.md) | Bind Headless Controls Through Semantic Parts | Accepted |
+| [ADR-0012](./0012-skin-agnostic-controls.md) | Bind Headless Controls Through Semantic Parts | Accepted (amended by ADR-0029) |
 | [ADR-0013](./0013-retained-lifecycle.md) | Retire Interaction Before Visual Exit | Accepted |
 | [ADR-0014](./0014-keyed-virtualization.md) | Separate Item Identity from Reused Slots | Accepted |
 | [ADR-0015](./0015-incremental-layout.md) | Solve Incremental Layout Directly on the Retained Tree | Accepted |
@@ -51,8 +51,8 @@ interfaces, and the [implementation plan index](../plans/README.md) tracks rollo
 | [ADR-0023](./0023-measured-cache-admission.md) | Admit Retained Caches Against Measured Workloads | Accepted |
 | [ADR-0024](./0024-validated-tooling.md) | Share Compiler Diagnostics and Loader Verification | Accepted |
 | [ADR-0025](./0025-source-registries.md) | Distribute Reusable Components as Explicit Source Packages | Accepted |
-| [ADR-0027](./0027-compound-primitives-over-frozen-v1.md) | Compose Skin Primitives Without New Language Syntax | Accepted |
-| [ADR-0028](./0028-arena-ir-compiler-and-query-engine.md) | Arena-IR Compiler, Fused Post-LUT Linter, and Demand-Driven Query Engine | Accepted |
+| [ADR-0027](./0027-compound-primitives-over-frozen-v1.md) | Compose Skin Primitives Without New Language Syntax | Accepted (amended by ADR-0029) |
+| [ADR-0028](./0028-arena-ir-compiler-and-query-engine.md) | Arena-IR Compiler, Fused Post-LUT Linter, and Demand-Driven Query Engine | Accepted (refined by ADR-0032) |
 | [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md) | Pre-v0.1.0 `@fret(1)` Ergonomics and Controller/Mod Structural Decoupling | Accepted |
 | [ADR-0030](./0030-live-code-editor-surface-and-viewport-projection.md) | Live Virtualized Code Editor Surface and Viewport Projection | Accepted |
 | [ADR-0031](./0031-appearance-transitions-and-local-portal-containment.md) | Appearance Transition Snapping and Local Portal Containment | Accepted |

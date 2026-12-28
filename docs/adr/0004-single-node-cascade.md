@@ -1,6 +1,6 @@
 # ADR-0004: Resolve Pure-Static Skins and Visual State Locally
 
-- **Status**: Accepted
+- **Status**: Accepted (amended by [ADR-0029](./0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md))
 - **Date**: 2026-12-04
 
 ## Context & Decision Drivers
