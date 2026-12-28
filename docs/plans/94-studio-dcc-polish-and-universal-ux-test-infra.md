@@ -1,6 +1,6 @@
 # Plan 94 — Universal Automated UX Test Infrastructure & `@fret_ui/studio` DCC Polish Sweep
 
-**Status:** Planned (Scheduled under Route A after [Plan 91](./91-arena-ir-compiler-and-pre-v1-dsl-upgrade.md), Plan 92, and [Plan 93](./93-mature-live-code-editor.md))  
+**Status:** Completed (Merged to `main` — Part 1 4-Pillar Universal UX Test Infrastructure + Part 2 `@fret_ui/studio` DCC Workbench Polish, all 19 Studio legacy defects and `KNOWN_PUMP_ALLOCATION_DEFECTS` cleared, 260/260 `craft_oracle` and 160/160 RTX 4090 GPU goldens green)  
 **Specs:** [Component Craft Standards](../component-craft-standards.md), [Studio Visual Checklist](../studio-visual-checklist.md), [Core Contracts](../contracts.md), [ADR-0027](../adr/0027-compound-primitives-over-frozen-v1.md), [ADR-0029](../adr/0029-pre-v1-dsl-ergonomics-and-controller-wire-separation.md)
 
 ## Goal
