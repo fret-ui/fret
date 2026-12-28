@@ -819,6 +819,7 @@ impl BaseRuntime {
             .is_some();
         let was_requested = layers.requested_open;
         if layers.content != content {
+            layers.snap_clip_scroll_restore = None;
             layers.clear_snap_clip(tree);
             if let Some(previous) = layers.content {
                 if layers.retreat.applied {
@@ -867,6 +868,20 @@ impl BaseRuntime {
             false
         };
         if edge_geometry_changed {
+            if let Some(clip) = &layers.snap_clip
+                && clip.viewport_occ.is_live_in(tree)
+            {
+                let viewport = clip.viewport_occ.node;
+                let offset = tree.scroll_offset_f64(viewport);
+                if offset != [0.0; 2] {
+                    layers.snap_clip_scroll_restore = Some(SnapScrollRestore {
+                        viewport_occ: clip.viewport_occ,
+                        user_scroll_revision: tree.user_scroll_revision(viewport),
+                        offset,
+                        cap_applied_layout_revision: None,
+                    });
+                }
+            }
             layers.clear_snap_clip(tree);
         }
         if let Some(points) = &mut layers.snap_points
@@ -1635,6 +1650,7 @@ impl BaseRuntime {
                 tree.set_spring_load(target, None);
             }
             cancel_swipe(tree, &mut layers.swipe);
+            layers.snap_clip_scroll_restore = None;
             layers.clear_snap_clip(tree);
             if let Some(points) = &mut layers.snap_points {
                 points.pending = None;
@@ -2243,6 +2259,12 @@ impl Layers {
         if let Some(stale_rev) = self.snap_clip_remeasure_after {
             return tree.settled_layout_revision() != stale_rev;
         }
+        if let Some(restore) = self.snap_clip_scroll_restore
+            && let Some(cap_rev) = restore.cap_applied_layout_revision
+            && tree.settled_layout_revision() != cap_rev
+        {
+            return true;
+        }
         if let Some(clip) = &self.snap_clip {
             let viewport_changed = locate_scroll_viewport(tree, content, explicit_viewport)
                 .and_then(|node| tree.occupant_id(node))
@@ -2264,6 +2286,7 @@ impl Layers {
         presented: bool,
     ) {
         if self.snap_points.is_none() || !presented {
+            self.snap_clip_scroll_restore = None;
             self.clear_snap_clip(tree);
             return;
         }
@@ -2273,9 +2296,11 @@ impl Layers {
             .as_ref()
             .is_some_and(|clip| clip.side != side)
         {
+            self.snap_clip_scroll_restore = None;
             self.clear_snap_clip(tree);
         }
         if self.is_moving() {
+            self.snap_clip_scroll_restore = None;
             if let Some(clip) = &mut self.snap_clip {
                 clip.clear_viewport_cap(tree);
                 if let Some(content_occ) = tree.occupant_id(content) {
@@ -2296,10 +2321,12 @@ impl Layers {
             .as_ref()
             .map_or(1.0, |points| points.presented_fraction());
         if active >= 1.0 - 1e-4 {
+            self.snap_clip_scroll_restore = None;
             self.clear_snap_clip(tree);
             return;
         }
         let Some(viewport) = locate_scroll_viewport(tree, content, explicit_viewport) else {
+            self.snap_clip_scroll_restore = None;
             self.clear_snap_clip(tree);
             return;
         };
@@ -2308,14 +2335,34 @@ impl Layers {
         else {
             return;
         };
-        // If an existing clip was invalidated by authored style or viewport swap,
-        // release it and wait for one fresh unlocked layout pass before re-measuring.
-        if self
-            .snap_clip
-            .as_ref()
-            .is_some_and(|clip| clip.viewport_occ != viewport_occ || !clip.is_current(tree))
-        {
-            self.clear_snap_clip(tree);
+        if let Some(clip) = &self.snap_clip {
+            if clip.viewport_occ != viewport_occ {
+                self.snap_clip_scroll_restore = None;
+                self.clear_snap_clip(tree);
+            } else {
+                match clip.status(tree) {
+                    OverrideStatus::Applied => {}
+                    OverrideStatus::AuthoredUnchanged => {
+                        // Unrelated pseudo-state or animation updates can re-project the
+                        // unchanged authored sizing onto content/viewport. Re-apply the active
+                        // overrides in place without running an uncapped remeasure pass that
+                        // would clamp away the live scroll offset.
+                        clip.reapply_overrides(tree);
+                    }
+                    OverrideStatus::Invalidated => {
+                        let offset = tree.scroll_offset_f64(viewport);
+                        if offset != [0.0; 2] {
+                            self.snap_clip_scroll_restore = Some(SnapScrollRestore {
+                                viewport_occ,
+                                user_scroll_revision: tree.user_scroll_revision(viewport),
+                                offset,
+                                cap_applied_layout_revision: None,
+                            });
+                        }
+                        self.clear_snap_clip(tree);
+                    }
+                }
+            }
         }
         if let Some(stale_rev) = self.snap_clip_remeasure_after {
             if tree.settled_layout_revision() == stale_rev {
@@ -2380,6 +2427,17 @@ impl Layers {
             })
         });
         if clip.applied_snap == Some(active) && clip.is_current(tree) {
+            if let Some(restore) = self.snap_clip_scroll_restore
+                && let Some(cap_rev) = restore.cap_applied_layout_revision
+                && tree.settled_layout_revision() != cap_rev
+            {
+                self.snap_clip_scroll_restore = None;
+                if restore.viewport_occ == viewport_occ
+                    && tree.user_scroll_revision(viewport) == restore.user_scroll_revision
+                {
+                    let _ = tree.set_scroll_offset_for_reveal_f64(viewport, restore.offset);
+                }
+            }
             return;
         }
         let full_extent = clip.full_extent;
@@ -2468,6 +2526,13 @@ impl Layers {
             });
         }
         clip.applied_snap = Some(active);
+        if let Some(restore) = &mut self.snap_clip_scroll_restore {
+            if restore.viewport_occ == viewport_occ {
+                restore.cap_applied_layout_revision = Some(tree.settled_layout_revision());
+            } else {
+                self.snap_clip_scroll_restore = None;
+            }
+        }
     }
 }
 

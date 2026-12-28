@@ -348,6 +348,17 @@ pub(crate) fn scaled_pixels(step: f32, count: usize) -> f32 {
     (f64::from(step) * count as f64).min(f64::from(f32::MAX)) as f32
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OverrideStatus {
+    /// Live node still holds the controller's applied override value.
+    Applied,
+    /// Live node was reset to the exact unchanged authored value (e.g. by a style
+    /// re-projection on an unrelated pseudo-state change) and can be re-applied in place.
+    AuthoredUnchanged,
+    /// Occupant was retired or the authored value itself genuinely changed.
+    Invalidated,
+}
+
 #[derive(Debug)]
 pub(crate) struct LayoutOverride<T> {
     occupant: OccupantId,
@@ -392,15 +403,41 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
         });
     }
 
+    pub(crate) fn status(
+        &self,
+        tree: &UiTree,
+        field: impl Fn(&mut NodeStyle) -> &mut T,
+    ) -> OverrideStatus {
+        if !self.occupant.is_live_in(tree) {
+            return OverrideStatus::Invalidated;
+        }
+        let Some(mut style) = tree.style(self.occupant.node) else {
+            return OverrideStatus::Invalidated;
+        };
+        let current = *field(&mut style);
+        if current == self.applied {
+            OverrideStatus::Applied
+        } else if current == self.authored {
+            OverrideStatus::AuthoredUnchanged
+        } else {
+            OverrideStatus::Invalidated
+        }
+    }
+
     pub(crate) fn is_current(
         &self,
         tree: &UiTree,
         field: impl Fn(&mut NodeStyle) -> &mut T,
     ) -> bool {
-        self.occupant.is_live_in(tree)
-            && tree
-                .style(self.occupant.node)
-                .is_some_and(|mut style| *field(&mut style) == self.applied)
+        self.status(tree, field) == OverrideStatus::Applied
+    }
+
+    pub(crate) fn reapply(&self, tree: &mut UiTree, field: impl Fn(&mut NodeStyle) -> &mut T) {
+        if self.occupant.is_live_in(tree) {
+            let _ = tree
+                .node_mut(self.occupant.node)
+                .and_then(|mut node| node.edit_style(|style| *field(style) = self.applied));
+        }
     }
 
     pub(crate) fn clear(
@@ -421,6 +458,65 @@ impl<T: Copy + PartialEq> LayoutOverride<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_override_distinguishes_unchanged_authored_flush_from_invalidation() {
+        use fret_core::{
+            NodeKind,
+            layout::{AxisSizing, Length},
+        };
+
+        let mut tree = UiTree::new();
+        let node = tree.spawn(NodeKind::Box, Default::default());
+        let occ = tree.occupant_id(node).unwrap();
+        let authored = Some(AxisSizing::Fit);
+        let applied = Some(AxisSizing::Length(Length::Px(139.0)));
+        tree.node_mut(node)
+            .unwrap()
+            .edit_style(|style| style.h = authored)
+            .unwrap();
+
+        let mut slot = None;
+        LayoutOverride::apply(
+            &mut slot,
+            &mut tree,
+            Some(occ),
+            |style| &mut style.h,
+            applied,
+        );
+        let guard = slot.as_ref().unwrap();
+        assert_eq!(
+            guard.status(&tree, |style| &mut style.h),
+            OverrideStatus::Applied
+        );
+
+        // Simulate fret-data re-flushing the exact unchanged authored value.
+        tree.node_mut(node)
+            .unwrap()
+            .edit_style(|style| style.h = authored)
+            .unwrap();
+        assert_eq!(
+            guard.status(&tree, |style| &mut style.h),
+            OverrideStatus::AuthoredUnchanged
+        );
+        guard.reapply(&mut tree, |style| &mut style.h);
+        assert_eq!(
+            guard.status(&tree, |style| &mut style.h),
+            OverrideStatus::Applied
+        );
+        assert_eq!(tree.style(node).unwrap().h, applied);
+
+        // Simulate a genuine authored height change.
+        let changed = Some(AxisSizing::Length(Length::Px(240.0)));
+        tree.node_mut(node)
+            .unwrap()
+            .edit_style(|style| style.h = changed)
+            .unwrap();
+        assert_eq!(
+            guard.status(&tree, |style| &mut style.h),
+            OverrideStatus::Invalidated
+        );
+    }
 
     #[test]
     fn anchor_properties_resolve_inline_sides_and_preserve_host_defaults() {

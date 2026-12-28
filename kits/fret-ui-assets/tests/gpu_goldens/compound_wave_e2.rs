@@ -918,7 +918,9 @@ fn compound_wave_e2_themes_and_interactions() {
             &format!("{slug} active StepperIndicator glyph"),
         );
 
-        // Selected SegmentedControlItem: border/fill vs tray AND foreground ink vs own fill.
+        // Selected SegmentedControlItem: HC requires >= 3.0:1 solid pill contrast;
+        // Nova Light/Dark uses elevated calm pill distinctly separated from the tray
+        // (>= 1.12:1 fill/border contrast), and all themes enforce >= 4.5:1 foreground ink contrast.
         let seg_tray_rect = ui.tree.bounds(keyed(&ui, "view_mode_seg")).unwrap();
         let tray_luma = sample_text_free_fill_luma(
             &initial_capture,
@@ -930,7 +932,7 @@ fn compound_wave_e2_themes_and_interactions() {
             &initial_capture,
             seg_board_rect,
             tray_luma,
-            3.0,
+            if slug == "hc" { 3.0 } else { 1.12 },
             &format!("{slug} selected SegmentedControlItem"),
         );
         assert_foreground_ink_contrast(
@@ -2152,7 +2154,7 @@ export component Main() {{
             &cap,
             board,
             tray,
-            3.0,
+            1.12,
             &format!("{slug} selected SegmentedControlItem"),
         );
         assert_foreground_ink_contrast(

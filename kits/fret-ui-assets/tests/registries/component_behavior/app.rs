@@ -561,7 +561,7 @@ action test_submit() = "test.submit"
 "#,
             r#"
 button &before(key: "before", w: 70px, h: 28px, a11y_label: "Before")
-SegmentedControlRoot::<RowKey>(value: 1u64, calm: true) {
+SegmentedControlRoot::<RowKey>(value: 1u64) {
     SegmentedControlItem::<RowKey>(value: 1u64, label: "Preview")
     SegmentedControlItem::<RowKey>(value: 2u64, label: "Export", icon: $Icons.play)
 }

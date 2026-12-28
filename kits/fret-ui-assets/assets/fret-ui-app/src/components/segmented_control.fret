@@ -35,7 +35,6 @@ export component SegmentedControl(
         disabled: disabled,
         aria_invalid: aria_invalid,
         equal_width: equal_width,
-        calm: true,
         ...root,
     ) {
         export part root = root
@@ -56,7 +55,7 @@ export component SegmentedControl(
     }
 }
 
-skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = false) {
+skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
     ...InstantPressMotionSkin
     h: clamp(
         app_target(coarse, app_row_min_height($AppDensityTokens.control.segment_height)),
@@ -89,7 +88,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
         when .reduced_motion {
             bg: $AppTokens.surface.tab_active
             when !.focus_visible && !invalid && !.invalid {
-                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.border.input
+                border_color: $AppTokens.border.tab_active
             }
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -132,7 +131,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false, calm: Bool = f
     }
 }
 
-skin SegmentItemIndicatorSkin(invalid: Bool, calm: Bool = false) {
+skin SegmentItemIndicatorSkin(invalid: Bool) {
     w: 100% + 2 * $AppDensityTokens.control.pad_x + 2px
     h: 100% + 2 * $AppDensityTokens.control.pad_y + 2px
     anchor: .center
@@ -146,7 +145,7 @@ skin SegmentItemIndicatorSkin(invalid: Bool, calm: Bool = false) {
         when !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
             when !.focus_visible && !invalid && !.invalid {
-                border_color: calm ? $AppTokens.border.tab_active : $AppTokens.border.input
+                border_color: $AppTokens.border.tab_active
             }
             box_shadow: [
                 { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
@@ -168,8 +167,6 @@ context segmented_invalid: Bool = false
 
 context segmented_equal_width: Bool = false
 
-context segmented_calm: Bool = false
-
 export component SegmentedControlRoot<K>(
     inout? value: K?,
     default_value: K? = null,
@@ -178,7 +175,6 @@ export component SegmentedControlRoot<K>(
     disabled: Bool = false,
     aria_invalid: Bool = false,
     equal_width: Bool = false,
-    calm: Bool = false,
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::RadioGroup {
     event change(K?)
@@ -205,7 +201,6 @@ export component SegmentedControlRoot<K>(
         on change(key: next) => emit self::change(next)
         provide segmented_invalid: aria_invalid
         provide segmented_equal_width: equal_width
-        provide segmented_calm: calm
         slot
     }
 }
@@ -221,12 +216,11 @@ export component SegmentedControlItem<K>(
 ) wraps headless::RadioGroup::Item {
     consume segmented_invalid as group_invalid
     consume segmented_equal_width as equal_width
-    consume segmented_calm as calm
     let invalid = aria_invalid || group_invalid
     let contrast = $env.prefers_high_contrast || $AppTokens.contrast.high
     let minimum = app_target($env.pointer_coarse, 0dp)
     stack &seg(
-        skin: SegmentItemSkin(invalid: invalid, coarse: $env.pointer_coarse, calm: calm),
+        skin: SegmentItemSkin(invalid: invalid, coarse: $env.pointer_coarse),
         w: clamp(minimum, .fit, 100%),
         corner_smoothing: radii::radius_smoothing(),
         item_key: value,
@@ -242,7 +236,7 @@ export component SegmentedControlItem<K>(
         if !disabled {
             frame(
                 key: "segment_selection",
-                skin: SegmentItemIndicatorSkin(invalid: invalid, calm: calm),
+                skin: SegmentItemIndicatorSkin(invalid: invalid),
                 corner_smoothing: radii::radius_smoothing(),
             )
                 @wire(headless::RadioGroup::Indicator)

@@ -64,7 +64,7 @@ text_input &sibling(
     assert!(ui.pump(Duration::from_millis(32)).unwrap().motion_busy);
     let middle = thumb(&ui);
     assert!(start < middle.x);
-    assert!(opacity(&ui) > 0.0 && opacity(&ui) < 1.0);
+    assert_eq!(opacity(&ui), 1.0);
     let mid_bounds = visual(&ui, panel);
     gpu_only! { let mid_image = pixels::capture_with_renderer(&mut gpu, &ui); }
 
@@ -99,7 +99,12 @@ text_input &sibling(
         let reopened = pixels::capture_with_renderer(&mut gpu, &ui);
         let point = [center(full_panel)[0], full_panel.y + 16.0];
         let fully_open = pixels::at(&terminal_image, point);
-        assert_ne!(pixels::at(&mid_image, point), fully_open);
+        // Modal entrance scales without translucent ghost-bleed: interior pixels match
+        // the opaque terminal fill while the scaled panel silhouette differs mid-flight.
+        assert_eq!(pixels::at(&mid_image, point), fully_open);
+        assert!(
+            !pixels::region(&mid_image, full_panel).eq(pixels::region(&terminal_image, full_panel))
+        );
         assert_ne!(pixels::at(&exit_image, point), fully_open);
         assert_eq!(pixels::at(&reopened, point), fully_open);
         // The interactive modal owns the scrim again once it reopens. Compare

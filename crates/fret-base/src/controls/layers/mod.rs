@@ -6,7 +6,7 @@ mod projection;
 mod swipe;
 
 use crate::controls::props::{
-    AnchorProps, LayoutOverride, OPEN, TypedProps, pixel_property, value_props,
+    AnchorProps, LayoutOverride, OPEN, OverrideStatus, TypedProps, pixel_property, value_props,
 };
 use std::time::Duration;
 
@@ -482,6 +482,14 @@ struct PendingSnapRequest {
     state: SnapRequestState,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SnapScrollRestore {
+    viewport_occ: OccupantId,
+    user_scroll_revision: u64,
+    offset: [f64; 2],
+    cap_applied_layout_revision: Option<u64>,
+}
+
 #[derive(Debug)]
 struct SnapClip {
     side: PlacementSide,
@@ -515,18 +523,54 @@ impl SnapClip {
             .is_none_or(|lock| lock.is_current(tree, field))
     }
 
-    fn is_current(&self, tree: &UiTree) -> bool {
+    fn status(&self, tree: &UiTree) -> OverrideStatus {
+        if !self.viewport_occ.is_live_in(tree) {
+            return OverrideStatus::Invalidated;
+        }
         let field = Self::axis_field(self.side);
-        self.viewport_occ.is_live_in(tree)
-            && self.content_lock_current(tree)
-            && self
-                .viewport_size_cap
+        let statuses = [
+            self.content_size_lock
                 .as_ref()
-                .is_none_or(|cap| cap.is_current(tree, field))
-            && self
-                .viewport_margin_cap
+                .map_or(OverrideStatus::Applied, |lock| lock.status(tree, field)),
+            self.viewport_size_cap
                 .as_ref()
-                .is_none_or(|cap| cap.is_current(tree, |style| &mut style.margin))
+                .map_or(OverrideStatus::Applied, |cap| cap.status(tree, field)),
+            self.viewport_margin_cap
+                .as_ref()
+                .map_or(OverrideStatus::Applied, |cap| {
+                    cap.status(tree, |style| &mut style.margin)
+                }),
+        ];
+        if statuses.contains(&OverrideStatus::Invalidated) {
+            OverrideStatus::Invalidated
+        } else if statuses.contains(&OverrideStatus::AuthoredUnchanged) {
+            OverrideStatus::AuthoredUnchanged
+        } else {
+            OverrideStatus::Applied
+        }
+    }
+
+    fn is_current(&self, tree: &UiTree) -> bool {
+        self.status(tree) == OverrideStatus::Applied
+    }
+
+    fn reapply_overrides(&self, tree: &mut UiTree) {
+        let field = Self::axis_field(self.side);
+        if let Some(lock) = &self.content_size_lock
+            && lock.status(tree, field) == OverrideStatus::AuthoredUnchanged
+        {
+            lock.reapply(tree, field);
+        }
+        if let Some(cap) = &self.viewport_size_cap
+            && cap.status(tree, field) == OverrideStatus::AuthoredUnchanged
+        {
+            cap.reapply(tree, field);
+        }
+        if let Some(cap) = &self.viewport_margin_cap
+            && cap.status(tree, |style| &mut style.margin) == OverrideStatus::AuthoredUnchanged
+        {
+            cap.reapply(tree, |style| &mut style.margin);
+        }
     }
 
     fn clear_viewport_cap(&mut self, tree: &mut UiTree) {
@@ -765,6 +809,7 @@ pub(crate) struct Layers {
     edge_viewport: Option<[f32; 2]>,
     edge_font_size: Option<f32>,
     snap_clip_remeasure_after: Option<u64>,
+    snap_clip_scroll_restore: Option<SnapScrollRestore>,
     snap_points: Option<Box<SnapPoints>>,
     snap_clip: Option<Box<SnapClip>>,
     release: Option<SwipeRelease>,
@@ -831,6 +876,7 @@ impl Layers {
             edge_viewport: None,
             edge_font_size: None,
             snap_clip_remeasure_after: None,
+            snap_clip_scroll_restore: None,
             snap_points: None,
             snap_clip: None,
             release: None,

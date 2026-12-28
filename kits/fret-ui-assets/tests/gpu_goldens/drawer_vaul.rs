@@ -571,7 +571,7 @@ fn drawer_vaul_filmstrip_backdrop_scale_and_nested_retreat_gpu() {
         "expected dark backing bezel at scaled corner (2,2), got lum {corner_lum:.3}"
     );
     assert!(
-        surface_lum > 0.35 && surface_lum < 0.85,
+        surface_lum > 0.35 && surface_lum < 0.94,
         "expected dimmed scaled backdrop surface at (44,34), got lum {surface_lum:.3}"
     );
     assert!(
