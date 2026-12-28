@@ -1025,3 +1025,83 @@ pub(super) fn idle_flush_semantics_command_never_acquires_or_submits(
         "idle semantics changed GPU acquire or submit counts"
     );
 }
+
+#[test]
+fn native_custom_text_delivers_one_update_per_scroll_for_100k_lines() {
+    use crate::{TextSurfaceHostBridge, a11y::Accessibility, session::SurfaceCoordinates};
+    use fret_editor::{EditorView, SelectionSet};
+    struct App {
+        view: EditorView,
+        host: TextSurfaceHostBridge,
+    }
+    impl HostApp for App {
+        fn publish_custom_text_a11y(
+            &mut self,
+            _: SurfaceId,
+            ui: &HostedSurface,
+            text: &mut TextLayoutCache,
+            bridge: &mut Accessibility,
+        ) {
+            self.view.prepare_frame(Rect::new(0., 0., 640., 420.), text);
+            self.host
+                .publish(&ui.tree, bridge, &self.view, self.view.scroll_offset())
+                .unwrap();
+        }
+    }
+    let mut tree = UiTree::new();
+    let root = tree.spawn(
+        NodeKind::Box,
+        NodeStyle::default().with(|s| s.focus_mode = fret_core::FocusMode::All),
+    );
+    let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), root);
+    ui.tree_id = accesskit::TreeId::ROOT;
+    let coords = SurfaceCoordinates::new([640, 420], 1., 1.);
+    let mut text = TextLayoutCache::new();
+    text.register_font_bytes(ttf_noto_sans::REGULAR);
+    ui.layout(coords.surface(), &mut text).unwrap();
+    let mut app = App {
+        view: EditorView::from_text(&"a line\n".repeat(100_000)),
+        host: TextSurfaceHostBridge::new(root),
+    };
+    app.view.set_selection(SelectionSet::caret(50_000 * 7 + 2));
+    let mut consumer = Consumer::default();
+    let mut bridge = Accessibility::default();
+    bridge.set_active(true);
+    let mut stable = None;
+    let mut sample = None;
+    for i in 0..120 {
+        app.view.set_scroll(0., 49995. * 21. + f64::from(i) * 3.);
+        let mut updates = Vec::new();
+        crate::session::window::publish_accessibility(
+            &mut bridge,
+            Some((SURFACE, &mut ui)),
+            coords,
+            (&mut text, &mut app),
+            &mut sample,
+            std::time::Instant::now(),
+            |make| updates.push(make()),
+        );
+        assert_eq!(updates.len(), 1);
+        consumer.deliver(updates.pop().unwrap());
+        let id = bridge.published_id(root).unwrap();
+        let editor = consumer
+            .tree()
+            .state()
+            .node_by_tree_local_id(id, ui.tree_id)
+            .unwrap();
+        let next = editor.raw_text_selection().unwrap().focus.node;
+        assert_eq!(*stable.get_or_insert(next), next);
+        assert!(!editor.data().supports_action(accesskit::Action::SetValue));
+        assert!(!ui.accessibility_action(
+            SURFACE,
+            &mut app,
+            &bridge,
+            accesskit::ActionRequest {
+                target_tree: ui.tree_id,
+                target_node: id,
+                action: accesskit::Action::SetValue,
+                data: Some(accesskit::ActionData::Value("bad".into()))
+            }
+        ));
+    }
+}

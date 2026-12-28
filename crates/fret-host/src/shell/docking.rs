@@ -3020,7 +3020,11 @@ impl DockAccessibility {
             }
             a11y.bridge.finish_auto_virtual_viewport_pass();
             let frame = sample_accessibility_scroll(ui, &mut a11y.sampled_at, now);
-            let mut pane_updates: Vec<_> = a11y
+            a11y.bridge
+                .begin_custom_text_publish(&ui.tree, ui.root, ui.tree_id);
+            app.publish_custom_text_a11y(surface, ui, text, &mut a11y.bridge);
+            a11y.bridge.finish_custom_text_publish();
+            let pane_updates = a11y
                 .bridge
                 .update_with_scroll(
                     &ui.tree,
@@ -3033,44 +3037,7 @@ impl DockAccessibility {
                     frame,
                 )
                 .into_iter()
-                .filter(|update| update.tree_id == ui.tree_id)
-                .collect();
-            if let Some(target_node) = app.custom_accessibility_target(surface)
-                && let Some(target_access_id) = a11y.bridge.published_id(target_node)
-            {
-                let emitted_base = pane_updates
-                    .iter()
-                    .rev()
-                    .flat_map(|update| update.nodes.iter().rev())
-                    .find(|(id, _)| *id == target_access_id)
-                    .map(|(_, node)| node.clone());
-                if app.needs_custom_accessibility_update(
-                    surface,
-                    ui,
-                    target_access_id,
-                    emitted_base.as_ref(),
-                ) {
-                    let focus = pane_updates
-                        .last()
-                        .map(|update| update.focus)
-                        .or_else(|| {
-                            ui.tree
-                                .focused_for_seat(fret_core::SeatId::PRIMARY)
-                                .and_then(|node| a11y.bridge.published_id(node))
-                        })
-                        .or_else(|| a11y.bridge.published_id(ui.root))
-                        .unwrap_or(target_access_id);
-                    let custom = app.build_custom_accessibility_update(
-                        surface,
-                        ui,
-                        text,
-                        target_access_id,
-                        emitted_base.as_ref(),
-                        focus,
-                    );
-                    pane_updates.push(custom);
-                }
-            }
+                .filter(|update| update.tree_id == ui.tree_id);
             subtree_updates.extend(pane_updates);
             self.next_scroll_update = self
                 .next_scroll_update

@@ -62,6 +62,7 @@ enum Backend {
 pub struct WindowsIme {
     hwnd: HWND,
     backend: Backend,
+    stamp: crate::store::Stamp,
     // Keep the HWND reserved through native teardown, including reentrant callbacks.
     _registration: Registration,
 }
@@ -77,6 +78,15 @@ impl fmt::Debug for WindowsIme {
 }
 
 impl WindowsIme {
+    /// Inject deterministic lock transactions into this window's live TSF store.
+    #[cfg(feature = "test-support")]
+    pub fn with_test_store(&self, f: impl FnOnce(&mut crate::store::TextStore)) {
+        let Backend::Tsf(tsf) = &self.backend else {
+            panic!("TSF required for native replay")
+        };
+        tsf.with_test_store(f);
+    }
+
     /// Connects a window on the calling UI thread, preferring TSF.
     pub fn new(hwnd: NonZeroIsize) -> Option<Self> {
         Self::connect(hwnd, |hwnd| Tsf::new(hwnd).ok())
@@ -95,6 +105,7 @@ impl WindowsIme {
         Some(Self {
             hwnd,
             backend,
+            stamp: [0; 4],
             _registration: registration,
         })
     }
@@ -118,6 +129,7 @@ impl WindowsIme {
         if matches!(self.backend, Backend::Unavailable)
             && let Some(imm32) = Imm32::new(self.hwnd)
         {
+            imm32.set_stamp(self.stamp);
             self.backend = Backend::Imm32(imm32);
         }
         matches!(&self.backend, Backend::Imm32(imm32) if imm32.enable(area))
@@ -170,6 +182,17 @@ impl WindowsIme {
     }
 
     /// Stages or updates the public editor's committed draft and anchor/caret.
+    pub fn reconcile(
+        &self,
+        draft: &str,
+        selection: [usize; 2],
+        mark: Option<std::ops::Range<usize>>,
+    ) -> crate::store::Reconciliation {
+        match &self.backend {
+            Backend::Tsf(tsf) => tsf.reconcile(draft, selection, mark),
+            _ => crate::store::Reconciliation::Rejected,
+        }
+    }
     pub fn set_surrounding(&mut self, draft: &str, selection_utf16: [usize; 2]) -> bool {
         matches!(&self.backend, Backend::Tsf(tsf) if tsf.set_surrounding(draft, selection_utf16))
     }
@@ -181,6 +204,21 @@ impl WindowsIme {
         }
     }
 
+    pub fn set_stamp(&mut self, stamp: crate::store::Stamp) {
+        self.stamp = stamp;
+        match &self.backend {
+            Backend::Tsf(t) => t.set_stamp(stamp),
+            Backend::Imm32(i) => i.set_stamp(stamp),
+            Backend::Unavailable => {}
+        }
+    }
+    pub fn pop_stamped(&mut self) -> Option<(crate::store::Stamp, Win32ImeEvent)> {
+        match &self.backend {
+            Backend::Tsf(t) => t.pop_stamped(),
+            Backend::Imm32(i) => i.pop_stamped(),
+            Backend::Unavailable => None,
+        }
+    }
     /// Removes one buffered event. The host owns its delivery and editor lifetime.
     pub fn pop_event(&mut self) -> Option<Win32ImeEvent> {
         match &self.backend {

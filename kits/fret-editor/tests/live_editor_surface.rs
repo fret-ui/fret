@@ -22,6 +22,27 @@ use fret_editor::{
     WindowedProjectionConfig, grammar_for_language,
 };
 
+#[test]
+fn editor_fits_one_mib_stack() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            use fret_core::text::{TextInputProjection, TextInputTarget};
+            let mut editor = EditorView::from_text(&"a🌍b\n".repeat(4096));
+            let mut text = bundled_text_cache();
+            editor.set_focused(true, 0);
+            editor.prepare_frame(Rect::new(0., 0., 640., 400.), &mut text);
+            let TextInputProjection::Public(p) = editor.input_projection() else {
+                panic!("expected public editor")
+            };
+            editor.type_text(p.stamp(), "x", 1_000_000).unwrap();
+            assert_eq!(editor.rope().line_text(0).as_deref(), Some("xa🌍b"));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 fn bundled_text_cache() -> TextLayoutCache {
     TextLayoutCache::with_bundled_fonts()
 }

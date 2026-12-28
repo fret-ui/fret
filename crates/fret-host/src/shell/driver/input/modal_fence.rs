@@ -53,6 +53,10 @@ impl InputStamp<'_> {
         if matches!(self, Self::WindowsIme(..)) {
             return false;
         }
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::AppKit(..)) {
+            return false;
+        }
         self.cancel_release(event) || modal_cleanup(event)
     }
 }

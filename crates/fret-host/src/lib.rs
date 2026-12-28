@@ -36,6 +36,10 @@ pub mod gamepad;
 pub mod hot_reload;
 pub mod services;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod text_surface;
+#[cfg(not(target_arch = "wasm32"))]
+pub use text_surface::TextSurfaceHostBridge;
+#[cfg(not(target_arch = "wasm32"))]
 mod worker;
 pub use services::{RemoteSelectionGate, RemoteSelectionTicket};
 #[cfg(not(target_arch = "wasm32"))]

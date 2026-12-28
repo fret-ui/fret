@@ -5,7 +5,7 @@ const source = document.querySelector('#source');
 const gutter = document.querySelector('#gutter');
 const wrap = document.querySelector('.source-wrap');
 const canvas = document.querySelector('#editor-canvas');
-const proxy = document.querySelector('#editor-input');
+let proxy = document.querySelector('#editor-input');
 const cursor = document.querySelector('#editor-cursor');
 const mode = document.querySelector('#editor-mode');
 const notice = document.querySelector('#source-status');
@@ -30,8 +30,17 @@ let live;
 let context;
 let revision;
 let frame = 0;
-let composing = false;
-let committedComposition = null;
+let focusGen = 0;
+let proxyFocused = false;
+let txId = 0;
+let activeComp;
+let lastSettledComp;
+let mirror;
+let pendingInput;
+let mirrorText = '';
+let mirrorOrigin = 0;
+let mirrorSelection = [0, 0];
+const composing = () => activeComp && !activeComp.settled;
 let pointer;
 let touch;
 let lastClick;
@@ -102,8 +111,7 @@ function fallback(error) {
   const selection = source.hidden ? liveSelection : selectionOf(source);
   const instance = live;
   live = context = undefined;
-  composing = false;
-  committedComposition = null;
+  invalidateInput();
   releasePointer();
   if (frame) cancelAnimationFrame(frame);
   frame = 0;
@@ -130,8 +138,12 @@ function paint() {
     const [width, height, dpr] = viewport();
     live.resize(width, height, dpr);
     live.set_theme(darkTheme());
-    live.render_to_canvas(context);
-    if (live.background_pending()) schedulePaint();
+    const repainted = live.render_to_canvas(context);
+    if (repainted && pointer !== undefined) {
+      syncProxy();
+      updateFooter();
+    }
+    if (live.wake_pending()) schedulePaint();
     if (document.activeElement === proxy) {
       const [left = 0, top = 0, lineHeight = 0] = live.caret_position();
       proxy.style.left = Math.max(0, Math.min(left, width - 1)) + 'px';
@@ -149,11 +161,17 @@ function schedulePaint() {
 }
 
 function syncProxy() {
-  if (composing) return;
-  if (proxy.value !== source.value) proxy.value = source.value;
-  liveSelection = live.selection_utf16();
+  if (composing()) return;
+  const next = live.dom_mirror();
+  mirror?.free();
+  mirror = next;
+  mirrorText = mirror.text();
+  mirrorOrigin = mirror.origin_utf16();
+  mirrorSelection = mirror.selection();
+  liveSelection = mirror.absolute_selection();
+  if (proxy.value !== mirrorText) proxy.value = mirrorText;
   if (document.activeElement === proxy) {
-    const [anchor, head] = liveSelection;
+    const [anchor, head] = mirrorSelection;
     const [oldAnchor, oldHead] = selectionOf(proxy);
     if (anchor !== oldAnchor || head !== oldHead) select(proxy, anchor, head);
   }
@@ -170,7 +188,7 @@ function syncLive() {
   }
   syncProxy();
   updateFooter();
-  schedulePaint();
+  if (live.dirty() || live.wake_pending()) schedulePaint();
   if (edited) source.dispatchEvent(new Event('input', {bubbles: true}));
 }
 
@@ -216,6 +234,7 @@ export function setSource(text) {
   text = text.replace(/\r\n?/g, '\n');
   if (live) {
     try {
+      invalidateInput();
       live.set_source(text);
       revision = live.revision();
     } catch (error) {
@@ -223,8 +242,6 @@ export function setSource(text) {
       fallback(error);
     }
   }
-  composing = false;
-  committedComposition = null;
   source.value = acceptedSource = text;
   select(source, 0, 0);
   source.scrollTop = source.scrollLeft = 0;
@@ -299,14 +316,8 @@ function releasePointer() {
 }
 
 function placeCaret(event) {
-  if (composing) {
-    // Let the browser flush an active IME before moving its replacement range.
-    proxy.blur();
-    if (composing) {
-      composing = false;
-      edit((editor) => editor.set_composition(''));
-    }
-  }
+  if (composing()) proxy.blur();
+  lastSettledComp = undefined;
   proxy.focus({preventScroll: true});
   const [left, top] = pointerPosition(event);
   const nearby = lastClick && event.timeStamp - lastClick.time < 400 &&
@@ -357,7 +368,10 @@ canvas.addEventListener('wheel', (event) => {
 }, {passive: false});
 
 function focusEditor() {
-  if (document.activeElement !== proxy) return;
+  if (document.activeElement !== proxy || proxyFocused || !document.hasFocus()) return;
+  proxyFocused = true;
+  focusGen++;
+  lastSettledComp = undefined;
   edit((editor) => editor.set_focused(true));
   // WebKit can restore the textarea's old selection after dispatching focus.
   queueMicrotask(() => {
@@ -366,75 +380,83 @@ function focusEditor() {
 }
 
 function blurEditor() {
+  proxyFocused = false;
   releasePointer();
   lastClick = null;
-  committedComposition = null;
-  // Some IMEs send compositionend after blur. Keep accepting that final commit.
+  invalidateInput();
   edit((editor) => editor.set_focused(false));
 }
 
-proxy.addEventListener('focus', focusEditor);
-proxy.addEventListener('blur', blurEditor);
+function invalidateInput() {
+  focusGen++;
+  const interrupted = activeComp || pendingInput;
+  activeComp = lastSettledComp = pendingInput = undefined;
+  mirror?.free();
+  mirror = undefined;
+  if (interrupted && live) {
+    live.set_focused(false);
+    // CompositionEvent has no transaction identifier. Give an interrupted IME a
+    // distinct event target so its queued end cannot consume the next ticket.
+    const old = proxy;
+    const restoreFocus = document.activeElement === old;
+    proxyFocused = false;
+    proxy = old.cloneNode(false);
+    old.replaceWith(proxy);
+    bindProxy();
+    if (restoreFocus) proxy.focus({preventScroll: true});
+  }
+}
+
+function updateMark(event) {
+  const tx = activeComp;
+  if (!tx || tx.settled || tx.focusGen !== focusGen) return;
+  const data = event.data ?? '';
+  if (data === tx.lastMark) return;
+  edit((editor) => {
+    tx.ticket = editor.composition_update(tx.ticket, data);
+    tx.lastMark = data;
+    if (!tx.ticket) activeComp = undefined;
+  });
+}
+
+function settleComposition(data) {
+  const tx = activeComp;
+  if (!tx || tx.settled || tx.focusGen !== focusGen) return;
+  tx.settled = true;
+  tx.finalData = proxy.readOnly ? '' : data || tx.lastMark;
+  lastSettledComp = tx;
+  edit((editor) => editor.composition_end(tx.ticket, tx.finalData));
+}
+
+function compositionInput(event) {
+  const {inputType, data} = event;
+  if (inputType === 'insertFromComposition') {
+    if (data != null) settleComposition(data);
+    return true;
+  }
+  if (inputType === 'insertCompositionText' && data != null) updateMark(event);
+  if (composing() || event.isComposing || inputType?.includes('Composition')) return true;
+  if (inputType === 'insertText' && lastSettledComp?.focusGen === focusGen &&
+      lastSettledComp.txId === txId && data === lastSettledComp.finalData) return true;
+  lastSettledComp = undefined;
+  return false;
+}
+
 window.addEventListener('blur', blurEditor);
 window.addEventListener('focus', focusEditor);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) blurEditor();
   else if (document.hasFocus()) focusEditor();
 });
-proxy.addEventListener('keydown', (event) => {
-  if (!live || composing || event.isComposing || event.getModifierState('AltGraph')) return;
-  committedComposition = null;
-  const primary = primaryModifier(event);
-  if (!primary && (event.metaKey || event.ctrlKey)) return;
-  const key = primary && /^Key[AZY]$/.test(event.code) ? event.code.slice(3) : event.key;
-  const navigation = /^(Arrow|Page)/.test(key) || ['Home', 'End', 'Escape'].includes(key);
-  if (proxy.readOnly && !navigation && !(primary && key.toLowerCase() === 'a')) return;
-  if (edit((editor) => editor.key_down(key, primary, event.shiftKey, event.altKey))) event.preventDefault();
-});
-
-proxy.addEventListener('compositionstart', () => {
-  committedComposition = null;
-  composing = !!live && !proxy.readOnly;
-});
-proxy.addEventListener('compositionupdate', (event) => {
-  const data = event.data ?? '';
-  if (composing) edit((editor) => { checkSize(data); editor.set_composition(data); });
-});
-proxy.addEventListener('compositionend', (event) => {
-  if (!composing) return;
-  composing = false;
-  const data = event.data ?? '';
-  committedComposition = data;
-  setTimeout(() => { committedComposition = null; }, 0);
-  edit((editor) => {
-    if (proxy.readOnly) return editor.set_composition('');
-    return editor.commit_composition(data);
-  });
-});
-
-function endsComposition(event) {
-  const echo = event.inputType?.includes('Composition') ||
-    (committedComposition !== null && event.inputType === 'insertText' && event.data === committedComposition);
-  committedComposition = null;
-  return echo;
+// Prefer the published selection over a minimal diff when repeated characters
+// make several splices equivalent. This preserves typing intent at all cursors.
+function selectedReplacement() {
+  const start = Math.min(...mirrorSelection);
+  const end = Math.max(...mirrorSelection);
+  const suffix = mirrorText.slice(end);
+  if (proxy.value.length >= start + suffix.length && proxy.value.startsWith(mirrorText.slice(0, start)) &&
+      proxy.value.endsWith(suffix)) return proxy.value.slice(start, proxy.value.length - suffix.length);
 }
-
-proxy.addEventListener('beforeinput', (event) => {
-  if (!live || composing || event.isComposing || !event.cancelable) return;
-  const insert = (text) => edit((editor) => { checkSize(text); return editor.insert_text(text); });
-  if (!proxy.readOnly && !endsComposition(event)) {
-    switch (event.inputType) {
-      case 'insertText': if (event.data == null) return; insert(event.data); break;
-      case 'insertLineBreak': case 'insertParagraph': insert('\n'); break;
-      case 'deleteContentBackward': edit((editor) => editor.key_down('Backspace', false, false, false)); break;
-      case 'deleteContentForward': edit((editor) => editor.key_down('Delete', false, false, false)); break;
-      case 'historyUndo': edit((editor) => editor.key_down('z', true, false, false)); break;
-      case 'historyRedo': edit((editor) => editor.key_down('z', true, true, false)); break;
-      default: return;
-    }
-  }
-  event.preventDefault();
-});
 
 function replacement(before, after) {
   let start = 0;
@@ -448,43 +470,117 @@ function replacement(before, after) {
   return [start, oldEnd, after.slice(start, newEnd)];
 }
 
-proxy.addEventListener('input', (event) => {
-  if (!live || composing || event.isComposing) return;
-  if (proxy.readOnly || endsComposition(event)) {
-    syncProxy();
-    return;
+function bindProxy() {
+  const listen = (type, handler) => proxy.addEventListener(type, (event) => {
+    if (event.currentTarget === proxy) handler(event);
+  });
+  listen('focus', focusEditor);
+  listen('blur', blurEditor);
+  listen('keydown', (event) => {
+    lastSettledComp = undefined;
+    if (!live || composing() || event.isComposing || event.getModifierState('AltGraph')) return;
+    const primary = primaryModifier(event);
+    if (!primary && (event.metaKey || event.ctrlKey)) return;
+    const key = primary && /^Key[AZY]$/.test(event.code) ? event.code.slice(3) : event.key;
+    const navigation = /^(Arrow|Page)/.test(key) || ['Home', 'End', 'Escape'].includes(key);
+    if (proxy.readOnly && !navigation && !(primary && key.toLowerCase() === 'a')) return;
+    if (edit((editor) => editor.key_down(key, primary, event.shiftKey, event.altKey))) event.preventDefault();
+  });
+
+  listen('compositionstart', () => {
+    if (!live || proxy.readOnly || !proxyFocused || document.activeElement !== proxy) return;
+    lastSettledComp = pendingInput = undefined;
+    edit((editor) => {
+      const ticket = editor.composition_start();
+      activeComp = ticket ? {focusGen, txId: ++txId, ticket, lastMark: '', finalData: '', settled: false} : undefined;
+    });
+  });
+  listen('compositionupdate', updateMark);
+  listen('compositionend', (event) => {
+    const tx = activeComp;
+    if (!tx || tx.focusGen !== focusGen) return;
+    settleComposition(event.data);
+    if (activeComp === tx) activeComp = undefined;
+  });
+  listen('beforeinput', (event) => {
+    if (!live || !proxyFocused || document.activeElement !== proxy) return;
+    pendingInput = undefined;
+    if (compositionInput(event)) {
+      if (!composing() && event.cancelable) event.preventDefault();
+      return;
+    }
+    if (proxy.readOnly) { event.preventDefault(); return; }
+    const data = event.data ?? event.dataTransfer?.getData('text/plain');
+    if (event.cancelable && (data != null || !event.inputType.startsWith('insert')) &&
+        edit((editor) => editor.before_input(event.inputType, data ?? '', 0))) {
+      event.preventDefault();
+      return;
+    }
+    pendingInput = {data, focusGen, revision: mirror.doc_rev(), selection: mirror.selection_gen(), origin: mirrorOrigin};
+  });
+  listen('input', (event) => {
+    if (!live) return;
+    const pending = pendingInput;
+    pendingInput = undefined;
+    if (proxy.readOnly || document.activeElement !== proxy || !document.hasFocus() ||
+        compositionInput(event) || !mirror || (pending && (pending.focusGen !== focusGen ||
+          pending.revision !== mirror.doc_rev() || pending.selection !== mirror.selection_gen() || pending.origin !== mirrorOrigin))) {
+      syncProxy();
+      return;
+    }
+    edit((editor) => {
+      checkSize(proxy.value);
+      const [a, b] = liveSelection;
+      const covered = Math.min(a, b) >= mirrorOrigin && Math.max(a, b) <= mirror.end_utf16();
+      const kind = event.inputType;
+      const data = event.data ?? pending?.data;
+      if (!covered) {
+        // The browser only knows the clipped selection. The authoritative edit is semantic.
+        if (data == null && kind.startsWith('insert') && proxy.value === mirrorText) return;
+        const inserted = data ?? selectedReplacement() ?? replacement(mirrorText, proxy.value)[2];
+        return editor.mirror_input(mirror, kind, inserted, Math.min(a, b), Math.max(a, b));
+      }
+      const selected = selectedReplacement();
+      if (selected != null && (proxy.value !== mirrorText || data != null)) {
+        return editor.mirror_input(mirror, kind, selected, Math.min(a, b), Math.max(a, b));
+      }
+      if (proxy.value === mirrorText) return;
+      const [start, end, inserted] = replacement(mirrorText, proxy.value);
+      return editor.mirror_input(mirror, kind, inserted, mirrorOrigin + start, mirrorOrigin + end);
+    });
+  });
+  listen('selectionchange', () => {
+    if (!live || composing() || document.activeElement !== proxy || proxy.value !== mirrorText) return;
+    const [anchor, head] = selectionOf(proxy);
+    const [oldAnchor, oldHead] = mirrorSelection;
+    if (anchor !== oldAnchor || head !== oldHead) {
+      lastSettledComp = undefined;
+      edit((editor) => editor.mirror_select(mirror, mirrorOrigin + anchor, mirrorOrigin + head));
+    }
+  });
+
+  for (const type of ['copy', 'cut']) {
+    listen(type, (event) => {
+      if (!live || composing() || !event.clipboardData) return;
+      const text = live.selected_text();
+      if (!text) return;
+      event.clipboardData.setData('text/plain', text);
+      event.preventDefault();
+      if (type === 'cut') lastSettledComp = undefined;
+      if (type === 'cut' && !proxy.readOnly) edit((editor) => editor.before_input('deleteByCut', '', 0));
+    });
   }
-  edit((editor) => {
-    checkSize(proxy.value);
-    if (proxy.value !== source.value) editor.replace_utf16(...replacement(source.value, proxy.value));
-    editor.select_utf16(...selectionOf(proxy));
-  });
-});
-
-proxy.addEventListener('selectionchange', () => {
-  if (!live || composing || document.activeElement !== proxy || proxy.value !== source.value) return;
-  const [anchor, head] = selectionOf(proxy);
-  const [oldAnchor, oldHead] = liveSelection;
-  if (anchor !== oldAnchor || head !== oldHead) edit((editor) => editor.select_utf16(anchor, head));
-});
-
-for (const type of ['copy', 'cut']) {
-  proxy.addEventListener(type, (event) => {
-    if (!live || composing || !event.clipboardData) return;
-    const text = live.selected_text();
-    if (!text) return;
-    event.clipboardData.setData('text/plain', text);
+  listen('paste', (event) => {
+    if (!live || composing() || !event.clipboardData) return;
     event.preventDefault();
-    if (type === 'cut' && !proxy.readOnly) edit((editor) => editor.cut());
+    if (proxy.readOnly) return;
+    lastSettledComp = undefined;
+    const text = event.clipboardData.getData('text/plain');
+    if (text) edit((editor) => { checkSize(text); return editor.before_input('insertFromPaste', text, 0); });
   });
+
 }
-proxy.addEventListener('paste', (event) => {
-  if (!live || composing || !event.clipboardData) return;
-  event.preventDefault();
-  if (proxy.readOnly) return;
-  const text = event.clipboardData.getData('text/plain');
-  if (text) edit((editor) => { checkSize(text); return editor.paste_text(text); });
-});
+bindProxy();
 
 function selectFile(index) {
   current = index;
@@ -554,6 +650,8 @@ export function selectSample(key) {
 export function jump({start, end, line, byteStart, byteEnd}) {
   selectFile(0);
   if (live) {
+    if (activeComp || pendingInput) invalidateInput();
+    lastSettledComp = undefined;
     proxy.focus({preventScroll: true});
     edit((editor) => editor.jump(byteStart, byteEnd, line));
     return;

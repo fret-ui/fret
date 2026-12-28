@@ -285,6 +285,7 @@ fn native_ime_fences_events_when_the_editor_changes_in_the_same_pane() {
                 focus_revision: 0,
                 epoch: 0,
                 custom: false,
+                attachment: None,
             }),
             Some(ImeQuery {
                 node,

@@ -1,17 +1,20 @@
+#![forbid(unsafe_code)]
 use std::{borrow::Cow, fmt::Display, ops::Range};
 
 use fret_core::{
     DirtyFlags, NodeId, NodeKind, NodeStyle, UiTree,
     layout::{LayoutPass, Length, RootSizing, ViewportMetrics},
     paint::{PaintCache, extract_draw_list_with_overlay},
-    text::{BeforeInputKind, TextLayoutCache},
+    text::{
+        BeforeInputKind, TextA11ySource, TextInputError, TextInputProjection, TextInputRequest,
+        TextInputStamp, TextInputTarget, TextLayoutCache, Utf16Range,
+    },
 };
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_editor::{
-    ActivePreedit, ChangeSet, Decoration, DiagnosticSeverity, EditorModifiers, EditorTheme,
-    EditorView, EditorViewConfig, FretGrammar, HighlightSpan, HighlightTokenKind, HistoryGroupKind,
-    OverviewMarker, RangeSetBuilder, SelectionRange, SelectionSet, SyntaxProvider, TextEdit,
-    palette_color,
+    ChangeSet, CommandId, Decoration, DiagnosticSeverity, EditorModifiers, EditorTheme, EditorView,
+    EditorViewConfig, FretGrammar, HighlightSpan, HighlightTokenKind, OverviewMarker,
+    RangeSetBuilder, SelectionRange, SelectionSet, SyntaxProvider, palette_color,
 };
 use fret_render::{Color, DamageRegion, DrawList, Rect};
 #[cfg(target_arch = "wasm32")]
@@ -113,6 +116,9 @@ impl SyntaxProvider for PlaygroundGrammar {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct PlaygroundEditor {
     surface: EditorView,
+    // A DOM event can only advance the publication that issued its ticket.
+    ticket: u32,
+    composition: Option<TextInputStamp>,
     tree: UiTree,
     root: NodeId,
     bounds: Rect,
@@ -124,6 +130,7 @@ pub struct PlaygroundEditor {
     pixels: Vec<u8>,
     diagnostics: Vec<Range<usize>>,
     revision: u64,
+    last_frame_ns: u64,
     dirty: bool,
     dark: bool,
     #[cfg(target_arch = "wasm32")]
@@ -154,6 +161,8 @@ impl PlaygroundEditor {
             }),
         );
         let mut editor = Self {
+            ticket: 0,
+            composition: None,
             surface: EditorView::with_grammar(
                 "",
                 Box::new(PlaygroundGrammar),
@@ -171,6 +180,7 @@ impl PlaygroundEditor {
             pixels: Vec::new(),
             diagnostics: Vec::new(),
             revision: 0,
+            last_frame_ns: 0,
             dirty: true,
             dark,
             #[cfg(target_arch = "wasm32")]
@@ -198,6 +208,7 @@ impl PlaygroundEditor {
         );
         surface.set_bounds(self.bounds);
         surface.set_focused(self.surface.is_focused(), self.now_ns());
+        self.composition = None;
         self.surface = surface;
         self.diagnostics.clear();
         self.revision = self.revision.saturating_add(1);
@@ -206,6 +217,9 @@ impl PlaygroundEditor {
     }
 
     pub fn source(&self) -> String {
+        if self.surface.a11y_meta().is_protected() {
+            return String::new();
+        }
         self.surface.rope().to_string()
     }
 
@@ -279,11 +293,13 @@ impl PlaygroundEditor {
     }
 
     pub fn set_focused(&mut self, focused: bool) {
+        if !focused {
+            self.cancel_composition();
+        }
         if focused != self.surface.is_focused() {
             self.surface.set_focused(focused, self.now_ns());
             if !focused {
                 self.surface.pointer_up();
-                let _ = self.surface.ime_set_preedit(None);
             }
             self.dirty = true;
         }
@@ -430,52 +446,168 @@ impl PlaygroundEditor {
         self.insert("", BeforeInputKind::DeleteByCut)
     }
 
-    pub fn set_composition(&mut self, text: &str) -> Result<(), EditorError> {
-        let primary = self.surface.selection().primary();
-        let preedit = if text.is_empty() {
-            None
-        } else {
-            let text = normalized_source(text)?;
-            self.check_replacement(primary.to() - primary.from(), text.len())?;
-            let end = text.len();
-            Some(ActivePreedit::new(
-                primary.from(),
-                text.into_owned(),
-                end..end,
-            ))
-        };
-        self.surface
-            .ime_set_preedit(preedit)
-            .map_err(editor_error)?;
-        self.reveal_caret();
-        Ok(())
+    /// A browser composition starts with an empty, live mark. Zero means no active session.
+    pub fn composition_start(&mut self) -> Result<u32, EditorError> {
+        if !self.surface.is_focused() {
+            return Ok(0);
+        }
+        self.cancel_composition();
+        self.set_composition("")?;
+        Ok(self.ticket)
     }
 
-    pub fn commit_composition(&mut self, text: &str) -> Result<bool, EditorError> {
-        if text.is_empty() {
-            self.set_composition("")?;
+    pub fn composition_update(&mut self, ticket: u32, text: &str) -> Result<u32, EditorError> {
+        if !self.accepts(ticket) {
+            return Ok(0);
+        }
+        self.set_composition(text)?;
+        Ok(self.ticket)
+    }
+
+    pub fn composition_end(&mut self, ticket: u32, text: &str) -> Result<bool, EditorError> {
+        if !self.accepts(ticket) {
             return Ok(false);
         }
-        let primary = self.surface.selection().primary();
-        let text = normalized_source(text).and_then(|text| {
-            self.check_replacement(primary.to() - primary.from(), text.len())?;
-            Ok(text)
-        });
-        let text = match text {
-            Ok(text) => text,
-            Err(error) => {
-                self.set_composition("")?;
-                return Err(error);
+        self.commit_composition(text)
+    }
+
+    /// True means the input type was recognized, including edits at a document boundary.
+    pub fn before_input(
+        &mut self,
+        kind: &str,
+        data: &str,
+        ticket: u32,
+    ) -> Result<bool, EditorError> {
+        if !self.surface.is_focused() {
+            return Ok(false);
+        }
+        if kind == "insertCompositionText" {
+            return Ok(self.composition_update(ticket, data)? != 0);
+        }
+        if ticket != 0 || self.composition.is_some() {
+            return Ok(false);
+        }
+        let command = match kind {
+            "insertText" => {
+                self.insert_text(data)?;
+                return Ok(true);
             }
+            "insertLineBreak" | "insertParagraph" => {
+                self.insert_text("\n")?;
+                return Ok(true);
+            }
+            "insertFromPaste" => {
+                self.paste_text(data)?;
+                return Ok(true);
+            }
+            "deleteByCut" => {
+                self.cut()?;
+                return Ok(true);
+            }
+            "deleteContentBackward" => CommandId::DeleteBackward,
+            "deleteContentForward" => CommandId::DeleteForward,
+            "deleteWordBackward" => CommandId::DeleteWordBackward,
+            "deleteWordForward" => CommandId::DeleteWordForward,
+            "historyUndo" => CommandId::Undo,
+            "historyRedo" => CommandId::Redo,
+            _ => return Ok(false),
         };
         let before = self.surface.revision();
         self.surface
-            .ime_commit(&text, self.now_ns() / 1_000_000)
+            .execute_command(command, self.now_ns() / 1_000_000)
             .map_err(editor_error)?;
-        Ok(self.finish_edit(before))
+        self.finish_edit(before);
+        Ok(true)
+    }
+    pub fn composition_ticket(&self) -> u32 {
+        if self.composition.is_some() {
+            self.ticket
+        } else {
+            0
+        }
+    }
+
+    /// Freeze a single window for text, directed selection and candidate geometry.
+    pub fn dom_mirror(&mut self) -> DomMirror {
+        DomMirror(self.projection(), self.selection_utf16())
+    }
+
+    /// Apply a browser edit only to the publication the textarea was displaying.
+    pub fn mirror_input(
+        &mut self,
+        mirror: &DomMirror,
+        kind: &str,
+        data: &str,
+        start: usize,
+        end: usize,
+    ) -> Result<bool, EditorError> {
+        let TextInputProjection::Public(p) = &mirror.0 else {
+            return Ok(false);
+        };
+        let TextInputProjection::Public(current) = self.projection() else {
+            return Ok(false);
+        };
+        if !self.surface.is_focused()
+            || self.composition.is_some()
+            || current.readonly()
+            || current.stamp().validate_selection(p.stamp()).is_err()
+            || current.window_origin_utf16() != p.window_origin_utf16()
+            || self.selection_utf16() != mirror.1
+        {
+            return Ok(false);
+        }
+        let origin = p.window_origin_utf16();
+        let limit = mirror.end_utf16();
+        let [a, b] = [mirror.1[0] as usize, mirror.1[1] as usize];
+        let covered = a.min(b) >= origin && a.max(b) <= limit;
+        if !covered || (start == a.min(b) && end == a.max(b)) {
+            if kind == "insertReplacementText" {
+                return self.insert(data, BeforeInputKind::InsertReplacement);
+            }
+            if self.before_input(kind, data, 0)? {
+                return Ok(true);
+            }
+        }
+        if !covered || start < origin || end > limit || start > end {
+            return Ok(false);
+        }
+        self.replace_utf16(start, end, data)
+    }
+
+    /// Reject delayed selectionchange events from an older excerpt.
+    pub fn mirror_select(
+        &mut self,
+        mirror: &DomMirror,
+        anchor: usize,
+        focus: usize,
+    ) -> Result<bool, EditorError> {
+        let TextInputProjection::Public(p) = &mirror.0 else {
+            return Ok(false);
+        };
+        if !self.surface.is_focused()
+            || self.composition.is_some()
+            || self.stamp()?.validate_selection(p.stamp()).is_err()
+            || anchor.min(focus) < p.window_origin_utf16()
+            || anchor.max(focus) > mirror.end_utf16()
+        {
+            return Ok(false);
+        }
+        self.select_utf16(anchor, focus)?;
+        Ok(true)
+    }
+    pub fn dirty(&self) -> bool {
+        self.dirty
+    }
+    pub fn wake_pending(&self) -> bool {
+        self.dirty
+            || self.surface.background_pending()
+            || self.surface.wake_demand(self.now_ns()) != fret_core::WakeDemand::Parked
     }
 
     pub fn selected_text(&self) -> String {
+        if self.surface.a11y_meta().is_protected() {
+            return String::new();
+        }
         let mut selected = String::new();
         for range in self
             .surface
@@ -494,11 +626,17 @@ impl PlaygroundEditor {
     }
 
     pub fn cursor_status(&self) -> String {
+        if self.surface.a11y_meta().is_protected() {
+            return String::new();
+        }
         let status = self.surface.status_snapshot();
         format!("Ln {}, Col {}", status.line, status.column)
     }
 
     pub fn selection_utf16(&self) -> Vec<u32> {
+        if self.surface.a11y_meta().is_protected() {
+            return vec![0, 0];
+        }
         let range = self.surface.selection().primary();
         [range.anchor, range.head]
             .map(|pos| self.surface.rope().byte_to_utf16(pos).unwrap_or_default() as u32)
@@ -506,8 +644,26 @@ impl PlaygroundEditor {
     }
 
     pub fn select_utf16(&mut self, anchor: usize, head: usize) -> Result<(), EditorError> {
-        let range = self.utf16_range(anchor, head)?;
-        self.select(range)
+        let TextInputProjection::Public(window) = self.projection() else {
+            return Err(editor_error(TextInputError::Protected));
+        };
+        // External programmatic jumps may lie beyond the textarea excerpt.
+        let origin = window.window_origin_utf16();
+        if anchor.min(head) < origin
+            || anchor.max(head) > origin + window.text().encode_utf16().count()
+        {
+            return self.select(self.utf16_range(anchor, head)?);
+        }
+        let expected = window.stamp();
+        self.surface
+            .apply_input(TextInputRequest::SetSelection {
+                expected_target: expected.target,
+                expected_content: expected.content,
+                selection_utf16: [anchor, head],
+            })
+            .map_err(editor_error)?;
+        self.reveal_caret();
+        Ok(())
     }
 
     pub fn replace_utf16(
@@ -519,33 +675,21 @@ impl PlaygroundEditor {
         let range = self.utf16_range(start, end)?;
         let text = normalized_source(text)?;
         self.check_replacement(range.to() - range.from(), text.len())?;
-        let changes = ChangeSet::from_edits(
-            self.surface.rope().len_bytes(),
-            [TextEdit::replace(range.from(), range.to(), &text)],
-        )
-        .map_err(editor_error)?;
-        let next = SelectionSet::single(SelectionRange::caret(range.from() + text.len()));
+        let expected = self.stamp()?;
         let before = self.surface.revision();
         self.surface
-            .apply_change_set(
-                &changes,
-                next,
-                self.now_ns() / 1_000_000,
-                HistoryGroupKind::Isolated,
-            )
+            .apply_input(TextInputRequest::ReplaceRange {
+                expected_target: expected.target,
+                expected_content: expected.content,
+                range_utf16: Utf16Range::new(start, end),
+                text: text.as_ref().into(),
+            })
             .map_err(editor_error)?;
         Ok(self.finish_edit(before))
     }
-
-    #[cfg(target_arch = "wasm32")]
-    pub fn background_pending(&self) -> bool {
-        self.surface.background_pending()
-    }
-
     pub fn caret_position(&mut self) -> Vec<f32> {
-        self.surface
-            .primary_caret_rect(&mut self.text)
-            .map_or_else(Vec::new, |rect| vec![rect.x, rect.y, rect.height])
+        let rect = self.dom_mirror().caret_rect();
+        vec![rect[0], rect[1], rect[3]]
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -575,7 +719,153 @@ impl PlaygroundEditor {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct DomMirror(TextInputProjection, Vec<u32>);
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl DomMirror {
+    pub fn absolute_selection(&self) -> Vec<u32> {
+        self.1.clone()
+    }
+    pub fn end_utf16(&self) -> usize {
+        match &self.0 {
+            TextInputProjection::Public(p) => {
+                p.window_origin_utf16() + p.text().encode_utf16().count()
+            }
+            _ => 0,
+        }
+    }
+    pub fn doc_rev(&self) -> u64 {
+        match &self.0 {
+            TextInputProjection::Public(p) => p.stamp().content.doc_rev,
+            _ => 0,
+        }
+    }
+    pub fn selection_gen(&self) -> u64 {
+        match &self.0 {
+            TextInputProjection::Public(p) => p.stamp().composition.selection_gen,
+            _ => 0,
+        }
+    }
+    pub fn text(&self) -> String {
+        match &self.0 {
+            TextInputProjection::Public(p) => p.text().to_owned(),
+            _ => String::new(),
+        }
+    }
+    pub fn origin_utf16(&self) -> usize {
+        match &self.0 {
+            TextInputProjection::Public(p) => p.window_origin_utf16(),
+            _ => 0,
+        }
+    }
+    pub fn selection(&self) -> Vec<u32> {
+        match &self.0 {
+            TextInputProjection::Public(p) => p
+                .selection_utf16()
+                .map(|v| (v - p.window_origin_utf16()) as u32)
+                .into(),
+            _ => vec![0, 0],
+        }
+    }
+    pub fn caret_rect(&self) -> Vec<f32> {
+        let r = match &self.0 {
+            TextInputProjection::Public(p) => p.caret_rect(),
+
+            _ => Rect::default(),
+        };
+        vec![r.x, r.y, r.width, r.height]
+    }
+}
 impl PlaygroundEditor {
+    fn projection(&mut self) -> TextInputProjection {
+        self.surface.prepare_frame(self.bounds, &mut self.text);
+        self.surface.input_projection()
+    }
+    fn stamp(&mut self) -> Result<TextInputStamp, EditorError> {
+        match self.projection() {
+            TextInputProjection::Public(p) => Ok(p.stamp()),
+            _ => Err(editor_error(TextInputError::Protected)),
+        }
+    }
+    fn accepts(&mut self, ticket: u32) -> bool {
+        let Some(expected) = self.composition else {
+            return false;
+        };
+        if ticket != self.ticket || !self.surface.is_focused() {
+            return false;
+        }
+        let valid = self.stamp().is_ok_and(|current| {
+            TextInputRequest::CancelComposition { expected }
+                .validate_stamp(current)
+                .is_ok()
+        });
+        if !valid {
+            // The live target moved. A late ticket must never cancel a newer mark.
+            self.composition = None;
+        }
+        valid
+    }
+    fn cancel_composition(&mut self) {
+        if let Some(expected) = self.composition.take() {
+            let _ = self
+                .surface
+                .apply_input(TextInputRequest::CancelComposition { expected });
+            self.dirty = true;
+        }
+    }
+    fn composition_text<'a>(&self, text: &'a str) -> Result<Cow<'a, str>, EditorError> {
+        let value = normalized_source(text)?;
+        self.check_replacement(
+            self.surface.selection().primary().range().len(),
+            value.len(),
+        )?;
+        Ok(value)
+    }
+    fn set_composition(&mut self, text: &str) -> Result<(), EditorError> {
+        let text = self.composition_text(text)?;
+        let expected = match self.composition {
+            Some(stamp) => stamp,
+            None => self.stamp()?,
+        };
+        let end = text.encode_utf16().count();
+        self.surface
+            .apply_input(TextInputRequest::SetMarkedText {
+                expected_target: expected.target,
+                expected_content: expected.content,
+                expected_composition: expected.composition,
+                replace_range_utf16: None,
+                text: text.as_ref().into(),
+                relative_selection_utf16: [end, end],
+                clauses: Vec::new(),
+            })
+            .map_err(editor_error)?;
+        self.reveal_caret();
+        self.composition = Some(self.stamp()?);
+        self.ticket = self.ticket.wrapping_add(1).max(1);
+        Ok(())
+    }
+    fn commit_composition(&mut self, text: &str) -> Result<bool, EditorError> {
+        if text.is_empty() {
+            self.cancel_composition();
+            return Ok(false);
+        }
+        let text = self
+            .composition_text(text)
+            .inspect_err(|_| self.cancel_composition())?;
+        let expected = self
+            .composition
+            .ok_or_else(|| editor_error(TextInputError::StaleComposition))?;
+        let before = self.surface.revision();
+        self.surface
+            .apply_input(TextInputRequest::CommitComposition {
+                expected,
+                text: text.as_ref().into(),
+            })
+            .map_err(editor_error)
+            .inspect_err(|_| self.cancel_composition())?;
+        self.composition = None;
+        Ok(self.finish_edit(before))
+    }
     fn now_ns(&self) -> u64 {
         #[cfg(target_arch = "wasm32")]
         if let Some(clock) = &self.performance {
@@ -601,9 +891,15 @@ impl PlaygroundEditor {
                 .advance_background_work(fret_editor::StepBudget::new(256, 65536, 65536));
             self.dirty = true;
         }
-        if !self.dirty {
+        // A continuous wake can come from a stationary drag or pending measurements.
+        if !self.wake_pending() {
             return Ok(false);
         }
+        let now = self.now_ns();
+        let elapsed = now.saturating_sub(self.last_frame_ns) as f32 * 1e-6;
+        self.last_frame_ns = now;
+        self.surface
+            .tick_drag_edge_scroll(elapsed.min(50.), &mut self.text);
         let [width, height] = self.size.pixels;
         let stride = width as usize * 4;
         let len = stride * height as usize;
@@ -706,6 +1002,9 @@ impl PlaygroundEditor {
     }
 
     fn insert(&mut self, text: &str, kind: BeforeInputKind) -> Result<bool, EditorError> {
+        if text.is_empty() && kind != BeforeInputKind::DeleteByCut {
+            return Ok(false);
+        }
         let text = normalized_source(text)?;
         let selection = self.surface.selection();
         let removed = selection
@@ -725,6 +1024,9 @@ impl PlaygroundEditor {
         self.check_replacement(removed, added)?;
         let before = self.surface.revision();
         let now = self.now_ns() / 1_000_000;
+        if text.is_empty() && removed == 0 {
+            return Ok(false);
+        }
         if paste {
             self.surface.paste(&text, now)
         } else {
@@ -949,6 +1251,214 @@ mod tests {
         assert!(editor.surface.scroll_offset().1 > 0.0);
         editor.set_focused(false);
         assert!(!editor.surface.is_focused());
+    }
+
+    #[test]
+    fn dom_continuous_drag_advances_the_mirror_and_parks_after_release() {
+        let mut e = editor(&"alpha beta\n".repeat(100));
+        e.set_focused(true);
+        e.rasterize().unwrap();
+        let caret = e.dom_mirror().caret_rect();
+        assert!(e.pointer_down(caret[0], caret[1] + 2., 1, false, false, false));
+        assert!(e.pointer_move(caret[0], 200.));
+        let before = e.surface.scroll_offset().1;
+        for _ in 0..8 {
+            assert!(e.wake_pending());
+            assert!(e.rasterize().unwrap());
+        }
+        assert!(e.surface.scroll_offset().1 > before);
+        assert!(e.dom_mirror().selection()[1] > 0);
+        e.pointer_up();
+        assert!(!e.wake_pending());
+    }
+
+    #[test]
+    fn dom_composition_replaces_primary_and_rejects_reordered_updates() {
+        let mut e = editor("a🌿b");
+        e.set_focused(true);
+        e.select_utf16(1, 3).unwrap();
+        let start = e.composition_start().unwrap();
+        assert_ne!(start, 0);
+        assert!(e.surface.active_preedit().is_some());
+        let next = e.composition_update(start, "東京 🛶 かな").unwrap();
+        assert_ne!(next, 0);
+        assert!(!e.composition_end(start, "late").unwrap());
+        assert_eq!(e.composition_update(start, "late").unwrap(), 0);
+        assert_eq!(e.source(), "a🌿b");
+        assert!(
+            e.before_input("insertCompositionText", "東京 🚀 仮名", next)
+                .unwrap()
+        );
+        let last = e.composition_ticket();
+        assert_eq!(e.dom_mirror().text(), "a東京 🚀 仮名b");
+        assert!(e.composition_end(last, "東京 🚀 仮名").unwrap());
+        assert_eq!(e.source(), "a東京 🚀 仮名b");
+        assert!(!e.composition_end(last, "duplicate").unwrap());
+    }
+    #[test]
+    fn dom_empty_cancel_blur_and_replaced_target_fence_late_commits() {
+        let mut e = editor("abc");
+        e.set_focused(true);
+        let first = e.composition_start().unwrap();
+        let empty = e.composition_update(first, "").unwrap();
+        assert!(!e.composition_end(empty, "").unwrap());
+        assert!(e.surface.active_preedit().is_none());
+        let second = e.composition_start().unwrap();
+        let mark = e.composition_update(second, "中").unwrap();
+        e.set_focused(false);
+        assert!(!e.before_input("insertText", "late", 0).unwrap());
+        e.set_focused(true);
+        assert!(!e.composition_end(mark, "文").unwrap());
+        assert_eq!(e.source(), "abc");
+        let fresh = e.composition_start().unwrap();
+        e.surface.set_selection(SelectionSet::caret(2));
+        assert!(!e.composition_end(fresh, "moved").unwrap());
+        assert_eq!(e.composition_ticket(), 0);
+        assert!(e.before_input("insertText", "!", 0).unwrap());
+        assert_eq!(e.source(), "ab!c");
+        e.set_source("new").unwrap();
+        assert!(!e.composition_end(fresh, "stale").unwrap());
+        assert_eq!(e.source(), "new");
+    }
+    #[test]
+    fn dom_beforeinput_dispatches_edits_words_history_and_cut() {
+        let mut e = editor("");
+        e.set_focused(true);
+        for (kind, data, want) in [
+            ("insertText", "hi🚀", "hi🚀"),
+            ("deleteContentBackward", "", "hi"),
+            ("insertFromPaste", " 🌏\r\n", "hi 🌏\n"),
+            ("historyUndo", "", "hi"),
+            ("historyRedo", "", "hi 🌏\n"),
+            ("insertLineBreak", "", "hi 🌏\n\n"),
+            ("insertParagraph", "", "hi 🌏\n\n\n"),
+            ("insertText", "word", "hi 🌏\n\n\nword"),
+            ("deleteWordBackward", "", "hi 🌏\n\n\n"),
+        ] {
+            assert!(e.before_input(kind, data, 0).unwrap());
+            assert_eq!(e.source(), want, "{kind}");
+        }
+        e.select_utf16(0, 0).unwrap();
+        assert!(e.before_input("deleteWordForward", "", 0).unwrap());
+        assert!(e.before_input("deleteContentForward", "", 0).unwrap());
+        assert_eq!(e.source(), "🌏\n\n\n");
+        e.select_utf16(0, 2).unwrap();
+        assert!(e.before_input("insertFromPaste", "", 0).unwrap());
+        assert_eq!(e.source(), "🌏\n\n\n");
+        assert!(e.before_input("deleteByCut", "", 0).unwrap());
+        assert_eq!(e.source(), "\n\n\n");
+        assert!(!e.before_input("formatBold", "", 0).unwrap());
+    }
+    #[test]
+    fn mirror_selection_replacement_and_stale_publication_fences() {
+        let long = "a🌿\n".repeat(9000);
+        let mut e = editor(&long);
+        e.set_focused(true);
+        key(&mut e, "a", true, false);
+        let m = e.dom_mirror();
+        assert_eq!(m.absolute_selection(), [0, 36000]);
+        assert!(m.origin_utf16() > 0);
+        let rev0 = m.doc_rev();
+        let sel0 = m.selection_gen();
+        assert!(
+            e.mirror_input(&m, "insertText", "你", 36000, 36000)
+                .unwrap()
+        );
+        assert_eq!(e.source(), "你");
+        let after = e.dom_mirror();
+        assert!(after.doc_rev() > rev0);
+        assert!(after.selection_gen() > sel0);
+        assert!(
+            !e.mirror_input(&m, "insertText", "late", 36000, 36000)
+                .unwrap()
+        );
+        key(&mut e, "z", true, false);
+        assert_eq!(e.source(), long);
+        e.select_utf16(2_000, 2_000).unwrap();
+        let m = e.dom_mirror();
+        assert!(
+            !e.mirror_input(
+                &m,
+                "insertText",
+                "outside",
+                m.end_utf16() + 1,
+                m.end_utf16() + 1
+            )
+            .unwrap()
+        );
+        e.select_utf16(0, 0).unwrap();
+        assert!(
+            !e.mirror_input(&m, "insertText", "late", 2000, 2000)
+                .unwrap()
+        );
+        assert!(!e.mirror_select(&m, 1, 1).unwrap());
+        assert_eq!(e.source(), long);
+    }
+
+    #[test]
+    fn typing_undo_and_clipboard_intent_are_independent_of_cursor_count() {
+        use std::sync::{Arc, Mutex};
+        for multi in [false, true] {
+            let mut e = editor("a\nb");
+            if multi {
+                e.select_ranges(SelectionSet::from_ranges(
+                    [SelectionRange::caret(0), SelectionRange::caret(2)],
+                    0,
+                    e.surface.rope(),
+                ))
+                .unwrap();
+            }
+            let kinds = Arc::new(Mutex::new(Vec::new()));
+            let record = kinds.clone();
+            e.surface.set_before_input_hook(move |ev| {
+                record.lock().unwrap().push(ev.kind());
+                fret_core::text::BeforeInputDecision::Accept
+            });
+            for c in ["x", "y"] {
+                assert!(e.insert_text(c).unwrap());
+            }
+            let typed = e.source();
+            assert_eq!(typed, if multi { "xya\nxyb" } else { "xya\nb" });
+            assert!(e.paste_text("!").unwrap());
+            key(&mut e, "z", true, false);
+            assert_eq!(e.source(), typed);
+            key(&mut e, "z", true, false);
+            assert_eq!(e.source(), "a\nb");
+            key(&mut e, "End", false, true);
+            assert!(e.cut().unwrap());
+            assert_eq!(
+                *kinds.lock().unwrap(),
+                [
+                    BeforeInputKind::InsertText,
+                    BeforeInputKind::InsertText,
+                    BeforeInputKind::InsertPaste,
+                    BeforeInputKind::DeleteByCut
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn dom_mirror_is_bounded_directed_and_redacted() {
+        let prefix = "x\n".repeat(12000);
+        let mut e = editor(&format!("{prefix}🌏z"));
+        e.select_utf16(prefix.len() + 2, prefix.len()).unwrap();
+        let m = e.dom_mirror();
+        assert!(m.text().len() <= 16384 && m.origin_utf16() > 0);
+        let local = m.selection();
+        assert_eq!(local[0], local[1] + 2);
+        assert_eq!(m.origin_utf16() + local[1] as usize, prefix.len());
+        assert!(m.caret_rect()[3] > 0.);
+        assert!(e.dirty() && e.wake_pending());
+        e.surface.set_protected(true);
+        let hidden = e.dom_mirror();
+        assert_eq!(hidden.text(), "");
+        assert_eq!(hidden.selection(), [0, 0]);
+        assert_eq!(hidden.origin_utf16(), 0);
+        assert_eq!(e.selected_text(), "");
+        assert_eq!(e.source(), "");
+        assert_eq!(e.selection_utf16(), [0, 0]);
+        assert_eq!(e.cursor_status(), "");
     }
 
     #[test]

@@ -35,8 +35,8 @@ pub use target::{
     ProtectedTextPurpose, PublicTextInputProjection, TextA11yAction, TextA11yProjectionMeta,
     TextA11yRunRef, TextA11ySelection, TextA11ySource, TextCompositionStamp, TextContentStamp,
     TextGeometryPrecision, TextGeometryStamp, TextHitPosition, TextInputError, TextInputOutcome,
-    TextInputProjection, TextInputRequest, TextInputTarget, TextInputWindowSlice, TextRangeBounds,
-    TextRedactionPolicy, TextTargetStamp,
+    TextInputProjection, TextInputRequest, TextInputStatus, TextInputTarget, TextInputWindowSlice,
+    TextRangeBounds, TextRedactionPolicy, TextTargetStamp,
 };
 mod typography;
 mod whitespace;

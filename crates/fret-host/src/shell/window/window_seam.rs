@@ -82,6 +82,13 @@ pub(in crate::session) trait PlatformWindowSeam {
     fn supports_surrounding_text(&self) -> bool;
     #[cfg(any(test, not(target_os = "windows")))]
     fn ime_update(&self, update: ImeUpdate) -> bool;
+    #[cfg(all(
+        target_os = "linux",
+        any(test, feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    fn ime_enable_with_surrounding(&self, area: [f64; 4], surrounding: ImeUpdate) -> bool {
+        self.ime_update(ImeUpdate::Enable(area)) && self.ime_update(surrounding)
+    }
 
     #[cfg(test)]
     fn release_pointer_capture(&self, owner: &mut LockOwner, show_cursor: bool) -> bool {
@@ -199,6 +206,42 @@ impl PlatformWindowSeam for dyn Window + '_ {
         }
         #[cfg(not(target_os = "linux"))]
         false
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(test, feature = "backend-cpu", feature = "backend-wgpu")
+    ))]
+    fn ime_enable_with_surrounding(&self, [x, y, w, h]: [f64; 4], surrounding: ImeUpdate) -> bool {
+        let ImeUpdate::Surrounding {
+            text,
+            cursor,
+            anchor,
+        } = surrounding
+        else {
+            return false;
+        };
+        let Ok(excerpt) = ImeSurroundingText::new(text, cursor, anchor) else {
+            return false;
+        };
+        let caps = ImeCapabilities::new()
+            .with_cursor_area()
+            .with_surrounding_text();
+        let data = ImeRequestData::default()
+            .with_cursor_area(
+                LogicalPosition::new(x, y).into(),
+                LogicalSize::new(w, h).into(),
+            )
+            .with_surrounding_text(excerpt);
+        let Some(enable) = ImeEnableRequest::new(caps, data.clone()) else {
+            return false;
+        };
+        match self.request_ime_update(ImeRequest::Enable(enable)) {
+            Err(ImeRequestError::AlreadyEnabled) => {
+                self.request_ime_update(ImeRequest::Update(data)).is_ok()
+            }
+            result => result.is_ok(),
+        }
     }
 
     #[cfg(not(target_os = "windows"))]

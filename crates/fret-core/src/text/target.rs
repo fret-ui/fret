@@ -658,11 +658,30 @@ impl TextInputRequest {
                 Some(expected.composition),
             ),
         };
-        if target != current.target {
+        current.validate_edit(target, content, composition)
+    }
+}
+
+impl TextInputStamp {
+    /// Check a selection-relative edit without requiring geometry to be unchanged.
+    pub fn validate_selection(self, expected: Self) -> Result<(), TextInputError> {
+        self.validate_edit(
+            expected.target,
+            expected.content,
+            Some(expected.composition),
+        )
+    }
+    fn validate_edit(
+        self,
+        target: TextTargetStamp,
+        content: TextContentStamp,
+        composition: Option<TextCompositionStamp>,
+    ) -> Result<(), TextInputError> {
+        if target != self.target {
             Err(TextInputError::StaleSession)
-        } else if content != current.content {
+        } else if content != self.content {
             Err(TextInputError::StaleContent)
-        } else if composition.is_some_and(|c| c != current.composition) {
+        } else if composition.is_some_and(|c| c != self.composition) {
             Err(TextInputError::StaleComposition)
         } else {
             Ok(())
@@ -670,10 +689,49 @@ impl TextInputRequest {
     }
 }
 
+/// Mutation credentials and effective source rights without surrounding text or geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextInputStatus {
+    stamp: TextInputStamp,
+    protected: bool,
+    readonly: bool,
+}
+
+impl TextInputStatus {
+    /// Describe an attached text source at the current edit revision.
+    pub fn new(stamp: TextInputStamp, protected: bool, readonly: bool) -> Self {
+        Self {
+            stamp,
+            protected,
+            readonly,
+        }
+    }
+    /// Credentials for the current selection.
+    pub fn stamp(self) -> TextInputStamp {
+        self.stamp
+    }
+    /// The source prohibits disclosure of its text.
+    pub fn is_protected(self) -> bool {
+        self.protected
+    }
+    /// The source prohibits local edits.
+    pub fn is_readonly(self) -> bool {
+        self.readonly
+    }
+}
+
 /// Editor-owned bidirectional input. Protected targets must refuse text queries.
 pub trait TextInputTarget {
     /// Freezes the current public or protected view.
     fn input_projection(&self) -> TextInputProjection;
+    /// Recheck permissions before using a cached publication. Sources with a retained
+    /// snapshot can provide these credentials without materializing a text window.
+    fn input_status(&self) -> TextInputStatus {
+        match self.input_projection() {
+            TextInputProjection::Public(p) => TextInputStatus::new(p.stamp(), false, p.readonly()),
+            TextInputProjection::Protected(p) => TextInputStatus::new(p.edit_stamp(), true, false),
+        }
+    }
     /// Fetches a bounded document slice.
     fn text_for_range(
         &self,
@@ -683,6 +741,19 @@ pub trait TextInputTarget {
     fn bounds_for_range(&self, range_utf16: Utf16Range) -> Result<TextRangeBounds, TextInputError>;
     /// Queries a surface point.
     fn position_at_point(&self, point: [f32; 2]) -> Result<TextHitPosition, TextInputError>;
+    /// Ordinary keyboard input, with host monotonic time for typing history. Editors that
+    /// distinguish typing from native replacements can override this stamped operation.
+    fn type_text(
+        &mut self,
+        expected: TextInputStamp,
+        text: &str,
+        _time_ns: u64,
+    ) -> Result<TextInputOutcome, TextInputError> {
+        self.apply_input(TextInputRequest::InsertText {
+            expected,
+            text: text.into(),
+        })
+    }
     /// Validates credentials and boundaries before atomically accepting a request.
     fn apply_input(
         &mut self,

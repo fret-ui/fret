@@ -116,7 +116,61 @@ impl NodeEligibility {
     }
 }
 
+/// Live permissions of an application-owned text leaf, including its presenting ancestors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextCapabilities {
+    readable: bool,
+    protected: bool,
+    readonly: bool,
+}
+
+impl TextCapabilities {
+    /// Restrict the host permissions to the rights reported by a text source.
+    pub fn intersect(self, protected: bool, readonly: bool) -> Self {
+        Self {
+            protected: self.protected || protected,
+            readonly: self.readonly || readonly,
+            ..self
+        }
+    }
+    /// Public content may leave the editor through copy or accessibility.
+    pub fn can_export(self) -> bool {
+        self.readable && !self.protected
+    }
+    /// Local edits do not require disclosure of surrounding text.
+    pub fn can_edit(self) -> bool {
+        self.readable && !self.readonly
+    }
+    /// Native surrounding text and external edits require both permissions.
+    pub fn can_edit_public(self) -> bool {
+        self.can_edit() && self.can_export()
+    }
+}
+
 impl UiTree {
+    /// Resolve privacy, branch state and seat-specific interaction policy at delivery time.
+    pub fn text_capabilities(&self, root: NodeId, seat: SeatId, id: NodeId) -> TextCapabilities {
+        let inherited = self
+            .surface_ancestors(id)
+            .chain(std::iter::successors(self.parent(id), |&n| self.parent(n)))
+            .fold(Flags::empty(), |flags, n| {
+                flags
+                    | self.eligibility(n).semantic_flags()
+                    | self
+                        .authored_semantics(n)
+                        .map_or(Flags::empty(), |s| s.flags)
+            });
+        let flags = self.semantic_flags(id)
+            | inherited.intersection(Flags::SECRET | Flags::READ_ONLY | Flags::DISABLED);
+        TextCapabilities {
+            readable: NodeEligibility::semantics_allow_interaction(flags)
+                && self.can_interact_for_seat(root, seat, id, Interaction::Read),
+            protected: flags.contains(Flags::SECRET),
+            readonly: flags.contains(Flags::READ_ONLY)
+                || !self.can_interact_for_seat(root, seat, id, Interaction::Edit),
+        }
+    }
+
     pub(crate) fn is_presented_on(&self, surface_root: NodeId, node: NodeId) -> bool {
         self.interaction_root(node) == surface_root || self.is_within(node, surface_root)
     }

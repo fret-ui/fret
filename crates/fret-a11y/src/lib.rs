@@ -9,6 +9,7 @@ pub use scheduler::{A11yFrame, A11yScrollFrame, A11yValueUpdate};
 pub use text::{TextA11yAdapter, WindowedTextProjection};
 pub use virtual_viewport::{VirtualItem, VirtualReveal, VirtualViewport, VirtualWindows};
 
+mod custom_text;
 mod presentation;
 #[cfg(test)]
 mod projection_tests;
@@ -76,6 +77,14 @@ const ACTIONS: [(Action, A); 19] = [
     (Action::HideTooltip, A::HIDE_TOOLTIP),
 ];
 
+// Disjoint namespaces for retained exposures, synthetic containers and custom text runs.
+const TEXT_RUN_TAG: u64 = 3 << 62;
+fn next_text_run() -> AccessId {
+    let id = next_exposure().0;
+    assert!(id < (1 << 62));
+    AccessId(TEXT_RUN_TAG | id)
+}
+
 type Nodes = Vec<(AccessId, Node)>;
 type Spatial = (Rect, Affine);
 
@@ -83,6 +92,7 @@ struct ProjectionPass<'a> {
     tree: &'a UiTree,
     scope: &'a SemanticPresentation,
     windows: &'a VirtualWindows,
+    custom: &'a mut HashMap<NodeId, custom_text::Slot>,
     semantics: SemanticsProjection<'a>,
     membership: HashMap<NodeId, Option<NodeId>>,
     path: Vec<NodeId>,
@@ -140,6 +150,18 @@ impl ProjectionPass<'_> {
     ) -> Option<Exposure> {
         let root = self.presented_root(id)?;
         let identity = ExposureIdentity::current(self.tree, id, self.scope.openings[&root], flags)?;
+        if let Some(slot) = self
+            .custom
+            .get(&id)
+            .filter(|slot| slot.identity == identity && !flags.contains(F::SECRET))
+        {
+            return Some(Exposure {
+                id: slot.parent,
+                identity,
+                logical: false,
+                custom: true,
+            });
+        }
         if identity.text.is_none()
             && !flags.contains(F::SECRET)
             && let Some((_, item)) = self.windows.slot(self.tree, id)
@@ -148,12 +170,12 @@ impl ProjectionPass<'_> {
                 id: item.id,
                 identity,
                 logical: true,
+                custom: false,
             });
         }
-        if let Some(old) = published
-            .get(&id)
-            .filter(|node| !node.exposure.logical && node.exposure.identity == identity)
-        {
+        if let Some(old) = published.get(&id).filter(|node| {
+            !node.exposure.custom && !node.exposure.logical && node.exposure.identity == identity
+        }) {
             return Some(old.exposure);
         }
         Some(
@@ -222,7 +244,7 @@ impl ProjectionWork {
 }
 
 /// The result of routing an AccessKit action against the current projection.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum ActionResult {
     /// The request had no eligible target or supported action.
@@ -235,6 +257,10 @@ pub enum ActionResult {
     Widget(SemanticActionRequest),
     /// Ask the collection owner to reveal a key before settling focus.
     RevealVirtual(VirtualReveal),
+    /// Send a validated, incarnation-bound action to the custom source.
+    CustomText(NodeId, fret_core::text::TextA11yAction),
+    /// Reveal the current caret in a custom viewport.
+    RevealText(NodeId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +268,7 @@ struct Exposure {
     id: AccessId,
     identity: ExposureIdentity,
     logical: bool,
+    custom: bool,
 }
 
 impl Exposure {
@@ -250,6 +277,7 @@ impl Exposure {
             id: next_exposure(),
             identity,
             logical: false,
+            custom: false,
         }
     }
 }
@@ -402,6 +430,8 @@ pub struct Accessibility {
     scheduler: A11yThrottleScheduler,
     native_changes: Vec<(NodeId, A11yChange)>,
     native_snapshot_pending: bool,
+    custom: HashMap<NodeId, custom_text::Slot>,
+    custom_dirty: HashSet<NodeId>,
     virtual_windows: VirtualWindows,
     virtual_targets: HashMap<AccessId, RevealTarget>,
     virtual_live_users: HashMap<AccessId, HashSet<NodeId>>,
@@ -526,6 +556,12 @@ impl Accessibility {
     pub fn published_node(&self, tree: TreeId, id: AccessId) -> Option<NodeId> {
         self.cursor.as_ref()?;
         self.scope.filter(|&(_, target)| tree == target)?;
+        if id.0 & TEXT_RUN_TAG == TEXT_RUN_TAG {
+            return self
+                .custom
+                .iter()
+                .find_map(|(&node, slot)| slot.adapter.owns_run(id).then_some(node));
+        }
         self.addressed.get(&id).copied()
     }
 
@@ -730,6 +766,7 @@ impl Accessibility {
                 || self.window_active != tree.window_has_focus(root)
                 || !self.native_changes.is_empty()
                 || self.native_snapshot_pending
+                || !self.custom_dirty.is_empty()
                 || self.virtual_windows.has_dirty()
                 || self.published_announcements
                 || self
@@ -816,7 +853,9 @@ impl Accessibility {
             if self.scope.is_some() {
                 windows.rotate_exposures();
             }
+            let custom = std::mem::take(&mut self.custom);
             self.reset();
+            self.custom = custom;
             self.virtual_windows = windows;
             self.announcements = announcements;
         }
@@ -891,7 +930,20 @@ impl Accessibility {
                 }
             }
         }
+        let mut custom = std::mem::take(&mut self.custom);
+        custom.retain(|&node, slot| {
+            let current = slot.current(tree, node);
+            if !current {
+                self.custom_dirty.insert(node);
+            }
+            current
+        });
+        for slot in custom.values_mut() {
+            slot.adapter.bind_tree(tree_id);
+        }
+        let mut custom_dirty = std::mem::take(&mut self.custom_dirty);
         let pass = ProjectionPass {
+            custom: &mut custom,
             tree,
             scope: &scope,
             windows: &windows,
@@ -910,10 +962,14 @@ impl Accessibility {
             text,
             changes
                 .chain(window_changes)
+                .chain(custom_dirty.drain().map(|id| (id, A11yChange::Full)))
                 .chain(windows.dirty().map(|id| (id, A11yChange::Full))),
             snapshot,
             &mut roots_changed,
         );
+        custom.retain(|id, _| self.nodes.get(id).is_some_and(|n| n.exposure.custom));
+        self.custom = custom;
+        self.custom_dirty = custom_dirty;
         let announcements =
             self.scheduler
                 .live_messages(announcements, timed, public_live, |origin| {
@@ -1415,7 +1471,18 @@ impl Accessibility {
                 .and_then(|old| old.scroll.as_ref())
                 .map(|(id, _)| *id);
             let mut contents = previous.as_ref().and_then(|old| old.contents);
-            let published_text = self.project_text(tree, id, text, &semantic, old_text);
+            let published_text = if exposure.custom {
+                let slot = pass.custom.get_mut(&id).expect("reserved text slot");
+                slot.graft(
+                    &mut node,
+                    &mut child_ids,
+                    tree.visual_bounds(id).unwrap_or_default(),
+                    &mut output,
+                );
+                None
+            } else {
+                self.project_text(tree, id, text, &semantic, old_text)
+            };
             let text = published_text.map(|(text, runs)| {
                 if let Some(selection) = tree.text_edit(id).and_then(|edit| text.selection(edit)) {
                     node.set_text_selection(selection);
@@ -1430,7 +1497,10 @@ impl Accessibility {
                 output.extend(runs);
                 text
             });
-            let scroll = if !child_ids.is_empty() && (scrollable || old_scroll.is_some() || wide) {
+            let scroll = if !exposure.custom
+                && !child_ids.is_empty()
+                && (scrollable || old_scroll.is_some() || wide)
+            {
                 let contents =
                     *contents.get_or_insert_with(|| synthetic_id(&mut self.next_synthetic));
                 let mut children = Node::new(Role::GenericContainer);
@@ -1454,19 +1524,22 @@ impl Accessibility {
                 node.set_children(child_ids);
                 None
             };
-            let publish_shell =
-                if pass.timed && !semantic.flags.contains(F::SECRET) && text.is_none() {
-                    self.scheduler.publish_value(
-                        id,
-                        exposure.identity,
-                        &mut node,
-                        previous.as_ref().map(|previous| &previous.shell),
-                        pass.value_focus == Some(id),
-                    )
-                } else {
-                    self.scheduler.retire(id);
-                    true
-                };
+            let publish_shell = if pass.timed
+                && !exposure.custom
+                && !semantic.flags.contains(F::SECRET)
+                && text.is_none()
+            {
+                self.scheduler.publish_value(
+                    id,
+                    exposure.identity,
+                    &mut node,
+                    previous.as_ref().map(|previous| &previous.shell),
+                    pass.value_focus == Some(id),
+                )
+            } else {
+                self.scheduler.retire(id);
+                true
+            };
             if publish_shell {
                 output.push((exposure.id, node.clone()));
             }
@@ -1718,6 +1791,9 @@ impl Accessibility {
         (self.source_tree == Some(tree.id())).then_some(())?;
         let id = self.published_node(request.target_tree, request.target_node)?;
         let published = self.nodes.get(&id)?;
+        if published.exposure.custom && !self.custom.get(&id)?.current(tree, id) {
+            return None;
+        }
         let (root, _) = self.scope?;
         let scope = SemanticPresentation::new(tree, root, &mut tree.semantics_projection());
         let presented = scope.presented_root(tree, id)?;
@@ -1739,6 +1815,35 @@ impl Accessibility {
             return None;
         }
         let root = scope.action_surface(tree, id)?;
+        if published.exposure.custom {
+            let slot = self.custom.get(&id)?;
+            let rights = tree.text_capabilities(root, fret_core::SeatId::PRIMARY, id);
+            if !rights.can_export()
+                || self.custom_dirty.contains(&id)
+                || !NodeEligibility::semantics_allow_interaction(semantic.flags)
+                || !tree.can_interact_in(root, id, Interaction::Read)
+            {
+                return None;
+            }
+            match request.action {
+                Action::ScrollIntoView
+                    if matches!(request.data, None | Some(ActionData::ScrollHint(_))) =>
+                {
+                    return Some(ActionResult::RevealText(id));
+                }
+                Action::SetTextSelection | Action::ReplaceSelectedText | Action::SetValue => {
+                    if !rights.can_edit_public() || !published.shell.supports_action(request.action)
+                    {
+                        return None;
+                    }
+                    return Some(ActionResult::CustomText(
+                        id,
+                        slot.adapter.translate(request).ok()?,
+                    ));
+                }
+                _ => (),
+            }
+        }
         let (_, capability) = ACTIONS
             .into_iter()
             .find(|(action, _)| *action == request.action)?;
@@ -1892,7 +1997,7 @@ fn reveal_alignment(hint: Option<ScrollHint>) -> [RevealAlignment; 2] {
 
 fn synthetic_id(next: &mut u64) -> AccessId {
     *next += 1;
-    assert!(*next < SYNTHETIC_BIT, "synthetic ID space exhausted");
+    assert!(*next < (1 << 62), "synthetic ID space exhausted");
     AccessId(SYNTHETIC_BIT | *next)
 }
 

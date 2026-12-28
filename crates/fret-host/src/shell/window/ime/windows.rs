@@ -16,6 +16,8 @@ pub(super) struct TsfDocument {
     stamp: ImeSessionStamp,
     preedit: Option<TsfPreedit>,
     committed_utf16_len: usize,
+    native_origin: usize,
+    geometry: Option<fret_core::text::TextGeometryStamp>,
 }
 
 #[derive(Clone, Copy)]
@@ -33,8 +35,8 @@ enum TsfEdit {
     Cancel,
 }
 
-#[derive(Clone, Copy)]
 pub(in crate::session) struct WindowsImeInput {
+    clauses: Vec<fret_core::text::PreeditClause>,
     document: TsfDocument,
     edit: TsfEdit,
     phase: Option<ImeWindowEvent>,
@@ -56,6 +58,7 @@ trait Imm32Completion {
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 trait WindowsImeSeam: Imm32Completion {
+    fn set_stamp(&mut self, stamp: [u64; 4]);
     fn supports_surrounding_text(&self) -> bool;
     fn enable(&mut self, area: Option<PhysicalRect>) -> bool;
     fn disable(&mut self) -> bool;
@@ -75,6 +78,9 @@ impl Imm32Completion for WindowsIme {
 
 #[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 impl WindowsImeSeam for WindowsIme {
+    fn set_stamp(&mut self, stamp: [u64; 4]) {
+        self.set_stamp(stamp);
+    }
     fn supports_surrounding_text(&self) -> bool {
         self.uses_tsf()
     }
@@ -106,26 +112,13 @@ fn candidate_area(
     if query.clipped {
         return None;
     }
-    let mut rect = query.ime_anchor_rect();
-    let mut clip = mapping.physical_content_rect();
-    if let Some(pane) = pane {
-        rect = rect.translated([pane.layout_bounds.x, pane.layout_bounds.y]);
-        clip = clip.intersection(mapping.physical_rect(pane.clip))?;
-    }
-    let rect = mapping.physical_rect(rect);
-    let left = rect.x.max(clip.x);
-    let top = rect.y.max(clip.y);
-    let right = (rect.x + rect.width.max(1.0)).min(clip.x + clip.width);
-    let bottom = (rect.y + rect.height.max(1.0)).min(clip.y + clip.height);
-    if ![left, top, right, bottom].into_iter().all(f32::is_finite) || left >= right || top >= bottom
-    {
-        return None;
-    }
+    let (rect, _) =
+        super::desktop::DesktopLayout::new(mapping, pane).bounds(query.ime_anchor_rect())?;
     Some(PhysicalRect {
-        left: left.floor() as i32,
-        top: top.floor() as i32,
-        right: right.ceil() as i32,
-        bottom: bottom.ceil() as i32,
+        left: rect.x.floor() as i32,
+        top: rect.y.floor() as i32,
+        right: (rect.x + rect.width).ceil() as i32,
+        bottom: (rect.y + rect.height).ceil() as i32,
     })
 }
 
@@ -139,44 +132,27 @@ fn measure_query(
     query: fret_platform_windows::store::LayoutQuery,
 ) -> Option<fret_platform_windows::store::Measurement> {
     use fret_platform_windows::store::{LayoutQuery, Measurement};
-    let offset = pane.map_or([0.0; 2], |p| [p.layout_bounds.x, p.layout_bounds.y]);
-    let physical = |rect: fret_render::Rect| mapping.physical_rect(rect.translated(offset));
-    let mut clip = mapping
-        .physical_content_rect()
-        .intersection(physical(ui.tree.visual_bounds(node)?));
-    // Placed layers start a new layout root. Restrict each axis only where
-    // an ancestor actually clips that axis (e.g. a vertical scroll viewport).
-    let mut ancestor = ui.tree.layout_box_parent(node);
-    while let (Some(parent), Some(view)) = (ancestor, clip) {
-        let [x, y] = ui.tree.clip_axes(parent);
-        if x || y {
-            let bounds = physical(ui.tree.visual_bounds(parent)?);
-            clip = view.intersection(fret_render::Rect::new(
-                if x { bounds.x } else { view.x },
-                if y { bounds.y } else { view.y },
-                if x { bounds.width } else { view.width },
-                if y { bounds.height } else { view.height },
-            ));
-        }
-        ancestor = ui.tree.layout_box_parent(parent);
-    }
-    if let Some(pane) = pane {
-        clip = clip.and_then(|rect| rect.intersection(mapping.physical_rect(pane.clip)));
-    }
+    let layout = super::desktop::DesktopLayout::new(mapping, pane).for_node(ui, node);
     Some(match query {
         LayoutQuery::Range([start, end]) => {
-            let mut bounds = if ui.tree.text_edit(node).is_some() {
-                physical(
-                    ui.tree
-                        .bounds_for_range_utf16(node, Utf16Range::new(start, end), text)?,
-                )
+            let mut partial = false;
+            let bounds = if ui.tree.text_edit(node).is_some() {
+                ui.tree
+                    .bounds_for_range_utf16(node, Utf16Range::new(start, end), text)?
             } else {
                 let custom = ui.custom_ime().filter(|s| s.node() == node)?;
-                physical(custom.composition_area().unwrap_or(custom.cursor_area()))
+                let g = custom
+                    .segments()
+                    .filter(|g| {
+                        g.range.start == start
+                            && g.range.end <= end
+                            && g.range.is_empty() == (start == end)
+                    })
+                    .max_by_key(|g| g.range.len())?;
+                partial = g.range.end != end || g.clipped;
+                g.rect
             };
-            bounds.width = bounds.width.max(1.0);
-            let visible = clip.and_then(|clip| bounds.intersection(clip));
-            let Some(rect) = visible else {
+            let Some((rect, clipped)) = layout.bounds(bounds) else {
                 return Some(Measurement::Bounds(
                     PhysicalRect {
                         left: 0,
@@ -194,25 +170,33 @@ fn measure_query(
                     right: (rect.x + rect.width).ceil() as i32,
                     bottom: (rect.y + rect.height).ceil() as i32,
                 },
-                rect.x > bounds.x
-                    || rect.y > bounds.y
-                    || rect.x + rect.width < bounds.x + bounds.width
-                    || rect.y + rect.height < bounds.y + bounds.height,
+                partial || clipped,
             )
         }
         LayoutQuery::Point { client, nearest } => {
-            if ui.tree.text_edit(node).is_none() {
-                return Some(Measurement::Index(None));
-            }
             let [x, y] = client.map(|n| n as f32);
-            let [lx, ly] = mapping.logical_point([x, y]);
-            let point = [lx - offset[0], ly - offset[1]];
+            let point = layout.local([x, y]);
             if !nearest
-                && (clip.is_none_or(|c| {
+                && (layout.clip.is_none_or(|c| {
                     x < c.x || y < c.y || x >= c.x + c.width || y >= c.y + c.height
                 }) || !ui.tree.point_passes_clips(node, point))
             {
                 Measurement::Index(None)
+            } else if let Some(custom) = ui.custom_ime().filter(|c| c.node() == node) {
+                let distance = |r: fret_render::Rect| {
+                    (point[0] - point[0].clamp(r.x, r.x + r.width))
+                        .hypot(point[1] - point[1].clamp(r.y, r.y + r.height))
+                };
+                let hit = custom
+                    .segments()
+                    .filter(|g| {
+                        g.hits != [None; 2]
+                            && layout.bounds(g.rect).is_some()
+                            && (nearest || distance(g.rect) == 0.)
+                    })
+                    .min_by(|a, b| distance(a.rect).total_cmp(&distance(b.rect)))
+                    .and_then(|g| g.hits[usize::from(point[0] >= g.rect.x + g.rect.width * 0.5)]);
+                Measurement::Index(hit)
             } else {
                 Measurement::Index(Some(ui.tree.char_index_for_point_utf16(node, point, text)?))
             }
@@ -220,32 +204,92 @@ fn measure_query(
     })
 }
 
-fn draft_and_selection(ui: &HostedSurface, node: NodeId) -> Option<(&str, [usize; 2])> {
-    if let Some(edit) = ui.tree.text_edit(node) {
-        let selection = edit.selection();
-        let caret = edit.caret();
-        let anchor = if caret == selection.start {
-            selection.end
-        } else {
-            selection.start
-        };
-        return Some((
-            edit.draft(),
-            [edit.utf16_at_byte(anchor)?, edit.utf16_at_byte(caret)?],
-        ));
-    }
-    let custom = ui.custom_ime().filter(|s| s.node() == node)?;
-    Some((
-        custom.surrounding_text(),
-        custom.surrounding_selection_utf16(),
-    ))
-}
+use super::desktop::draft_and_selection;
 
 fn node_is_composing(ui: &HostedSurface, node: NodeId) -> bool {
     ui.tree.text_commit_is_ime(node)
         || ui
             .custom_ime()
             .is_some_and(|s| s.node() == node && s.is_composing())
+}
+
+/// Owned prediction across the call into application code. IMM32 has no ACP
+/// store of its own, but still needs to reject dependent packets on rewrite.
+pub(in crate::session) struct WindowsEdit {
+    node: NodeId,
+    origin: usize,
+    text: Vec<u16>,
+    selection: [usize; 2],
+    mark: Option<std::ops::Range<usize>>,
+}
+impl ImeSessionStamp {
+    pub(in crate::session) fn expected_windows_edit(
+        self,
+        ui: &HostedSurface,
+        event: &InputEvent,
+        range: Option<Utf16Range>,
+    ) -> Option<WindowsEdit> {
+        let node = self.occupant.node;
+        let (draft, [a, b]) = draft_and_selection(ui, node)?;
+        let custom = ui.custom_ime().filter(|s| s.node() == node);
+        let origin = custom.map_or(0, |s| s.origin_utf16);
+        let span = range
+            .map(|r| r.start..r.end)
+            .or_else(|| custom.and_then(|s| s.marked_utf16.clone()))
+            .or_else(|| ui.tree.marked_range_utf16(node).map(|r| r.start..r.end))
+            .unwrap_or(a.min(b)..a.max(b));
+        let (value, selection, marking) = match event {
+            InputEvent::ImePreedit {
+                text,
+                selection_utf16,
+            } if !text.is_empty() => (text.as_str(), *selection_utf16, true),
+            InputEvent::TextCommit(text) => (text.as_str(), None, false),
+            _ => return None,
+        };
+        let mut text: Vec<_> = draft.encode_utf16().collect();
+        text.get(span.clone())?;
+        let n = value.encode_utf16().count();
+        let [anchor, focus] = selection.map_or([n, n], |r| [r.start, r.end]);
+        text.splice(span.clone(), value.encode_utf16());
+        Some(WindowsEdit {
+            node,
+            origin,
+            text,
+            selection: [span.start + anchor, span.start + focus],
+            mark: marking.then_some(span.start..span.start + n),
+        })
+    }
+}
+impl WindowsEdit {
+    pub(in crate::session) fn agrees(&self, ui: &HostedSurface) -> bool {
+        let Some((draft, selection)) = draft_and_selection(ui, self.node) else {
+            return false;
+        };
+        let custom = ui.custom_ime().filter(|s| s.node() == self.node);
+        let text: Vec<_> = draft.encode_utf16().collect();
+        if custom.is_none() && text.len() != self.text.len() {
+            return false;
+        }
+        let expected = super::desktop::Window {
+            origin: self.origin,
+            text: &self.text,
+            selection: self.selection,
+            mark: self.mark.clone(),
+        };
+        expected.agrees(&super::desktop::Window {
+            origin: custom.map_or(0, |s| s.origin_utf16),
+            text: &text,
+            selection,
+            mark: custom.map_or_else(
+                || {
+                    ui.tree
+                        .marked_range_utf16(self.node)
+                        .map(|r| r.start..r.end)
+                },
+                |s| s.marked_utf16.clone(),
+            ),
+        })
+    }
 }
 
 impl TsfDocument {
@@ -293,12 +337,7 @@ impl TsfDocument {
                 .set_text_selection_utf16(node, preedit.selection_before)
     }
 
-    fn prepare_preedit(
-        &mut self,
-        ui: &mut HostedSurface,
-        replacement: Option<Utf16Range>,
-        has_text: bool,
-    ) -> bool {
+    fn prepare_preedit(&mut self, ui: &mut HostedSurface, replacement: Option<Utf16Range>) -> bool {
         let node = self.stamp.occupant.node;
         if replacement.is_some_and(|range| !self.valid_range(range)) {
             return false;
@@ -320,8 +359,7 @@ impl TsfDocument {
             range: replacement.unwrap_or(selected),
             selection_before: selection,
         });
-        !has_text
-            || ui.tree.text_commit_is_ime(node)
+        ui.tree.text_commit_is_ime(node)
             || selected == preedit.range
             || ui
                 .tree
@@ -381,6 +419,16 @@ impl ImeCache {
             // A redraw must not re-stamp old native input onto a changed draft.
             return false;
         }
+        let Some(publication) = self.editor_stamp(surface, ui) else {
+            return false;
+        };
+        if self.windows_stamp.is_none()
+            || (self.tsf_document.is_some_and(|d| d.stamp != publication)
+                || self.imm_document.is_some_and(|s| s != publication))
+        {
+            self.windows_stamp = Some(publication.token());
+            platform.set_stamp(publication.token());
+        }
         if platform.supports_surrounding_text() {
             let Some(stamp) = self.editor_stamp(surface, ui) else {
                 return false;
@@ -411,12 +459,28 @@ impl ImeCache {
                 if platform.set_surrounding(draft, selection) {
                     self.tsf_document = platform.supports_surrounding_text().then(|| TsfDocument {
                         stamp,
+                        native_origin: ui.custom_ime().map_or(0, |s| s.origin_utf16),
+                        geometry: ui
+                            .custom_ime()
+                            .and_then(|s| s.input_stamp())
+                            .map(|s| s.geometry),
                         preedit: None,
                         committed_utf16_len: draft.encode_utf16().count(),
                     });
                 } else if platform.supports_surrounding_text() {
                     return false;
                 }
+            }
+        }
+        if let Some(doc) = &mut self.tsf_document {
+            let geometry = ui
+                .custom_ime()
+                .and_then(|s| s.input_stamp())
+                .map(|s| s.geometry);
+            if doc.geometry != geometry {
+                doc.geometry = geometry;
+                platform.set_cursor_area(None);
+                self.windows_area = None;
             }
         }
         let needs_enable = self.handoff.reenable_pending() || !self.handoff.is_enabled();
@@ -447,7 +511,7 @@ impl ImeCache {
         let Some(owner) = self.imm_document else {
             return;
         };
-        if self.stamp(owner.surface, ui) != Some(owner) {
+        if owner.typed() || self.stamp(owner.surface, ui) != Some(owner) {
             return;
         }
         // No application callbacks or changes of focus between the synchronous
@@ -500,12 +564,15 @@ impl ImeCache {
             Win32ImeEvent::ConsumedKey(terminal) => (*terminal, true),
             other => (other, false),
         };
+        let mut clauses = Vec::new();
         let (event, edit, phase) = match event {
             Win32ImeEvent::Preedit {
                 text,
                 selection_utf8,
                 replacement_utf16,
+                clauses: runs,
             } => {
+                clauses = super::desktop::windows_clauses(&text, selection_utf8, runs);
                 let phase = Phase::preedit(&text);
                 (
                     ime_input(Ime::Preedit(text, selection_utf8))?,
@@ -544,6 +611,7 @@ impl ImeCache {
         Some((
             event,
             WindowsImeInput {
+                clauses,
                 document,
                 edit,
                 phase,
@@ -560,6 +628,7 @@ impl ImeCache {
         now: Instant,
     ) -> InputResponse {
         let WindowsImeInput {
+            clauses: _,
             mut document,
             edit,
             phase,
@@ -612,14 +681,24 @@ impl ImeCache {
         let mut expected_epoch = Some(target.epoch);
         let (response, replacement) = match (edit, event) {
             (TsfEdit::Preedit(range), InputEvent::ImePreedit { text, .. }) => {
-                if !document.prepare_preedit(ui, range, !text.is_empty()) {
-                    return direct(false);
+                if text.is_empty() {
+                    let response = direct(document.clear_preedit(ui));
+                    expected_epoch = ui.tree.text_ime_epoch(node);
+                    (response, None)
+                } else {
+                    if !document.prepare_preedit(ui, range) {
+                        return direct(false);
+                    }
+                    expected_epoch = ui.tree.text_ime_epoch(node);
+                    let Some(expected) = stamp.expected_windows_edit(ui, event, None) else {
+                        return direct(false);
+                    };
+                    let response = dispatch(ui);
+                    if !expected.agrees(ui) {
+                        return direct(false);
+                    }
+                    (response, None)
                 }
-                expected_epoch = ui.tree.text_ime_epoch(node);
-                let mut response = dispatch(ui);
-                // Clearing an already empty mark is also a valid TSF update.
-                response.consumed |= text.is_empty();
-                (response, None)
             }
             (TsfEdit::Commit, InputEvent::TextCommit(text)) => {
                 let Some(preedit) = document.preedit else {
@@ -706,6 +785,50 @@ impl NativeWindow {
         }
     }
 
+    pub(in crate::session) fn complete_imm32_before_input(
+        &mut self,
+        ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut fret_core::text::TextLayoutCache,
+    ) {
+        let Some(owner) = self.ime.imm_document.filter(|s| s.typed()) else {
+            self.complete_imm32(ui);
+            return;
+        };
+        if !self.matches_ime_session(owner, ui) {
+            return;
+        }
+        if let Some(platform) = &mut self.windows_ime {
+            platform.complete_imm32();
+        }
+        // CPS_COMPLETE has returned. No HIMC or adapter borrow spans application dispatch.
+        while let Some(event) = self.pop_windows_ime() {
+            let Win32ImeEvent::Commit(value) = event else {
+                continue;
+            };
+            let Some(current) = self
+                .ime
+                .imm_document
+                .filter(|s| self.matches_ime_session(*s, ui))
+            else {
+                break;
+            };
+            if !self.ime.accepts_phase(ImeWindowEvent::Commit) {
+                break;
+            }
+            let Some(request) = ui.custom_ime().and_then(|s| {
+                crate::text_surface::ime_request(s, &InputEvent::TextCommit(value.into()))
+            }) else {
+                break;
+            };
+            if !app.custom_text_input(owner.surface, ui, owner.occupant.node, request) {
+                break;
+            }
+            app.sync_custom_ime(owner.surface, ui, text);
+            self.accept_imm32_revision(ui, current);
+        }
+    }
+
     pub(in crate::session) fn imm32_current(&self, ui: &HostedSurface) -> bool {
         self.ime
             .imm_document
@@ -734,7 +857,7 @@ impl NativeWindow {
         let ready = !self.occluded && ui.tree.has_settled_surface_layout(ui.root);
         let mapping = self.input_mapping();
         let area = if ready {
-            super::ime_query_for(ui, text)
+            super::desktop::caret_query(ui, text)
                 .and_then(|query| candidate_area(query, self.input_mapping(), self.pane_placement))
         } else {
             None
@@ -810,7 +933,12 @@ impl NativeWindow {
     }
 
     pub(in crate::session) fn pop_windows_ime(&mut self) -> Option<Win32ImeEvent> {
-        self.windows_ime.as_mut()?.pop_event()
+        while let Some((stamp, event)) = self.windows_ime.as_mut()?.pop_stamped() {
+            if self.ime.windows_stamp == Some(stamp) {
+                return Some(event);
+            }
+        }
+        None
     }
 
     pub(in crate::session) fn windows_ime_event(
@@ -831,7 +959,7 @@ impl NativeWindow {
             .tsf_document
             .is_none_or(|document| document.stamp != stamp)
         {
-            self.retire_ime_session(Some(ui));
+            self.reject_native_edit(ui);
             return None;
         }
         match event {
@@ -843,11 +971,223 @@ impl NativeWindow {
                 }
                 None
             }
-            _ => self
-                .ime
-                .admit_tsf_input(stamp, event)
-                .map(|(event, edit)| (event, stamp, edit)),
+            _ => match self.ime.admit_tsf_input(stamp, event) {
+                Some((event, edit)) => Some((event, stamp, edit)),
+                None => {
+                    self.reject_native_edit(ui);
+                    None
+                }
+            },
         }
+    }
+
+    fn custom_tsf_input(
+        &mut self,
+        ui: &mut HostedSurface,
+        input: &WindowsImeInput,
+        event: &InputEvent,
+        app: &mut impl crate::session::HostApp,
+        text: &mut fret_core::text::TextLayoutCache,
+    ) -> bool {
+        use fret_core::text::TextInputRequest;
+        let stamp = input.document.stamp;
+        let node = stamp.occupant.node;
+        if !self.matches_ime_session(stamp, ui) {
+            return false;
+        }
+        let Some(snapshot) = ui.custom_ime() else {
+            return false;
+        };
+        let origin = input.document.native_origin;
+        let Some(expected) = snapshot.input_stamp() else {
+            return false;
+        };
+        let mut document = input.document;
+        if matches!(input.edit, TsfEdit::Commit) && document.preedit.is_none() {
+            return false;
+        }
+        let mut current = stamp;
+        let mut range = match input.edit {
+            TsfEdit::Preedit(r) => r,
+            TsfEdit::Replace(r, _) => Some(r),
+            _ => None,
+        };
+        if let Some(r) = range {
+            if !document.valid_range(r) {
+                return false;
+            }
+            if let Some(mark) = document.preedit {
+                if mark.range == r {
+                    // TSF offsets refer to the committed document. A repeated
+                    // range owns the existing mark, not a new projected span.
+                    range = None;
+                } else {
+                    if !app.custom_text_input(
+                        stamp.surface,
+                        ui,
+                        node,
+                        TextInputRequest::CancelComposition { expected },
+                    ) {
+                        return false;
+                    }
+                    app.sync_custom_ime(stamp.surface, ui, text);
+                    let Some(next) = self
+                        .ime
+                        .stamp(stamp.surface, ui)
+                        .filter(|_| self.matches_ime_owner(stamp, ui))
+                    else {
+                        return false;
+                    };
+                    if ui.custom_ime().is_none_or(|s| {
+                        s.input_stamp().is_none_or(|s| {
+                            s.target != expected.target
+                                || s.content.doc_id != expected.content.doc_id
+                        })
+                    }) {
+                        return false;
+                    }
+                    current = next;
+                    document.preedit = None;
+                }
+            }
+        }
+        if matches!(event,InputEvent::ImePreedit{text,..} if !text.is_empty())
+            && document.preedit.is_none()
+        {
+            let Some((_, [a, b])) = draft_and_selection(ui, node) else {
+                return false;
+            };
+            document.preedit = Some(TsfPreedit {
+                range: range.unwrap_or(Utf16Range::new(a.min(b), a.max(b))),
+                selection_before: [a, b],
+            });
+        }
+        let Some(before) = ui.custom_ime() else {
+            return false;
+        };
+        let base = before.origin_utf16;
+        let local = |i| origin.checked_add(i)?.checked_sub(base);
+        let range = if let Some(r) = range {
+            let (Some(a), Some(b)) = (local(r.start), local(r.end)) else {
+                return false;
+            };
+            Some(Utf16Range::new(a, b))
+        } else {
+            None
+        };
+        let expected_edit = current.expected_windows_edit(ui, event, range);
+        if expected_edit.is_none() && matches!(event, InputEvent::TextCommit(_)) {
+            return false;
+        }
+        if !matches!(input.edit, TsfEdit::Select(_)) {
+            let Some(request) =
+                super::desktop::custom_request(ui, current, event, range, &input.clauses)
+            else {
+                return false;
+            };
+            if !app.custom_text_input(stamp.surface, ui, node, request) {
+                return false;
+            }
+            app.sync_custom_ime(stamp.surface, ui, text);
+        }
+        let Some(s) = ui.custom_ime().filter(|s| s.node() == node) else {
+            return false;
+        };
+        let Some(next) = s
+            .input_stamp()
+            .filter(|s| s.target == expected.target && s.content.doc_id == expected.content.doc_id)
+        else {
+            return false;
+        };
+        if expected_edit
+            .as_ref()
+            .map_or_else(|| s.is_composing(), |edit| !edit.agrees(ui))
+        {
+            return false;
+        }
+        let selection = match input.edit {
+            TsfEdit::Select(selection) | TsfEdit::Replace(_, selection) => Some(selection),
+            _ => None,
+        };
+        if let Some(selection) = selection
+            && s.surrounding_selection_utf16()
+                .map(|i| s.origin_utf16.checked_add(i))
+                != selection.map(|i| origin.checked_add(i))
+        {
+            let [Some(a), Some(b)] = selection.map(|i| origin.checked_add(i)) else {
+                return false;
+            };
+            let request = TextInputRequest::SetSelection {
+                expected_target: next.target,
+                expected_content: next.content,
+                selection_utf16: [a, b],
+            };
+            if !app.custom_text_input(stamp.surface, ui, node, request) {
+                return false;
+            }
+            app.sync_custom_ime(stamp.surface, ui, text);
+        }
+        let Some(s) = ui.custom_ime().filter(|s| {
+            s.node() == node
+                && s.input_stamp().is_some_and(|s| {
+                    s.target == expected.target && s.content.doc_id == expected.content.doc_id
+                })
+        }) else {
+            return false;
+        };
+        if selection.is_some_and(|sel| {
+            sel.map(|i| origin.checked_add(i))
+                != s.surrounding_selection_utf16()
+                    .map(|i| s.origin_utf16.checked_add(i))
+        }) || !self.matches_ime_owner(stamp, ui)
+        {
+            return false;
+        }
+        let Some(accepted) = self.ime.stamp(stamp.surface, ui) else {
+            return false;
+        };
+        document.stamp = accepted;
+        if !s.is_composing() {
+            document.preedit = None;
+            if let InputEvent::TextCommit(value) = event {
+                let replaced = match input.edit {
+                    TsfEdit::Replace(r, _) => r.end - r.start,
+                    TsfEdit::Commit => {
+                        let Some(m) = input.document.preedit else {
+                            return false;
+                        };
+                        m.range.end - m.range.start
+                    }
+                    _ => return false,
+                };
+                document.committed_utf16_len =
+                    document.committed_utf16_len - replaced + value.encode_utf16().count();
+            }
+        }
+        use fret_platform_windows::store::Reconciliation;
+        let Some(platform) = &self.windows_ime else {
+            return false;
+        };
+        match platform.reconcile(
+            s.surrounding_text(),
+            s.surrounding_selection_utf16(),
+            s.marked_utf16.clone(),
+        ) {
+            Reconciliation::Rejected => return false,
+            Reconciliation::Deferred => (),
+            Reconciliation::Published => {
+                document.native_origin = s.origin_utf16;
+                document.committed_utf16_len = s.surrounding_text().encode_utf16().count();
+                if let (Some(pre), Some(mark)) = (&mut document.preedit, &s.marked_utf16) {
+                    let replaced = pre.range.end - pre.range.start;
+                    pre.range = Utf16Range::new(mark.start, mark.start + replaced);
+                    document.committed_utf16_len =
+                        document.committed_utf16_len - mark.len() + replaced;
+                }
+            }
+        }
+        self.ime.tsf_document = Some(document);
+        true
     }
 
     pub(in crate::session) fn apply_windows_ime_input(
@@ -856,8 +1196,27 @@ impl NativeWindow {
         input: &WindowsImeInput,
         event: &InputEvent,
         now: Instant,
+        app: &mut impl crate::session::HostApp,
+        text: &mut fret_core::text::TextLayoutCache,
     ) -> InputResponse {
-        let response = self.ime.apply_tsf_input(ui, input, event, now);
+        if input.document.stamp.typed() && !self.custom_tsf_input(ui, input, event, app, text) {
+            return InputResponse::default().with(|r| r.suppressed = true);
+        }
+        let response = if input.document.stamp.typed() {
+            if input.consumed_key {
+                ui.tree.finish_ime_key_sequence(ui.root);
+            }
+            InputResponse::default().with(|r| {
+                r.consumed = true;
+                r.target = Some(input.document.stamp.occupant.node);
+            })
+        } else {
+            let response = self.ime.apply_tsf_input(ui, input, event, now);
+            if response.consumed && !response.suppressed {
+                ui.record_native_preedit(input.document.stamp, &input.clauses);
+            }
+            response
+        };
         self.invalidate_ime_area();
         self.request_redraw();
         response
@@ -867,22 +1226,55 @@ impl NativeWindow {
         &mut self,
         stamp: ImeSessionStamp,
         ui: &mut HostedSurface,
-    ) {
+    ) -> bool {
+        if !self.matches_ime_owner(stamp, ui) {
+            return false;
+        }
         if self.ime.tsf_document.is_none() && self.ime.ime_session_epoch == stamp.ime_session_epoch
         {
-            if let Some(target) = self.ime.target.filter(|t| t.custom)
+            if let Some(target) = self.ime.target.filter(|t| t.custom && !stamp.typed())
                 && let Some(next_stamp) = self.ime.stamp(stamp.surface, ui)
                 && let Some((draft, _)) = draft_and_selection(ui, target.node)
             {
                 self.ime.tsf_document = Some(TsfDocument {
                     stamp: next_stamp,
+                    native_origin: 0,
+                    geometry: None,
                     preedit: None,
                     committed_utf16_len: draft.encode_utf16().count(),
                 });
-                return;
+                return true;
             }
-            self.retire_ime_session(Some(ui));
+            return false;
         }
+        self.ime
+            .tsf_document
+            .is_some_and(|doc| self.matches_ime_session(doc.stamp, ui))
+    }
+
+    #[cfg(all(test, feature = "native-ime-replay"))]
+    pub(in crate::session) fn replay_shadow(&self, expected: &str, queue: bool) {
+        use fret_platform_windows::store::{LockAccess, LockRequest};
+        self.windows_ime.as_ref().unwrap().with_test_store(|store| {
+            assert!(!store.has_events());
+            assert_eq!(
+                store.request_lock(LockAccess::Read, true, false),
+                LockRequest::Granted
+            );
+            assert_eq!(String::from_utf16(store.text().unwrap()).unwrap(), expected);
+            store.finish_lock();
+            if queue {
+                for (range, unit) in [(1..1, b'X'), (1..2, b'Z')] {
+                    assert_eq!(
+                        store.request_lock(LockAccess::ReadWrite, true, false),
+                        LockRequest::Granted
+                    );
+                    store.replace(range, &[u16::from(unit)]).unwrap();
+                    store.finish_lock();
+                }
+                assert!(store.has_events());
+            }
+        });
     }
 
     #[cfg(all(test, feature = "backend-cpu"))]

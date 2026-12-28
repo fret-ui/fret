@@ -239,7 +239,6 @@ impl GalleryApp {
             |tree, store, mount, delta| {
                 if let Some(source) = mount_source
                     && code_inspector::sync_mount(
-                        id,
                         self.editors.entry(id),
                         self.parked_editors.entry(id),
                         tree,

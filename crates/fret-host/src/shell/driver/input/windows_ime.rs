@@ -59,6 +59,15 @@ impl<A: HostApp> Driver<A> {
             let _busy = defer_ime_locks();
             if tsf {
                 self.route_windows_tsf(events, id, event);
+            } else if let Win32ImeEvent::Preedit {
+                text,
+                selection_utf8,
+                clauses,
+                ..
+            } = event
+            {
+                let runs = crate::session::window::windows_clauses(&text, selection_utf8, clauses);
+                self.route_ime_with_clauses(events, id, Ime::Preedit(text, selection_utf8), &runs);
             } else if let Some(ime) = imm_event(event) {
                 self.route_ime(events, id, ime);
             }
@@ -83,7 +92,11 @@ impl<A: HostApp> Driver<A> {
         let window = live_window(&mut host.windows, id)?;
         let ui = window.active_surface(&mut host.surfaces).map(|(_, ui)| ui);
         if blocked || ui.as_deref().is_some_and(|ui| !window.imm32_current(ui)) {
-            window.retire_ime_session(ui);
+            if let Some(ui) = ui {
+                window.reject_native_edit(ui);
+            } else {
+                window.invalidate_ime_session();
+            }
             return None;
         }
         window.validate_ime_session(ui);
@@ -109,22 +122,12 @@ impl<A: HostApp> Driver<A> {
             event.into(),
             InputStamp::WindowsIme(stamp, &edit),
         );
-        if let Some((window, current, ui, _)) = self.session.active_mut(id)
-            && current == surface
-        {
-            window.finish_windows_ime_input(stamp, ui);
-        }
     }
 }
 
 fn imm_event(event: Win32ImeEvent) -> Option<Ime> {
     Some(match event {
         Win32ImeEvent::Enabled => Ime::Enabled,
-        Win32ImeEvent::Preedit {
-            text,
-            selection_utf8,
-            ..
-        } => Ime::Preedit(text, selection_utf8),
         Win32ImeEvent::Commit(text) => Ime::Commit(text),
         Win32ImeEvent::Cancel => Ime::Disabled,
         _ => return None,

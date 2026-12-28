@@ -184,6 +184,10 @@ jobs:
 
       - uses: ./.github/actions/install-wasm-tools
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
       - name: Run real headless browser WASM E2E
         run: python3 tools/verify_wasm_browser.py --target-dir "$CARGO_TARGET_DIR"
 
@@ -256,7 +260,7 @@ jobs:
 
       - name: Run core CPU tests (default + complex-scripts)
         run: |
-          cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-platform-windows
+          cargo nextest run --locked --profile ci -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-a11y -p fret-driver -p fret-host -p fret-platform-windows -p fret-platform-macos -p fret-platform-linux
           cargo nextest run --locked --profile ci -p fret-core --features complex-scripts
           cargo nextest run --locked --profile ci -p fret-host --features external-driver --test suite external_driver
           cargo nextest run --locked --profile ci -p fret-data --no-default-features --lib --test binary
@@ -268,12 +272,15 @@ jobs:
           # Include the dependency wildcard and every named package override.
           python - "$config" <<'PY'
           import json, pathlib, sys, tomllib
-          packages = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))["profile"]["dev"]["package"]
+          packages = sorted({name for path in ("Cargo.toml", "kits/Cargo.toml")
+                             for name in tomllib.loads(pathlib.Path(path).read_text(encoding="utf-8"))["profile"]["dev"]["package"]})
           pathlib.Path(sys.argv[1]).write_text("profile.dev.opt-level = 0\n" + "".join(
               f"profile.dev.package.{json.dumps(name)}.opt-level = 0\n" for name in packages
           ), encoding="utf-8")
           PY
           args=(--locked --config "$config" --target-dir "$RUNNER_TEMP/stack-target")
+          cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor-core --lib traversal_stack_and_allocations
+          cargo test "${args[@]}" --manifest-path kits/Cargo.toml -p fret-editor --test live_editor_surface editor_fits_one_mib_stack
           cargo test "${args[@]}" -p fret-host --example editor workbench_and_deep_blueprint_fit_a_one_mib_stack
           cargo test "${args[@]}" -p fret-data --features hot-reload --test suite deep_blueprint::
 

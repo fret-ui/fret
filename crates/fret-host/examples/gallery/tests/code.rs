@@ -1569,6 +1569,21 @@ fn code_cut_preserves_selection_on_clipboard_failure_and_isolates_undo_from_typi
     let sel_before = gallery.app.editors[&id].surface.selection().clone();
     assert!(!sel_before.primary().is_collapsed());
 
+    let inspector = gallery.app.editors.get_mut(&id).unwrap();
+    let normal = std::mem::replace(
+        &mut inspector.bridge,
+        fret_host::TextSurfaceHostBridge::new(inspector.node).with_max_copy_bytes(1),
+    );
+    inspector.sync_custom_ime(&mut ui, &mut gallery.text_cache);
+    assert!(primary_key(&mut gallery, id, &mut ui, "x", false).consumed);
+    assert!(error_store(&ui).contains("selection exceeds copy limit"));
+    assert_eq!(gallery.app.editors[&id].surface.selection(), &sel_before);
+    assert_eq!(
+        gallery.app.editors[&id].surface.rope().to_string(),
+        original
+    );
+    gallery.app.editors.get_mut(&id).unwrap().bridge = normal;
+
     // Failing clipboard write must cancel Cut without deleting the selection.
     gallery.app.mock_clipboard.as_mut().unwrap().fail_write = true;
     assert!(primary_key(&mut gallery, id, &mut ui, "x", false).consumed);
@@ -2028,7 +2043,12 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
                         consumer: &mut Option<accesskit_consumer::Tree>|
      -> Vec<accesskit::TreeUpdate> {
         let surface_tree_id = ui.accessibility_tree_id();
-        let mut updates = bridge.update(
+        bridge.begin_custom_text_publish(&ui.tree, ui.root, surface_tree_id);
+        gallery
+            .app
+            .publish_custom_text_a11y(id, ui, &mut gallery.text_cache, bridge);
+        bridge.finish_custom_text_publish();
+        let updates = bridge.update(
             &ui.tree,
             ui.root,
             &mut gallery.text_cache,
@@ -2037,44 +2057,13 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
                 scale: 1.0,
             },
         );
-        if let Some(target_node) = gallery.app.custom_accessibility_target(id)
-            && let Some(target_access_id) = bridge.published_id(target_node)
-        {
-            let emitted_base = updates
+        assert!(
+            updates
                 .iter()
-                .rev()
                 .filter(|u| u.tree_id == surface_tree_id)
-                .flat_map(|u| u.nodes.iter().rev())
-                .find(|(nid, _)| *nid == target_access_id)
-                .map(|(_, node)| node.clone());
-            if gallery.app.needs_custom_accessibility_update(
-                id,
-                ui,
-                target_access_id,
-                emitted_base.as_ref(),
-            ) {
-                let focus = updates
-                    .iter()
-                    .rev()
-                    .find(|u| u.tree_id == surface_tree_id)
-                    .map(|u| u.focus)
-                    .or_else(|| {
-                        ui.tree
-                            .focused_for_seat(fret_core::SeatId::PRIMARY)
-                            .and_then(|n| bridge.published_id(n))
-                    })
-                    .or_else(|| bridge.published_id(ui.root))
-                    .unwrap_or(target_access_id);
-                updates.push(gallery.app.build_custom_accessibility_update(
-                    id,
-                    ui,
-                    &mut gallery.text_cache,
-                    target_access_id,
-                    emitted_base.as_ref(),
-                    focus,
-                ));
-            }
-        }
+                .count()
+                <= 1
+        );
         for update in &updates {
             if let Some(tree) = consumer.as_mut() {
                 tree.update_and_process_changes(update.clone(), &mut NoopHandler);
@@ -2111,7 +2100,7 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
             node.data()
                 .supports_action(accesskit::Action::ReplaceSelectedText)
         );
-        assert!(node.data().supports_action(accesskit::Action::SetValue));
+        assert!(!node.data().supports_action(accesskit::Action::SetValue));
         let children: Vec<_> = node.children().collect();
         assert!(
             !children.is_empty(),
@@ -2124,19 +2113,13 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
         assert!(node.raw_text_selection().is_some());
     }
 
-    // Idle re-publish emits zero custom updates.
-    assert!(
-        !gallery
-            .app
-            .needs_custom_accessibility_update(id, &ui, target_id, None)
-    );
-
+    assert!(publish_into(&mut bridge, &mut gallery, &ui, &mut consumer).is_empty());
     // Action::Focus focuses the editor node.
-    assert!(gallery.app.handle_custom_accessibility_action(
+    assert!(ui.accessibility_action(
         id,
-        &mut ui,
+        gallery.app.as_mut(),
         &bridge,
-        &accesskit::ActionRequest {
+        accesskit::ActionRequest {
             action: accesskit::Action::Focus,
             target_tree: tree_id,
             target_node: target_id,
@@ -2148,18 +2131,43 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
         Some(editor_node)
     );
 
-    // Action::SetValue replaces document with multibyte CJK + emoji + many lines.
+    // A partial publication cannot authorize replacing an entire document.
+    let before = gallery.app.editors[&id].current_source();
+    assert!(!ui.accessibility_action(
+        id,
+        gallery.app.as_mut(),
+        &bridge,
+        accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: tree_id,
+            target_node: target_id,
+            data: Some(accesskit::ActionData::Value("rejected".into())),
+        }
+    ));
+    assert_eq!(gallery.app.editors[&id].current_source(), before);
+    primary_key(&mut gallery, id, &mut ui, "a", false);
+    assert_eq!(
+        gallery.app.editors[&id]
+            .surface
+            .selection()
+            .primary()
+            .range(),
+        0..before.len()
+    );
+    step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+    publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+    let target_id = bridge.published_id(editor_node).unwrap();
     let mut multibyte = String::from("第一行 🚀 alpha\n第二行 ✨ beta\n第三行 γ\n");
     for line in 4..=80 {
         use std::fmt::Write;
         let _ = writeln!(multibyte, "// line-{line:03} 内容");
     }
-    assert!(gallery.app.handle_custom_accessibility_action(
+    assert!(ui.accessibility_action(
         id,
-        &mut ui,
+        gallery.app.as_mut(),
         &bridge,
-        &accesskit::ActionRequest {
-            action: accesskit::Action::SetValue,
+        accesskit::ActionRequest {
+            action: accesskit::Action::ReplaceSelectedText,
             target_tree: tree_id,
             target_node: target_id,
             data: Some(accesskit::ActionData::Value(multibyte.clone().into())),
@@ -2168,6 +2176,7 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
     step_headless(&mut gallery, id, &mut ui, SCREEN)?;
     publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
 
+    let target_id = bridge.published_id(editor_node).unwrap();
     let first_run_id = {
         let tree = consumer.as_ref().unwrap();
         let state = tree.state();
@@ -2181,11 +2190,11 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
     };
 
     // Action::SetTextSelection selects the 4-byte emoji "🚀" (grapheme index 4..5 in "第一行 🚀 alpha").
-    assert!(gallery.app.handle_custom_accessibility_action(
+    assert!(ui.accessibility_action(
         id,
-        &mut ui,
+        gallery.app.as_mut(),
         &bridge,
-        &accesskit::ActionRequest {
+        accesskit::ActionRequest {
             action: accesskit::Action::SetTextSelection,
             target_tree: tree_id,
             target_node: first_run_id,
@@ -2212,12 +2221,14 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
         );
     }
 
+    publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+    let target_id = bridge.published_id(editor_node).unwrap();
     // Action::ReplaceSelectedText replaces the selected emoji cleanly.
-    assert!(gallery.app.handle_custom_accessibility_action(
+    assert!(ui.accessibility_action(
         id,
-        &mut ui,
+        gallery.app.as_mut(),
         &bridge,
-        &accesskit::ActionRequest {
+        accesskit::ActionRequest {
             action: accesskit::Action::ReplaceSelectedText,
             target_tree: tree_id,
             target_node: target_id,
@@ -2234,6 +2245,7 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
     );
     step_headless(&mut gallery, id, &mut ui, SCREEN)?;
     publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
+    let target_id = bridge.published_id(editor_node).unwrap();
     {
         let tree = consumer.as_ref().unwrap();
         let node = tree
@@ -2244,6 +2256,15 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
         assert_eq!(first_run.value().as_deref(), Some("第一行 🎉 alpha"));
     }
 
+    let prior_runs: Vec<_> = {
+        let state = consumer.as_ref().unwrap().state();
+        state
+            .node_by_tree_local_id(target_id, tree_id)
+            .unwrap()
+            .children()
+            .map(|child| state.locate_node(child.id()).unwrap().0)
+            .collect()
+    };
     // Scrolling updates the windowed TextRun projection incrementally without breaking the consumer tree.
     gallery
         .app
@@ -2255,15 +2276,127 @@ fn code_windowed_accesskit_projection_and_semantic_actions_handle_edits_scroll_a
     step_headless(&mut gallery, id, &mut ui, SCREEN)?;
     let scroll_updates = publish_into(&mut bridge, &mut gallery, &ui, &mut consumer);
     assert!(!scroll_updates.is_empty());
+    let target_id = bridge.published_id(editor_node).unwrap();
     let tree = consumer.as_ref().unwrap();
     let node = tree
         .state()
         .node_by_tree_local_id(target_id, tree_id)
         .unwrap();
+    let retained = node
+        .children()
+        .map(|child| tree.state().locate_node(child.id()).unwrap().0)
+        .find(|run| prior_runs.contains(run))
+        .ok_or("scroll must retain a visible text run")?;
+    let before = gallery.app.editors[&id].surface.rope().to_string();
+    for action in [
+        accesskit::Action::ReplaceSelectedText,
+        accesskit::Action::SetValue,
+    ] {
+        assert!(!ui.accessibility_action(
+            id,
+            gallery.app.as_mut(),
+            &bridge,
+            accesskit::ActionRequest {
+                action,
+                target_tree: tree_id,
+                target_node: retained,
+                data: Some(accesskit::ActionData::Value("late".into())),
+            }
+        ));
+        assert_eq!(gallery.app.editors[&id].surface.rope().to_string(), before);
+    }
     let run_texts: Vec<String> = node.children().filter_map(|child| child.value()).collect();
     assert!(
         run_texts.iter().any(|t| t.contains("line-0")),
         "scrolled window must publish lower lines: {run_texts:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn code_typing_paste_and_cut_preserve_intent_and_undo_at_each_cursor_count() -> Result<()> {
+    use fret_core::text::{BeforeInputDecision, BeforeInputKind};
+    use fret_editor::{SelectionRange, SelectionSet};
+    use std::sync::{Arc, Mutex};
+    for count in [1, 2] {
+        let (mut gallery, id, mut ui) = open_code()?;
+        let editor = gallery.app.editors.get_mut(&id).unwrap();
+        let line = editor
+            .surface
+            .first_visual_line_rect(1, &mut gallery.text_cache)
+            .unwrap();
+        click(&mut gallery, id, &mut ui, [line.x + 2., center(line)[1]]);
+        let editor = gallery.app.editors.get_mut(&id).unwrap();
+        let view = &mut editor.surface;
+        let original = view.rope().to_string();
+        let starts: Vec<_> = (0..count)
+            .map(|i| view.rope().line_content_range(i).unwrap().start)
+            .collect();
+        view.set_selection(SelectionSet::from_ranges(
+            starts.iter().copied().map(SelectionRange::caret),
+            0,
+            view.rope(),
+        ));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let record = log.clone();
+        view.set_before_input_hook(move |ev| {
+            record.lock().unwrap().push(ev.kind());
+            BeforeInputDecision::Accept
+        });
+        editor.sync_custom_ime(&mut ui, &mut gallery.text_cache);
+        for c in ["x", "y"] {
+            assert!(
+                send_key(
+                    &mut gallery,
+                    id,
+                    &mut ui,
+                    KeyCode::Character(c.into()),
+                    Modifiers::default()
+                )
+                .accepts_text
+            );
+            assert!(type_text(&mut gallery, id, &mut ui, c).consumed);
+        }
+        let typed = gallery.app.editors[&id].surface.rope().to_string();
+        assert_eq!(typed.len(), original.len() + count * 2);
+        gallery.app.mock_clipboard.as_mut().unwrap().text = "!".into();
+        assert!(primary_key(&mut gallery, id, &mut ui, "v", false).consumed);
+        assert_eq!(
+            gallery.app.editors[&id].surface.rope().len_bytes(),
+            typed.len() + count
+        );
+        for expected in [&typed, &original] {
+            assert!(primary_key(&mut gallery, id, &mut ui, "z", false).consumed);
+            assert_eq!(
+                &gallery.app.editors[&id].surface.rope().to_string(),
+                expected
+            );
+        }
+        let view = &mut gallery.app.editors.get_mut(&id).unwrap().surface;
+        view.set_selection(SelectionSet::from_ranges(
+            starts.iter().map(|&s| SelectionRange::new(s, s + 1)),
+            0,
+            view.rope(),
+        ));
+        assert!(primary_key(&mut gallery, id, &mut ui, "x", false).consumed);
+        assert_eq!(
+            gallery.app.editors[&id].surface.rope().len_bytes(),
+            original.len() - count
+        );
+        assert!(primary_key(&mut gallery, id, &mut ui, "z", false).consumed);
+        assert_eq!(
+            gallery.app.editors[&id].surface.rope().to_string(),
+            original
+        );
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                BeforeInputKind::InsertText,
+                BeforeInputKind::InsertText,
+                BeforeInputKind::InsertPaste,
+                BeforeInputKind::DeleteByCut
+            ]
+        );
+    }
     Ok(())
 }

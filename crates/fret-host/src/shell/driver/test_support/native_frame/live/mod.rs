@@ -35,6 +35,11 @@ use crate::session::HostEventProxy;
 mod admission;
 mod dock;
 mod helpers;
+#[cfg(any(
+    target_os = "macos",
+    all(target_os = "windows", feature = "native-ime-replay")
+))]
+mod ime_chaos_replay;
 mod modal;
 mod pointer;
 
@@ -59,6 +64,11 @@ fn native_window_driver_regressions() {
             unacquired_gpu_redraw_skips_admission_until_texture_is_ready(events, &proxy);
             #[cfg(all(feature = "backend-wgpu", feature = "external-driver"))]
             admission::external_driver_captures_occluded_and_minimized_windows(events, &proxy);
+            #[cfg(any(
+                target_os = "macos",
+                all(target_os = "windows", feature = "native-ime-replay")
+            ))]
+            ime_chaos_replay::native_edit_fences(events, &proxy);
             same_window_modal_revokes_engine_pointer_lock(events, &proxy);
             ending_touch_retires_after_intercept_rebinds_its_device(events, &proxy);
             inactive_pane_applies_window_environment_before_pointer_and_wheel_layout(
@@ -150,3 +160,12 @@ fn native_window_driver_regressions() {
 // Compile the scenarios on macOS too. AppKit requires an event loop on the process main thread.
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 const _: fn() = native_window_driver_regressions;
+
+// The abort-mode test harness executes each test on a fresh process main thread,
+// which is required by AppKit. The default unwind harness uses worker threads.
+#[cfg(all(target_os = "macos", panic = "abort", feature = "native-ime-replay"))]
+#[test]
+#[ignore = "requires a native desktop session and the main-thread test harness"]
+fn appkit_native_window_driver_regressions() {
+    native_window_driver_regressions();
+}

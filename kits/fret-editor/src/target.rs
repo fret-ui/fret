@@ -381,6 +381,16 @@ impl EditorView {
     }
 }
 impl TextInputTarget for EditorView {
+    fn input_status(&self) -> TextInputStatus {
+        if !self.is_attached() {
+            return TextInputStatus::new(Default::default(), true, true);
+        }
+        TextInputStatus::new(
+            self.live_stamp(),
+            self.input.protected || self.input.pending.is_none() && self.frame.protected,
+            false,
+        )
+    }
     fn input_projection(&self) -> TextInputProjection {
         let f = &self.frame;
         let stamp = self.live_stamp();
@@ -580,6 +590,26 @@ impl TextInputTarget for EditorView {
             },
             TextGeometryPrecision::Exact,
         ))
+    }
+    fn type_text(
+        &mut self,
+        expected: TextInputStamp,
+        text: &str,
+        time_ns: u64,
+    ) -> Result<TextInputOutcome, Error> {
+        self.check_current()?;
+        self.live_stamp().validate_selection(expected)?;
+        if self.input.ime_preedit.is_some() {
+            return Err(Error::StaleComposition);
+        }
+        if !self
+            .insert_text(text, BeforeInputKind::InsertText, time_ns / 1_000_000)
+            .map_err(|_| Error::Rejected)?
+        {
+            return Ok(TextInputOutcome::Unchanged);
+        }
+        self.refresh_input();
+        Ok(TextInputOutcome::Applied)
     }
     fn apply_input(&mut self, request: TextInputRequest) -> Result<TextInputOutcome, Error> {
         self.check_current()?;

@@ -18,6 +18,8 @@ exclude = ["/tests/", "/examples/"]
 workspace = true
 
 [features]
+# Exercise the native TSF queue only in the opt-in desktop replay suite.
+native-ime-replay = ["backend-cpu", "fret-platform-windows/test-support"]
 default = ["backend-wgpu", "complex-scripts", "system-fonts", "hot-reload", "devtools"]
 backend-cpu = ["fret-driver/backend-cpu", "dep:fret-cpu", "dep:softbuffer", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
 backend-wgpu = ["fret-driver/backend-wgpu", "dep:fret-wgpu", "dep:wgpu", "dep:pollster", "dep:js-sys", "dep:wasm-bindgen", "dep:web-sys"]
@@ -149,12 +151,14 @@ web-sys = { workspace = true, optional = true, features = [
 wgpu = { workspace = true, features = ["std", "webgpu", "wgsl"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+fret-platform-macos = { workspace = true }
 kqueue = { version = "1.2.1", optional = true }
-objc2 = "0.6"
+objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSAccessibility", "NSApplication", "NSEvent", "NSGraphics", "NSPanel", "NSOpenPanel", "NSSavePanel", "NSPasteboard", "NSPasteboardItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSString", "NSURL", "NSValue"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+fret-platform-linux = { workspace = true }
 wl-clipboard-rs = "0.9"
 x11rb = { version = "0.14", default-features = false }
 zbus = "6.8"

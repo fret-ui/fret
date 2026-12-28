@@ -57,7 +57,8 @@ struct WindowState {
     composition_revision: Cell<u64>,
     caret: Cell<Option<POINT>>,
     positioning: Cell<bool>,
-    events: RefCell<VecDeque<Win32ImeEvent>>,
+    stamp: Cell<super::store::Stamp>,
+    events: RefCell<VecDeque<(super::store::Stamp, Win32ImeEvent)>>,
 }
 
 impl Imm32 {
@@ -73,6 +74,7 @@ impl Imm32 {
             composition_revision: Cell::new(0),
             caret: Cell::new(None),
             positioning: Cell::new(false),
+            stamp: Cell::default(),
             events: RefCell::new(VecDeque::new()),
         });
         SUBCLASSES
@@ -189,7 +191,13 @@ impl Imm32 {
         self.state.position_caret()
     }
 
+    pub(super) fn set_stamp(&self, stamp: super::store::Stamp) {
+        self.state.stamp.set(stamp);
+    }
     pub(super) fn pop_event(&self) -> Option<Win32ImeEvent> {
+        self.pop_stamped().map(|(_, event)| event)
+    }
+    pub(super) fn pop_stamped(&self) -> Option<(super::store::Stamp, Win32ImeEvent)> {
         self.state.events.borrow_mut().pop_front()
     }
 }
@@ -258,7 +266,7 @@ impl WindowState {
         let added = {
             let mut queue = self.events.borrow_mut();
             let previous_len = queue.len();
-            queue.extend(events);
+            queue.extend(events.into_iter().map(|event| (self.stamp.get(), event)));
             queue.len() > previous_len
         };
         if added {
@@ -319,6 +327,7 @@ impl WindowState {
                 text: String::new(),
                 selection_utf8: None,
                 replacement_utf16: None,
+                clauses: Vec::new(),
             }]);
             return;
         }
@@ -474,15 +483,20 @@ impl Context<'_> {
 
     fn preedit(&self) -> Option<Win32ImeEvent> {
         let text = self.text(GCS_COMPSTR)?;
-        let selection_utf8 = self
-            .attributes()
-            .and_then(|attributes| targeted_range(&text, &attributes))
+        let attributes = self.attributes();
+        let selection_utf8 = attributes
+            .as_deref()
+            .and_then(|attributes| targeted_range(&text, attributes))
             .or_else(|| {
                 let cursor = self.query(GCS_CURSORPOS, &mut [])?;
                 let byte = utf16_to_utf8_offset(&text, cursor);
                 Some((byte, byte))
             });
         Some(Win32ImeEvent::Preedit {
+            clauses: super::store::attribute_clauses(
+                &text,
+                attributes.as_deref().unwrap_or_default(),
+            ),
             text,
             selection_utf8,
             replacement_utf16: None,
@@ -625,6 +639,7 @@ mod tests {
             text: "abc".into(),
             selection_utf8: Some(selection),
             replacement_utf16: None,
+            clauses: Vec::new(),
         };
         for (flags, selection) in [(GCS_CURSORPOS.0, (1, 1)), (GCS_COMPATTR.0, (1, 3))] {
             ime.state.read_composition(flags, |_, refresh| {
@@ -703,6 +718,7 @@ mod tests {
                 text: String::new(),
                 selection_utf8: None,
                 replacement_utf16: None,
+                clauses: Vec::new(),
             })
         );
         assert_eq!(ime.pop_event(), Some(Win32ImeEvent::Cancel));

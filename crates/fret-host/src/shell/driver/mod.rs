@@ -2144,6 +2144,15 @@ impl<A: HostApp> ApplicationHandler for Driver<A> {
     }
 
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut ids = std::mem::take(&mut self.window_ids);
+            ids.extend(self.session.windows.keys().copied());
+            for id in ids.drain(..) {
+                self.drain_appkit(event_loop, id);
+            }
+            self.window_ids = ids;
+        }
         #[cfg(target_os = "windows")]
         self.drain_all_windows_ime(event_loop);
         #[cfg(target_os = "windows")]

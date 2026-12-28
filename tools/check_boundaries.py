@@ -111,8 +111,12 @@ class CargoQueries:
         return result.stdout
 
 
-PLATFORM_ADAPTER_CRATES = {"fret-platform-windows"}
-WINDOWS_TARGET = 'cfg(target_os = "windows")'
+PLATFORM_ADAPTER_TARGETS = {
+    f"fret-platform-{os_name}": f'cfg(target_os = "{os_name}")'
+    for os_name in ("windows", "macos", "linux")
+}
+PLATFORM_ADAPTER_CRATES = set(PLATFORM_ADAPTER_TARGETS)
+AUDITED_FFI_ADAPTERS = {"fret-platform-windows", "fret-platform-macos"}
 
 ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-syntax": set(),
@@ -129,7 +133,7 @@ ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
     "fret-wgpu": {"fret-render"},
     "fret-a11y": {"fret-core"},
     "fret-driver": {"fret-base", "fret-core", "fret-cpu", "fret-data", "fret-render", "fret-wgpu"},
-    "fret-platform-windows": set(),
+    **{name: set() for name in PLATFORM_ADAPTER_CRATES},
     "fret-host": {
         "fret-a11y",
         "fret-base",
@@ -139,7 +143,7 @@ ALLOWED_INTERNAL_DEPS: dict[str, set[str]] = {
         "fret-devtools",
         "fret-dockspace",
         "fret-driver",
-        "fret-platform-windows",
+        *PLATFORM_ADAPTER_CRATES,
         "fret-render",
         "fret-wgpu",
     },
@@ -235,6 +239,8 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
     "fret-lsp": {"dunce", "serde_json", "tempfile", "tokio", "tower-lsp-server"},
     "fret-platform-windows": {"windows", "windows-core"},
+    "fret-platform-macos": {"objc2", "objc2-foundation", "objc2-app-kit", "raw-window-handle"},
+    "fret-platform-linux": set(),
     "fret-table": {"gridloom-core", "serde", "thiserror"},
     "fret-tooling": {"serde", "serde_json", "sha2", "thiserror", "toml"},
     "fret-wgpu": {"bytemuck", "etagere", "png", "pollster", "rustc-hash", "swash", "thiserror", "vello_gpu", "wgpu"},
@@ -1770,13 +1776,15 @@ def check_platform_adapter_dependencies(pkg: dict, errors: list[str]) -> None:
     is_host = name == "fret-host" and path == ROOT / "crates/fret-host/Cargo.toml"
     for dep in pkg["dependencies"]:
         dependency = dep["name"]
-        windows_target = dep.get("target") == WINDOWS_TARGET
-        if dependency in PLATFORM_ADAPTER_CRATES and (not is_host or dep.get("kind") is not None or not windows_target):
+        target = PLATFORM_ADAPTER_TARGETS.get(dependency)
+        if target and (not is_host or dep.get("kind") is not None or dep.get("target") != target):
             errors.append(
-                f"{location}: {dependency} is only allowed as a normal {WINDOWS_TARGET} dependency of fret-host"
+                f"{location}: {dependency} is only allowed as a normal {target} dependency of fret-host"
             )
-        if name in PLATFORM_ADAPTER_CRATES and dependency in ALLOWED_EXTERNAL_DEPS[name] and not windows_target:
-            errors.append(f"{location}: {dependency} requires {WINDOWS_TARGET}")
+        if name in PLATFORM_ADAPTER_CRATES and dependency in ALLOWED_EXTERNAL_DEPS[name] and (
+            dep.get("target") != PLATFORM_ADAPTER_TARGETS[name] or dep.get("kind") is not None
+        ):
+            errors.append(f"{location}: {dependency} requires {PLATFORM_ADAPTER_TARGETS[name]}")
 
 
 def check_patches(path: Path, manifest: dict, errors: list[str]) -> None:
@@ -4312,6 +4320,24 @@ def check_workspace_edges(package: dict, errors: list[str], packages: Mapping[st
         errors.append(f"{owner}: forbidden dependency on kit {dep} ({edge.get('kind') or 'normal'})")
 
 
+def check_platform_nextest(members: set[str], workflow: str, errors: list[str]) -> None:
+    """Require one unfiltered core CPU invocation covering all platform members."""
+    for line in workflow.replace("\\\n", " ").splitlines():
+        command = line.partition("#")[0].strip()
+        if not command.startswith("cargo nextest run "):
+            continue
+        packages = set(re.findall(r"(?:^|\s)(?:-p\s+|--package[= ]+)([\w-]+)(?=\s|$)", command))
+        if {"fret-core", "fret-host"} <= packages:
+            missing = members - packages
+            if not missing:
+                return
+            break
+    else:
+        missing = members
+    for member in sorted(missing):
+        errors.append(f".github/workflows/ci.yml: core CPU nextest command missing -p {member}")
+
+
 def check_workspace(
     cargo: CargoQueries, manifest: str, allowed: dict[str, set[str]], errors: list[str],
     files: SourceFiles | None = None,
@@ -4340,6 +4366,10 @@ def check_workspace(
     ))
     members = set(meta["workspace_members"])
     packages = {pkg["name"]: pkg for pkg in meta["packages"] if pkg["id"] in members}
+    if manifest == "Cargo.toml":
+        adapters = {name for name, pkg in packages.items()
+                    if Path(pkg["manifest_path"]).match("platform/fret-platform-*/Cargo.toml")}
+        check_platform_nextest(adapters, (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"), errors)
     # Windows binding macros remain indirect, even when Cargo omits an inactive package.
     proc_macro_packages = {"windows-implement", "windows-interface"} | {
         pkg["name"] for pkg in meta["packages"]
@@ -4440,6 +4470,7 @@ def check_workspace(
             adapter_manifest = Path("platform", name, "Cargo.toml")
             if relative != adapter_manifest:
                 errors.append(f"{name}: expected {adapter_manifest.as_posix()}")
+        if name in AUDITED_FFI_ADAPTERS:
             if local_lints.get("workspace") or local_lints.get("rust", {}).get("unsafe_op_in_unsafe_fn") != "deny":
                 errors.append(f'{name}: expected local unsafe_op_in_unsafe_fn = "deny"')
         elif lints.get("rust", {}).get("unsafe_code") != "forbid":

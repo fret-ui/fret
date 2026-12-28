@@ -33,6 +33,8 @@ mod host_input_oracle;
 #[cfg(not(target_arch = "wasm32"))]
 mod hot_reload;
 #[cfg(not(target_arch = "wasm32"))]
+mod ime_chaos_replay;
+#[cfg(not(target_arch = "wasm32"))]
 mod input_layout;
 #[cfg(not(target_arch = "wasm32"))]
 mod keyboard;

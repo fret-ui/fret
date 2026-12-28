@@ -1,7 +1,7 @@
 //! COM ABI for the ACP store and composition sink.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     ops::Range,
     rc::{Rc, Weak},
@@ -49,15 +49,22 @@ struct Advice {
 pub(super) struct TextStoreBridge {
     id: u64,
     hwnd: HWND,
+    pub(super) edit_cookie: Cell<Option<u32>>,
     state: RefCell<TextStore>,
     advice: RefCell<Option<Rc<Advice>>>,
 }
 
 impl TextStoreBridge {
+    #[cfg(feature = "test-support")]
+    pub(super) fn with_test_store(&self, f: impl FnOnce(&mut TextStore)) {
+        f(&mut self.state.borrow_mut());
+    }
+
     pub(super) fn new(hwnd: HWND) -> Self {
         Self {
             id: NEXT_STORE_ID.fetch_add(1, Ordering::Relaxed),
             hwnd,
+            edit_cookie: Cell::default(),
             state: RefCell::default(),
             advice: RefCell::default(),
         }
@@ -79,6 +86,7 @@ impl TextStoreBridge {
     }
 
     pub(super) fn disable(&self) {
+        self.edit_cookie.set(None);
         self.state.borrow_mut().disable();
     }
 
@@ -95,6 +103,12 @@ impl TextStoreBridge {
         self.state.borrow_mut().mark_consumed_key(first);
     }
 
+    pub(super) fn set_stamp(&self, stamp: crate::store::Stamp) {
+        self.state.borrow_mut().set_stamp(stamp);
+    }
+    pub(super) fn pop_stamped(&self) -> Option<(crate::store::Stamp, Win32ImeEvent)> {
+        self.state.borrow_mut().pop_stamped()
+    }
     pub(super) fn pop_event(&self) -> Option<Win32ImeEvent> {
         self.state.borrow_mut().pop_event()
     }
@@ -115,6 +129,26 @@ impl TextStoreBridge {
         let Some(changes) = self.state.borrow_mut().publish(text, selection) else {
             return false;
         };
+        self.notify_snapshot(changes)
+    }
+
+    pub(super) fn reconcile(
+        &self,
+        draft: &str,
+        selection: [usize; 2],
+        mark: Option<Range<usize>>,
+    ) -> crate::store::Reconciliation {
+        use crate::store::Reconciliation;
+        if self.state.borrow().pending_projection() {
+            return Reconciliation::Deferred;
+        }
+        let Some(changes) = self.state.borrow_mut().reconcile(draft, selection, mark) else {
+            return Reconciliation::Rejected;
+        };
+        self.notify_snapshot(changes);
+        Reconciliation::Published
+    }
+    fn notify_snapshot(&self, changes: crate::store::SnapshotChanges) -> bool {
         let advice = self.advice.borrow().clone();
         if let Some(advice) = advice {
             let _busy = defer_ime_locks();
@@ -713,13 +747,32 @@ impl ITfContextOwnerCompositionSink_Impl for ComTextStore_Impl {
 
     fn OnUpdateComposition(
         &self,
-        _composition: Ref<ITfCompositionView>,
+        composition: Ref<ITfCompositionView>,
         range: Ref<ITfRange>,
     ) -> Result<()> {
-        if let Some(range) = range.as_ref() {
-            let range = composition_extent(range)?;
-            let bridge = self.bridge()?;
-            bridge.state.borrow_mut().update_composition(range);
+        let bridge = self.bridge()?;
+        let current;
+        let range = if let Some(range) = range.as_ref() {
+            range
+        } else if let Some(view) = composition.as_ref() {
+            // SAFETY: TSF lends the active composition view for this notification.
+            current = unsafe { view.GetRange()? };
+            &current
+        } else {
+            return Ok(());
+        };
+        let extent = composition_extent(range)?;
+        // Services may synchronously reenter the store while resolving display
+        // attributes. Never hold a RefCell guard across those COM calls.
+        let cookie = bridge.edit_cookie.get();
+        let clauses = cookie.and_then(|cookie| display_clauses(range, extent.clone(), cookie));
+        if bridge.edit_cookie.get() == cookie {
+            let mut state = bridge.state.borrow_mut();
+            state.update_composition(extent);
+            if let Some(clauses) = clauses {
+                let _ = state.set_clauses(clauses);
+            }
+            drop(state);
             bridge.wake_for_events();
         }
         Ok(())
@@ -731,6 +784,68 @@ impl ITfContextOwnerCompositionSink_Impl for ComTextStore_Impl {
         bridge.wake_for_events();
         Ok(())
     }
+}
+
+/// TSF display attributes are optional. A missing property, service or read
+/// lock leaves the store's selection-derived emphasis in place.
+fn display_clauses(
+    range: &ITfRange,
+    extent: Range<usize>,
+    cookie: u32,
+) -> Option<Vec<crate::store::Clause>> {
+    use crate::store::PreeditClauseStyle as Style;
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    let mut clauses = Vec::new();
+    // SAFETY: The context owner cookie comes from this view's CreateContext.
+    // All interfaces stay in the granting STA. Each COM output is an initialized
+    // local or a one-element slice. windows-rs drops each returned VARIANT.
+    unsafe {
+        let property = range
+            .GetContext()
+            .ok()?
+            .GetProperty(&GUID_PROP_ATTRIBUTE)
+            .ok()?;
+        let mut ranges = None;
+        property.EnumRanges(cookie, &mut ranges, range).ok()?;
+        let ranges = ranges?;
+        let categories: ITfCategoryMgr =
+            CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER).ok()?;
+        let attributes: ITfDisplayAttributeMgr =
+            CoCreateInstance(&CLSID_TF_DisplayAttributeMgr, None, CLSCTX_INPROC_SERVER).ok()?;
+        for _ in 0..256 {
+            let mut next = [None];
+            let mut fetched = 0;
+            ranges.Next(&mut next, &mut fetched).ok()?;
+            let Some(run) = next[0].take() else { break };
+            let covered = composition_extent(&run).ok()?;
+            if covered.start < extent.start || covered.end > extent.end || covered.is_empty() {
+                continue;
+            }
+            let value = property.GetValue(cookie, &run).ok()?;
+            if value.is_empty() {
+                continue;
+            }
+            let guid = categories.GetGUID(u32::try_from(&value).ok()?).ok()?;
+            let mut info = None;
+            let mut owner = GUID::zeroed();
+            attributes
+                .GetDisplayAttributeInfo(&guid, &mut info, &mut owner)
+                .ok()?;
+            let mut attr = TF_DISPLAYATTRIBUTE::default();
+            info?.GetAttributeInfo(&mut attr).ok()?;
+            let style = match attr.bAttr {
+                TF_ATTR_CONVERTED | TF_ATTR_FIXEDCONVERTED => Style::Converted,
+                TF_ATTR_TARGET_CONVERTED | TF_ATTR_TARGET_NOTCONVERTED => Style::TargetSelected,
+                TF_ATTR_INPUT_ERROR => Style::Error,
+                _ => Style::Raw,
+            };
+            clauses.push((
+                covered.start - extent.start..covered.end - extent.start,
+                style,
+            ));
+        }
+    }
+    Some(clauses)
 }
 
 fn composition_extent(range: &ITfRange) -> Result<Range<usize>> {

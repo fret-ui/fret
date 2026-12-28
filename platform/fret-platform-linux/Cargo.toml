@@ -1,0 +1,18 @@
+[package]
+name = "fret-platform-linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/fret-platform-linux"
+keywords = ["ui", "linux", "ime"]
+categories = ["gui"]
+description = "Linux text input adapter for the Fret native host."
+exclude = ["/tests/"]
+
+[lints]
+workspace = true

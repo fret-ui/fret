@@ -39,6 +39,12 @@ HARNESS_HTML = r"""<!doctype html>
     <canvas id="stage" width="400" height="260"></canvas>
     <textarea id="ime-proxy" aria-label="IME Proxy"></textarea>
   </div>
+  <div class="source-wrap" style="width:420px;height:260px">
+    <textarea id="source"></textarea><div id="gutter"></div>
+    <canvas id="editor-canvas"></canvas><textarea id="editor-input"></textarea>
+  </div>
+  <span id="editor-cursor"></span><span id="editor-mode"></span><span id="source-status"></span>
+  <button id="copy-source"></button><button id="drawer-toggle"></button><div id="splitter"></div>
   <script type="module">
     import init, { WebPlayer, CpuPresenter, GpuPresenter, PlaygroundEditor } from './pkg/fret_web_player.js';
     import { PlayerView } from './assets/player.js';
@@ -364,6 +370,12 @@ export component Demo() {
         }
         assert(distinct.size >= 4, `expected painted multi-color UI pixels, got ${distinct.size} colors`);
         return `canvas=${canvas.width}x${canvas.height} colors=${distinct.size}`;
+      });
+
+      await runCheck('wasm_playground_editor_dom', async () => {
+        const { replay } = await import('./test_playground_editor_dom.mjs');
+        const editor = await import('./demos/playground/editor.js');
+        return replay(editor, { PlaygroundEditor }, new Uint8Array(monoFontBuf));
       });
 
       await runCheck('wasm_playground_editor_surface', async () => {
@@ -766,8 +778,9 @@ def run_browser_e2e(
                 body = HARNESS_HTML.encode("utf-8")
                 self._send(200, "text/html; charset=utf-8", body)
                 return
-            if path == "/assets/player.js":
-                self._send(200, "text/javascript; charset=utf-8", (ROOT / "site/assets/player.js").read_bytes())
+            if path in ("/assets/player.js", "/assets/stories.js", "/demos/playground/editor.js", "/test_playground_editor_dom.mjs"):
+                base = "tools" if path.endswith(".mjs") else "site"
+                self._send(200, "text/javascript; charset=utf-8", (ROOT / base / path[1:]).read_bytes())
                 return
             if path == "/assets/site-build.js":
                 self._send(200, "text/javascript; charset=utf-8", b"export const hasWasm = true;\n")
@@ -840,9 +853,10 @@ def run_browser_e2e(
         stderr=subprocess.PIPE,
     )
     try:
-        finished = done.wait(timeout=timeout_s)
-        if not finished:
-            raise TimeoutError(f"Headless browser E2E timed out after {timeout_s}s")
+        deadline = time.monotonic() + timeout_s
+        while not done.wait(timeout=0.1) and proc.poll() is None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Browser E2E timed out after {timeout_s}s")
     finally:
         stderr = b""
         proc.terminate()
@@ -910,6 +924,7 @@ def main() -> int:
             target_dir = Path(args.target_dir) if args.target_dir else default_target
             pkg_dir = build_wasm_pkg(scratch, target_dir, args.release)
 
+        subprocess.run(["node", str(ROOT / "tools/test_playground_editor_dom.mjs"), str(pkg_dir)], check=True)
         started = time.monotonic()
         report = run_browser_e2e(pkg_dir, browser, args.timeout, software_gpu=args.software_gpu)
         elapsed = time.monotonic() - started

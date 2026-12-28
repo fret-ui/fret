@@ -91,7 +91,9 @@ pub(in crate::session) enum InputStamp<'a> {
     Pointer(InputDeviceId, Option<PhysicalPress>),
     Transfer(PhysicalPress),
     Scroll(NativeScroll),
-    Ime(ImeSessionStamp),
+    Ime(ImeSessionStamp, &'a [fret_core::text::PreeditClause]),
+    #[cfg(target_os = "macos")]
+    AppKit(ImeSessionStamp, &'a crate::session::window::AppKitInput),
     #[cfg(target_os = "windows")]
     WindowsIme(ImeSessionStamp, &'a crate::session::window::WindowsImeInput),
     FileDrop(&'a FileDropTarget),
@@ -100,19 +102,32 @@ pub(in crate::session) enum InputStamp<'a> {
 impl InputStamp<'_> {
     fn ime(self) -> Option<ImeSessionStamp> {
         match self {
-            Self::Ime(stamp) => Some(stamp),
+            Self::Ime(stamp, _) => Some(stamp),
+            #[cfg(target_os = "macos")]
+            Self::AppKit(stamp, _) => Some(stamp),
             #[cfg(target_os = "windows")]
             Self::WindowsIme(stamp, _) => Some(stamp),
             _ => None,
         }
     }
 
-    fn has_input_event(self) -> bool {
-        match self {
-            #[cfg(target_os = "windows")]
-            Self::WindowsIme(_, edit) => edit.has_input_event(),
-            _ => true,
+    fn has_interceptable_event(self) -> bool {
+        #[cfg(target_os = "windows")]
+        if let Self::WindowsIme(_, edit) = self {
+            return edit.has_input_event();
         }
+        true
+    }
+
+    // Typed edits already reached the target through HostApp::custom_text_input.
+    fn has_input_event(self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Self::AppKit(_, edit) = self
+            && edit.direct
+        {
+            return true;
+        }
+        self.has_interceptable_event() && !self.ime().is_some_and(|s| s.typed())
     }
 
     fn for_press(press: Option<PhysicalPress>) -> Self {
@@ -341,6 +356,8 @@ impl<A: HostApp> Driver<A> {
         #[cfg(target_os = "windows")]
         // A result string may already be queued when WM_KILLFOCUS arrives.
         self.drain_windows_ime(event_loop, id);
+        #[cfg(target_os = "macos")]
+        self.drain_appkit(event_loop, id);
         #[cfg(target_os = "windows")]
         let _ime_busy = fret_platform_windows::defer_ime_locks();
         let now = Instant::now();

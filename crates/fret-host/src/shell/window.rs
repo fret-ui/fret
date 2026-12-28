@@ -81,10 +81,14 @@ pub struct TitlebarSafeInsets {
 
 pub(super) use accessibility::{AccessibilityScroll, sample_accessibility_scroll};
 pub use continuous_grab::{ContinuousGrab, ContinuousGrabMode};
+#[cfg(target_os = "macos")]
+pub(super) use ime::AppKitInput;
 use ime::ImeCache;
-pub(super) use ime::ImeSessionStamp;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) use ime::ImeSegment;
+pub(super) use ime::{ImeSessionStamp, NativePreedit};
 #[cfg(target_os = "windows")]
-pub(super) use ime::WindowsImeInput;
+pub(super) use ime::{WindowsImeInput, windows_clauses};
 pub(super) use lifecycle::window_attributes;
 use native_drop::FileDrag;
 pub(super) use native_drop::{native_drop_target, supports_desktop_hit};
@@ -158,6 +162,9 @@ impl std::ops::DerefMut for WindowOptions {
 records! {
     pub(super) struct NativeWindow {
         pub(super) popout_hook: Option<PopoutHitTestRegistration>,
+        // Rust drops fields in declaration order. Remove our subclass before AccessKit.
+        #[cfg(target_os="macos")]
+        macos_ime:Option<fret_platform_macos::MacOsIme>,
         pub(super) accesskit: Adapter,
         // The adapter detaches its document and subclass while the HWND is still alive.
         #[cfg(target_os = "windows")]
@@ -227,6 +234,15 @@ records! {
 impl NativeWindow {
     accessors! {
         fn new(window: Arc<dyn Window>, accesskit: Adapter, options: WindowOptions) -> Self = {
+            #[cfg(target_os="macos")]
+            let macos_ime={
+                use raw_window_handle::HasWindowHandle;
+                let weak=Arc::downgrade(&window);
+                window.window_handle().ok().and_then(|handle|{
+                    if !window.ime_update(ime::ImeUpdate::Disable){return None;}
+                    fret_platform_macos::MacOsIme::attach(handle,move ||{if let Some(w)=weak.upgrade(){w.request_redraw();}})
+                })
+            };
             let focused = window.focused();
             let inner_size = window.surface_size();
             let coordinates = window.coordinates(1.0)
@@ -248,6 +264,8 @@ impl NativeWindow {
                 windows_ime,
                 #[cfg(all(test, target_os = "windows"))]
                 fake_winit_ime: false,
+                #[cfg(target_os="macos")]
+                macos_ime,
                 window, inner_size, coordinates, accesskit,
                 #[cfg(feature = "backend-wgpu")]
                 gpu: None,
@@ -1008,7 +1026,7 @@ pub(super) fn publish_accessibility(
     (text, app): (&mut fret_core::text::TextLayoutCache, &mut impl HostApp),
     sampled_at: &mut Option<Instant>,
     now: Instant,
-    mut deliver: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
+    deliver: impl FnMut(&mut dyn FnMut() -> accesskit::TreeUpdate),
 ) -> Option<Instant> {
     let Some((surface, ui)) = active else {
         *sampled_at = None;
@@ -1036,55 +1054,10 @@ pub(super) fn publish_accessibility(
         scale: coordinates.scale(),
     };
     let frame = sample_accessibility_scroll(ui, sampled_at, now);
-    let custom_target = app.custom_accessibility_target(surface);
-    let mut captured_nodes = Vec::new();
-    let mut delivered_focus = None;
-    bridge.update_if_active_with_scroll(&ui.tree, ui.root, text, target, frame, |factory| {
-        deliver(&mut || {
-            let update = factory();
-            if update.tree_id == ui.tree_id {
-                delivered_focus = Some(update.focus);
-                if custom_target.is_some() {
-                    captured_nodes.extend(update.nodes.iter().cloned());
-                }
-            }
-            update
-        });
-    });
-    if let Some(target_node) = custom_target
-        && let Some(target_access_id) = bridge.published_id(target_node)
-    {
-        let emitted_base = captured_nodes
-            .into_iter()
-            .rev()
-            .find(|(id, _)| *id == target_access_id)
-            .map(|(_, node)| node);
-        if app.needs_custom_accessibility_update(
-            surface,
-            ui,
-            target_access_id,
-            emitted_base.as_ref(),
-        ) {
-            let focus = delivered_focus
-                .or_else(|| {
-                    ui.tree
-                        .focused_for_seat(fret_core::SeatId::PRIMARY)
-                        .and_then(|node| bridge.published_id(node))
-                })
-                .or_else(|| bridge.published_id(ui.root))
-                .unwrap_or(target_access_id);
-            deliver(&mut || {
-                app.build_custom_accessibility_update(
-                    surface,
-                    ui,
-                    text,
-                    target_access_id,
-                    emitted_base.as_ref(),
-                    focus,
-                )
-            });
-        }
-    }
+    bridge.begin_custom_text_publish(&ui.tree, ui.root, ui.tree_id);
+    app.publish_custom_text_a11y(surface, ui, text, bridge);
+    bridge.finish_custom_text_publish();
+    bridge.update_if_active_with_scroll(&ui.tree, ui.root, text, target, frame, deliver);
     // A due update is left pending if the adapter declined its factory. Retry at its next event.
     bridge
         .next_scroll_update_after()

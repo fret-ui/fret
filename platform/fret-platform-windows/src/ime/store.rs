@@ -4,6 +4,41 @@ use std::{collections::VecDeque, ops::Range};
 
 use super::{PhysicalRect, Win32ImeEvent};
 
+/// Surface, occupant, session and document publication at callback entry.
+pub type Stamp = [u64; 4];
+pub type Clause = (Range<usize>, PreeditClauseStyle);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreeditClauseStyle {
+    Raw,
+    Converted,
+    TargetSelected,
+    Error,
+}
+
+/// Convert IMM32's per-code-unit attributes to scalar-aligned relative runs.
+pub fn attribute_clauses(text: &str, attributes: &[u8]) -> Vec<Clause> {
+    let mut result: Vec<Clause> = Vec::new();
+    let mut pos = 0;
+    for ch in text.chars() {
+        let style = match attributes.get(pos) {
+            Some(1 | 3) => PreeditClauseStyle::TargetSelected,
+            Some(2 | 5) => PreeditClauseStyle::Converted,
+            Some(4) => PreeditClauseStyle::Error,
+            _ => PreeditClauseStyle::Raw,
+        };
+        let end = pos + ch.len_utf16();
+        if let Some((range, prev)) = result.last_mut()
+            && *prev == style
+        {
+            range.end = end;
+        } else {
+            result.push((pos..end, style));
+        }
+        pos = end;
+    }
+    result
+}
+
 /// Access requested by a text service for the duration of its callback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LockAccess {
@@ -18,6 +53,14 @@ pub enum LockRequest {
     Deferred,
     SynchronousDenied,
     Inactive,
+}
+
+/// A following TSF packet may still refer to the original ACP window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconciliation {
+    Published,
+    Deferred,
+    Rejected,
 }
 
 /// Text store failures independent of the COM ABI.
@@ -81,6 +124,7 @@ struct Composition {
     range: Range<usize>,
     shown: Option<Range<usize>>,
     dirty: bool,
+    clauses: Vec<Clause>,
 }
 
 /// A TSF layout query in client pixels or UTF-16 document offsets.
@@ -100,9 +144,11 @@ pub enum Measurement {
 ///
 /// The caller releases its state borrow after a lock grant and completes the
 /// grant after the text service returns. Editor publications happen between grants.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TextStore {
     enabled: bool,
+    protected: bool,
+    stamp: Stamp,
     // The host supplies its own Unicode segmenter, so the ACP layer and editor
     // agree even when Unicode versions change.
     graphemes: Option<fn(&str, [usize; 2]) -> bool>,
@@ -117,10 +163,81 @@ pub struct TextStore {
     area: Option<PhysicalRect>,
     layout_requested: bool,
     geometry: Vec<(LayoutQuery, Option<Measurement>)>,
-    events: VecDeque<Win32ImeEvent>,
+    events: VecDeque<(Stamp, Win32ImeEvent)>,
 }
 
+impl std::fmt::Debug for TextStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextStore")
+            .field("enabled", &self.enabled)
+            .field("protected", &self.protected)
+            .field("lock", &self.active_lock)
+            .finish_non_exhaustive()
+    }
+}
 impl TextStore {
+    pub fn set_stamp(&mut self, stamp: Stamp) {
+        // Never rebase an in-flight TSF transaction to a later publication.
+        if self.active_lock.is_none() {
+            self.stamp = stamp;
+        }
+    }
+    /// A protected session has no ACP document. Only owned input packets cross
+    /// the boundary. Native hosts disassociate the TSF context before entry.
+    pub fn protect(&mut self, stamp: Stamp) {
+        self.disable();
+        self.stamp = stamp;
+        self.protected = true;
+        self.enable();
+    }
+    pub fn protected_input(&mut self, event: Win32ImeEvent) -> bool {
+        if !self.protected
+            || !matches!(
+                event,
+                Win32ImeEvent::Preedit {
+                    replacement_utf16: None,
+                    ..
+                } | Win32ImeEvent::Commit(_)
+                    | Win32ImeEvent::Cancel
+            )
+        {
+            return false;
+        }
+        self.events.push_back((self.stamp, event));
+        true
+    }
+    pub fn pop_stamped(&mut self) -> Option<(Stamp, Win32ImeEvent)> {
+        self.events.pop_front()
+    }
+    /// Input runs are relative to the service composition extent. The emitted
+    /// replacement can include an earlier write from the same lock.
+    pub fn set_clauses(&mut self, mut clauses: Vec<Clause>) -> Result<(), StoreError> {
+        self.require_write()?;
+        let c = self
+            .composition
+            .as_ref()
+            .ok_or(StoreError::InvalidPosition)?;
+        let change = self.composition_change(&c.range);
+        let offset = c.range.start - change.start;
+        for (r, _) in &mut clauses {
+            if r.end > c.range.len() || r.start > r.end {
+                return Err(StoreError::InvalidPosition);
+            }
+            *r = r.start + offset..r.end + offset;
+        }
+        let text = &self.text[change.start..change.new_end];
+        if clauses
+            .iter()
+            .any(|(r, _)| r.start > r.end || !valid_selection(text, [r.start, r.end]))
+        {
+            return Err(StoreError::InvalidPosition);
+        }
+        if let Some(c) = &mut self.composition {
+            c.clauses = clauses;
+            c.dirty = true;
+        }
+        Ok(())
+    }
     pub fn set_grapheme_validator(&mut self, validate: fn(&str, [usize; 2]) -> bool) {
         self.graphemes = Some(validate);
     }
@@ -135,7 +252,7 @@ impl TextStore {
     pub fn enable(&mut self) {
         if !self.enabled {
             self.enabled = true;
-            self.events.push_back(Win32ImeEvent::Enabled);
+            self.events.push_back((self.stamp, Win32ImeEvent::Enabled));
         }
     }
 
@@ -156,7 +273,7 @@ impl TextStore {
         synchronous: bool,
         host_busy: bool,
     ) -> LockRequest {
-        if !self.enabled {
+        if !self.enabled || self.protected {
             return LockRequest::Inactive;
         }
         if self.active_lock.is_none() && self.pending_lock.is_none() && !host_busy {
@@ -202,7 +319,7 @@ impl TextStore {
 
     #[cfg(any(test, target_os = "windows"))]
     pub(crate) fn mark_consumed_key(&mut self, first: usize) {
-        if let Some(event) = self.events.iter_mut().skip(first).rfind(|event| {
+        if let Some((_, event)) = self.events.iter_mut().skip(first).rfind(|(_, event)| {
             matches!(
                 event,
                 Win32ImeEvent::Commit(_)
@@ -216,11 +333,15 @@ impl TextStore {
     }
 
     pub fn pop_event(&mut self) -> Option<Win32ImeEvent> {
-        self.events.pop_front()
+        self.pop_stamped().map(|(_, event)| event)
     }
 
     pub fn publish(&mut self, text: &str, selection: [usize; 2]) -> Option<SnapshotChanges> {
-        if self.active_lock.is_some() || self.composition.is_some() || self.change.is_some() {
+        if self.protected
+            || self.active_lock.is_some()
+            || self.composition.is_some()
+            || self.change.is_some()
+        {
             return None;
         }
         if self
@@ -255,6 +376,72 @@ impl TextStore {
             text: change,
             selection: selection_changed,
         })
+    }
+
+    pub(crate) fn pending_projection(&self) -> bool {
+        self.events
+            .iter()
+            .any(|(_, e)| !matches!(e, Win32ImeEvent::RequestLayout))
+            || self.composition.as_ref().is_some_and(|c| c.shown.is_none())
+    }
+
+    /// Rebase a verified projection between grants. Keep the replaced committed
+    /// span alongside the visible mark, so cancellation and reconversion remain
+    /// relative to the original document. Queued edits retain their old base.
+    pub fn reconcile(
+        &mut self,
+        draft: &str,
+        selection: [usize; 2],
+        mark: Option<Range<usize>>,
+    ) -> Option<SnapshotChanges> {
+        if self.active_lock.is_some() || self.protected || self.pending_projection() {
+            return None;
+        }
+        let Some(c) = self.composition.as_ref() else {
+            return mark.is_none().then(|| self.publish(draft, selection))?;
+        };
+        let shown = c.shown.clone()?;
+        let range = mark?;
+        let units: Vec<_> = draft.encode_utf16().collect();
+        if !valid_selection(&units, selection)
+            || !valid_selection(&units, [range.start, range.end])
+            || range.start > range.end
+        {
+            return None;
+        }
+        let change = self.composition_change(&c.range);
+        if units[range.clone()] != self.text[change.start..change.new_end] {
+            return None;
+        }
+        let mut committed = units.clone();
+        committed.splice(range.clone(), self.committed[shown.clone()].iter().copied());
+        let old_end = range.start + shown.len();
+        let shift = |i: usize| i.checked_add(range.start)?.checked_sub(change.start);
+        let extent = shift(c.range.start)?..shift(c.range.end)?;
+        let updated = SnapshotChanges {
+            text: (self.text != units).then(|| changed_text(&self.text, &units)),
+            selection: self.selection != selection,
+        };
+        let c = self.composition.as_mut()?;
+        c.range = extent;
+        c.shown = Some(range.start..old_end);
+        self.change = Some(TextChange {
+            start: range.start,
+            old_end,
+            new_end: range.end,
+        });
+        self.committed_selection = self.committed_selection.map(|i| {
+            shift(i)
+                .filter(|&j| j <= committed.len() && is_boundary(&committed, j))
+                .unwrap_or(range.start)
+        });
+        self.committed = committed;
+        self.text = units;
+        self.selection = selection;
+        if updated != SnapshotChanges::default() {
+            self.invalidate_document_layout();
+        }
+        Some(updated)
     }
 
     pub fn text(&self) -> Result<&[u16], StoreError> {
@@ -317,6 +504,7 @@ impl TextStore {
             self.text.splice(range, replacement.iter().copied());
             if let Some(composition) = &mut self.composition {
                 composition.range = change.rebase(&composition.range);
+                composition.clauses.clear();
                 composition.dirty = true;
             }
             self.invalidate_document_layout();
@@ -327,6 +515,7 @@ impl TextStore {
 
     pub fn start_composition(&mut self, range: Range<usize>) -> bool {
         if !self.enabled
+            || self.protected
             || self.composition.is_some()
             || range.start > range.end
             || !self.valid_edit([range.start, range.end])
@@ -337,6 +526,7 @@ impl TextStore {
             range,
             shown: None,
             dirty: true,
+            clauses: Vec::new(),
         });
         self.settle_if_unlocked();
         true
@@ -348,6 +538,7 @@ impl TextStore {
             && let Some(composition) = &mut self.composition
             && composition.range != range
         {
+            composition.clauses.clear();
             composition.range = range;
             composition.dirty = true;
             self.settle_if_unlocked();
@@ -407,7 +598,8 @@ impl TextStore {
         }
         if !self.layout_requested {
             self.layout_requested = true;
-            self.events.push_back(Win32ImeEvent::RequestLayout);
+            self.events
+                .push_back((self.stamp, Win32ImeEvent::RequestLayout));
         }
         None
     }
@@ -500,14 +692,34 @@ impl TextStore {
                         .selection
                         .map(|index| utf8_offset(units, index.checked_sub(change.start)?));
                     let [anchor, caret] = selection_utf8;
-                    let selection_utf8 = anchor.zip(caret).map(|(a, b)| (a.min(b), a.max(b)));
+                    let selection_utf8 = anchor.zip(caret);
                     let range = change.start..change.old_end;
-                    self.events.push_back(Win32ImeEvent::Preedit {
-                        text: String::from_utf16_lossy(units),
-                        selection_utf8,
-                        replacement_utf16: Some(range.clone()),
-                    });
-                    composition.shown = Some(range);
+                    let clauses = if composition.clauses.is_empty() && !units.is_empty() {
+                        let [a, b] = self
+                            .selection
+                            .map(|i| i.saturating_sub(change.start).min(units.len()));
+                        let (a, b) = if a == b { (0, 0) } else { (a.min(b), a.max(b)) };
+                        [
+                            (0..a, PreeditClauseStyle::Raw),
+                            (a..b, PreeditClauseStyle::TargetSelected),
+                            (b..units.len(), PreeditClauseStyle::Raw),
+                        ]
+                        .into_iter()
+                        .filter(|(r, _)| !r.is_empty())
+                        .collect()
+                    } else {
+                        composition.clauses.clone()
+                    };
+                    self.events.push_back((
+                        self.stamp,
+                        Win32ImeEvent::Preedit {
+                            clauses,
+                            text: String::from_utf16_lossy(units),
+                            selection_utf8,
+                            replacement_utf16: Some(range.clone()),
+                        },
+                    ));
+                    composition.shown = (!units.is_empty()).then_some(range);
                 }
                 composition.dirty = false;
             }
@@ -517,7 +729,7 @@ impl TextStore {
         } else if self.selection != self.committed_selection {
             self.committed_selection = self.selection;
             self.events
-                .push_back(Win32ImeEvent::SetSelection(self.selection));
+                .push_back((self.stamp, Win32ImeEvent::SetSelection(self.selection)));
         }
     }
 
@@ -526,11 +738,11 @@ impl TextStore {
         let replacement = &self.text[change.start..change.new_end];
         if self.committed[range.clone()] == *replacement {
             if composition.is_some() {
-                self.events.push_back(Win32ImeEvent::Cancel);
+                self.events.push_back((self.stamp, Win32ImeEvent::Cancel));
             }
             if self.selection != self.committed_selection {
                 self.events
-                    .push_back(Win32ImeEvent::SetSelection(self.selection));
+                    .push_back((self.stamp, Win32ImeEvent::SetSelection(self.selection)));
             }
         } else {
             let text = String::from_utf16_lossy(replacement);
@@ -547,7 +759,7 @@ impl TextStore {
                     selection: self.selection,
                 }
             };
-            self.events.push_back(event);
+            self.events.push_back((self.stamp, event));
             self.committed.splice(range, replacement.iter().copied());
         }
         self.change = None;

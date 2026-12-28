@@ -18,6 +18,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
 
 
+class PlatformNextestTests(unittest.TestCase):
+    def test_platform_member_must_join_core_command(self):
+        command = "cargo nextest run --locked --profile ci -p fret-core -p fret-host -p fret-platform-linux"
+        members = {"fret-platform-linux", "fret-platform-future"}
+        errors = []
+        check_boundaries.check_platform_nextest(members, command + " -p fret-platform-future", errors)
+        self.assertEqual(errors, [])
+        check_boundaries.check_platform_nextest(members, command + " -p fret-platform-future-extra"
+            " # -p fret-platform-future\ncargo nextest run -p fret-platform-future", errors)
+        self.assertEqual(errors, [".github/workflows/ci.yml: core CPU nextest command missing -p fret-platform-future"])
+
+
 class EditorContractTests(unittest.TestCase):
     def test_core_owns_editor_contracts(self):
         root = check_boundaries.ROOT / "crates"
@@ -1704,8 +1716,8 @@ class BoundaryReportTests(unittest.TestCase):
                 "fuzz/Cargo.toml": manifest,
                 "examples/settings-starter/Cargo.toml": manifest,
             }
-            if name == "fret-platform-windows" and manifest == "Cargo.toml":
-                paths[manifest] = "platform/fret-platform-windows/Cargo.toml"
+            if name in check_boundaries.PLATFORM_ADAPTER_CRATES and manifest == "Cargo.toml":
+                paths[manifest] = f"platform/{name}/Cargo.toml"
             return {
                 "id": name,
                 "name": name,
@@ -1774,7 +1786,7 @@ class BoundaryReportTests(unittest.TestCase):
                     "workspace": default_root_workspace,
                     "lints": {"rust": {"unsafe_code": "forbid"}},
                 }
-            if relative == "platform/fret-platform-windows/Cargo.toml":
+            if relative in {f"platform/{name}/Cargo.toml" for name in check_boundaries.AUDITED_FFI_ADAPTERS}:
                 return {"lints": {"rust": {"unsafe_op_in_unsafe_fn": "deny"}}}
             return {
                 "workspace": {},
@@ -2180,6 +2192,23 @@ class BoundaryReportTests(unittest.TestCase):
         })
         self.assertEqual(status, 1)
         self.assertIn('fret-host: expected unsafe_code = "forbid"', stderr)
+
+    def test_desktop_ime_adapters_are_target_scoped_and_isolated(self):
+        for os_name in ("macos", "linux"):
+            name = f"fret-platform-{os_name}"
+            edge = {"name": name, "target": f'cfg(target_os = "{os_name}")'}
+            status, _, stderr, _ = self.report(dependencies={"fret-host": [edge]})
+            self.assertEqual(status, 0, stderr)
+            for consumer, bad in (("fret-host", dict(edge, target="cfg(unix)")),
+                                  ("fret-host", dict(edge, kind="dev")), ("fret-core", edge)):
+                _, _, stderr, _ = self.report(dependencies={consumer: [bad]})
+                self.assertIn(f"{name} is only allowed", stderr)
+            _, _, stderr, _ = self.report(dependencies={name: [{"name": "fret-core"}, {"name": "serde"}]},
+                                        manifests={f"platform/{name}/Cargo.toml": {"lints": {}}})
+            self.assertIn(f"{name}: disallowed internal dependencies", stderr)
+            self.assertIn(f"{name}: forbidden external dependencies", stderr)
+            lint = "local unsafe_op_in_unsafe_fn" if os_name == "macos" else "unsafe_code"
+            self.assertIn(f"{name}: expected {lint}", stderr)
 
     def test_adapter_must_stay_in_platform_and_cannot_export_proc_macros(self):
         misplaced = "crates/fret-platform-windows/Cargo.toml"

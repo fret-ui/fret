@@ -53,7 +53,7 @@ pub use behaviors::{
     ScopeExtent, ScopeId, ScopeKind, ScopePolicy, ScopeTree, SeatSelectionCursor, SelectionCore,
     SelectionDelta, TransactionSink, TransactionTargetStatus, WriterAuthority,
 };
-pub use eligibility::NodeEligibility;
+pub use eligibility::{NodeEligibility, TextCapabilities};
 pub use fret_render::{Rect, SurfaceMapping};
 pub use input::{
     ActionId, ActionInterner, ActiveInputDevice, ActiveTransferDrag, ArenaCandidateId,

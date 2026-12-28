@@ -336,6 +336,20 @@ impl TextA11yAdapter {
         }
     }
 
+    pub(super) fn bind_tree(&mut self, tree: TreeId) {
+        self.tree = tree;
+    }
+    pub(super) fn matches(&self, source: &dyn TextA11ySource) -> bool {
+        self.published
+            .as_ref()
+            .is_some_and(|p| p.meta == source.a11y_meta())
+    }
+    pub(super) fn owns_run(&self, id: AccessId) -> bool {
+        self.published
+            .as_ref()
+            .is_some_and(|p| p.runs.values().any(|&(run, _)| run == id))
+    }
+
     /// Builds a fresh window, keeping only continuously exposed logical IDs.
     /// An invalid publication revokes the previous action credentials.
     pub fn publish(
@@ -351,6 +365,13 @@ impl TextA11yAdapter {
         let previous = previous.filter(|old| {
             old.meta.target_stamp() == meta.target_stamp()
                 && old.meta.content_stamp().doc_id == meta.content_stamp().doc_id
+                && old.meta.content_stamp().doc_rev == meta.content_stamp().doc_rev
+                && old.meta.composition_stamp() == meta.composition_stamp()
+                && old.meta.is_readonly() == meta.is_readonly()
+                && old.meta.allows_set_value() == meta.allows_set_value()
+                && (old.meta.action_incarnation() == meta.action_incarnation()
+                    || old.meta.content_stamp().window_origin_byte
+                        != meta.content_stamp().window_origin_byte)
         });
         let mut publication = Publication {
             meta,
@@ -399,7 +420,7 @@ impl TextA11yAdapter {
                 let id = previous
                     .as_ref()
                     .and_then(|old| old.runs.get(&key))
-                    .map_or_else(crate::next_exposure, |&(id, _)| id);
+                    .map_or_else(crate::next_text_run, |&(id, _)| id);
                 if publication.runs.insert(key, (id, n)).is_some() {
                     valid = false;
                     return;
@@ -438,7 +459,11 @@ impl TextA11yAdapter {
     pub fn translate(&self, request: ActionRequest) -> Result<TextA11yAction, TextInputError> {
         use TextInputError::*;
         let current = self.published.as_ref().ok_or(Unavailable)?;
-        if request.target_tree != self.tree || request.target_node != current.parent {
+        if request.target_tree != self.tree
+            || (request.target_node != current.parent
+                && (request.action != Action::SetTextSelection
+                    || !self.owns_run(request.target_node)))
+        {
             return Err(StaleSession);
         }
         if current.meta.is_protected() {
@@ -673,6 +698,12 @@ mod tests {
             adapter.translate(selection(old.parent_id(), old_selection)),
             Err(TextInputError::StaleSession)
         );
+        for action in [Action::ReplaceSelectedText, Action::SetValue] {
+            assert_eq!(
+                adapter.translate(value(old_selection.focus.node, action)),
+                Err(TextInputError::StaleSession)
+            );
+        }
         let mut invalid = old_selection;
         invalid.focus.node = evicted;
         assert_eq!(
@@ -707,16 +738,151 @@ mod tests {
         ));
     }
 
+    struct Changes;
+    impl TreeChangeHandler for Changes {
+        fn node_added(&mut self, _: &NodeRef) {}
+        fn node_removed(&mut self, _: &NodeRef) {}
+        fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
+        fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
+    }
+
+    #[test]
+    fn retained_leaf_grafts_once_rejects_stale_actions_and_retires_without_plaintext() {
+        use crate::{Accessibility, ActionResult, GraftTarget};
+        use fret_core::{FocusMode, NodeKind, NodeStyle};
+        let mut tree = UiTree::new();
+        let root = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let leaf = tree
+            .spawn_child(
+                root,
+                NodeKind::Box,
+                NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+            )
+            .unwrap();
+        let mut cache = TextLayoutCache::new();
+        let mut bridge = Accessibility::default();
+        bridge.set_active(true);
+        let mut publish = |bridge: &mut Accessibility, tree: &UiTree, source: Option<&Source>| {
+            bridge.begin_custom_text_publish(tree, root, TreeId::ROOT);
+            if let Some(source) = source {
+                bridge.publish_custom_text(tree, leaf, source).unwrap();
+            }
+            bridge.finish_custom_text_publish();
+            let mut updates = Vec::new();
+            bridge.update_if_active_with_scroll(
+                tree,
+                root,
+                &mut cache,
+                GraftTarget {
+                    tree_id: TreeId::ROOT,
+                    scale: 1.,
+                },
+                Default::default(),
+                |make| updates.push(make()),
+            );
+            assert_eq!(updates.len(), 1);
+            let update = updates.pop().unwrap();
+            let parent = bridge.published_id(leaf).unwrap();
+            assert_eq!(
+                update.nodes.iter().filter(|(id, _)| *id == parent).count(),
+                1
+            );
+            (parent, update)
+        };
+        let mut source = Source::new("x\nx\nx".into());
+        source.scroll(50_000);
+        source.selection = Some(TextA11ySelection::new((50001, 0), (50001, 1)));
+        let (old, first) = publish(&mut bridge, &tree, Some(&source));
+        let mut consumer = Tree::new(first, true);
+        let node = consumer
+            .state()
+            .node_by_tree_local_id(old, TreeId::ROOT)
+            .unwrap();
+        let sel = *node.raw_text_selection().unwrap();
+        let evicted = node.data().children()[0];
+        assert!(!node.data().supports_action(Action::SetValue));
+        assert_eq!(
+            bridge.action(&mut tree, value(old, Action::SetValue)),
+            ActionResult::Ignored
+        );
+        let ActionResult::CustomText(id, action) =
+            bridge.action(&mut tree, selection(sel.focus.node, sel))
+        else {
+            panic!("live run")
+        };
+        assert_eq!(id, leaf);
+        source.scroll(50_001);
+        assert_eq!(
+            source.apply_a11y_action(action),
+            Err(TextInputError::StaleSession)
+        );
+        let (live, update) = publish(&mut bridge, &tree, Some(&source));
+        consumer.update_and_process_changes(update, &mut Changes);
+        assert_ne!(old, live);
+        assert_eq!(
+            consumer
+                .state()
+                .node_by_tree_local_id(live, TreeId::ROOT)
+                .unwrap()
+                .raw_text_selection(),
+            Some(&sel)
+        );
+        for write in [Action::ReplaceSelectedText, Action::SetValue] {
+            assert_eq!(
+                bridge.action(&mut tree, value(sel.focus.node, write)),
+                ActionResult::Ignored
+            );
+        }
+        for target in [old, evicted] {
+            assert_eq!(
+                bridge.action(&mut tree, selection(target, sel)),
+                ActionResult::Ignored
+            );
+        }
+        let mut long = Source::new(format!("a{}", "\u{301}".repeat(300)));
+        long.selection = Some(TextA11ySelection::new(
+            (0, 0),
+            (
+                (long.runs.len() - 1) as u64,
+                long.runs.last().unwrap().lengths.len(),
+            ),
+        ));
+        let (id, update) = publish(&mut bridge, &tree, Some(&long));
+        consumer.update_and_process_changes(update, &mut Changes);
+        let node = consumer
+            .state()
+            .node_by_tree_local_id(id, TreeId::ROOT)
+            .unwrap();
+        assert_eq!(node.text_selection().unwrap().text(), long.text);
+        assert!(node.data().supports_action(Action::SetValue));
+        assert!(matches!(
+            bridge.action(&mut tree, value(id, Action::SetValue)),
+            ActionResult::CustomText(_, TextA11yAction::SetValue { .. })
+        ));
+        long.meta = long.meta.with_protected(true);
+        let (hidden, update) = publish(&mut bridge, &tree, Some(&long));
+        assert!(!format!("{update:?}").contains(&long.text));
+        assert!(update.nodes.iter().all(|(_, n)| n.role() != Role::TextRun));
+        consumer.update_and_process_changes(update, &mut Changes);
+        let node = consumer
+            .state()
+            .node_by_tree_local_id(hidden, TreeId::ROOT)
+            .unwrap();
+        assert_eq!(node.role(), Role::PasswordInput);
+        assert!(node.children().next().is_none() && node.value().is_none());
+        let (base, update) = publish(&mut bridge, &tree, None);
+        assert_ne!(base, hidden);
+        consumer.update_and_process_changes(update, &mut Changes);
+        assert!(
+            consumer
+                .state()
+                .node_by_tree_local_id(hidden, TreeId::ROOT)
+                .is_none()
+        );
+    }
+
     #[test]
     fn consumer_keeps_caret_run_when_reparented_in_one_update() {
-        struct Changes;
-        impl TreeChangeHandler for Changes {
-            fn node_added(&mut self, _: &NodeRef) {}
-            fn node_removed(&mut self, _: &NodeRef) {}
-            fn node_updated(&mut self, _: &NodeRef, _: &NodeRef) {}
-            fn focus_moved(&mut self, _: Option<&NodeRef>, _: Option<&NodeRef>) {}
-        }
-
         let host = crate::next_exposure();
         let update = |projection: WindowedTextProjection, initial: bool| {
             let mut root = Node::new(Role::Window);

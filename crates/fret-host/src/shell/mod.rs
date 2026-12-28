@@ -365,6 +365,13 @@ pub struct CustomImeSnapshot {
     cursor_area: fret_render::Rect,
     composition_area: Option<fret_render::Rect>,
     clipped: bool,
+    pub(crate) stamp: Option<fret_core::TextInputStamp>,
+    pub(crate) origin_utf16: usize,
+    pub(crate) marked_utf16: Option<std::ops::Range<usize>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) multi_cursor: bool,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) geometry: Vec<window::ImeSegment>,
     surrounding_text: String,
     surrounding_anchor_utf8: usize,
     surrounding_cursor_utf8: usize,
@@ -389,6 +396,13 @@ impl CustomImeSnapshot {
             cursor_area,
             composition_area: None,
             clipped: false,
+            stamp: None,
+            origin_utf16: 0,
+            marked_utf16: None,
+            #[cfg(target_os = "macos")]
+            multi_cursor: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            geometry: Vec::new(),
             surrounding_text: String::new(),
             surrounding_anchor_utf8: 0,
             surrounding_cursor_utf8: 0,
@@ -440,6 +454,11 @@ impl CustomImeSnapshot {
     #[must_use]
     pub const fn node(&self) -> NodeId {
         self.node
+    }
+
+    /// Credentials for requests against this exact native text window.
+    pub const fn input_stamp(&self) -> Option<fret_core::TextInputStamp> {
+        self.stamp
     }
 
     /// Document content revision of the custom editor.
@@ -514,6 +533,13 @@ impl CustomImeSnapshot {
     }
 }
 
+#[derive(Debug)]
+struct PendingDiscard {
+    node: NodeId,
+    target: Option<fret_core::text::TextTargetStamp>,
+    epoch: u64,
+}
+
 records! {
     /// Logical surface state survives a window move. GPU pass state belongs to the native window.
     #[derive(Debug)]
@@ -539,8 +565,9 @@ records! {
         live_mount: Option<crate::LiveMount>,
         event_proxy: Option<(HostEventProxy, SurfaceId)>,
         shared_store: Option<fret_data::SharedReadStore>,
+        native_preedit: Option<window::NativePreedit>,
         custom_ime: Option<CustomImeSnapshot>,
-        custom_ime_discard: Option<NodeId>,
+        custom_ime_discard: Option<PendingDiscard>,
     }
 }
 
@@ -585,6 +612,7 @@ impl HostedSurface {
         self.published_actions.clear();
         self.delivered_edits = EditLeases::default();
         self.live_mount = None;
+        self.native_preedit = None;
         self.custom_ime = None;
         self.custom_ime_discard = None;
         self.pane = Default::default();
@@ -604,6 +632,17 @@ impl HostedSurface {
         self.tree_id
     }
 
+    pub(crate) fn discard_requested(
+        &mut self,
+        node: NodeId,
+        target: fret_core::text::TextTargetStamp,
+        epoch: u64,
+    ) -> bool {
+        self.custom_ime_discard
+            .take_if(|d| d.node == node)
+            .is_some_and(|d| d.target == Some(target) && d.epoch == epoch)
+    }
+
     /// Publishes or clears the active custom text surface's native IME snapshot.
     pub fn set_custom_ime(&mut self, snapshot: Option<CustomImeSnapshot>) {
         self.custom_ime = snapshot;
@@ -613,18 +652,53 @@ impl HostedSurface {
     #[inline]
     #[must_use]
     pub fn custom_ime(&self) -> Option<&CustomImeSnapshot> {
-        self.custom_ime.as_ref()
+        self.custom_ime.as_ref().filter(|s| {
+            self.tree
+                .text_capabilities(self.root, fret_core::SeatId::PRIMARY, s.node)
+                .can_edit_public()
+        })
+    }
+
+    /// Revoke only this leaf. Return the last mutation credentials even if the live
+    /// policy already suppresses the public snapshot.
+    pub(crate) fn revoke_custom_ime(
+        &mut self,
+        node: NodeId,
+        epoch: u64,
+    ) -> Option<fret_core::TextInputStamp> {
+        let old = self.custom_ime.take_if(|s| s.node == node)?;
+        old.stamp.filter(|_| old.ime_epoch == epoch)
     }
 
     /// Consumes a host request to discard uncommitted preedit on a custom text surface.
     pub fn take_custom_ime_discard(&mut self) -> Option<NodeId> {
-        self.custom_ime_discard.take()
+        self.custom_ime_discard.take().and_then(|d| {
+            (self.custom_ime.as_ref().is_some_and(|s| {
+                s.node == d.node
+                    && s.stamp.map(|s| s.target) == d.target
+                    && s.ime_epoch == d.epoch.saturating_add(1)
+            }))
+            .then_some(d.node)
+        })
     }
 
     pub(crate) fn request_custom_ime_discard(&mut self, node: NodeId) {
-        self.custom_ime_discard = Some(node);
         if let Some(snapshot) = self.custom_ime.as_mut().filter(|s| s.node == node) {
+            let target = snapshot.stamp.map(|s| s.target);
+            if self.custom_ime_discard.as_ref().is_some_and(|d| {
+                d.node == node
+                    && d.target == target
+                    && snapshot.ime_epoch == d.epoch.saturating_add(1)
+            }) {
+                return;
+            }
+            self.custom_ime_discard = Some(PendingDiscard {
+                node,
+                target,
+                epoch: snapshot.ime_epoch,
+            });
             snapshot.composing = false;
+            snapshot.marked_utf16 = None;
             snapshot.composition_area = None;
             snapshot.ime_epoch = snapshot.ime_epoch.saturating_add(1);
         }
@@ -671,6 +745,7 @@ impl HostedSurface {
                 live_mount: None,
                 event_proxy: None,
                 shared_store: None,
+                native_preedit: None,
                 custom_ime: None,
                 custom_ime_discard: None,
             }
@@ -693,9 +768,6 @@ impl HostedSurface {
     ) -> bool {
         self.pane.input();
         self.sample_control_clock(now);
-        if app.handle_custom_accessibility_action(surface, self, bridge, &request) {
-            return true;
-        }
         let set_value = request.action == accesskit::Action::SetValue;
         let editor = matches!(
             (request.action, request.data.as_ref()),
@@ -718,6 +790,10 @@ impl HostedSurface {
             }
         };
         match bridge.action(&mut self.tree, request) {
+            ActionResult::CustomText(node, action) => {
+                app.custom_text_action(surface, self, node, action)
+            }
+            ActionResult::RevealText(node) => app.reveal_custom_text(surface, self, node),
             ActionResult::Ignored => false,
             ActionResult::Handled => {
                 if let Some((target, _)) = editor {
@@ -2054,55 +2130,44 @@ pub trait HostApp {
     ) {
     }
 
-    /// Returns the retained [`NodeId`] that hosts a custom text surface (such as
-    /// `EditorViewportSurface`) whose synthetic AccessKit runs are published alongside the
-    /// surface's `UiTree` projection.
-    fn custom_accessibility_target(&self, _id: SurfaceId) -> Option<NodeId> {
-        None
-    }
-
-    /// Returns `true` when the custom text surface on `id` has pending AccessKit run, selection,
-    /// or action updates to publish for `target_access_id`.
-    ///
-    /// When the `UiTree` bridge re-emitted `target_access_id` in the same publication pass,
-    /// `emitted_base` contains that freshly projected base [`accesskit::Node`].
-    fn needs_custom_accessibility_update(
-        &self,
+    /// Publish all custom text leaves before the retained projection runs.
+    fn publish_custom_text_a11y(
+        &mut self,
         _id: SurfaceId,
         _ui: &HostedSurface,
-        _target_access_id: accesskit::NodeId,
-        _emitted_base: Option<&accesskit::Node>,
+        _text: &mut TextLayoutCache,
+        _bridge: &mut Accessibility,
+    ) {
+    }
+
+    /// Route an authorized text action to the owner of the retained slot.
+    fn custom_text_action(
+        &mut self,
+        _id: SurfaceId,
+        _ui: &mut HostedSurface,
+        _node: NodeId,
+        _action: fret_core::text::TextA11yAction,
     ) -> bool {
         false
     }
 
-    /// Builds an incremental AccessKit [`accesskit::TreeUpdate`] patching `target_access_id` and
-    /// its synthetic text runs, updating internal publication caches so idle frames stay 0 B.
-    fn build_custom_accessibility_update(
-        &mut self,
-        _id: SurfaceId,
-        ui: &HostedSurface,
-        _text: &mut TextLayoutCache,
-        _target_access_id: accesskit::NodeId,
-        _emitted_base: Option<&accesskit::Node>,
-        focus: accesskit::NodeId,
-    ) -> accesskit::TreeUpdate {
-        accesskit::TreeUpdate {
-            nodes: Vec::new(),
-            tree: None,
-            tree_id: ui.tree_id,
-            focus,
-        }
-    }
-
-    /// Handles an AccessKit [`accesskit::ActionRequest`] targeting an application-owned custom
-    /// text surface or one of its published synthetic runs.
-    fn handle_custom_accessibility_action(
+    /// Schedule a caret reveal in the owning viewport on its next layout.
+    fn reveal_custom_text(
         &mut self,
         _id: SurfaceId,
         _ui: &mut HostedSurface,
-        _bridge: &Accessibility,
-        _request: &accesskit::ActionRequest,
+        _node: NodeId,
+    ) -> bool {
+        false
+    }
+
+    /// Apply an input request against the exact custom window observed by the platform.
+    fn custom_text_input(
+        &mut self,
+        _id: SurfaceId,
+        _ui: &mut HostedSurface,
+        _node: NodeId,
+        _request: fret_core::text::TextInputRequest,
     ) -> bool {
         false
     }

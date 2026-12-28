@@ -49,6 +49,7 @@ impl Imm32Completion for FakeIme {
 }
 
 impl WindowsImeSeam for FakeIme {
+    fn set_stamp(&mut self, _: [u64; 4]) {}
     fn supports_surrounding_text(&self) -> bool {
         self.tsf
     }
@@ -88,6 +89,7 @@ fn open(ui: &HostedSurface) -> (ImeCache, FakeIme) {
 
 fn preedit(text: &str) -> Win32ImeEvent {
     Win32ImeEvent::Preedit {
+        clauses: vec![],
         text: text.into(),
         selection_utf8: Some((text.len(), text.len())),
         replacement_utf16: Some(1..3),

@@ -1,0 +1,835 @@
+//! Native services for a retained custom text leaf. Editors own layout, selection and history.
+use crate::{ClipboardService, CustomImeSnapshot, session::HostedSurface};
+use fret_a11y::Accessibility;
+use fret_core::{
+    DirtyFlags, InputEvent, InputResponse, KeyCode, KeyStroke, NavDirection, NodeId, PhysicalKey,
+    PointerButton, SeatId, SeatStamp, ShortcutPlatform, UiTree, WakeDemand,
+    behaviors::wake::{ScopedWakeLease, WakeReason},
+    input::{ControlKeys, PointerLease, PointerRoute},
+    text::{
+        TextA11yAction, TextA11yProjectionMeta, TextA11ySource, TextInputError, TextInputOutcome,
+        TextInputProjection, TextInputRequest, TextInputTarget, TextTargetStamp, Utf16Range,
+    },
+};
+use std::borrow::Cow;
+
+pub const MAX_PASTE_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardRead {
+    Ok(String),
+    OverLimit {
+        actual_bytes: usize,
+        max_bytes: usize,
+    },
+    Error,
+}
+
+pub trait ClipboardPort {
+    fn read_text(&mut self, max_bytes: usize) -> ClipboardRead;
+    fn set_text(&mut self, text: &str) -> bool;
+}
+
+impl ClipboardPort for ClipboardService {
+    fn read_text(&mut self, max_bytes: usize) -> ClipboardRead {
+        match ClipboardService::get_text(self) {
+            Ok(text) if text.len() > max_bytes => ClipboardRead::OverLimit {
+                actual_bytes: text.len(),
+                max_bytes,
+            },
+            Ok(text) => ClipboardRead::Ok(text),
+            Err(_) => ClipboardRead::Error,
+        }
+    }
+
+    fn set_text(&mut self, text: &str) -> bool {
+        ClipboardService::set_text(self, text).is_ok()
+    }
+}
+
+fn editor_control_keys(claim_tab: bool) -> ControlKeys {
+    let base = ControlKeys::SELF_ONLY
+        | ControlKeys::HORIZONTAL
+        | ControlKeys::VERTICAL
+        | ControlKeys::EDGES
+        | ControlKeys::PAGE
+        | ControlKeys::SELECT_ALL
+        | ControlKeys::ENTER
+        | ControlKeys::SPACE
+        | ControlKeys::BACKSPACE
+        | ControlKeys::DELETE
+        | ControlKeys::TYPEAHEAD;
+    if claim_tab {
+        base | ControlKeys::TAB
+    } else {
+        base
+    }
+}
+
+pub fn normalize_lf(source: &str) -> Cow<'_, str> {
+    if source.contains('\r') {
+        Cow::Owned(source.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(source)
+    }
+}
+
+fn matches_ascii_key(stroke: &KeyStroke, ascii: u8) -> bool {
+    match &stroke.key {
+        KeyCode::Character(text) if text.is_ascii() => {
+            text.as_bytes().eq_ignore_ascii_case(&[ascii])
+        }
+        KeyCode::Character(_) | KeyCode::Unidentified => {
+            stroke.physical_key.is_some() && stroke.physical_key == PhysicalKey::from_ascii(ascii)
+        }
+        _ => false,
+    }
+}
+
+fn primary_shifted_letter(stroke: &KeyStroke, platform: ShortcutPlatform, letter: u8) -> bool {
+    platform.is_primary(stroke.modifiers)
+        && stroke.modifiers.shift
+        && matches_ascii_key(stroke, letter)
+}
+
+fn is_printable_text_key(stroke: &KeyStroke, platform: ShortcutPlatform) -> bool {
+    let mods = stroke.modifiers;
+    if mods.ctrl || mods.meta || (mods.alt && platform != ShortcutPlatform::MacOs) {
+        return false;
+    }
+    matches!(
+        stroke.key,
+        KeyCode::Character(_)
+            | KeyCode::Space
+            | KeyCode::Dead(_)
+            | KeyCode::Numpad0
+            | KeyCode::Numpad1
+            | KeyCode::Numpad2
+            | KeyCode::Numpad3
+            | KeyCode::Numpad4
+            | KeyCode::Numpad5
+            | KeyCode::Numpad6
+            | KeyCode::Numpad7
+            | KeyCode::Numpad8
+            | KeyCode::Numpad9
+            | KeyCode::NumpadAdd
+            | KeyCode::NumpadSubtract
+            | KeyCode::NumpadMultiply
+            | KeyCode::NumpadDivide
+            | KeyCode::NumpadDecimal
+    )
+}
+
+/// A resolved host gesture. The recipient owns document operations and hit testing.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum TextGesture<'a> {
+    Press {
+        point: [f32; 2],
+        clicks: u8,
+        extend: bool,
+        toggle: bool,
+        column: bool,
+        time_ns: u64,
+    },
+    Motion {
+        point: [f32; 2],
+        column_start: Option<([f32; 2], u64)>,
+    },
+    Release,
+    Scroll([f32; 2]),
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    SelectAll,
+    NextOccurrence,
+    AllOccurrences,
+    ToggleComment,
+    Backspace,
+    Delete,
+    Newline,
+    Tab,
+    Escape,
+    Horizontal(bool),
+    Vertical(isize),
+    Page(bool),
+    LineEdge(bool),
+    /// Ordinary typing can fan out to multiple cursors. IME commits always use the primary target.
+    Type(&'a str),
+    InputApplied,
+}
+
+/// One bridge per retained slot. Stores no document text or editor references.
+#[derive(Debug)]
+pub struct TextSurfaceHostBridge {
+    node: NodeId,
+    seat: Option<SeatStamp>,
+    wake: Option<ScopedWakeLease>,
+    capture: Option<PointerLease>,
+    alt: Option<([f32; 2], u64)>,
+    last_tick: u64,
+    before_key: Option<SeatStamp>,
+    escape: bool,
+    limit: usize,
+    copy_limit: usize,
+    attachment: Option<TextTargetStamp>,
+    ime: Option<(TextA11yProjectionMeta, (f64, f64))>,
+    scroll: Option<(f64, f64)>,
+    epoch: u64,
+    multi_cursor: bool,
+}
+impl TextSurfaceHostBridge {
+    pub fn new(node: NodeId) -> Self {
+        Self {
+            node,
+            seat: None,
+            wake: None,
+            capture: None,
+            alt: None,
+            last_tick: 0,
+            before_key: None,
+            escape: false,
+            limit: MAX_PASTE_BYTES,
+            copy_limit: usize::MAX,
+            attachment: None,
+            ime: None,
+            scroll: None,
+            epoch: 1,
+            multi_cursor: false,
+        }
+    }
+    #[must_use]
+    pub fn with_max_paste_bytes(mut self, limit: usize) -> Self {
+        self.limit = limit;
+        self
+    }
+    /// Limit outbound clipboard writes independently of the paste budget.
+    #[must_use]
+    pub fn with_max_copy_bytes(mut self, limit: usize) -> Self {
+        self.copy_limit = limit;
+        self
+    }
+    /// Delegate unmarked keyboard typing when a view must distribute it across cursors.
+    /// Composition commits always go to the primary input target.
+    pub fn set_multi_cursor(&mut self, active: bool) {
+        self.multi_cursor = active;
+    }
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+    pub fn active_seat(&self) -> Option<SeatStamp> {
+        self.seat
+    }
+    pub fn mount(&mut self, tree: &mut UiTree) {
+        tree.set_control_keys(self.node, editor_control_keys(true));
+    }
+    pub fn release_tab(&mut self, tree: &mut UiTree, release: bool) {
+        if self.escape != release {
+            self.escape = release;
+            tree.set_control_keys(self.node, editor_control_keys(!release));
+        }
+    }
+    pub fn observe_pre_dispatch(&mut self, tree: &UiTree, event: &InputEvent) {
+        self.observe_device_input(tree, fret_core::InputDeviceId::DEFAULT, event);
+    }
+    /// Capture the seat using the same device mapping as retained dispatch.
+    pub fn observe_device_input(
+        &mut self,
+        tree: &UiTree,
+        device: fret_core::InputDeviceId,
+        event: &InputEvent,
+    ) {
+        if matches!(event, InputEvent::KeyDown { .. }) {
+            let seat = tree.seat_for_input(event, device);
+            self.before_key =
+                (tree.focused_for_seat(seat) == Some(self.node)).then(|| tree.seat_stamp(seat));
+        }
+    }
+    fn release(&mut self, tree: &mut UiTree) {
+        if let Some(lease) = self.capture.take() {
+            lease.release(tree);
+        }
+        self.alt = None;
+    }
+    pub fn detach(&mut self, tree: &mut UiTree, target: &mut dyn TextInputTarget) {
+        self.release(tree);
+        self.wake = None;
+        self.before_key = None;
+        self.seat = None;
+        self.attachment = None;
+        self.ime = None;
+        self.scroll = None;
+        self.epoch = self.epoch.wrapping_add(1);
+        let _ = Self::cancel(target);
+    }
+    /// Returns whether a revoked lease needs pointer-up cleanup in the view.
+    pub fn sync_focus(
+        &mut self,
+        tree: &mut UiTree,
+        root: NodeId,
+        target: &mut dyn TextInputTarget,
+    ) -> bool {
+        let seat = tree
+            .focused_seats()
+            .find(|&(_, n)| n == self.node && tree.window_has_focus(root))
+            .map(|(seat, _)| tree.seat_stamp(seat));
+        let revoke = self
+            .capture
+            .is_some_and(|l| Some(l.seat_stamp()) != seat || !l.has_capture(tree));
+        if revoke {
+            self.release(tree);
+        }
+        if self.seat != seat {
+            if self.seat.is_some() {
+                let _ = Self::cancel(target);
+            }
+            self.seat = seat;
+            self.epoch = self.epoch.wrapping_add(1);
+            self.ime = None;
+            self.release_tab(tree, false);
+            tree.mark_dirty(self.node, DirtyFlags::PAINT);
+        }
+        revoke
+    }
+    pub fn sync_wake(&mut self, tree: &UiTree, root: NodeId, demand: WakeDemand) {
+        if demand == WakeDemand::Parked {
+            self.wake = None;
+        } else if !self
+            .wake
+            .as_ref()
+            .is_some_and(|lease| lease.update(demand, None))
+        {
+            self.wake = tree.occupant_id(self.node).and_then(|owner| {
+                tree.register_scoped_wake(root, owner, WakeReason::Controller, demand, None)
+            });
+        }
+    }
+    pub fn drag_elapsed_ms(&mut self, now: u64) -> Option<f32> {
+        self.capture?;
+        let dt = now.saturating_sub(self.last_tick);
+        self.last_tick = now;
+        Some((dt as f32 * 1e-6).min(50.))
+    }
+    /// The caller supplies the scroll offset because geometry can change without a document edit.
+    pub fn publish(
+        &mut self,
+        tree: &UiTree,
+        bridge: &mut Accessibility,
+        source: &dyn TextA11ySource,
+        scroll: (f64, f64),
+    ) -> Result<(), TextInputError> {
+        if self.scroll != Some(scroll) || !bridge.retain_custom_text(tree, self.node, source) {
+            bridge.publish_custom_text(tree, self.node, source)?;
+            self.scroll = Some(scroll);
+        }
+        Ok(())
+    }
+    pub fn invalidate_geometry(&mut self) {
+        self.scroll = None;
+        self.ime = None;
+    }
+    /// Run keys belong to the source (folds and inlays may have no UTF-16 equivalent).
+    pub fn accessibility(
+        &mut self,
+        target: &mut (impl TextA11ySource + TextInputTarget),
+        action: TextA11yAction,
+    ) -> Result<TextInputOutcome, TextInputError> {
+        use TextInputError::*;
+        use TextInputRequest::*;
+        let meta = target.a11y_meta();
+        if meta.is_protected() {
+            return Err(Protected);
+        }
+        if meta.action_incarnation() != action.expected_action_incarnation() {
+            return Err(StaleSession);
+        }
+        let TextInputProjection::Public(p) = target.input_projection() else {
+            return Err(Protected);
+        };
+        let expected = p.stamp();
+        if expected.target != meta.target_stamp()
+            || expected.content != meta.content_stamp()
+            || expected.composition != meta.composition_stamp()
+        {
+            return Err(StaleSession);
+        }
+        self.invalidate_geometry();
+        if meta.is_readonly() || p.readonly() {
+            return Err(ReadOnly);
+        }
+        if matches!(action, TextA11yAction::SetSelection { .. }) {
+            return target.apply_a11y_action(action);
+        }
+        let request = match action {
+            TextA11yAction::ReplaceSelectedText { text, .. }
+                if text.as_str().len() <= self.limit =>
+            {
+                InsertText {
+                    expected,
+                    text: normalize_lf(text.as_str()).as_ref().into(),
+                }
+            }
+            TextA11yAction::SetValue { text, .. }
+                if meta.allows_set_value()
+                    && p.window_origin_byte() == 0
+                    && p.window_origin_utf16() == 0
+                    && !p.clipped()
+                    && text.as_str().len() <= self.limit =>
+            {
+                ReplaceRange {
+                    expected_target: expected.target,
+                    expected_content: expected.content,
+                    range_utf16: Utf16Range::new(0, p.text().encode_utf16().count()),
+                    text: normalize_lf(text.as_str()).as_ref().into(),
+                }
+            }
+            _ => return Err(Rejected),
+        };
+        target.apply_input(request)
+    }
+    /// Validate an already stamped native request without rebasing it to a newer selection.
+    pub fn apply_input(
+        &mut self,
+        target: &mut dyn TextInputTarget,
+        request: TextInputRequest,
+    ) -> Result<TextInputOutcome, TextInputError> {
+        let status = target.input_status();
+        if status.is_readonly() && !matches!(request, TextInputRequest::CancelComposition { .. }) {
+            return Err(TextInputError::ReadOnly);
+        }
+        let stamp = status.stamp();
+        if self.seat != Some(stamp.target.seat) {
+            return Err(TextInputError::StaleSession);
+        }
+        request.validate_stamp(stamp)?;
+        self.invalidate_geometry();
+        target.apply_input(request)
+    }
+    fn cancel(target: &mut dyn TextInputTarget) -> Result<TextInputOutcome, TextInputError> {
+        let expected = target.input_status().stamp();
+        target.apply_input(TextInputRequest::CancelComposition { expected })
+    }
+    pub fn sync_ime(
+        &mut self,
+        ui: &mut HostedSurface,
+        target: &mut (impl TextInputTarget + TextA11ySource),
+        scroll: (f64, f64),
+    ) {
+        let mut meta = target.a11y_meta();
+        let attachment = meta.target_stamp();
+        if self
+            .attachment
+            .replace(attachment)
+            .is_some_and(|old| old != attachment)
+        {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.invalidate_geometry();
+        }
+        if ui.discard_requested(self.node, attachment, self.epoch) {
+            let _ = Self::cancel(target);
+            self.epoch = self.epoch.wrapping_add(1);
+            self.invalidate_geometry();
+            ui.tree.mark_dirty(self.node, DirtyFlags::PAINT);
+            meta = target.a11y_meta();
+        }
+        let rights = ui
+            .tree
+            .text_capabilities(ui.root, SeatId::PRIMARY, self.node)
+            .intersect(meta.is_protected(), meta.is_readonly());
+        let admitted = rights.can_edit_public()
+            && ui.tree.window_has_focus(ui.root)
+            && ui.tree.focused() == Some(self.node)
+            && self.seat == Some(attachment.seat)
+            && attachment.seat == ui.tree.seat_stamp(SeatId::PRIMARY);
+        let status = admitted.then(|| target.input_status()).filter(|status| {
+            !status.is_protected() && !status.is_readonly() && status.stamp().target == attachment
+        });
+        if let Some(status) = status
+            && self.ime == Some((meta, scroll))
+            && ui.custom_ime().is_some_and(|s| {
+                s.node() == self.node
+                    && s.stamp == Some(status.stamp())
+                    && s.ime_epoch() == self.epoch
+            })
+        {
+            return;
+        }
+        let projection = status.map(|_| target.input_projection());
+        let Some(TextInputProjection::Public(p)) = projection.filter(|p| {
+            matches!(p,
+            TextInputProjection::Public(p) if !p.readonly() && p.stamp().target == attachment)
+        }) else {
+            if let Some(expected) = ui.revoke_custom_ime(self.node, self.epoch)
+                && expected.target == attachment
+            {
+                let _ = target.apply_input(TextInputRequest::CancelComposition { expected });
+                self.epoch = self.epoch.wrapping_add(1);
+            }
+            self.ime = None;
+            return;
+        };
+        let [anchor, cursor] = p.selection_bytes().map(|b| b - p.window_origin_byte());
+        let area = p.composition_rect().unwrap_or_else(|| p.caret_rect());
+        let bounds = meta.bounds();
+        let clipped =
+            p.clipped() || area.y + area.height < bounds.y || area.y > bounds.y + bounds.height;
+        let mut snapshot = CustomImeSnapshot::new(
+            self.node,
+            p.stamp().content.doc_rev,
+            self.epoch,
+            p.caret_rect(),
+        )
+        .with_composition(p.marked().is_some(), p.composition_rect())
+        .with_clipped(clipped)
+        .with_surrounding(p.text(), anchor, cursor);
+        snapshot.stamp = Some(p.stamp());
+        #[cfg(target_os = "macos")]
+        {
+            snapshot.multi_cursor = self.multi_cursor;
+        }
+        snapshot.origin_utf16 = p.window_origin_utf16();
+        snapshot.marked_utf16 = p.marked().map(|m| {
+            let r = m.range();
+            r.start - snapshot.origin_utf16..r.end - snapshot.origin_utf16
+        });
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if ui.tree.has_settled_surface_layout(ui.root) {
+            snapshot.capture_geometry(target, p.marked());
+        }
+        ui.set_custom_ime(Some(snapshot));
+        let needs_geometry = cfg!(any(target_os = "macos", target_os = "windows"))
+            && !ui.tree.has_settled_surface_layout(ui.root);
+        self.ime = (!needs_geometry).then_some((meta, scroll));
+    }
+    pub fn paste(&self, clipboard: &mut impl ClipboardPort) -> ClipboardRead {
+        match clipboard.read_text(self.limit) {
+            ClipboardRead::Ok(s) if s.len() > self.limit => ClipboardRead::OverLimit {
+                actual_bytes: s.len(),
+                max_bytes: self.limit,
+            },
+            result => result,
+        }
+    }
+    /// Copy an entire selection atomically. Only a successful write authorizes a cut.
+    pub fn copy(
+        &self,
+        clipboard: &mut impl ClipboardPort,
+        parts: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Result<bool, TextInputError> {
+        let mut text = String::new();
+        for part in parts {
+            let part = part.as_ref();
+            if part.len() > self.copy_limit - text.len() {
+                return Err(TextInputError::Rejected);
+            }
+            text.push_str(part);
+        }
+        if text.is_empty() {
+            return Ok(false);
+        }
+        clipboard
+            .set_text(&text)
+            .then_some(true)
+            .ok_or(TextInputError::Unavailable)
+    }
+    /// Resolve capture, seat, drag slop and keyboard ownership after retained dispatch.
+    pub fn route<'a>(
+        &mut self,
+        ui: &mut HostedSurface,
+        event: &'a InputEvent,
+        response: &mut InputResponse,
+        target: &mut (impl TextInputTarget + TextA11ySource),
+    ) -> Option<TextGesture<'a>> {
+        use TextGesture::*;
+        let composing = matches!(
+            event,
+            InputEvent::KeyDown { .. } | InputEvent::TextCommit(_)
+        ) && ui
+            .custom_ime()
+            .is_some_and(|p| p.node() == self.node && p.is_composing());
+        let tree = &mut ui.tree;
+        let route = PointerRoute::from_response(ui.root, event, response);
+        let hit = route.target() == Some(self.node) && !route.is_cleanup_only();
+        let captured = self
+            .capture
+            .filter(|l| !l.is_stale_termination(tree, route));
+        if captured.is_some_and(|l| l.matches_cancel(route)) {
+            self.release(tree);
+            return Some(Release);
+        }
+        let captured = captured.is_some_and(|l| l.matches_input(route));
+        let now = tree.frame_monotonic_ns();
+        let result = match *event {
+            InputEvent::PointerDown {
+                id,
+                point,
+                button: PointerButton::Primary,
+            } if hit && self.capture.is_none() => {
+                let mut lease = PointerLease::new_pointer_with_button(
+                    tree,
+                    route,
+                    self.node,
+                    PointerButton::Primary,
+                )?;
+                if !lease.claim_press(tree) {
+                    return None;
+                }
+                let clicks = tree
+                    .pointer_press_count_for_device(route.device(), id)
+                    .unwrap_or(1);
+                let mods = tree
+                    .pointer_press_modifiers_for_device(route.device(), id)
+                    .unwrap_or_default();
+                self.capture = Some(lease);
+                self.last_tick = now;
+                let _ = tree.set_focus_for_seat(ui.root, route.seat(), self.node);
+                let primary = tree.shortcut_platform().is_primary(mods);
+                let alt = mods.alt && !mods.shift && !primary && clicks == 1;
+                self.alt = alt.then_some((point, now));
+                Press {
+                    point,
+                    clicks,
+                    extend: mods.shift && !mods.alt,
+                    toggle: primary || alt,
+                    column: mods.alt && !alt,
+                    time_ns: now,
+                }
+            }
+            InputEvent::PointerUp {
+                button: PointerButton::Primary,
+                ..
+            } if captured => {
+                self.release(tree);
+                Release
+            }
+            // Core disclaims preedit for application-owned text leaves.
+            _ if route.is_cleanup_only() && !matches!(event, InputEvent::ImePreedit { .. }) => {
+                return None;
+            }
+            InputEvent::PointerMove { point, .. } if captured => {
+                if let Some((origin, _)) = self.alt {
+                    let dx = origin[0] - point[0];
+                    let dy = origin[1] - point[1];
+                    if dx * dx + dy * dy < 16. {
+                        response.consumed = true;
+                        return None;
+                    }
+                }
+                Motion {
+                    point,
+                    column_start: self.alt.take(),
+                }
+            }
+            InputEvent::PointerMove { point, .. } if self.capture.is_none() => {
+                return Some(Motion {
+                    point,
+                    column_start: None,
+                });
+            }
+            InputEvent::Wheel { delta, .. } | InputEvent::TrackpadScroll { delta, .. } if hit => {
+                Scroll(delta)
+            }
+            _ if !tree.window_has_focus(ui.root)
+                || tree.focused_for_seat(response.seat) != Some(self.node) =>
+            {
+                return None;
+            }
+            InputEvent::KeyDown { ref stroke, .. } => {
+                if self.before_key.take() != Some(tree.seat_stamp(response.seat)) {
+                    return None;
+                }
+                if stroke.key == KeyCode::Tab && self.escape {
+                    let order = tree.sequential_focus_order(ui.root, response.seat);
+                    let next = if stroke.modifiers.shift {
+                        order.last()
+                    } else {
+                        order.first()
+                    };
+                    if let Some(&node) = next.filter(|&&id| id != self.node) {
+                        let _ = tree.navigate_focus_for_seat(ui.root, response.seat, node);
+                    } else {
+                        tree.clear_focus_for_seat(response.seat);
+                    }
+                    response.consumed = true;
+                    return None;
+                }
+                if composing {
+                    response.consumed = true;
+                    response.accepts_text = false;
+                    if stroke.key != KeyCode::Escape {
+                        return None;
+                    }
+                    Self::cancel(target).ok()?;
+                    self.invalidate_geometry();
+                    return Some(InputApplied);
+                }
+                let (_, rights) = keyboard_rights(tree, ui.root, self.node, response.seat, target)?;
+                let platform = tree.shortcut_platform();
+                if is_printable_text_key(stroke, platform) {
+                    self.release_tab(tree, false);
+                    response.accepts_text = rights.can_edit();
+                    response.consumed = true;
+                    return None;
+                }
+                if stroke.key == KeyCode::Tab && tree.input_control_key() != Some(self.node) {
+                    return None;
+                }
+                let gesture = key(stroke, platform)?;
+                if (matches!(gesture, Copy | Cut) && !rights.can_export())
+                    || (matches!(
+                        gesture,
+                        Cut | Paste
+                            | Undo
+                            | Redo
+                            | ToggleComment
+                            | Backspace
+                            | Delete
+                            | Newline
+                            | Tab
+                    ) && !rights.can_edit())
+                {
+                    response.consumed = true;
+                    return None;
+                }
+                gesture
+            }
+            InputEvent::TextCommit(ref text) if !response.ime_owned && !composing => {
+                let (expected, rights) =
+                    keyboard_rights(tree, ui.root, self.node, response.seat, target)?;
+                if text.is_empty() || !rights.can_edit() {
+                    return None;
+                }
+                if self.multi_cursor {
+                    Type(text)
+                } else {
+                    target.type_text(expected, &normalize_lf(text), now).ok()?;
+                    self.invalidate_geometry();
+                    InputApplied
+                }
+            }
+            InputEvent::ImePreedit { .. } | InputEvent::TextCommit(_) => {
+                let (stamp, rights) =
+                    keyboard_rights(tree, ui.root, self.node, response.seat, target)?;
+                if !rights.can_edit_public() {
+                    return None;
+                }
+                let snapshot = ui.custom_ime().filter(|p| {
+                    p.node() == self.node && p.stamp.is_some_and(|s| s.target == stamp.target)
+                })?;
+                let request = ime_request(snapshot, event)?;
+                response.consumed = true;
+                self.apply_input(target, request).ok()?;
+                InputApplied
+            }
+            _ => return None,
+        };
+        self.release_tab(&mut ui.tree, false);
+        response.consumed = true;
+        Some(result)
+    }
+}
+fn keyboard_rights(
+    tree: &UiTree,
+    root: NodeId,
+    node: NodeId,
+    seat: SeatId,
+    target: &(impl TextInputTarget + TextA11ySource),
+) -> Option<(fret_core::TextInputStamp, fret_core::TextCapabilities)> {
+    let status = target.input_status();
+    let stamp = status.stamp();
+    let meta = target.a11y_meta();
+    let rights = tree
+        .text_capabilities(root, seat, node)
+        .intersect(meta.is_protected(), meta.is_readonly())
+        .intersect(status.is_protected(), status.is_readonly());
+    (stamp.target == meta.target_stamp() && stamp.target.seat == tree.seat_stamp(seat))
+        .then_some((stamp, rights))
+}
+pub(crate) fn ime_request(
+    snapshot: &CustomImeSnapshot,
+    event: &InputEvent,
+) -> Option<TextInputRequest> {
+    use TextInputRequest::*;
+    let expected = snapshot.stamp?;
+    Some(match event {
+        InputEvent::TextCommit(text) if text.is_empty() && !snapshot.is_composing() => return None,
+        InputEvent::TextCommit(text) if snapshot.is_composing() => CommitComposition {
+            expected,
+            text: text.as_str().into(),
+        },
+        InputEvent::TextCommit(text) => InsertText {
+            expected,
+            text: normalize_lf(text.as_str()).as_ref().into(),
+        },
+        InputEvent::ImePreedit { text, .. } if text.is_empty() => CancelComposition { expected },
+        InputEvent::ImePreedit {
+            text,
+            selection_utf16,
+        } => {
+            let end = text.encode_utf16().count();
+            SetMarkedText {
+                expected_target: expected.target,
+                expected_content: expected.content,
+                expected_composition: expected.composition,
+                replace_range_utf16: None,
+                text: text.as_str().into(),
+                relative_selection_utf16: selection_utf16.map_or([end, end], |r| [r.start, r.end]),
+                clauses: Vec::new(),
+            }
+        }
+        _ => return None,
+    })
+}
+fn key(stroke: &KeyStroke, platform: ShortcutPlatform) -> Option<TextGesture<'static>> {
+    use NavDirection::*;
+    use TextGesture::*;
+    for (letter, action) in [
+        (b'c', Copy),
+        (b'x', Cut),
+        (b'v', Paste),
+        (b'z', Undo),
+        (b'y', Redo),
+        (b'a', SelectAll),
+        (b'd', NextOccurrence),
+    ] {
+        if stroke.primary_letter_for(platform, letter) {
+            return Some(action);
+        }
+    }
+    if primary_shifted_letter(stroke, platform, b'z') {
+        return Some(Redo);
+    }
+    if primary_shifted_letter(stroke, platform, b'l') {
+        return Some(AllOccurrences);
+    }
+    if platform.is_primary(stroke.modifiers)
+        && !stroke.modifiers.shift
+        && matches_ascii_key(stroke, b'/')
+    {
+        return Some(ToggleComment);
+    }
+    if stroke.modifiers.shortcut() {
+        return None;
+    }
+    Some(match stroke.key {
+        KeyCode::Backspace => Backspace,
+        KeyCode::Delete => Delete,
+        KeyCode::Tab => Tab,
+        KeyCode::Escape => Escape,
+        KeyCode::Enter | KeyCode::NumpadEnter => Newline,
+        KeyCode::Arrow(Left | Right) => Horizontal(stroke.key == KeyCode::Arrow(Right)),
+        KeyCode::Arrow(Up | Down) => Vertical(if stroke.key == KeyCode::Arrow(Up) {
+            -1
+        } else {
+            1
+        }),
+        KeyCode::PageUp | KeyCode::PageDown => Page(stroke.key == KeyCode::PageDown),
+        KeyCode::Home | KeyCode::End => LineEdge(stroke.key == KeyCode::End),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests;

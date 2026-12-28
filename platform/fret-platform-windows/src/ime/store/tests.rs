@@ -131,6 +131,7 @@ fn ime_composition_admits_an_insert_before_start_and_commits_once() {
         store.pop_event(),
         Some(Win32ImeEvent::Preedit {
             text: "你".into(),
+            clauses: vec![(0..1, PreeditClauseStyle::Raw)],
             selection_utf8: Some((3, 3)),
             replacement_utf16: Some(1..3),
         })
@@ -144,6 +145,7 @@ fn ime_composition_admits_an_insert_before_start_and_commits_once() {
         store.pop_event(),
         Some(Win32ImeEvent::Preedit {
             text: "你好".into(),
+            clauses: vec![(0..2, PreeditClauseStyle::Raw)],
             selection_utf8: Some((3, 3)),
             replacement_utf16: Some(1..3),
         })
@@ -235,10 +237,12 @@ fn ime_layout_is_requested_once_while_pending_and_invalidated_on_edits() {
 #[test]
 fn ime_eaten_key_only_tags_its_own_terminal_event() {
     let mut store = store("a", [1, 1]);
-    store.events.push_back(Win32ImeEvent::Cancel);
+    store.events.push_back((store.stamp, Win32ImeEvent::Cancel));
     let first = store.event_count();
     store.mark_consumed_key(first);
-    store.events.push_back(Win32ImeEvent::Commit("b".into()));
+    store
+        .events
+        .push_back((store.stamp, Win32ImeEvent::Commit("b".into())));
     store.mark_consumed_key(first);
     assert_eq!(store.pop_event(), Some(Win32ImeEvent::Cancel));
     assert_eq!(
@@ -247,4 +251,137 @@ fn ime_eaten_key_only_tags_its_own_terminal_event() {
             "b".into()
         ))))
     );
+}
+
+#[test]
+fn stamped_preedit_and_imm_attributes_preserve_surrogate_boundaries() {
+    use PreeditClauseStyle::*;
+    let text = "a😀xy";
+    let clauses = attribute_clauses(text, &[0, 2, 1, 3, 4]);
+    assert_eq!(
+        clauses,
+        vec![
+            (0..1, Raw),
+            (1..3, Converted),
+            (3..4, TargetSelected),
+            (4..5, Error)
+        ]
+    );
+    let mut state = store("", [0, 0]);
+    state.set_stamp([1, 2, 3, 4]);
+    write_lock(&mut state);
+    state
+        .replace(0..0, &text.encode_utf16().collect::<Vec<_>>())
+        .unwrap();
+    assert!(state.start_composition(0..5));
+    assert_eq!(
+        state.set_clauses(vec![(1..2, Raw)]),
+        Err(StoreError::InvalidPosition)
+    );
+    state.set_clauses(clauses.clone()).unwrap();
+    state.set_stamp([8; 4]);
+    state.finish_lock();
+    state.set_stamp([9; 4]);
+    assert!(
+        matches!(state.pop_stamped(),Some(([1,2,3,4],Win32ImeEvent::Preedit{clauses:actual,..})) if actual==clauses)
+    );
+}
+#[test]
+fn protected_session_forgets_text_layout_locks_and_pending_edits() {
+    let mut state = store("value", [2, 2]);
+    write_lock(&mut state);
+    state.set_selection([1, 1]).unwrap();
+    state.finish_lock();
+    state.protect([9; 4]);
+    assert!(state.text().is_err());
+    assert!(state.text_extent(0..0).is_err());
+    assert_eq!(
+        state.request_lock(LockAccess::Read, true, false),
+        LockRequest::Inactive
+    );
+    assert!(state.publish("leak", [0, 0]).is_none());
+    assert_eq!(state.pop_event(), Some(Win32ImeEvent::Enabled));
+    assert!(state.protected_input(Win32ImeEvent::Commit("secret".into())));
+    assert!(!format!("{state:?}").contains("secret"));
+    assert_eq!(
+        state.pop_stamped(),
+        Some(([9; 4], Win32ImeEvent::Commit("secret".into())))
+    );
+}
+
+#[test]
+fn empty_preedit_requires_a_ranged_commit_at_the_original_span() {
+    let mut s = store("abc", [3, 3]);
+    write_lock(&mut s);
+    assert!(s.start_composition(0..1));
+    s.replace(0..1, &[120]).unwrap();
+    s.finish_lock();
+    assert!(s.pending_projection());
+    assert!(matches!(s.pop_event(), Some(Win32ImeEvent::Preedit{text,..}) if text=="x"));
+    assert!(!s.pending_projection());
+    write_lock(&mut s);
+    s.replace(0..1, &[]).unwrap();
+    s.finish_lock();
+    assert!(matches!(s.pop_event(), Some(Win32ImeEvent::Preedit{text,..}) if text.is_empty()));
+    write_lock(&mut s);
+    assert!(s.pending_projection());
+    s.replace(0..0, &[90]).unwrap();
+    s.end_composition();
+    s.finish_lock();
+    assert_eq!(
+        s.pop_event(),
+        Some(Win32ImeEvent::ReplaceRange {
+            range: 0..1,
+            text: "Z".into(),
+            selection: [1, 1]
+        })
+    );
+    assert!(!s.pending_projection());
+    assert_eq!(String::from_utf16(&s.committed).unwrap(), "Zbc");
+}
+
+#[test]
+fn clauses_start_at_the_emitted_change_and_keep_selection_direction() {
+    let mut s = store("abc", [3, 3]);
+    write_lock(&mut s);
+    s.replace(0..1, &[88]).unwrap();
+    assert!(s.start_composition(1..3));
+    s.set_clauses(vec![(0..2, PreeditClauseStyle::Converted)])
+        .unwrap();
+    s.set_selection([3, 1]).unwrap();
+    s.finish_lock();
+    assert_eq!(
+        s.pop_event(),
+        Some(Win32ImeEvent::Preedit {
+            text: "Xbc".into(),
+            selection_utf8: Some((3, 1)),
+            replacement_utf16: Some(0..3),
+            clauses: vec![(1..3, PreeditClauseStyle::Converted)]
+        })
+    );
+}
+
+#[test]
+fn sliding_acp_windows_rebase_composition_and_committed_text_together() {
+    for at in [0, 8192, 16384] {
+        let draft = "a".repeat(16384);
+        let mut s = store(&draft, [at; 2]);
+        write_lock(&mut s);
+        assert!(s.start_composition(at..at));
+        s.replace(at..at, &[110, 105]).unwrap();
+        s.finish_lock();
+        assert!(matches!(s.pop_event(), Some(Win32ImeEvent::Preedit { .. })));
+        let start = at - at / 8192;
+        let post = format!("{}ni{}", "a".repeat(start), "a".repeat(16382 - start));
+        s.reconcile(&post, [start + 2; 2], Some(start..start + 2))
+            .unwrap();
+        write_lock(&mut s);
+        assert_eq!(s.text().unwrap(), post.encode_utf16().collect::<Vec<_>>());
+        s.replace(start..start + 2, &[0x4f60]).unwrap();
+        s.end_composition();
+        s.finish_lock();
+        assert_eq!(s.pop_event(), Some(Win32ImeEvent::Commit("你".into())));
+        assert_eq!(s.committed[start], 0x4f60);
+        assert_eq!(s.committed.len(), 16383);
+    }
 }

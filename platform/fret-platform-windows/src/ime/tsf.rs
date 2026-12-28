@@ -72,6 +72,11 @@ pub(super) struct Tsf {
 }
 
 impl Tsf {
+    #[cfg(feature = "test-support")]
+    pub(super) fn with_test_store(&self, f: impl FnOnce(&mut crate::store::TextStore)) {
+        self.bridge.with_test_store(f);
+    }
+
     pub(super) fn new(hwnd: HWND) -> Result<Self> {
         let thread = ThreadTsf::acquire()?;
         // SAFETY: The manager is activated on the current thread, which owns hwnd.
@@ -111,6 +116,7 @@ impl Tsf {
             )?
         };
         let context = context.ok_or_else(|| Error::from_hresult(E_FAIL))?;
+        self.bridge.edit_cookie.set(Some(cookie));
         // SAFETY: This context was created by the same document manager on this thread.
         unsafe { self.document.Push(&context)? };
         self.context = Some(context);
@@ -169,6 +175,14 @@ impl Tsf {
         self.bridge.set_area(area);
     }
 
+    pub(super) fn reconcile(
+        &self,
+        draft: &str,
+        selection: [usize; 2],
+        mark: Option<std::ops::Range<usize>>,
+    ) -> crate::store::Reconciliation {
+        self.bridge.reconcile(draft, selection, mark)
+    }
     pub(super) fn set_surrounding(&self, draft: &str, selection: [usize; 2]) -> bool {
         self.bridge.publish(draft, selection)
     }
@@ -177,6 +191,12 @@ impl Tsf {
         self.bridge.flush_async_locks();
     }
 
+    pub(super) fn set_stamp(&self, stamp: crate::store::Stamp) {
+        self.bridge.set_stamp(stamp);
+    }
+    pub(super) fn pop_stamped(&self) -> Option<(crate::store::Stamp, Win32ImeEvent)> {
+        self.bridge.pop_stamped()
+    }
     pub(super) fn pop_event(&self) -> Option<Win32ImeEvent> {
         self.bridge.pop_event()
     }

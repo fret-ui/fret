@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use fret_core::{
     ChangeSource, ImePurpose, InputEvent, KeyCode, NodeId, OccupantId, SeatId, TreeId, Utf16Range,
-    behaviors::Interaction, semantics::SemanticsFlags, text::DocRevision,
+    text::{DocRevision, TextTargetStamp},
 };
 #[cfg(any(
     test,
@@ -35,6 +35,18 @@ use crate::SurfaceId;
 ))]
 use crate::{HostSessionDriver, PlatformEffect};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(in crate::session) use macos::AppKitInput;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod desktop;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) use desktop::ImeSegment;
+#[cfg(target_os = "windows")]
+pub(in crate::session) use desktop::windows_clauses;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
@@ -114,12 +126,13 @@ struct ImeTarget {
     focus_revision: u64,
     epoch: u64,
     custom: bool,
+    attachment: Option<TextTargetStamp>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionDocRevision {
     Core(DocRevision),
-    Custom(u64),
+    Custom(u64, Option<fret_core::TextInputStamp>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,14 +143,98 @@ pub(in crate::session) struct ImeSessionStamp {
     doc_revision: SessionDocRevision,
 }
 
-#[cfg(any(
-    test,
-    all(
-        not(target_os = "windows"),
-        any(feature = "backend-cpu", feature = "backend-wgpu")
-    ),
-    target_os = "windows"
-))]
+#[derive(Debug)]
+pub(in crate::session) struct NativePreedit {
+    occupant: OccupantId,
+    revision: DocRevision,
+    epoch: u64,
+    clauses: Vec<fret_core::text::PreeditClause>,
+}
+
+impl HostedSurface {
+    /// Native clause decorations relative to the current UiTree marked range.
+    /// Custom text targets receive their clauses directly in SetMarkedText.
+    pub fn native_preedit_clauses(&self, node: NodeId) -> &[fret_core::text::PreeditClause] {
+        let Some(mark) = &self.native_preedit else {
+            return &[];
+        };
+        if mark.occupant.node == node
+            && mark.occupant.is_live_in(&self.tree)
+            && self.tree.text_ime_epoch(node) == Some(mark.epoch)
+            && self
+                .tree
+                .text_edit(node)
+                .is_some_and(|e| e.doc_revision() == mark.revision)
+            && self.tree.marked_range_utf16(node).is_some()
+            && ImeTarget::current(SurfaceId::ROOT, self)
+                .is_some_and(|t| t.node == node && !t.custom)
+        {
+            &mark.clauses
+        } else {
+            &[]
+        }
+    }
+    pub(in crate::session) fn record_native_preedit(
+        &mut self,
+        stamp: ImeSessionStamp,
+        clauses: &[fret_core::text::PreeditClause],
+    ) {
+        self.native_preedit = None;
+        let node = stamp.occupant.node;
+        if !clauses.is_empty()
+            && let Some(range) = self.tree.marked_range_utf16(node)
+            && clauses
+                .iter()
+                .all(|c| c.range().end <= range.end - range.start)
+            && let Some(edit) = self.tree.text_edit(node)
+            && let Some(epoch) = self.tree.text_ime_epoch(node)
+        {
+            self.native_preedit = Some(NativePreedit {
+                occupant: stamp.occupant,
+                revision: edit.doc_revision(),
+                epoch,
+                clauses: clauses.to_vec(),
+            });
+        }
+    }
+}
+
+impl ImeSessionStamp {
+    fn same_document(self, other: Self) -> bool {
+        match (self.doc_revision, other.doc_revision) {
+            (SessionDocRevision::Core(_), SessionDocRevision::Core(_))
+            | (SessionDocRevision::Custom(_, None), SessionDocRevision::Custom(_, None)) => true,
+            (SessionDocRevision::Custom(_, Some(a)), SessionDocRevision::Custom(_, Some(b))) => {
+                a.target == b.target && a.content.doc_id == b.content.doc_id
+            }
+            _ => false,
+        }
+    }
+    pub(in crate::session) fn typed(self) -> bool {
+        matches!(self.doc_revision, SessionDocRevision::Custom(_, Some(_)))
+    }
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "windows",
+            any(test, feature = "backend-cpu", feature = "backend-wgpu")
+        )
+    ))]
+    fn token(self) -> [u64; 4] {
+        let revision = match self.doc_revision {
+            SessionDocRevision::Core(r) => r.0,
+            SessionDocRevision::Custom(r, _) => r,
+        };
+        [
+            self.surface.0,
+            self.occupant.epoch.get(),
+            self.ime_session_epoch,
+            revision,
+        ]
+    }
+}
+
+#[cfg(any(test, feature = "backend-cpu", feature = "backend-wgpu"))]
 pub(super) fn ime_query_for(
     ui: &HostedSurface,
     text: &mut fret_core::text::TextLayoutCache,
@@ -147,14 +244,7 @@ pub(super) fn ime_query_for(
     }
     let snapshot = ui.custom_ime()?;
     let node = ui.tree.focused()?;
-    if node != snapshot.node()
-        || !ui.tree.window_has_focus(ui.root)
-        || ui
-            .tree
-            .semantic_flags(node)
-            .contains(SemanticsFlags::SECRET)
-        || !ui.tree.can_interact_in(ui.root, node, Interaction::Focus)
-    {
+    if node != snapshot.node() || !ui.tree.window_has_focus(ui.root) {
         return None;
     }
     Some(fret_core::ImeQuery {
@@ -179,6 +269,7 @@ struct SurroundingSnapshot {
 impl SurroundingSnapshot {
     #[cfg(any(
         test,
+        target_os = "linux",
         all(
             not(target_os = "windows"),
             any(feature = "backend-cpu", feature = "backend-wgpu")
@@ -252,10 +343,24 @@ impl SurroundingSnapshot {
         })
     }
 
+    fn contains_delete(&self, before: usize, after: usize) -> bool {
+        (before != 0 || after != 0)
+            && self
+                .selection
+                .start
+                .checked_sub(before)
+                .is_some_and(|start| start >= self.excerpt.start)
+            && self
+                .selection
+                .end
+                .checked_add(after)
+                .is_some_and(|end| end <= self.excerpt.end)
+    }
+
     fn delete(&self, ui: &mut HostedSurface, before: usize, after: usize) -> Option<()> {
         let start = self.selection.start.checked_sub(before)?;
         let end = self.selection.end.checked_add(after)?;
-        if start < self.excerpt.start || end > self.excerpt.end || (before == 0 && after == 0) {
+        if !self.contains_delete(before, after) {
             return None;
         }
         let node = self.stamp.occupant.node;
@@ -288,21 +393,41 @@ impl SurroundingSnapshot {
     }
 }
 
+// Native transactions own document credentials. Layout is independently published.
+fn edit_stamp(mut stamp: fret_core::TextInputStamp) -> fret_core::TextInputStamp {
+    stamp.geometry = Default::default();
+    stamp
+}
+
 impl ImeTarget {
+    fn revision(self, ui: &HostedSurface) -> Option<SessionDocRevision> {
+        Some(if self.custom {
+            SessionDocRevision::Custom(
+                ui.custom_ime()
+                    .filter(|s| s.node() == self.node)?
+                    .doc_revision(),
+                ui.custom_ime()?.stamp.map(edit_stamp),
+            )
+        } else {
+            SessionDocRevision::Core(ui.tree.text_edit(self.node)?.doc_revision())
+        })
+    }
+
     fn current(surface: SurfaceId, ui: &HostedSurface) -> Option<Self> {
         let tree = &ui.tree;
         let node = tree.focused()?;
         if !tree.window_has_focus(ui.root)
-            || tree.semantic_flags(node).contains(SemanticsFlags::SECRET)
+            || !tree
+                .text_capabilities(ui.root, SeatId::PRIMARY, node)
+                .can_edit_public()
         {
             return None;
         }
         if tree.is_text_editing(node) {
-            if !tree.can_interact_in(ui.root, node, Interaction::Edit)
-                || tree
-                    .text_edit(node)?
-                    .config()
-                    .is_some_and(|config| config.ime_purpose == ImePurpose::Password)
+            if tree
+                .text_edit(node)?
+                .config()
+                .is_some_and(|config| config.ime_purpose == ImePurpose::Password)
             {
                 return None;
             }
@@ -314,10 +439,12 @@ impl ImeTarget {
                 focus_revision: tree.focus_revision_for_seat(SeatId::PRIMARY),
                 epoch: tree.text_ime_epoch(node)?,
                 custom: false,
+                attachment: None,
             });
         }
         let custom = ui.custom_ime().filter(|s| s.node() == node)?;
-        if !tree.can_interact_in(ui.root, node, Interaction::Focus) {
+        let attachment = custom.stamp.map(|s| s.target);
+        if attachment.is_some_and(|t| t.seat != tree.seat_stamp(SeatId::PRIMARY)) {
             return None;
         }
         Some(Self {
@@ -328,6 +455,7 @@ impl ImeTarget {
             focus_revision: tree.focus_revision_for_seat(SeatId::PRIMARY),
             epoch: custom.ime_epoch(),
             custom: true,
+            attachment,
         })
     }
 }
@@ -402,6 +530,12 @@ impl ImeEscape {
 #[derive(Default)]
 pub(super) struct ImeCache {
     handoff: ImeHandoffSession<Option<ImeTarget>>,
+    #[cfg(target_os = "linux")]
+    linux: fret_platform_linux::LinuxImeAdapter<ImeSessionStamp>,
+    #[cfg(target_os = "macos")]
+    appkit: Option<macos::Publication>,
+    #[cfg(target_os = "windows")]
+    windows_stamp: Option<[u64; 4]>,
     enable_retry_at: Option<Instant>,
     target: Option<ImeTarget>,
     occupant: Option<OccupantId>,
@@ -639,15 +773,7 @@ impl ImeCache {
     fn editor_stamp(&self, surface: SurfaceId, ui: &HostedSurface) -> Option<ImeSessionStamp> {
         let target = self.target?;
         let occupant = self.occupant?;
-        let doc_revision = if target.custom {
-            SessionDocRevision::Custom(
-                ui.custom_ime()
-                    .filter(|s| s.node() == target.node)?
-                    .doc_revision(),
-            )
-        } else {
-            SessionDocRevision::Core(ui.tree.text_edit(target.node)?.doc_revision())
-        };
+        let doc_revision = target.revision(ui)?;
         (occupant.node == target.node
             && occupant.tree == target.tree
             && occupant.is_live_in(&ui.tree)
@@ -672,6 +798,16 @@ impl ImeCache {
 
     fn retire(&mut self, send: impl FnOnce(ImeUpdate) -> bool) {
         self.handoff.retire();
+        #[cfg(target_os = "linux")]
+        self.linux.retire();
+        #[cfg(target_os = "macos")]
+        {
+            self.appkit = None;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.windows_stamp = None;
+        }
         if self.target.take().is_some() {
             self.ime_session_epoch += 1;
         }
@@ -731,12 +867,17 @@ impl ImeCache {
         if target.is_some() && target == self.target && query.is_none() {
             return;
         }
-        self.sync_target(target, query, mapping, |update| platform.ime_update(update));
-        self.occupant = active.and_then(|(_, ui)| ui.tree.occupant_id(self.target?.node));
-        if platform.supports_surrounding_text()
-            && let Some((surface, ui)) = active
+        #[cfg(target_os = "linux")]
+        self.settle_linux(active, target, query, mapping, platform);
+        #[cfg(not(target_os = "linux"))]
         {
-            self.publish_surrounding(surface, ui, |update| platform.ime_update(update));
+            self.sync_target(target, query, mapping, |update| platform.ime_update(update));
+            self.occupant = active.and_then(|(_, ui)| ui.tree.occupant_id(self.target?.node));
+            if platform.supports_surrounding_text()
+                && let Some((surface, ui)) = active
+            {
+                self.publish_surrounding(surface, ui, |update| platform.ime_update(update));
+            }
         }
     }
 
@@ -760,10 +901,11 @@ impl ImeCache {
             && self.occupant.is_some_and(|id| id.is_live_in(&ui.tree))
         {
             if target.custom {
-                if ui
-                    .custom_ime()
-                    .is_some_and(|s| s.node() == target.node && s.ime_epoch() == target.epoch)
-                {
+                if ui.custom_ime().is_some_and(|s| {
+                    s.node() == target.node
+                        && s.ime_epoch() == target.epoch
+                        && s.stamp.map(|s| s.target) == target.attachment
+                }) {
                     ui.request_custom_ime_discard(target.node);
                 }
             } else if ui.tree.text_ime_epoch(target.node) == Some(target.epoch) {
@@ -774,7 +916,9 @@ impl ImeCache {
 
     fn disable_editor(&mut self, target: ImeTarget, ui: &mut HostedSurface, os: &str) {
         if target.custom {
-            ui.request_custom_ime_discard(target.node);
+            if ui.custom_ime().is_some_and(|s| s.is_composing()) {
+                ui.request_custom_ime_discard(target.node);
+            }
         } else {
             let _ = ui.tree.discard_text_preedit(ui.root, target.node);
         }
@@ -827,12 +971,107 @@ impl NativeWindow {
         &mut self,
         surface: SurfaceId,
         ui: &mut HostedSurface,
+        app: &mut impl crate::session::HostApp,
+        text: &mut fret_core::text::TextLayoutCache,
         before: usize,
         after: usize,
     ) -> bool {
         self.validate_ime_session(Some(ui));
-        let changed = self.ime.delete_surrounding(surface, ui, before, after);
+        #[cfg(target_os = "linux")]
+        if !self.linux_delete(surface, ui, app, text, before, after) {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        let owner = self.ime.stamp(surface, ui);
+        let changed = if let Some(snapshot) = self.ime.surrounding.as_ref()
+            && let SessionDocRevision::Custom(_, Some(expected)) = snapshot.stamp.doc_revision
+        {
+            if !self.ime.handoff.is_active()
+                || self.ime.stamp(surface, ui) != Some(snapshot.stamp)
+                || !snapshot.contains_delete(before, after)
+            {
+                return false;
+            }
+            use fret_core::text::TextInputRequest;
+            let node = snapshot.stamp.occupant.node;
+            let mut restore = None;
+            let request = if snapshot.selection.is_empty() {
+                TextInputRequest::DeleteSurrounding {
+                    expected_target: expected.target,
+                    expected_content: expected.content,
+                    expected_composition: expected.composition,
+                    before_bytes: before,
+                    after_bytes: after,
+                }
+            } else {
+                // Wayland deletes on either side of the selection, excluding
+                // its contents. Preserve both the text and anchor direction.
+                let Some(s) = ui.custom_ime() else {
+                    return false;
+                };
+                let draft = s.surrounding_text();
+                let offset = |i| {
+                    s.origin_utf16
+                        .checked_add(draft.get(..i)?.encode_utf16().count())
+                };
+                let (Some(start), Some(end), Some(selected)) = (
+                    offset(snapshot.selection.start - before),
+                    offset(snapshot.selection.end + after),
+                    draft.get(snapshot.selection.clone()),
+                ) else {
+                    return false;
+                };
+                let focus = start + selected.encode_utf16().count();
+                restore = Some(if snapshot.caret == snapshot.selection.start {
+                    [focus, start]
+                } else {
+                    [start, focus]
+                });
+                TextInputRequest::ReplaceRange {
+                    expected_target: expected.target,
+                    expected_content: expected.content,
+                    range_utf16: Utf16Range::new(start, end),
+                    text: selected.into(),
+                }
+            };
+            self.ime.surrounding = None;
+            if !app.custom_text_input(surface, ui, node, request) {
+                return false;
+            }
+            app.sync_custom_ime(surface, ui, text);
+            if let Some(selection_utf16) = restore {
+                let Some(next) = ui
+                    .custom_ime()
+                    .filter(|s| s.node() == node)
+                    .and_then(|s| s.input_stamp())
+                    .filter(|s| s.target == expected.target)
+                else {
+                    return false;
+                };
+                if !app.custom_text_input(
+                    surface,
+                    ui,
+                    node,
+                    TextInputRequest::SetSelection {
+                        expected_target: next.target,
+                        expected_content: next.content,
+                        selection_utf16,
+                    },
+                ) {
+                    self.retire_ime_session(Some(ui));
+                    return false;
+                }
+                app.sync_custom_ime(surface, ui, text);
+            }
+            true
+        } else {
+            self.ime.delete_surrounding(surface, ui, before, after)
+        };
         if changed {
+            #[cfg(target_os = "linux")]
+            if let Some(owner) = owner {
+                self.accept_linux_revision(owner, ui);
+            }
             self.request_redraw();
         }
         changed
@@ -856,6 +1095,11 @@ impl NativeWindow {
                 return;
             }
             self.settle_windows_ime(ui, text);
+        }
+        #[cfg(target_os = "macos")]
+        if self.macos_ime.is_some() {
+            self.settle_appkit(ui, text);
+            return;
         }
         #[cfg(not(target_os = "windows"))]
         self.settle_winit_ime(ui.as_deref(), text);
@@ -908,7 +1152,14 @@ impl NativeWindow {
         #[cfg(not(target_os = "windows"))]
         let window = &self.window;
         #[cfg(not(target_os = "windows"))]
-        let disable = |update| window.ime_update(update);
+        let disable = |update| {
+            #[cfg(target_os = "macos")]
+            if let Some(ime) = &self.macos_ime {
+                ime.disable();
+                return true;
+            }
+            window.ime_update(update)
+        };
         if self.ime.validate_target(active, disable) {
             self.request_redraw();
         }
@@ -928,8 +1179,47 @@ impl NativeWindow {
         #[cfg(not(target_os = "windows"))]
         {
             let window = &self.window;
-            self.ime.retire(|update| window.ime_update(update));
+            self.ime.retire(|update| {
+                #[cfg(target_os = "macos")]
+                if let Some(ime) = &self.macos_ime {
+                    ime.disable();
+                    return true;
+                }
+                window.ime_update(update)
+            });
         }
+    }
+
+    pub(in crate::session) fn retire_native_receipt(
+        &mut self,
+        stamp: ImeSessionStamp,
+        ui: &mut HostedSurface,
+    ) {
+        if self.ime.ime_session_epoch == stamp.ime_session_epoch
+            && self.ime.occupant == Some(stamp.occupant)
+        {
+            self.invalidate_ime_session();
+            self.request_redraw();
+        } else {
+            self.validate_ime_session(Some(ui));
+        }
+    }
+
+    pub(in crate::session) fn reject_native_edit(&mut self, ui: &mut HostedSurface) {
+        // Rejection must never request IMM32 completion of a dependent edit.
+        self.ime.discard_retired_preedit(ui);
+        self.invalidate_ime_session();
+        // The native stores synchronously clear their instance queues on
+        // disable. Only untagged winit callbacks require a drain barrier.
+        #[cfg(target_os = "macos")]
+        if self.macos_ime.is_some() {
+            self.ime.handoff.finish_event_batch();
+        }
+        #[cfg(target_os = "windows")]
+        if self.has_windows_ime() {
+            self.ime.handoff.finish_event_batch();
+        }
+        self.request_redraw();
     }
 
     pub(in crate::session) fn retire_ime_session(&mut self, ui: Option<&mut HostedSurface>) {
@@ -942,6 +1232,8 @@ impl NativeWindow {
     }
 
     pub(in crate::session) fn finish_ime_event_batch(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.ime.linux.finish_batch();
         #[cfg(target_os = "windows")]
         if self.ime.handoff.replacement_blocked() {
             while self.pop_windows_ime().is_some() {}
@@ -998,6 +1290,7 @@ impl NativeWindow {
         self.active == Some(stamp.surface)
             && self.ime.stamp(stamp.surface, ui).is_some_and(|current| {
                 current.occupant == stamp.occupant
+                    && current.same_document(stamp)
                     && current.ime_session_epoch == stamp.ime_session_epoch
             })
     }
@@ -1009,6 +1302,10 @@ impl NativeWindow {
         event: Ime,
     ) -> Option<(InputEvent, ImeSessionStamp)> {
         self.validate_ime_session(Some(ui));
+        #[cfg(target_os = "macos")]
+        if self.macos_ime.is_some() {
+            return None;
+        }
         let stamp = self.ime.admit_event(surface, ui, &event)?;
         let target = self.ime.target?;
         let marked = if target.custom {
@@ -1020,6 +1317,21 @@ impl NativeWindow {
         self.ime
             .escape
             .observe(target, &event, marked, Instant::now(), std::env::consts::OS);
+        #[cfg(target_os = "linux")]
+        match event {
+            Ime::Enabled => {
+                self.ime.linux_input(stamp, Ime::Enabled);
+            }
+            Ime::Disabled => {
+                self.ime.linux_input(stamp, Ime::Disabled);
+            }
+            _ => {
+                return self
+                    .ime
+                    .linux_input(stamp, event)
+                    .map(|event| (event, stamp));
+            }
+        }
         match event {
             Ime::Enabled => {
                 if !target.custom {
@@ -1031,6 +1343,8 @@ impl NativeWindow {
             }
             Ime::Disabled => {
                 self.ime.disable_editor(target, ui, std::env::consts::OS);
+                #[cfg(target_os = "linux")]
+                self.accept_linux_revision(stamp, ui);
                 self.request_redraw();
                 None
             }
@@ -1112,6 +1426,27 @@ mod ime_session_tests {
         let stamp = cache.admit_event(SURFACE, ui, &Ime::Enabled).unwrap();
         ui.tree.resume_text_ime(ui.root, stamp.occupant.node);
         stamp
+    }
+
+    #[test]
+    fn native_clause_runs_are_scoped_to_the_focused_mark() {
+        use fret_core::text::{PreeditClause, PreeditClauseStyle, TextDecorationStyle};
+        let (mut ui, mut text, [editor, other]) = editors();
+        let mut cache = ImeCache::default();
+        settle(&mut cache, &ui, &mut text);
+        let stamp = enable(&mut cache, &mut ui);
+        let preedit = ime_input(Ime::Preedit("文😀".into(), None)).unwrap();
+        assert!(surface_input(&mut ui, &preedit, |_| None).consumed);
+        let runs = [PreeditClause::new(
+            Utf16Range::new(1, 3),
+            PreeditClauseStyle::TargetSelected,
+            TextDecorationStyle::Solid,
+        )];
+        ui.record_native_preedit(stamp, &runs);
+        assert_eq!(ui.native_preedit_clauses(editor), runs);
+        assert!(ui.native_preedit_clauses(other).is_empty());
+        ui.tree.set_focus(Some(other));
+        assert!(ui.native_preedit_clauses(editor).is_empty());
     }
 
     #[test]
@@ -1211,6 +1546,19 @@ mod ime_session_tests {
                 .admit_event(SURFACE, &ui, &Ime::Commit("next".into()))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn surrounding_delete_keeps_the_editor_ready_for_the_same_batch_commit() {
+        let (mut ui, mut text, [node, _]) = editors_with_text("a🐱");
+        let mut cache = ImeCache::default();
+        settle(&mut cache, &ui, &mut text);
+        enable(&mut cache, &mut ui);
+        assert!(cache.delete_surrounding(SURFACE, &mut ui, 4, 0));
+        let commit = Ime::Commit("文".into());
+        assert!(cache.admit_event(SURFACE, &ui, &commit).is_some());
+        assert!(surface_input(&mut ui, &ime_input(commit).unwrap(), |_| None).consumed);
+        assert_eq!(ui.tree.text_edit(node).unwrap().draft(), "a文");
     }
 
     #[test]
@@ -1685,6 +2033,87 @@ mod ime_session_tests {
                 .contains("replacement")
         );
     }
+    #[test]
+    fn ime_chaos_replay_same_node_replacement_retires_native_owner_and_discard() {
+        use crate::TextSurfaceHostBridge;
+        use fret_core::text::{TextInputProjection, TextInputRequest, TextInputTarget};
+        use fret_editor::EditorView;
+        let mut tree = UiTree::new();
+        let node = tree.spawn(
+            NodeKind::Box,
+            NodeStyle::default().with(|s| s.focus_mode = FocusMode::All),
+        );
+        tree.set_focus(Some(node));
+        let mut ui = HostedSurface::new(tree, Default::default(), Default::default(), node);
+        let mut bridge = TextSurfaceHostBridge::new(node);
+        bridge.mount(&mut ui.tree);
+        let mut text = TextLayoutCache::new();
+        text.register_font_bytes(ttf_noto_sans::REGULAR);
+        let mut cache = ImeCache::default();
+        let platform = FakeWindow::default();
+        let mapping = SurfaceCoordinates::new([400, 180], 1., 1.).mapping();
+        let mut previous = None;
+        for (target_id, generation) in [(1, 1), (2, 1), (2, 2)] {
+            let mut view = EditorView::from_text("ab");
+            view.set_focused(true, 0);
+            view.attach_input(TextTargetStamp::new(
+                target_id,
+                generation,
+                ui.tree.seat_stamp(SeatId::PRIMARY),
+            ));
+            bridge.sync_focus(&mut ui.tree, node, &mut view);
+            let bounds = fret_render::Rect::new(0., 0., 400., 180.);
+            view.prepare_frame(bounds, &mut text);
+            let TextInputProjection::Public(p) = view.input_projection() else {
+                unreachable!()
+            };
+            let stamp = p.stamp();
+            view.apply_input(TextInputRequest::SetMarkedText {
+                expected_target: stamp.target,
+                expected_content: stamp.content,
+                expected_composition: stamp.composition,
+                text: "ni".into(),
+                replace_range_utf16: None,
+                relative_selection_utf16: [2; 2],
+                clauses: vec![],
+            })
+            .unwrap();
+            view.prepare_frame(bounds, &mut text);
+            bridge.invalidate_geometry();
+            bridge.sync_ime(&mut ui, &mut view, (0., 0.));
+            assert_eq!(view.active_preedit().unwrap().text, "ni");
+            if let Some(old) = previous {
+                assert!(
+                    cache
+                        .admit_event(SURFACE, &ui, &Ime::Commit("late".into()))
+                        .is_none()
+                );
+                assert!(cache.validate_target(Some((SURFACE, &mut ui)), |update| {
+                    platform.ime_update(update)
+                }));
+                assert!(cache.stamp(SURFACE, &ui).is_none());
+                assert!(cache.finish_event_batch());
+                assert_ne!(cache.ime_session_epoch, old);
+                bridge.sync_ime(&mut ui, &mut view, (0., 0.));
+                assert!(view.active_preedit().is_some());
+            }
+            cache.settle_target(
+                Some((SURFACE, &ui)),
+                ime_query_for(&ui, &mut text),
+                mapping,
+                &platform,
+            );
+            assert!(
+                cache
+                    .admit_event(SURFACE, &ui, &Ime::Commit("late".into()))
+                    .is_none()
+            );
+            let current = cache.admit_event(SURFACE, &ui, &Ime::Enabled).unwrap();
+            previous = Some(current.ime_session_epoch);
+            cache.discard_retired_preedit(&mut ui);
+        }
+    }
+
     #[test]
     fn custom_editor_ime_target_admits_cjk_composition_commit_cancel_and_focus_handoff() {
         use crate::session::CustomImeSnapshot;

@@ -175,3 +175,170 @@ fn native_coordinates_normalize_invalid_scales_before_hit_testing() {
     assert_eq!(saturated.scale(), 1.0);
     assert_eq!(saturated.surface().logical_size(), (200.0, 100.0));
 }
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[test]
+fn ime_chaos_replay_rebases_native_marks_on_full_editor_windows() {
+    use fret_core::text::{
+        TextInputProjection, TextInputRequest, TextInputTarget, TextLayoutCache, TextTargetStamp,
+    };
+    use fret_editor::{EditorView, SelectionRange, SelectionSet};
+    let mut text = TextLayoutCache::new();
+    let bounds = fret_core::Rect::new(0., 0., 400., 200.);
+    let projection = |view: &EditorView| {
+        let TextInputProjection::Public(p) = view.input_projection() else {
+            panic!()
+        };
+        p
+    };
+    for at in [0, 10000, 20000] {
+        let mut view = EditorView::from_text(&"a".repeat(20000));
+        view.set_focused(true, 0);
+        view.attach_input(TextTargetStamp::new(
+            1,
+            1,
+            UiTree::new().seat_stamp(fret_core::SeatId::PRIMARY),
+        ));
+        view.set_selection(SelectionSet::from_ranges(
+            [SelectionRange::caret(at)],
+            0,
+            view.rope(),
+        ));
+        view.prepare_frame(bounds, &mut text);
+        let initial = projection(&view);
+        let stamp = initial.stamp();
+        let pos = at - initial.window_origin_utf16();
+        view.apply_input(TextInputRequest::SetMarkedText {
+            expected_target: stamp.target,
+            expected_content: stamp.content,
+            expected_composition: stamp.composition,
+            replace_range_utf16: None,
+            text: "ni".into(),
+            relative_selection_utf16: [2; 2],
+            clauses: vec![],
+        })
+        .unwrap();
+        view.prepare_frame(bounds, &mut text);
+        let next = projection(&view);
+        let origin = next.window_origin_utf16();
+        let selection = next.selection_utf16().map(|i| i - origin);
+        let start = at - origin;
+        let mark = start..start + 2;
+        assert_eq!(
+            next.marked().unwrap().range(),
+            fret_core::Utf16Range::new(at, at + 2)
+        );
+        assert_eq!(selection, [mark.end; 2]);
+        #[cfg(target_os = "macos")]
+        {
+            let mut native = fret_platform_macos::MacOsShadowState::default();
+            assert!(native.publish([1; 4], initial.text(), [pos; 2]));
+            assert!(native.set_marked_text("ni".into(), 2..2, None, vec![]));
+            native.pop_event().unwrap();
+            assert_eq!(
+                native.reconcile(
+                    [1; 4],
+                    next.text(),
+                    selection,
+                    Some(mark.clone()),
+                    [initial.window_origin_utf16(), origin]
+                ),
+                Some([1; 4])
+            );
+            assert_eq!(native.marked_range(), Some(mark.clone()));
+            assert_eq!(native.substring(mark).as_deref(), Some("ni"));
+            assert!(native.insert_text("你".into(), None));
+            assert_eq!(native.substring(start..start + 1).as_deref(), Some("你"));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use fret_platform_windows::{
+                Win32ImeEvent,
+                store::{LockAccess, LockRequest, TextStore},
+            };
+            let mut native = TextStore::default();
+            native.publish(initial.text(), [pos; 2]).unwrap();
+            native.enable();
+            assert_eq!(native.pop_event(), Some(Win32ImeEvent::Enabled));
+            assert_eq!(
+                native.request_lock(LockAccess::ReadWrite, true, false),
+                LockRequest::Granted
+            );
+            assert!(native.start_composition(pos..pos));
+            native.replace(pos..pos, &[110, 105]).unwrap();
+            native.finish_lock();
+            assert!(matches!(
+                native.pop_event(),
+                Some(Win32ImeEvent::Preedit { .. })
+            ));
+            native
+                .reconcile(next.text(), selection, Some(mark.clone()))
+                .unwrap();
+            assert_eq!(
+                native.request_lock(LockAccess::ReadWrite, true, false),
+                LockRequest::Granted
+            );
+            assert_eq!(native.selection().unwrap(), selection);
+            native.replace(mark, &[0x4f60]).unwrap();
+            native.end_composition();
+            native.finish_lock();
+            assert_eq!(native.pop_event(), Some(Win32ImeEvent::Commit("你".into())));
+        }
+        view.apply_input(TextInputRequest::CommitComposition {
+            expected: next.stamp(),
+            text: "你".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            view.rope().to_string(),
+            format!("{}你{}", "a".repeat(at), "a".repeat(20000 - at))
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ime_chaos_replay_wayland_handoff_and_delete_batch() {
+    use fret_driver::native::{ImeHandoffSession, ImeWindowEvent as Phase};
+    use fret_platform_linux::{
+        LinuxImeAdapter, LinuxImeCapabilities, LinuxImeCommand as C, LinuxImeEvent as E,
+    };
+    let mut host = ImeHandoffSession::default();
+    let mut native = LinuxImeAdapter::default();
+    native.enable(1, LinuxImeCapabilities::negotiate(true, false));
+    host.enabled_for(1);
+    assert!(host.admit(Some(1), Phase::Enabled));
+    assert_eq!(native.handle(1, E::Enabled), Some(C::Enabled));
+    assert!(host.admit(Some(1), Phase::Disabled));
+    assert_eq!(native.handle(1, E::Disabled), Some(C::Disabled));
+    assert!(host.admit(Some(1), Phase::Commit));
+    assert_eq!(
+        native.handle(1, E::Commit("x".into())),
+        Some(C::Commit("x".into()))
+    );
+    assert!(!host.admit(Some(1), Phase::Commit));
+    assert!(host.admit(Some(1), Phase::Preedit));
+    assert!(native.publish(1, "a😀".into(), [5; 2]));
+    assert!(matches!(
+        native.handle(1, E::Preedit("abc".into(), Some((3, 1)))),
+        Some(C::SetMarkedText {
+            selection_utf16: Some([3, 1]),
+            ..
+        })
+    ));
+    assert!(matches!(
+        native.handle(
+            1,
+            E::DeleteSurrounding {
+                before_bytes: 4,
+                after_bytes: 0
+            }
+        ),
+        Some(C::DeleteSurrounding { .. })
+    ));
+    assert!(host.admit(Some(1), Phase::Commit));
+    assert_eq!(
+        native.handle(1, E::Commit("文".into())),
+        Some(C::Commit("文".into()))
+    );
+}

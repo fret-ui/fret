@@ -47,6 +47,41 @@ use winit::window::Theme;
 mod capture;
 mod code_highlight;
 mod code_inspector;
+#[cfg(test)]
+use fret_host::text_surface::{ClipboardPort, ClipboardRead};
+#[cfg(test)]
+#[derive(Debug, Default)]
+struct MockClipboard {
+    text: String,
+    fail_read: bool,
+    fail_write: bool,
+}
+
+#[cfg(test)]
+impl ClipboardPort for MockClipboard {
+    fn read_text(&mut self, max_bytes: usize) -> ClipboardRead {
+        if self.fail_read {
+            return ClipboardRead::Error;
+        }
+        if self.text.len() > max_bytes {
+            return ClipboardRead::OverLimit {
+                actual_bytes: self.text.len(),
+                max_bytes,
+            };
+        }
+        ClipboardRead::Ok(self.text.clone())
+    }
+
+    fn set_text(&mut self, text: &str) -> bool {
+        if self.fail_write {
+            return false;
+        }
+        self.text.clear();
+        self.text.push_str(text);
+        true
+    }
+}
+
 mod collections;
 mod color;
 mod datetime;
@@ -764,7 +799,7 @@ struct GalleryApp {
     #[cfg(test)]
     fail_next_story_compile: Option<String>,
     #[cfg(test)]
-    mock_clipboard: Option<code_inspector::MockClipboard>,
+    mock_clipboard: Option<MockClipboard>,
 }
 
 impl GalleryApp {
@@ -1271,7 +1306,9 @@ impl HostApp for GalleryApp {
     }
 
     fn paint_overlay(&mut self, id: SurfaceId) -> Option<&mut dyn fret_core::paint::PaintOverlay> {
-        self.editors.get_mut(&id).map(|editor| editor.as_mut() as _)
+        let editor = self.editors.get_mut(&id)?;
+        editor.surface.mount_overlay(editor.node);
+        Some(&mut editor.surface)
     }
 
     fn on_surface_destroyed(&mut self, id: SurfaceId, ui: &mut HostedSurface) {
@@ -1293,53 +1330,64 @@ impl HostApp for GalleryApp {
         }
     }
 
-    fn custom_accessibility_target(&self, id: SurfaceId) -> Option<NodeId> {
-        self.editors.get(&id).map(|editor| editor.node)
-    }
-
-    fn needs_custom_accessibility_update(
-        &self,
-        id: SurfaceId,
-        _ui: &HostedSurface,
-        target_access_id: accesskit::NodeId,
-        emitted_base: Option<&accesskit::Node>,
-    ) -> bool {
-        self.editors
-            .get(&id)
-            .is_some_and(|editor| editor.needs_a11y_update(target_access_id, emitted_base))
-    }
-
-    fn build_custom_accessibility_update(
+    fn publish_custom_text_a11y(
         &mut self,
         id: SurfaceId,
         ui: &HostedSurface,
         text: &mut TextLayoutCache,
-        target_access_id: accesskit::NodeId,
-        emitted_base: Option<&accesskit::Node>,
-        focus: accesskit::NodeId,
-    ) -> accesskit::TreeUpdate {
+        bridge: &mut fret_host::a11y::Accessibility,
+    ) {
         if let Some(editor) = self.editors.get_mut(&id) {
-            editor.build_a11y_update(ui, text, target_access_id, emitted_base, focus)
-        } else {
-            accesskit::TreeUpdate {
-                nodes: Vec::new(),
-                tree: None,
-                tree_id: ui.accessibility_tree_id(),
-                focus,
-            }
+            editor.prepare_projection(text);
+            let _ = editor.bridge.publish(
+                &ui.tree,
+                bridge,
+                &editor.surface,
+                editor.surface.scroll_offset(),
+            );
         }
     }
-
-    fn handle_custom_accessibility_action(
+    fn custom_text_action(
         &mut self,
         id: SurfaceId,
         ui: &mut HostedSurface,
-        bridge: &fret_host::a11y::Accessibility,
-        request: &accesskit::ActionRequest,
+        node: NodeId,
+        action: fret_core::text::TextA11yAction,
     ) -> bool {
         self.editors
             .get_mut(&id)
-            .is_some_and(|editor| editor.handle_a11y_action(ui, bridge, request))
+            .filter(|e| e.node == node)
+            .is_some_and(|editor| {
+                editor
+                    .bridge
+                    .accessibility(&mut editor.surface, action)
+                    .is_ok()
+                    && editor.refresh(ui, false)
+            })
+    }
+    fn reveal_custom_text(&mut self, id: SurfaceId, ui: &mut HostedSurface, node: NodeId) -> bool {
+        self.editors
+            .get_mut(&id)
+            .filter(|e| e.node == node)
+            .is_some_and(|editor| editor.refresh(ui, true))
+    }
+    fn custom_text_input(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        node: NodeId,
+        request: fret_core::text::TextInputRequest,
+    ) -> bool {
+        self.editors
+            .get_mut(&id)
+            .filter(|e| e.node == node)
+            .is_some_and(|editor| {
+                editor
+                    .bridge
+                    .apply_input(&mut editor.surface, request)
+                    .is_ok()
+                    && editor.refresh(ui, true)
+            })
     }
 
     fn flush_surface_mounts(
@@ -1422,7 +1470,6 @@ impl HostApp for GalleryApp {
         runtime.flush_with_mount_deltas([&mut *mount], |tree, store, mount, delta| {
             if let Some(source) = self.story_sources.get(&id)
                 && code_inspector::sync_mount(
-                    id,
                     self.editors.entry(id),
                     self.parked_editors.entry(id),
                     tree,
@@ -1599,7 +1646,7 @@ impl HostApp for GalleryApp {
         &mut self,
         surface: SurfaceId,
         _window: HostWindowId,
-        _stats: fret_render::CpuFrameStats,
+        _stats: fret_cpu::CpuFrameStats,
     ) -> Vec<HostCommand> {
         self.finish_presented_telemetry(surface)
     }
@@ -1610,8 +1657,17 @@ impl HostApp for GalleryApp {
         ui: &mut HostedSurface,
         event: &InputEvent,
     ) -> bool {
+        self.intercept_input_for_device(id, ui, fret_core::InputDeviceId::DEFAULT, event)
+    }
+    fn intercept_input_for_device(
+        &mut self,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        device: fret_core::InputDeviceId,
+        event: &InputEvent,
+    ) -> bool {
         if let Some(editor) = self.editors.get_mut(&id) {
-            editor.observe_pre_dispatch(&ui.tree, event);
+            editor.bridge.observe_device_input(&ui.tree, device, event);
         }
         if id == APP_SURFACE && self.collections.input_before(&mut ui.tree, event) {
             ui.tree.request_anim_frame(ui.root);
@@ -1621,7 +1677,7 @@ impl HostApp for GalleryApp {
             if matches!(stroke.key, fret_core::KeyCode::Arrow(fret_core::NavDirection::Down | fret_core::NavDirection::Up) | fret_core::KeyCode::Home | fret_core::KeyCode::End | fret_core::KeyCode::Enter) && !stroke.modifiers.shortcut())
             && let Some(focused) = ui
                 .tree
-                .focused_for_seat(event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY))
+                .focused_for_seat(ui.tree.seat_for_input(event, device))
             && ui
                 .tree
                 .authored_semantics(focused)
@@ -1629,13 +1685,13 @@ impl HostApp for GalleryApp {
                 == Some("Search assets")
             && let Some(results) = find_node_by_key(&ui.tree, ui.root, "asset_picker_results")
         {
-            let seat = event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY);
+            let seat = ui.tree.seat_for_input(event, device);
             let _ = ui.tree.navigate_focus_for_seat(ui.root, seat, results);
         }
         if matches!(event, InputEvent::KeyDown { .. })
             && let Some(focused) = ui
                 .tree
-                .focused_for_seat(event.explicit_seat().unwrap_or(fret_core::SeatId::PRIMARY))
+                .focused_for_seat(ui.tree.seat_for_input(event, device))
             && let Some(view) = ui
                 .controls
                 .control(focused)
@@ -1949,7 +2005,7 @@ impl HostApp for GalleryApp {
                     if let Some(source) = source {
                         #[cfg(test)]
                         let copied = if let Some(mock) = self.mock_clipboard.as_mut() {
-                            code_inspector::ClipboardPort::set_text(mock, source)
+                            fret_host::text_surface::ClipboardPort::set_text(mock, source)
                         } else {
                             clipboard.set_text(source).is_ok()
                         };
@@ -3038,7 +3094,7 @@ impl HeadlessGallery {
             build_showcases(theme, compile_app_showcase()?, compile_studio_showcase()?)?;
         #[cfg(test)]
         {
-            app.mock_clipboard = Some(code_inspector::MockClipboard::default());
+            app.mock_clipboard = Some(MockClipboard::default());
         }
         let gallery = Self {
             app,
