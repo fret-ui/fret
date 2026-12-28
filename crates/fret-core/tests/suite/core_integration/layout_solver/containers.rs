@@ -341,3 +341,43 @@ fn reparenting_reprojects_boxes_hoisted_through_nested_contents() {
     assert_eq!(geometry(&tree, moved), Rect::new(10., 0., 20., 10.));
     assert_eq!(geometry(&tree, direct), Rect::new(30., 0., 15., 10.));
 }
+
+#[test]
+fn structured_lengths_share_the_calc_table_and_reject_non_units() {
+    let mut style = NodeStyle::default();
+    let terms = [Length::Rem(1.0), Px(4.0)];
+    let sum = style.linear_length(terms).unwrap();
+    assert_eq!(style.calc_length("calc(1rem + 4px)"), Some(sum));
+    assert_eq!(style.linear_length([]), None);
+    assert_eq!(style.linear_length([Px(1.0); 65]), None);
+    assert!(style.linear_length([Px(1.0); 64]).is_some());
+    for invalid in [Length::Auto, Length::MaxContent, Px(f32::INFINITY), sum] {
+        assert_eq!(style.linear_length([Px(1.0), invalid]), None);
+    }
+    let allocations = measure(|| {
+        assert_eq!(style.linear_length(terms), Some(sum));
+    });
+    assert_eq!(allocations.count_total, 0);
+}
+
+#[test]
+fn absolute_calc_cells_under_intrinsic_parents_align_against_the_definite_axis() {
+    for kind in [Frame, Stack] {
+        let mut tree = UiTree::new();
+        let parent = tree.spawn(NodeKind::Box, topology(Col, Fit, Fit));
+        let mut cell = topology(kind, Auto, Fixed(Px(40.)));
+        let width = cell.linear_length([Length::Vh(100.), Px(-24.)]).unwrap();
+        cell.w = Some(AxisSizing::Calc(width));
+        let cell = child(&mut tree, parent, cell);
+        let item = child(
+            &mut tree,
+            cell,
+            fixed(200., 20.).with(|s| s.justify_self = Some(AlignItems::END)),
+        );
+        for height in [124., 164., 124.] {
+            tree.layout(pass(400., height));
+            assert_eq!(geometry(&tree, cell).width, height - 24.);
+            assert_eq!(tree.local_bounds(item).unwrap().x, height - 224.);
+        }
+    }
+}

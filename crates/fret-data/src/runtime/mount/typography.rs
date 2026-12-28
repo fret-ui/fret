@@ -5,14 +5,11 @@ use fret_core::{
     runtime::{LayoutNodeFlags as Flags, MetricField::Literal, TextMetrics},
     text::{Alignment, FontStyle, OverflowWrap, TextShadow, TextStroke},
 };
-use fret_loader::{
-    LEN_TAG_STATIC_CALC, SafeBytes, SectionKind, TextStyleTokenSlots, blake3_64,
-    schema::BuiltinProp,
-};
+use fret_loader::{SafeBytes, SectionKind, TextStyleTokenSlots, blake3_64, schema::BuiltinProp};
 use smol_str::SmolStr;
 
 use super::{
-    FretBundle, pools,
+    FretBundle,
     rom::Binding,
     style::{Inputs, PixelUnits},
     vm,
@@ -168,7 +165,9 @@ impl Typography {
         let flag = match index {
             0 => return self.name(index, bundle.font_family(bits), tree),
             1 | 7 => {
-                let Some(length) = metric_length(bundle, unit, bits, units) else {
+                let Some(length) = vm::LengthValue::from_pool(bundle, (unit, bits))
+                    .and_then(|length| metric_length(length, units))
+                else {
                     return;
                 };
                 if index == 1 {
@@ -239,9 +238,13 @@ impl Typography {
         tree: &mut vm::Scratch<'_>,
     ) {
         if prop == BuiltinProp::TextStyle {
-            for (index, &prop) in METRICS.iter().enumerate().filter(|(index, _)| *index != 4) {
-                if let Some(value) = value.field(index - usize::from(index > 4)) {
-                    self.evaluated(prop, value, bundle, units, tree);
+            for (member, &prop) in METRICS
+                .iter()
+                .filter(|&&prop| prop != BuiltinProp::TextAlign)
+                .enumerate()
+            {
+                if let Some(field) = value.field(member) {
+                    self.evaluated(prop, field, bundle, units, tree);
                 }
             }
             return;
@@ -272,12 +275,7 @@ impl Typography {
                 let Some(length) = value.as_length() else {
                     return;
                 };
-                let projected = match length.to_core(units.density) {
-                    Some(Length::Percent(_)) | None => {
-                        units.for_font().pixels(length).map(Length::Px)
-                    }
-                    length => length,
-                };
+                let projected = metric_length(length, units);
                 if let Some(length) = projected {
                     if index == 1 {
                         self.metrics.font_size = Literal(length);
@@ -341,34 +339,9 @@ fn style_member(style: TextStyleTokenSlots, member: u8) -> Option<(u32, u32)> {
     })
 }
 
-fn metric_length(bundle: &FretBundle, unit: u32, bits: u32, units: PixelUnits) -> Option<Length> {
-    let units = units.for_font();
-    let density = units.density;
-    if unit != LEN_TAG_STATIC_CALC {
-        let length = pools::length(u64::from(unit) << 32 | u64::from(bits), density)?;
-        return if matches!(length, Length::Percent(_)) {
-            units.core_pixels(length).map(Length::Px)
-        } else {
-            Some(length)
-        };
+fn metric_length(length: vm::LengthValue, units: PixelUnits) -> Option<Length> {
+    match length.to_core(units.density) {
+        Some(Length::Percent(_)) | None => units.for_font().pixels(length).map(Length::Px),
+        length => length,
     }
-    let mut reader = super::rom::Reader::new(bundle.section(SectionKind::SizingAndCalcPool)?);
-    let clamps = reader.record(16).ok()?.u32_le(0)?;
-    reader.take(clamps as usize, 24).ok()?;
-    for index in 0..=bits {
-        let count = reader.record(4).ok()?.u8_at(0)?;
-        let terms = reader.take(usize::from(count), 8).ok()?;
-        if index == bits {
-            let mut total = 0.0;
-            for term in terms.0.as_chunks::<8>().0 {
-                let raw = SafeBytes(term);
-                total += units.core_pixels(pools::length(
-                    u64::from(raw.u32_le(0)?) << 32 | u64::from(raw.u32_le(4)?),
-                    density,
-                )?)?;
-            }
-            return total.is_finite().then_some(Length::Px(total));
-        }
-    }
-    None
 }

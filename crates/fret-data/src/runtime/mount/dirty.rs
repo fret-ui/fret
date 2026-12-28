@@ -931,7 +931,7 @@ impl SpacerInputs {
             .enumerate()
             .filter(|(_, node)| node.tag == "spacer")
         {
-            let parent = tree.parent(node.node);
+            let parent = tree.layout_box_parent(node.node);
             inputs.nodes.insert(node.node, (index as u32, parent));
             if let Some(parent) = parent {
                 inputs.watch(tree, parent, index as u32);
@@ -954,7 +954,7 @@ impl SpacerInputs {
         }
         for &node in tree.dirty_nodes() {
             if let Some((index, old)) = self.nodes.get_mut(&node) {
-                let parent = tree.parent(mount.nodes[*index as usize].node);
+                let parent = tree.layout_box_parent(mount.nodes[*index as usize].node);
                 if *old != parent {
                     let (index, old) = (*index, std::mem::replace(old, parent));
                     if let Some(old) = old

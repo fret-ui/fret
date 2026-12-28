@@ -481,12 +481,7 @@ impl Queries {
                         // Spacer sizing is published by the mount after native layout
                         // resolves the parent's flow axis.
                         if !native_layout
-                            || layout.flow_axis.is_some()
-                                && tree.children(node.node).iter().any(|&child| {
-                                    mount
-                                        .node_index(child)
-                                        .is_some_and(|child| mount.nodes[child].tag == "spacer")
-                                })
+                            || layout.flow_axis.is_some() && has_spacer(mount, tree, node.node)
                         {
                             bits |= 1 << breakpoint;
                         }
@@ -642,6 +637,28 @@ impl Subscriber {
         }
         layouts
     }
+}
+
+// Only visit the effective children of this flow, including transparent groups.
+fn has_spacer(mount: &MountedBundle, tree: &UiTree, parent: NodeId) -> bool {
+    let mut pending = SmallVec::<[NodeId; 4]>::new();
+    pending.push(parent);
+    while let Some(group) = pending.pop() {
+        for &child in tree.children(group) {
+            if tree.layout_parent(child) != Some(group) {
+                continue;
+            }
+            if tree.effective_layout_display(child) == Some(fret_core::layout::Display::Contents) {
+                pending.push(child);
+            } else if mount
+                .node_index(child)
+                .is_some_and(|index| mount.nodes[index].tag == "spacer")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn gap_axes(name: &str) -> u8 {

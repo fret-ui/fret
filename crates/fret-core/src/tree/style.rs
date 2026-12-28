@@ -1129,6 +1129,12 @@ impl NodeStyle {
         self.calcs.parse(expression)
     }
 
+    /// Interns a sum of signed, finite unit lengths in this style's calc table.
+    /// Rejects empty sums, keywords, nested handles and sums over 64 terms.
+    pub fn linear_length(&mut self, terms: impl IntoIterator<Item = Length>) -> Option<Length> {
+        self.calcs.linear(terms)
+    }
+
     fn normalized(mut self) -> Self {
         let reveal = |ratio: f32| {
             if ratio.is_finite() {

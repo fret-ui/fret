@@ -1,0 +1,548 @@
+//! End-to-end v1 style lowering, including retained reprojection.
+use fret_core::{
+    NodeKind, UiTree,
+    layout::{AxisSizing, LayoutPass, Length, Size, ViewportMetrics},
+    text::{FontWeight, ResolvedTextStyle},
+};
+use fret_data::{
+    DataStore,
+    runtime::{BundleMountOptions, FretBundle, MountedBundle},
+};
+
+fn mount(body: &str) -> (UiTree, DataStore, MountedBundle) {
+    let src = format!(
+        r#"@fret(1)
+extern readonly changed: Bool = "changed"
+{body}
+"#
+    );
+    let bundle = FretBundle::compile_single_module(&src).unwrap_or_else(|e| panic!("{src} {e:?}"));
+    let mut tree = UiTree::new();
+    let mut store = DataStore::new();
+    let changed = store.path("changed");
+    assert!(store.set(changed, false.into()));
+    let mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[changed]),
+        )
+        .unwrap();
+    (tree, store, mount)
+}
+
+fn layout(tree: &mut UiTree) {
+    tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])));
+}
+
+#[test]
+fn flex_cross_alignment_and_spacer() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main(){
+    stack(size:100px) {
+        col(size:100px, direction:changed ? .rtl : .ltr){
+            row(display:.contents){
+                frame &leaf(size:20px,self_align_x:.center)
+                frame &trailing(size:20px,self_align_x:.end)
+                spacer &space()
+            }
+        }
+        row(size:100px){ col(display:.contents){frame &vertical(size:20px,self_align_y:.center)} }
+    }
+ }"#,
+    );
+    for rtl in [false, true, false] {
+        let path = store.path("changed");
+        let _ = store.set(path, rtl.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        let rect = |name| tree.local_bounds(mount.named_node(name).unwrap()).unwrap();
+        assert_eq!(rect("leaf").x, 40.);
+        assert_eq!(rect("trailing").x, if rtl { 0. } else { 80. });
+        assert_eq!(rect("vertical").y, 40.);
+        assert_eq!(rect("space").height, 60.);
+    }
+}
+
+#[test]
+fn ratio_derived_axes_publish_query_extents() {
+    for (size, axis, test) in [
+        ("w:120px,h:.auto", "block", "container.h >= 60px"),
+        ("w:.auto,h:60px", "inline", "container.w >= 120px"),
+    ] {
+        let (mut tree, _, mount) = mount(&format!(
+            "export component Main(){{ col &host({size},aspect_ratio:2.0) @container(axis:.{axis}) {{ frame &leaf(size:20px){{when {test} {{w:40px}}}} }} }}"
+        ));
+        layout(&mut tree);
+        assert_eq!(
+            tree.container_query_extents(mount.named_node("host").unwrap()),
+            [Some(120.), Some(60.)]
+        );
+        assert_eq!(
+            tree.bounds(mount.named_node("leaf").unwrap())
+                .unwrap()
+                .width,
+            40.
+        );
+    }
+}
+
+#[test]
+fn contents_requires_a_static_declaration() {
+    for (guard, code) in [
+        ("when container.w >= 60px", "E205"),
+        ("@when(container.w >= 60px)", "E108"),
+    ] {
+        let src = format!(
+            "@fret(1)\nexport component Main(){{ row(w:120px,h:60px) @container(axis:.inline) {{ col {{ {guard} {{display:.contents}} frame(size:20px) }} }} }}"
+        );
+        assert!(
+            matches!(FretBundle::compile_single_module(&src),Err(fret_data::runtime::BundleError::Compile(diags)) if diags.iter().any(|d|d.code == code))
+        );
+    }
+}
+
+#[test]
+fn percentage_extrema_use_the_live_parent_basis() {
+    let (mut tree, mut store, mut mount) = mount(
+        "export component Main(){ col(w:changed ? 320px : 180px,h:60px) { row &a(w:min(120dp,50%),h:10px); row &b(w:max(120dp,50%),h:10px) } }",
+    );
+    for (flag, expected) in [
+        (false, [90., 120.]),
+        (true, [120., 160.]),
+        (false, [90., 120.]),
+    ] {
+        let path = store.path("changed");
+        let _ = store.set(path, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        layout(&mut tree);
+        assert_eq!(
+            ["a", "b"].map(|name| tree.bounds(mount.named_node(name).unwrap()).unwrap().width),
+            expected
+        );
+    }
+}
+
+fn typography(body: &str) {
+    let (mut tree, mut store, mut mount) = mount(body);
+    let leaf = mount.named_node("leaf").unwrap();
+    for (flag, size, weight) in [(false, 12., 400.), (true, 24., 700.)] {
+        let changed = store.path("changed");
+        let _ = store.set(changed, flag.into());
+        mount.flush(&mut tree, &mut store).unwrap();
+        let mut seen = false;
+        let mut measure = |node, _: &NodeKind, style: ResolvedTextStyle<'_>, _, _| {
+            if node == leaf {
+                seen = true;
+                assert_eq!(style.font_size, size);
+                assert_eq!(style.font_weight, FontWeight::new(weight));
+                assert_eq!(style.tabular_nums, flag);
+                assert_eq!(style.letter_spacing, if flag { 1. } else { 0. });
+            }
+            Size {
+                width: size,
+                height: size,
+            }
+        };
+        tree.layout(LayoutPass::new(ViewportMetrics::new([400., 300.])).with_measure(&mut measure));
+        assert!(seen);
+    }
+}
+
+#[test]
+fn sparse_dynamic_text_style_uses_canonical_metric_ordinals() {
+    typography(
+        r#"export component Main(){ text &leaf("leaf",text_style:{font_weight:changed ? 700 : 400, font_size:changed ? 24px : 12px, letter_spacing:changed ? 1px : 0px, font_numeric:changed ? .tabular : .proportional}) }"#,
+    );
+}
+
+#[test]
+fn text_style_ternary_reads_the_selected_token() {
+    typography(
+        r#"tokens TypeTokens as ty { h1: TextStyle = {font_weight:700,font_size:24px,letter_spacing:1px,font_numeric:.tabular}; body: TextStyle = {font_size:12px,font_weight:400} }
+export component Main(){ text &leaf("leaf",text_style:changed ? $ty.h1 : $ty.body) }"#,
+    );
+}
+
+const CONTAINERS: [&str; 7] = [
+    "row",
+    "col",
+    "flow",
+    "grid",
+    "frame",
+    "stack",
+    "scroll_view",
+];
+const LENGTHS: [&str; 9] = [
+    "20px",
+    "20dp",
+    "2rem",
+    "10vw",
+    "10vh",
+    "10%",
+    "100vh - 24dp",
+    "100% - 12px",
+    "2rem + 8dp",
+];
+const SIZES: [&str; 13] = [
+    ".fit",
+    ".auto",
+    "2fr",
+    "clamp(12dp, 50%, 140px)",
+    "clamp(12dp, 50%, .unbounded)",
+    "clamp(12dp, .fit, 40px)",
+    "clamp(12dp, .fit, 1fr)",
+    "clamp(12dp, .fit, .unbounded)",
+    "clamp(12dp, 1fr, 140px)",
+    "clamp(12dp, 1fr, .unbounded)",
+    "clamp(12dp, 1fr, 2rem + 8dp)",
+    "clamp(12dp, .fit, 2rem + 8dp)",
+    "clamp(12dp, 50%, 2rem + 8dp)",
+];
+
+// One package per property/value. Independent, co-located parents keep the
+// percentage basis constant and make every delivery route see the same inputs.
+fn scene(prop: &str, expr: &str) -> String {
+    use std::fmt::Write;
+    let mut source = format!(
+        "skin Rule {{ {prop}: {expr} }}\nexport component Main() {{ stack(size:400px) {{\n"
+    );
+    for tag in CONTAINERS {
+        let extra = match tag {
+            "grid" => ",cols:[1fr],rows:[1fr]",
+            "flow" => ",dir:.row",
+            "scroll_view" => ",axis:.y",
+            _ => "",
+        };
+        for (form, attr, guard) in [
+            ("literal", format!("{prop}:{expr}"), String::new()),
+            (
+                "live",
+                format!("{prop}: changed ? {expr} : 6px"),
+                String::new(),
+            ),
+            ("skin", "skin:Rule".to_owned(), String::new()),
+            (
+                "guard",
+                format!("{prop}:6px"),
+                format!("when changed {{ {prop}:{expr} }}"),
+            ),
+        ] {
+            let name = format!("{tag}_{form}");
+            if matches!(prop, "pad" | "gap") {
+                writeln!(
+                    source,
+                    "{tag} &{name}(size:400px{extra},{attr}) {{ {guard} frame(size:8px) }}"
+                )
+                .unwrap();
+            } else {
+                let other = match prop {
+                    "w" => ",h:20px",
+                    "h" => ",w:20px",
+                    "margin" => ",size:8px",
+                    _ => "",
+                };
+                writeln!(source,"{tag}(size:400px{extra}) {{ frame &{name}({attr}{other}) {{ {guard} row(size:8px) }} }}").unwrap();
+            }
+        }
+    }
+    source.push_str("} }");
+    source
+}
+
+fn expected(
+    expr: &str,
+    view: ViewportMetrics,
+    density: f32,
+    style: &mut fret_core::NodeStyle,
+) -> (AxisSizing, f32) {
+    use AxisSizing as A;
+    use Length::*;
+    let [w, h] = view.size;
+    let rem = view.root_font_size;
+    let min = Px(12. * density);
+    // Re-intern the expected terms in a snapshot. A mismatched or missing
+    // program receives a different ID, even if its current pixels coincide.
+    let mut sum = |terms: [Length; 2]| style.linear_length(terms).unwrap();
+    match expr {
+        "6px" => (A::Fixed(Px(6.)), 6.),
+        "20px" => (A::Fixed(Px(20.)), 20.),
+        "20dp" => (A::Fixed(Px(20. * density)), 20. * density),
+        "2rem" => (A::Fixed(Rem(2.)), 2. * rem),
+        "10vw" => (A::Fixed(Vw(10.)), w / 10.),
+        "10vh" => (A::Fixed(Vh(10.)), h / 10.),
+        "10%" => (A::Percent(10.), 40.),
+        "100vh - 24dp" => (
+            A::Calc(sum([Px(-24. * density), Vh(100.)])),
+            h - 24. * density,
+        ),
+        "100% - 12px" => (A::Calc(sum([Px(-12.), Percent(100.)])), 388.),
+        "2rem + 8dp" => (
+            A::Calc(sum([Px(8. * density), Rem(2.)])),
+            2. * rem + 8. * density,
+        ),
+        ".fit" => (A::Fit, 8.),
+        ".auto" => (A::Auto, 8.),
+        "2fr" => (A::Fr(2.), 400.),
+        "clamp(12dp, 50%, 140px)" => (
+            A::Clamp {
+                min,
+                value: Percent(50.),
+                max: Px(140.),
+            },
+            140.,
+        ),
+        "clamp(12dp, 50%, .unbounded)" => (
+            A::Clamp {
+                min,
+                value: Percent(50.),
+                max: Auto,
+            },
+            200.,
+        ),
+        "clamp(12dp, .fit, 40px)" => (
+            A::BoundedFit {
+                min,
+                max: Some(Px(40.)),
+            },
+            12. * density,
+        ),
+        "clamp(12dp, .fit, 1fr)" => (A::ShrinkableFit { min }, 12. * density),
+        "clamp(12dp, .fit, .unbounded)" => (A::BoundedFit { min, max: None }, 12. * density),
+        "clamp(12dp, 1fr, 140px)" => (
+            A::ClampFr {
+                min,
+                fr: 1.,
+                max: Some(Px(140.)),
+            },
+            140.,
+        ),
+        "clamp(12dp, 1fr, .unbounded)" => (
+            A::ClampFr {
+                min,
+                fr: 1.,
+                max: None,
+            },
+            400.,
+        ),
+        "clamp(12dp, 1fr, 2rem + 8dp)" => (
+            A::ClampFr {
+                min,
+                fr: 1.,
+                max: Some(sum([Px(8. * density), Rem(2.)])),
+            },
+            2. * rem + 8. * density,
+        ),
+        "clamp(12dp, .fit, 2rem + 8dp)" => (
+            A::BoundedFit {
+                min,
+                max: Some(sum([Px(8. * density), Rem(2.)])),
+            },
+            12. * density,
+        ),
+        "clamp(12dp, 50%, 2rem + 8dp)" => (
+            A::Clamp {
+                min,
+                value: Percent(50.),
+                max: sum([Px(8. * density), Rem(2.)]),
+            },
+            2. * rem + 8. * density,
+        ),
+        _ => unreachable!(),
+    }
+}
+
+fn check_matrix(prop: &str, expr: &str) {
+    let (mut tree, mut store, mut mount) = mount(&scene(prop, expr));
+    let changed = store.path("changed");
+    for (flag, viewport, scale, density) in [
+        (false, [400., 160.], 1., 1.),
+        (true, [400., 160.], 1., 1.),
+        (true, [600., 200.], 1., 1.),
+        (true, [600., 200.], 2., 1.),
+        (true, [600., 200.], 2., 1.5),
+        (false, [400., 160.], 1., 1.),
+    ] {
+        let _ = store.set(changed, flag.into());
+        let env = fret_data::SurfaceEnvironment::new(ViewportMetrics::new(viewport), 1., 1.)
+            .with_font_scale(scale)
+            .with_hud_scale(density);
+        mount.set_surface_environment(env);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(env.viewport));
+        for tag in CONTAINERS {
+            for form in ["literal", "live", "skin", "guard"] {
+                let name = format!("{tag}_{form}");
+                let id = mount.named_node(&name).unwrap();
+                let desc = format!("{name} {prop}:{expr} {flag} {viewport:?} {scale} {density}");
+                let active = flag || matches!(form, "literal" | "skin");
+                let value = if active { expr } else { "6px" };
+                let mut style = tree.style(id).unwrap();
+                let (axis, px) = expected(value, env.viewport, density, &mut style);
+                let bounds = tree.bounds(id).unwrap();
+                match prop {
+                    "pad" => {
+                        let boxes = tree.box_model(id).unwrap();
+                        assert_eq!(
+                            [
+                                boxes.content.x - boxes.border.x,
+                                boxes.content.y - boxes.border.y
+                            ],
+                            [px; 2],
+                            "{desc}"
+                        );
+                    }
+                    "margin" => {
+                        let boxes = tree.box_model(id).unwrap();
+                        assert_eq!(
+                            [
+                                boxes.border.x - boxes.margin.x,
+                                boxes.border.y - boxes.margin.y
+                            ],
+                            [px; 2],
+                            "{desc}"
+                        );
+                    }
+                    "gap" => assert_eq!(tree.effective_layout_gap(id), Some([px; 2]), "{desc}"),
+                    _ => {
+                        for (key, actual, extent) in
+                            [("w", style.w, bounds.width), ("h", style.h, bounds.height)]
+                        {
+                            if prop != key && prop != "size" {
+                                continue;
+                            }
+                            assert_eq!(actual, Some(axis), "{desc} {key}");
+                            assert_eq!(extent, px, "{desc} {key}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn lengths_by_property_delivery_and_topology() {
+    for expr in LENGTHS {
+        for prop in ["w", "h", "size"] {
+            check_matrix(prop, expr);
+        }
+    }
+}
+
+#[test]
+fn spacing_by_property_delivery_and_topology() {
+    for expr in LENGTHS {
+        for prop in ["pad", "gap", "margin"] {
+            check_matrix(prop, expr);
+        }
+    }
+}
+
+#[test]
+fn sizes_by_property_delivery_and_topology() {
+    for expr in SIZES {
+        for prop in ["w", "h", "size"] {
+            check_matrix(prop, expr);
+        }
+    }
+}
+
+#[test]
+fn scrolling_tracks_viewport_and_font_dependent_content() {
+    let (mut tree, mut store, mut mount) = mount(
+        r#"export component Main(){
+ scroll_view &port(axis:.y,w:200px,h:100vh - 24dp){
+ frame &content(w:100% - 12px,h:changed ? 20rem + 8dp : 16rem + 8dp)
+ }
+ }"#,
+    );
+    let [port, content] = ["port", "content"].map(|name| mount.named_node(name).unwrap());
+    let input = store.path("changed");
+    for (changed, height, scale) in [
+        (false, 180., 1.),
+        (true, 180., 1.),
+        (true, 400., 1.),
+        (true, 400., 2.),
+        (false, 180., 1.),
+    ] {
+        let _ = store.set(input, changed.into());
+        let env = fret_data::SurfaceEnvironment::new(ViewportMetrics::new([400., height]), 1., 1.)
+            .with_font_scale(scale);
+        mount.set_surface_environment(env);
+        mount.flush(&mut tree, &mut store).unwrap();
+        tree.layout(LayoutPass::new(env.viewport));
+        let extent = if changed { 20. } else { 16. } * env.viewport.root_font_size + 8.;
+        assert_eq!(tree.bounds(port).unwrap().height, height - 24.);
+        let rect = tree.bounds(content).unwrap();
+        assert_eq!([rect.width, rect.height], [188., extent]);
+        assert_eq!(
+            tree.scroll_limit(port),
+            [0., (extent - height + 24.).max(0.)]
+        );
+    }
+    let allocations = allocation_counter::measure(|| {
+        for _ in 0..8 {
+            mount.flush(&mut tree, &mut store).unwrap();
+            tree.layout(LayoutPass::new(ViewportMetrics::new([400., 180.])));
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "{allocations:?}");
+}
+
+#[test]
+fn bare_fit_tracks_use_max_content_on_both_sides() {
+    use fret_core::layout::{GridMax, GridMin, GridTrack, TrackSize};
+    let (mut tree, _, mount) = mount(
+        "export component Main(){ grid &table(cols:[.fit,1fr],rows:[.fit],size:100px){frame(size:30px); frame &next(size:20px)} }",
+    );
+    layout(&mut tree);
+    let style = tree.style(mount.named_node("table").unwrap()).unwrap();
+    for track in [
+        &style.grid_template_columns[0],
+        &style.grid_template_rows[0],
+    ] {
+        assert_eq!(
+            *track,
+            GridTrack::Single(TrackSize {
+                min: GridMin::MaxContent,
+                max: GridMax::MaxContent
+            })
+        );
+    }
+    assert_eq!(
+        tree.local_bounds(mount.named_node("next").unwrap())
+            .unwrap()
+            .x,
+        30.
+    );
+}
+
+#[test]
+fn flow_spacers_follow_the_effective_axis_through_nested_contents() {
+    for rule in [
+        "when changed { dir:.col }",
+        "when container.w >= 100px { dir:.col }",
+    ] {
+        let (mut tree, mut store, mut mount) = mount(&format!(
+            "export component Main(){{ frame(w:100vw,h:120px) @container(axis:.inline) {{ flow(size:100px,dir:.row){{ {rule} col(display:.contents){{row(display:.contents){{spacer &space}}}} }} }} }}"
+        ));
+        let id = mount.named_node("space").unwrap();
+        for flag in [false, true, false] {
+            let input = store.path("changed");
+            let _ = store.set(input, flag.into());
+            let view = ViewportMetrics::new([if flag { 140. } else { 80. }, 180.]);
+            for _ in 0..2 {
+                mount.flush(&mut tree, &mut store).unwrap();
+                tree.layout(LayoutPass::new(view));
+            }
+            let rect = tree.bounds(id).unwrap();
+            assert_eq!(
+                [rect.width, rect.height],
+                if flag { [0., 100.] } else { [100., 0.] },
+                "{rule}"
+            );
+        }
+    }
+}

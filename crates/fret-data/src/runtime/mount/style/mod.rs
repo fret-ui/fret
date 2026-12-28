@@ -562,7 +562,7 @@ impl vm::VmInputs for Inputs<'_> {
                 self.reduced_motion,
             )?,
             OP_LOAD_TOKEN => {
-                let (token, bundle, _) = self.token(a, b)?;
+                let (token, bundle, pools) = self.token(a, b)?;
                 match token.tag {
                     pools::INK_SENTINEL => {
                         match fret_loader::InkSlotId(token.words[0]).as_sentinel()? {
@@ -574,6 +574,10 @@ impl vm::VmInputs for Inputs<'_> {
                     }
                     0 => vm::Input::PremultipliedColor(token.words.map(f32::from_bits)),
                     9 => vm::Input::Text(bundle.string(token.words[0])?),
+                    12 => vm::Input::TextStyle(
+                        pools.text_styles.get(token.words[0] as usize)?,
+                        bundle,
+                    ),
                     _ => vm::Input::Bits(token.bits()),
                 }
             }

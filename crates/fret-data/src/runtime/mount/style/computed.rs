@@ -44,21 +44,6 @@ impl PixelUnits {
         self.percent_basis = self.view.root_font_size;
         self
     }
-
-    pub(in crate::runtime::mount) fn core_pixels(self, length: Length) -> Option<f32> {
-        let [w, h] = self.view.size;
-        let px = match length {
-            Length::Px(n) => n,
-            Length::Rem(n) => n * self.view.root_font_size,
-            Length::Percent(n) => n * self.percent_basis / 100.0,
-            Length::Vw(n) => n * w / 100.0,
-            Length::Vh(n) => n * h / 100.0,
-            Length::Vmin(n) => n * w.min(h) / 100.0,
-            Length::Vmax(n) => n * w.max(h) / 100.0,
-            _ => return None,
-        };
-        px.is_finite().then_some(px)
-    }
 }
 
 pub(super) fn computed_length(
@@ -66,39 +51,9 @@ pub(super) fn computed_length(
     value: vm::LengthValue,
     density: f32,
 ) -> Option<Length> {
-    use std::io::Write as _;
-    use vm::LengthUnit as U;
-    if let Some(length) = value.to_core(density) {
-        return Some(length);
-    }
-    let mut buffer = [0; 512];
-    let mut text = std::io::Cursor::new(&mut buffer[..]);
-    text.write_all(b"calc(0px").ok()?;
-    for (unit, n) in value.terms() {
-        let (suffix, n) = match unit {
-            U::Px => ("px", n),
-            U::Dp => ("px", n * density),
-            U::Rem => ("rem", n),
-            U::Percent => ("%", n),
-            U::Vw => ("vw", n),
-            U::Vh => ("vh", n),
-            U::Vmin => ("vmin", n),
-            U::Vmax => ("vmax", n),
-        };
-        if !n.is_finite() {
-            return None;
-        }
-        write!(
-            &mut text,
-            " {} {}{suffix}",
-            if n < 0.0 { '-' } else { '+' },
-            n.abs()
-        )
-        .ok()?;
-    }
-    text.write_all(b")").ok()?;
-    let len = text.position() as usize;
-    style.calc_length(std::str::from_utf8(&buffer[..len]).ok()?)
+    value
+        .to_core(density)
+        .or_else(|| style.linear_length(value.core_terms(density)))
 }
 
 #[derive(Default, PartialEq)]
@@ -123,9 +78,9 @@ impl ComputedLengths {
         value: vm::ValueRef<'_>,
         density: f32,
     ) {
-        let input = axis_input(value);
-        let (axis, mixed) = simple_sizing(value, density);
-        let deferred = input.filter(|_| mixed);
+        let input = value.as_size();
+        let axis = input.and_then(|size| sizing(size, |length| length.to_core(density)).ok());
+        let deferred = input.filter(|_| axis.is_none());
         if width {
             self.axes[0] = deferred;
             style.w = axis;
@@ -162,7 +117,8 @@ impl ComputedLengths {
             if let Some(size) = size {
                 let axis = sizing(size, |length| {
                     computed_length(&mut resolved, length, density)
-                });
+                })
+                .ok();
                 if index == 0 {
                     resolved.w = axis;
                 } else {
@@ -257,91 +213,58 @@ fn update_computed_paint(
     Ok(true)
 }
 
-pub(super) fn axis(
-    style: &mut NodeStyle,
-    value: vm::ValueRef<'_>,
-    density: f32,
-) -> Option<fret_core::layout::AxisSizing> {
-    sizing(axis_input(value)?, |length| {
-        computed_length(style, length, density)
-    })
-}
-
 pub(super) fn simple_sizing(
     value: vm::ValueRef<'_>,
     density: f32,
-) -> (Option<fret_core::layout::AxisSizing>, bool) {
-    let mut mixed = false;
-    let axis = axis_input(value).and_then(|input| {
-        sizing(input, |value| {
-            let length = value.to_core(density);
-            mixed |= length.is_none();
-            length
-        })
-    });
-    (axis.filter(|_| !mixed), mixed)
+) -> Option<fret_core::layout::AxisSizing> {
+    sizing(value.as_size()?, |length| length.to_core(density)).ok()
 }
 
-fn axis_input(value: vm::ValueRef<'_>) -> Option<vm::SizeValue> {
-    value
-        .as_length()
-        .map(|value| vm::SizeValue::Simple(vm::SizeAtom::Length(value)))
-        .or_else(|| value.as_size())
-}
+struct UnresolvedLength;
 
 fn sizing(
     value: vm::SizeValue,
-    mut resolve: impl FnMut(vm::LengthValue) -> Option<Length>,
-) -> Option<fret_core::layout::AxisSizing> {
+    mut project: impl FnMut(vm::LengthValue) -> Option<Length>,
+) -> Result<fret_core::layout::AxisSizing, UnresolvedLength> {
     use fret_core::layout::AxisSizing as A;
-    use vm::{SizeAtom as S, SizeValue};
-    let mut size = |length| match resolve(length)? {
-        Length::Percent(n) => Some(A::Percent(n)),
-        calc @ Length::Calc(_) => Some(A::Calc(calc)),
-        length => Some(A::Fixed(length)),
-    };
-    match value {
-        SizeValue::Simple(atom) => match atom {
-            S::Auto => Some(A::Auto),
-            S::Fit => Some(A::Fit),
-            S::Fr(n) => Some(A::Fr(n)),
-            S::SplitLead => Some(A::SplitLead),
-            S::Length(length) => size(length),
-            S::FlexFit(n) => Some(A::FlexFit(n)),
-            S::Unbounded => None,
+    use vm::{SizeAtom as S, SizeValue::*};
+    // Transpose finite bounds: deferring any operand defers the whole axis.
+    let mut resolve = |length| project(length).ok_or(UnresolvedLength);
+    Ok(match value {
+        Simple(S::Auto) => A::Auto,
+        Simple(S::Fit) => A::Fit,
+        Simple(S::Fr(n)) => A::Fr(n),
+        Simple(S::SplitLead) => A::SplitLead,
+        Simple(S::FlexFit(n)) => A::FlexFit(n),
+        Simple(S::Length(value)) => match resolve(value)? {
+            Length::Percent(n) => A::Percent(n),
+            calc @ Length::Calc(_) => A::Calc(calc),
+            length => A::Fixed(length),
         },
-        SizeValue::Clamp {
+        LengthClamp {
             min,
             preferred,
             max,
-        } => {
-            let mut length = |v| match v {
-                S::Length(length) => resolve(length),
-                _ => None,
-            };
-            let min = length(min)?;
-            match preferred {
-                S::Fr(fr) => Some(A::ClampFr {
-                    min,
-                    fr,
-                    max: length(max),
-                }),
-                S::Fit if matches!(max, S::Fr(_)) => Some(A::ShrinkableFit { min }),
-                S::Fit => Some(A::BoundedFit {
-                    min,
-                    max: length(max),
-                }),
-                _ => Some(A::Clamp {
-                    min,
-                    value: length(preferred)?,
-                    max: match max {
-                        S::Unbounded => Length::Auto,
-                        other => length(other)?,
-                    },
-                }),
-            }
-        }
-    }
+        } => A::Clamp {
+            min: resolve(min)?,
+            value: resolve(preferred)?,
+            max: max
+                .finite()
+                .map(&mut resolve)
+                .transpose()?
+                .unwrap_or(Length::Auto),
+        },
+        FrClamp { min, fr, max } => A::ClampFr {
+            min: resolve(min)?,
+            fr,
+            max: max.finite().map(&mut resolve).transpose()?,
+        },
+        BoundedFit { min, max } => A::BoundedFit {
+            min: resolve(min)?,
+            max: max.finite().map(&mut resolve).transpose()?,
+        },
+        ShrinkableFit { min } => A::ShrinkableFit { min: resolve(min)? },
+    })
 }
 
 pub(super) fn grid_tracks(
@@ -372,7 +295,7 @@ pub(super) fn grid_tracks(
         }
         let min = match min {
             B::Auto => GridMin::Length(Length::Auto),
-            B::Fit => GridMin::MinContent,
+            B::Fit => GridMin::MaxContent,
             B::Length(v) => GridMin::Length(computed_length(style, v, density)?),
             _ => return None,
         };

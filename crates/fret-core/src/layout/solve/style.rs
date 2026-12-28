@@ -304,6 +304,15 @@ retained_style! {
     }
 }
 
+impl SolverStyle {
+    // LengthContext has already collapsed percentage-free calcs to pixels.
+    pub(super) fn axis_uses_percentage(&self, axis: usize) -> bool {
+        [self.size, self.min_size, self.max_size]
+            .into_iter()
+            .any(|size| (if axis == 0 { size.width } else { size.height }).uses_percentage())
+    }
+}
+
 impl Default for SolverStyle {
     fn default() -> Self {
         TaffyStyle::DEFAULT.into()

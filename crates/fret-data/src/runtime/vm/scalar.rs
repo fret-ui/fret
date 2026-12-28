@@ -11,7 +11,7 @@ use fret_loader::{
 use fret_render::{Color, GradientStop, oklab_to_linear_srgb};
 
 use super::text::concat;
-use super::value::{Payload, Read, Scope};
+use super::value::{Payload, Read, Scope, SizeOperands};
 use super::{Operands, Register, ValSlot, VmFault, VmResult};
 
 const LENGTH_PERCENT: u32 = 6;
@@ -43,6 +43,19 @@ const UNITS: [LengthUnit; 8] = [
 ];
 
 impl LengthUnit {
+    fn core(self, n: f32, density: f32) -> Length {
+        match self {
+            Self::Px => Length::Px(n),
+            Self::Dp => Length::Px(n * density),
+            Self::Rem => Length::Rem(n),
+            Self::Percent => Length::Percent(n),
+            Self::Vw => Length::Vw(n),
+            Self::Vh => Length::Vh(n),
+            Self::Vmin => Length::Vmin(n),
+            Self::Vmax => Length::Vmax(n),
+        }
+    }
+
     pub(in crate::runtime) fn tag(self) -> u32 {
         match self {
             Self::Px => LEN_TAG_PX,
@@ -85,6 +98,34 @@ impl LengthValue {
         Some(Self::Unit(unit, f32::from_bits(bits as u32)))
     }
 
+    /// Decode the verified, unit-sorted terms of a static typography length.
+    pub(in crate::runtime) fn from_pool(
+        bundle: &super::FretBundle,
+        (unit, bits): (u32, u32),
+    ) -> Option<Self> {
+        use fret_loader::{LEN_TAG_STATIC_CALC, SafeBytes, SectionKind};
+        if unit != LEN_TAG_STATIC_CALC {
+            return Self::from_bits(u64::from(unit) << 32 | u64::from(bits));
+        }
+        let pool = SafeBytes(bundle.section(SectionKind::SizingAndCalcPool)?);
+        let mut offset = 16 + pool.u32_le(0)? as usize * 24;
+        for index in 0..=bits {
+            let count = usize::from(pool.u8_at(offset)?);
+            offset += 4;
+            if index == bits {
+                let mut terms = [0.; 8];
+                for term in pool.slice(offset, count * 8)?.as_chunks::<8>().0 {
+                    let raw = SafeBytes(term);
+                    let unit = LengthUnit::from_tag(raw.u32_le(0)?)?;
+                    terms[UNITS.iter().position(|&lane| lane == unit)?] = raw.f32_le(4)?;
+                }
+                return Self::normalize(terms).ok();
+            }
+            offset += count * 8;
+        }
+        None
+    }
+
     pub(in crate::runtime) fn terms(self) -> impl Iterator<Item = (LengthUnit, f32)> {
         let (terms, single) = match self {
             Self::Unit(unit, value) => (self.lanes(), (value == 0.0).then_some(unit)),
@@ -111,19 +152,16 @@ impl LengthValue {
             }
             return None;
         };
-        let out = match unit {
-            LengthUnit::Px => Length::Px(value),
-            LengthUnit::Dp => {
-                Length::Px(finite_f32(f64::from(value) * density_scale(density).ok()?).ok()?)
-            }
-            LengthUnit::Rem => Length::Rem(value),
-            LengthUnit::Percent => Length::Percent(value),
-            LengthUnit::Vw => Length::Vw(value),
-            LengthUnit::Vh => Length::Vh(value),
-            LengthUnit::Vmin => Length::Vmin(value),
-            LengthUnit::Vmax => Length::Vmax(value),
-        };
-        value.is_finite().then_some(out)
+        let length = unit.core(value, density);
+        match length {
+            Length::Px(px) if !px.is_finite() => None,
+            _ if unit == LengthUnit::Dp && density <= 0.0 => None,
+            _ => value.is_finite().then_some(length),
+        }
+    }
+
+    pub(in crate::runtime) fn core_terms(self, density: f32) -> impl Iterator<Item = Length> {
+        self.terms().map(move |(unit, n)| unit.core(n, density))
     }
 
     pub(super) fn from_core(length: Length) -> VmResult<Self> {
@@ -315,17 +353,21 @@ impl Scope<'_> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::runtime) enum SizeAtom {
+pub(in crate::runtime) enum SizeAtom<Limit = ()> {
     Auto,
     Fit,
     Fr(f32),
     FlexFit(f32),
     SplitLead,
-    Unbounded,
+    Limit(Limit),
     Length(LengthValue),
 }
 
 impl SizeAtom {
+    // This wire sentinel may occur in an operand register, never in a simple axis.
+    #[allow(non_upper_case_globals)]
+    pub(super) const Unbounded: Self = Self::Limit(());
+
     pub(super) fn checked(self, scope: Scope<'_>) -> VmResult<Self> {
         match self {
             Self::Fr(value) => Ok(Self::Fr(weight(f64::from(value))?)),
@@ -337,13 +379,84 @@ impl SizeAtom {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::runtime) enum UpperBound {
+    Finite(LengthValue),
+    Unbounded,
+}
+
+impl UpperBound {
+    pub(in crate::runtime) fn finite(self) -> Option<LengthValue> {
+        match self {
+            Self::Finite(value) => Some(value),
+            Self::Unbounded => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(in crate::runtime) enum SizeValue {
-    Simple(SizeAtom),
-    Clamp {
-        min: SizeAtom,
-        preferred: SizeAtom,
-        max: SizeAtom,
+    Simple(SizeAtom<core::convert::Infallible>),
+    LengthClamp {
+        min: LengthValue,
+        preferred: LengthValue,
+        max: UpperBound,
     },
+    FrClamp {
+        min: LengthValue,
+        fr: f32,
+        max: UpperBound,
+    },
+    BoundedFit {
+        min: LengthValue,
+        max: UpperBound,
+    },
+    ShrinkableFit {
+        min: LengthValue,
+    },
+}
+
+impl TryFrom<SizeAtom> for SizeValue {
+    type Error = VmFault;
+
+    fn try_from(atom: SizeAtom) -> VmResult<Self> {
+        use SizeAtom::*;
+        Ok(Self::Simple(match atom {
+            Auto => Auto,
+            Fit => Fit,
+            Fr(n) => Fr(n),
+            FlexFit(n) => FlexFit(n),
+            SplitLead => SplitLead,
+            Length(length) => Length(length),
+            Limit(()) => return Err(VmFault::Type),
+        }))
+    }
+}
+
+impl TryFrom<[SizeAtom; 3]> for SizeValue {
+    type Error = VmFault;
+
+    fn try_from(bounds: [SizeAtom; 3]) -> VmResult<Self> {
+        use SizeAtom::*;
+        let [Length(min), preferred, max] = bounds else {
+            return Err(VmFault::Type);
+        };
+        let max = match max {
+            Length(length) => UpperBound::Finite(length),
+            Limit(()) => UpperBound::Unbounded,
+            Fr(1.0) if preferred == Fit => return Ok(Self::ShrinkableFit { min }),
+            _ => return Err(VmFault::Type),
+        };
+        Ok(match preferred {
+            Length(preferred) => Self::LengthClamp {
+                min,
+                preferred,
+                max,
+            },
+            Fr(fr) => Self::FrClamp { min, fr, max },
+            Fit => Self::BoundedFit { min, max },
+            _ => return Err(VmFault::Type),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -675,6 +788,7 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
             )),
         ),
         ARITH_LENGTH_TO_SIZE if ty == TY_LENGTH_ID => match a.get()? {
+            deferred @ Payload::SizeClamp(_) => typed(x, TY_SIZE_SPEC_ID, deferred),
             Payload::Length(value) => {
                 typed(x, TY_SIZE_SPEC_ID, Payload::Size(SizeAtom::Length(value)))
             }
@@ -868,6 +982,20 @@ pub(super) fn clamp<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
         if !matches!(mode, ARITH_MIN | ARITH_MAX) {
             return Err(VmFault::Type);
         }
+        if matches!(out, TY_LENGTH_ID | TY_SIZE_SPEC_ID)
+            && x.out.taint == TAINT_PUBLIC
+            && let (SizeAtom::Length(left), SizeAtom::Length(right)) =
+                (size_atom(a)?, size_atom(b)?)
+            && (left.has_percent() || right.has_percent())
+        {
+            let (a, b) = (x.register(0)?.0, x.register(1)?.0);
+            let operands = if mode == ARITH_MIN {
+                SizeOperands::Min(a, b)
+            } else {
+                SizeOperands::Max(a, b)
+            };
+            return typed(x, out, Payload::SizeClamp(operands));
+        }
         (out, pick(x.read, a, b, mode == ARITH_MIN)?)
     };
     match (out, result.get()?) {
@@ -981,7 +1109,7 @@ pub(super) fn size<'a>(x: Operands<'_, 'a>, mode: u16) -> VmResult<Payload<'a>> 
         min_slot.get()?;
         pref_slot.get()?;
         max_slot.get()?;
-        return Ok(Payload::SizeClamp([min, pref, max]));
+        return Ok(Payload::SizeClamp(SizeOperands::Clamp([min, pref, max])));
     }
     let (a_index, a) = x.register(0)?;
     if a.ty.any_nullable() {
@@ -1357,4 +1485,41 @@ pub(super) fn gradient<'a>(x: Operands<'_, 'a>) -> VmResult<Payload<'a>> {
     };
     gradient.project(x.read)?;
     Ok(Payload::Gradient(gradient))
+}
+
+#[cfg(test)]
+mod size_contract {
+    use super::*;
+
+    #[test]
+    fn only_legal_operand_triples_reach_axis_projection() {
+        use SizeAtom::*;
+        let px = Length(LengthValue::Unit(LengthUnit::Px, 12.));
+        let atoms = [
+            px,
+            Auto,
+            Fit,
+            Fr(1.),
+            Fr(2.),
+            FlexFit(1.),
+            SplitLead,
+            SizeAtom::Unbounded,
+        ];
+        for min in atoms {
+            assert_eq!(SizeValue::try_from(min).is_ok(), min != SizeAtom::Unbounded);
+            for preferred in atoms {
+                for max in atoms {
+                    let valid = min == px
+                        && (matches!(preferred, Length(_) | Fit | Fr(_))
+                            && matches!(max, Length(_) | Limit(()))
+                            || preferred == Fit && max == Fr(1.));
+                    assert_eq!(
+                        SizeValue::try_from([min, preferred, max]).is_ok(),
+                        valid,
+                        "{min:?} {preferred:?} {max:?}"
+                    );
+                }
+            }
+        }
+    }
 }

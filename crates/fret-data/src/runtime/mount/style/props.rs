@@ -24,7 +24,7 @@ use super::super::{
 };
 use super::{
     Inputs, Projection,
-    computed::{axis, computed_length, grid_tracks, simple_sizing},
+    computed::{computed_length, grid_tracks, simple_sizing},
     text_reveal::TextReveal,
 };
 
@@ -437,12 +437,13 @@ impl Projection<'_> {
                 if node.tag != "spacer" {
                     return Ok(());
                 }
-                let next = axis(&mut self.style, value, self.units.density);
-                if spacer_horizontal(node.node, tree.tree()) {
-                    self.style.w = next;
-                } else {
-                    self.style.h = next;
-                }
+                let horizontal = spacer_horizontal(node.node, tree.tree());
+                self.computed.project_axes(
+                    &mut self.style,
+                    [horizontal, !horizontal],
+                    value,
+                    density,
+                );
             }
             SplitScope => self.split = self.split_config(value),
             Role | A11yRole => {
@@ -1026,6 +1027,8 @@ impl Projection<'_> {
                     self.style.align_items = align;
                 }
             }
+            // Retain the logical axis. The effective parent can change without
+            // reevaluating this declaration (contents, reparenting, flow queries).
             SelfAlignX => self.style.justify_self = self_alignment(value),
             SelfAlignY | SelfCrossAlign | SelfAlign => {
                 self.style.align_self = self_alignment(value)
@@ -1515,7 +1518,7 @@ pub(in crate::runtime::mount) fn node_key<'a>(
 }
 
 pub(in crate::runtime::mount) fn spacer_horizontal(node: NodeId, tree: &UiTree) -> bool {
-    tree.parent(node)
+    tree.layout_box_parent(node)
         .is_some_and(|parent| spacer_parent_horizontal(tree, parent))
 }
 
@@ -1768,7 +1771,7 @@ pub(in crate::runtime::mount) fn container_layout(
     let length = |value: vm::ValueRef<'_>| value.as_length()?.to_core(density);
     match prop {
         W | H | Size => {
-            let (axis, _) = simple_sizing(value, density);
+            let axis = simple_sizing(value, density);
             if prop != H {
                 layout.w = axis;
             }

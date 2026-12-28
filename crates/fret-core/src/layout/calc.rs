@@ -165,6 +165,21 @@ impl CalcLengths {
         self.intern(ops, info)
     }
 
+    pub(crate) fn linear(&mut self, terms: impl IntoIterator<Item = Length>) -> Option<Length> {
+        let mut ops = Ops::new();
+        for length in terms {
+            if ops.len() + 2 > MAX_OPS {
+                return None;
+            }
+            ops.push(Op::Length(length));
+            if ops.len() > 1 {
+                ops.push(Op::Operator(Operator::Add));
+            }
+        }
+        let info = inspect(ops.iter().copied().map(Some))?;
+        self.intern(ops, info)
+    }
+
     fn intern(&mut self, ops: Ops, info: ProgramInfo) -> Option<Length> {
         if let Some(index) = self.0.iter().position(|entry| {
             entry

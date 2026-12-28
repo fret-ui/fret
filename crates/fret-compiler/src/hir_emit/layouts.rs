@@ -60,6 +60,8 @@ impl Image {
         let l = TY_LENGTH_ID;
         let color = TY_COLOR_ID;
         match key {
+            // Sparse dynamic records must use the same ordinals as TextStyle tokens.
+            "text_style" => self.types.text_style().map_err(|_| CAP),
             "border" | "border_start" | "border_end" | "border_top" | "border_bottom" => self
                 .structure(&[
                     ("color", nullable(color)),
@@ -323,6 +325,7 @@ impl Image {
                             | "border_end"
                             | "border_top"
                             | "border_bottom"
+                            | "text_style"
                     ) {
                         let ty = self.record_layout(key, Vec::new())?;
                         self.layouts.insert((origin, id), ty);
@@ -356,7 +359,6 @@ impl Image {
                                 | "inset"
                                 | "bg_image"
                                 | "slice"
-                                | "text_style"
                         )
                     {
                         let mut members = Vec::new();
@@ -401,7 +403,6 @@ impl Image {
                             | "file_picker"
                             | "bg_image"
                             | "slice"
-                            | "text_style"
                             | "params"
                     ) {
                         continue;
@@ -417,14 +418,6 @@ impl Image {
                             ("bg_image", "fit" | "repeat" | "sampling") => Some(TY_U64_ID),
                             ("bg_image", "slice") => infer(e),
                             ("slice", "top" | "bottom" | "start" | "end") => infer(e),
-                            ("text_style", "font_family") => Some(TY_STRING_ID),
-                            ("text_style", "font_size" | "letter_spacing") => Some(TY_LENGTH_ID),
-                            ("text_style", "font_weight") => Some(TY_INT_ID),
-                            ("text_style", "line_height") => Some(TY_RATIO_SCALE_ID),
-                            ("text_style", "font_style" | "font_numeric" | "overflow_wrap") => {
-                                Some(TY_U64_ID)
-                            }
-                            ("text_style", "lang") => infer(e).or(Some(TY_STRING_ID)),
                             (_, "color") => Some(TY_COLOR_ID),
                             (_, "inset") => Some(TY_BOOL_ID),
                             (_, "rotate") => Some(TY_ANGLE_ID),

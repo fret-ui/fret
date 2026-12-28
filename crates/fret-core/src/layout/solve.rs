@@ -33,7 +33,7 @@ use super::{CalcLengths, Direction, Display, ScrollMode, ViewportMetrics, calc, 
 use super::{RootSizing, UnitFlags};
 use crate::{
     NodeId, NodeKind,
-    runtime::{AxisSizing, ContainerTopology, LayoutNodeFlags, single_cell_track},
+    runtime::{AxisSizing, ContainerTopology, LayoutNodeFlags},
     semantics::{A11yChange, A11yChanges},
     tree::{
         DenseColumn, KindColumn, release_column,
@@ -1399,9 +1399,7 @@ impl Solve<'_> {
         let available = [input.available_space.width, input.available_space.height]
             .map(AvailableSpace::into_option);
         let mut axes = std::array::from_fn(|axis| {
-            let percent = size[axis].uses_percentage()
-                || [style.min_size.width, style.min_size.height][axis].uses_percentage()
-                || [style.max_size.width, style.max_size.height][axis].uses_percentage();
+            let percent = style.axis_uses_percentage(axis);
             let pending_fraction = main == Some(axis)
                 && style.flex_grow > 0.0
                 && !style.flex_basis.is_auto()
@@ -2038,11 +2036,12 @@ impl Solve<'_> {
             self.resolve_axis_dimensions(node, style, sizing, &constraints, &mut input);
         let dimensions = [style.size.width.dimension(), style.size.height.dimension()];
         let query_axes: [bool; 2] = std::array::from_fn(|axis| {
-            axes[axis]
-                && sizing[axis].map_or_else(
-                    || !dimensions[axis].is_auto() && !dimensions[axis].is_sizing_keyword(),
-                    |sizing| sizing != AxisSizing::Auto,
-                )
+            derived[axis]
+                || axes[axis]
+                    && sizing[axis].map_or_else(
+                        || !dimensions[axis].is_auto() && !dimensions[axis].is_sizing_keyword(),
+                        |sizing| sizing != AxisSizing::Auto,
+                    )
         });
         let settled = input.run_mode == RunMode::PerformLayout;
         if settled {
@@ -2110,15 +2109,16 @@ impl Solve<'_> {
             let stretched = [style.justify_self, style.align_self]
                 .map(|align| align.map(|align| align == taffy::AlignSelf::STRETCH));
             std::array::from_fn(|axis| {
-                single_cell_track(
-                    if self.split.is_lead(node) && axis == 0 {
-                        AxisSizing::SplitLead
-                    } else {
-                        sizing[axis].unwrap_or(fallback[axis])
-                    },
+                let axis_size = if self.split.is_lead(node) && axis == 0 {
+                    AxisSizing::SplitLead
+                } else {
+                    sizing[axis].unwrap_or(fallback[axis])
+                };
+                axis_size.cell_track(
                     parent_axes[axis],
                     stretched[axis].unwrap_or(parent_stretch[axis]),
                     derived[axis],
+                    |_| style.axis_uses_percentage(axis),
                 )
             })
         });

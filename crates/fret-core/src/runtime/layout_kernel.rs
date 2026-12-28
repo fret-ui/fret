@@ -270,40 +270,34 @@ pub fn single_cell_track(
     stretched: bool,
     derived_by_aspect_ratio: bool,
 ) -> &'static [TrackSize] {
-    use AxisSizing::*;
-    let extrinsic = match sizing {
-        SplitLead => return MINMAX_ZERO_FR1_TRACK_SLICE,
-        Fixed(length) | Calc(length) | Length(length) if !has_percent(length) => {
-            return MINMAX_ZERO_FR1_TRACK_SLICE;
-        }
-        Fixed(length) | Calc(length) | Length(length) => {
-            parent_axis_is_extrinsic || !has_percent(length)
-        }
-        Percent(_) => parent_axis_is_extrinsic,
-        Clamp { min, value, max } => {
-            parent_axis_is_extrinsic || ![min, value, max].into_iter().any(has_percent)
-        }
-        Fill => parent_axis_is_extrinsic,
-        Auto if derived_by_aspect_ratio => true,
-        Fr(_) | ClampFr { .. } => parent_axis_is_extrinsic,
-        Auto if stretched => parent_axis_is_extrinsic,
-        Auto | Fit | FlexFit(_) | BoundedFit { max: None, .. } => return AUTO_TRACK_SLICE,
-        ShrinkableFit { .. } | BoundedFit { max: Some(_), .. } => false,
-    };
-    if extrinsic {
-        MINMAX_ZERO_FR1_TRACK_SLICE
-    } else {
-        CLAMPED_FIT_TRACK_SLICE
-    }
-}
-
-fn has_percent(length: Length) -> bool {
-    // A legacy calc handle can include a percentage. The linking pass can classify it as
-    // extrinsic by providing an already resolved length.
-    matches!(length, Length::Percent(_) | Length::Calc(_))
+    // A standalone handle has no owning style to inspect. The solver supplies
+    // the actual dependency after projecting the style's calc table.
+    sizing.cell_track(
+        parent_axis_is_extrinsic,
+        stretched,
+        derived_by_aspect_ratio,
+        |length| matches!(length, Length::Percent(_) | Length::Calc(_)),
+    )
 }
 
 impl AxisSizing {
+    pub(crate) fn cell_track(
+        self,
+        parent: bool,
+        stretched: bool,
+        derived: bool,
+        has_percent: impl Fn(Length) -> bool,
+    ) -> &'static [TrackSize] {
+        use AxisSizing::*;
+        match self {
+            Auto if derived || stretched && parent => MINMAX_ZERO_FR1_TRACK_SLICE,
+            Auto if !stretched => AUTO_TRACK_SLICE,
+            Fit | FlexFit(_) | BoundedFit { max: None, .. } => AUTO_TRACK_SLICE,
+            _ if self.is_extrinsic(parent, has_percent) => MINMAX_ZERO_FR1_TRACK_SLICE,
+            _ => CLAMPED_FIT_TRACK_SLICE,
+        }
+    }
+
     pub(crate) fn lengths(self) -> impl Iterator<Item = Length> {
         use AxisSizing::*;
         match self {
@@ -396,6 +390,11 @@ pub(crate) fn project_axis_to_taffy(
             _ => (0.0, 0.0, Dimension::auto()),
         };
     } else {
+        // Flex has one cross-axis slot. For a column it receives logical X,
+        // just as a grid's justify-self does. Preserve flow-relative overrides.
+        if axis == LayoutAxis::X && main_axis == Some(LayoutAxis::Y) {
+            out.align_self = out.align_self.or(out.justify_self);
+        }
         let align = if main_axis.is_none() && axis == LayoutAxis::X {
             &mut out.justify_self
         } else {

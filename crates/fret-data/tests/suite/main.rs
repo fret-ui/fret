@@ -35,6 +35,8 @@ mod lexical_themes;
 mod linked_expr;
 mod local_actions;
 mod lowering;
+#[cfg(feature = "source")]
+mod lowering_contract_matrix;
 mod macros;
 mod motion;
 mod motion_impulses_wave2c;

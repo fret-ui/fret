@@ -35,6 +35,7 @@ pub(in crate::runtime) enum Input<'a> {
     PremultipliedColor([f32; 4]),
     Text(&'a str),
     TextRef(StrRef),
+    TextStyle(&'a TextStyleTokenSlots, &'a FretBundle),
     /// A host value. Records use ABI field order or `VmInputs::record_field`.
     /// An enum with a payload uses `[U64(discriminant), payload]`.
     Ui(&'a UiValue),
@@ -84,6 +85,13 @@ pub(super) const fn is_nullable(ty: u16) -> bool {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum SizeOperands {
+    Clamp([Register; 3]),
+    Min(Register, Register),
+    Max(Register, Register),
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Payload<'a> {
     Null,
     SecretNull,
@@ -96,7 +104,7 @@ pub(super) enum Payload<'a> {
     Color(ColorValue),
     Length(LengthValue),
     Size(SizeAtom),
-    SizeClamp([Register; 3]),
+    SizeClamp(SizeOperands),
     StoredSizeClamp(&'a [UiValue; 3]),
     Track(Track<'a>),
     Asset(u32),
@@ -150,6 +158,7 @@ impl Payload<'_> {
 pub(super) enum Collection<'a> {
     Ui(&'a UiValue),
     Stored(&'a [UiValue]),
+    TextStyle(&'a TextStyleTokenSlots, &'a FretBundle),
     Written {
         previous: Option<Register>,
         fields: [Option<(u16, Register)>; 2],
@@ -276,6 +285,11 @@ impl<'a> Scope<'a> {
         let inner = base(ty.inner);
         match value {
             Input::Bits(bits) => self.bits(ty, bits),
+            Input::TextStyle(style, image)
+                if self.is_kind(inner, NominalTypeKind::Struct) && self.count(inner)? == 9 =>
+            {
+                Ok(Payload::Collection(Collection::TextStyle(style, image)))
+            }
             Input::Color(color) if inner == TY_COLOR_ID => self.input_color(color),
             Input::InheritInk if inner == TY_COLOR_ID => Ok(Payload::InheritInk),
             Input::PremultipliedColor(rgba) if inner == TY_COLOR_ID => self.rgba(rgba),
@@ -454,7 +468,7 @@ impl<'a> Read<'_, 'a> {
             Collection::Written { len, .. } => Ok(len),
             Collection::Stored(values) => Ok(values.len()),
             Collection::Ui(UiValue::List(values)) => Ok(values.len()),
-            Collection::Ui(_) => Err(VmFault::Type),
+            Collection::Ui(_) | Collection::TextStyle(..) => Err(VmFault::Type),
         }?;
         if self
             .scope
@@ -487,6 +501,58 @@ impl<'a> Read<'_, 'a> {
                 return Err(VmFault::Type);
             };
             match collection {
+                Collection::TextStyle(style, image) => {
+                    if style.present_mask & (1 << ordinal) == 0 {
+                        return Err(VmFault::Bounds);
+                    }
+                    // Same sparse ordinals as the compiler's canonical TextStyle record.
+                    let keyword = |name: &str| Input::Bits(blake3_64(name.as_bytes()));
+                    let input = match ordinal {
+                        0 => Input::Text(
+                            image
+                                .font_family(style.font_family_id)
+                                .ok_or(VmFault::Bounds)?,
+                        ),
+                        1 | 6 if expected.id == TY_LENGTH_ID => {
+                            let parts = if ordinal == 1 {
+                                style.font_size_parts
+                            } else {
+                                style.letter_spacing_parts
+                            };
+                            let length =
+                                LengthValue::from_pool(image, parts).ok_or(VmFault::Bounds)?;
+                            return Ok(ValSlot::new(
+                                expected,
+                                Payload::Length(self.scope.length(length)?),
+                            ));
+                        }
+                        2 => Input::Bits(u64::from(style.font_weight)),
+                        3 => {
+                            Input::Bits(f64::from(f32::from_bits(style.line_height_bits)).to_bits())
+                        }
+                        4 => keyword(if style.font_style == 0 {
+                            "normal"
+                        } else {
+                            "italic"
+                        }),
+                        5 => keyword(if style.font_numeric == 0 {
+                            "proportional"
+                        } else {
+                            "tabular"
+                        }),
+                        7 => Input::Text(image.locale(style.locale_id).ok_or(VmFault::Bounds)?),
+                        8 => keyword(if style.overflow_wrap == 0 {
+                            "normal"
+                        } else {
+                            "anywhere"
+                        }),
+                        _ => return Err(VmFault::Type),
+                    };
+                    return Ok(ValSlot::new(
+                        expected,
+                        self.scope.input_value(expected, input)?,
+                    ));
+                }
                 Collection::Stored(values) => {
                     let value = values.get(ordinal).ok_or(VmFault::Bounds)?;
                     return Ok(ValSlot::new(
@@ -567,7 +633,7 @@ impl<'a> Read<'_, 'a> {
 
     pub(super) fn size_bounds(self, slot: ValSlot<'a>) -> VmResult<[ValSlot<'a>; 3]> {
         match slot.get()? {
-            Payload::SizeClamp([min, preferred, max]) => {
+            Payload::SizeClamp(operands) => {
                 let size = |reg| {
                     let slot = self.reg(reg)?;
                     match slot.get()? {
@@ -579,7 +645,24 @@ impl<'a> Read<'_, 'a> {
                         _ => Err(VmFault::Type),
                     }
                 };
-                Ok([size(min)?, size(preferred)?, size(max)?])
+                // Axis extents have a zero floor. Express extrema using the
+                // ordinary CSS clamp, with the parent basis still unresolved.
+                let ty = self.scope.ty(TY_SIZE_SPEC_ID)?;
+                let bound = |atom| ValSlot::new(ty, Payload::Size(atom));
+                Ok(match operands {
+                    SizeOperands::Clamp([min, preferred, max]) => {
+                        [size(min)?, size(preferred)?, size(max)?]
+                    }
+                    SizeOperands::Min(a, b) => [
+                        bound(SizeAtom::Length(LengthValue::Unit(
+                            super::LengthUnit::Px,
+                            0.0,
+                        ))),
+                        size(a)?,
+                        size(b)?,
+                    ],
+                    SizeOperands::Max(a, b) => [size(a)?, size(b)?, bound(SizeAtom::Unbounded)],
+                })
             }
             Payload::StoredSizeClamp(bounds) => {
                 let [min, preferred, max] = bounds;
@@ -719,18 +802,19 @@ impl<'a> ValueRef<'a> {
     }
 
     pub(in crate::runtime) fn as_size(self) -> Option<SizeValue> {
-        match self.public()? {
-            Payload::Size(v) => Some(SizeValue::Simple(v)),
+        self.decode_size().ok()
+    }
+
+    fn decode_size(self) -> VmResult<SizeValue> {
+        match self.public().ok_or(VmFault::Type)? {
+            Payload::Length(v) => Ok(SizeValue::Simple(SizeAtom::Length(v))),
+            Payload::Size(v) => v.try_into(),
             Payload::SizeClamp(_) | Payload::StoredSizeClamp(_) => {
-                let [min, preferred, max] = self.read.size_bounds(self.slot).ok()?;
+                let [min, preferred, max] = self.read.size_bounds(self.slot)?;
                 let atom = super::scalar::size_atom;
-                Some(SizeValue::Clamp {
-                    min: atom(min).ok()?,
-                    preferred: atom(preferred).ok()?,
-                    max: atom(max).ok()?,
-                })
+                [atom(min)?, atom(preferred)?, atom(max)?].try_into()
             }
-            _ => None,
+            _ => Err(VmFault::Type),
         }
     }
 
