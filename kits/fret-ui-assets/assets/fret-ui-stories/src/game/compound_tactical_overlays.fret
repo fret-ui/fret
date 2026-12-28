@@ -1,6 +1,6 @@
 // fret-story {"schema": 1, "title": "Relay siege · split-screen tactics", "symbols": ["PauseMenuShellRoot", "PauseMenuShellScrim", "PauseMenuShellPanel", "PauseMenuShellTitle", "PauseMenuShellStatus", "PauseMenuShellActions", "PauseMenuShellHints", "ObjectiveBannerRoot", "ObjectiveBannerHeading", "ObjectiveBannerBody", "ObjectiveBannerProgress", "ScoreboardRoot", "ScoreboardHeading", "ScoreboardTeamSection", "ScoreboardRow", "ScoreboardCell", "DeathRecapRoot", "DeathRecapBreakdown", "DeathRecapRow", "DeathRecapRespawn", "StatDiffCardRoot", "StatDiffCardHeading", "StatDiffCardRow", "StatDiffCardValue", "StatDiffCardDelta", "TurnTimelineRoot", "TurnTimelineUnit", "TurnTimelinePortrait", "TurnTimelineIndicator", "PromptLegendRoot", "PromptLegendBinding", "PromptLegendKeycap", "PromptLegendLabel", "WorldMarkerPinRoot", "WorldMarkerPinGlyph", "WorldMarkerPinLabel", "WorldMarkerPinDistance"], "viewport": [1920, 1080]}
 @fret(1)
-@story("game.compound-g2")
+@story("game.compound-tactical-overlays")
 
 import {
     PauseMenuShellRoot,

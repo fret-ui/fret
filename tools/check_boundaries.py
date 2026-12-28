@@ -1348,6 +1348,181 @@ def check_official_library_facades(errors: list[str]) -> None:
                     errors.append(f"{relative}: [exports] entry {subpath!r} must resolve to {module!r}")
 
 
+USER_FACING_JARGON_TEXT = re.compile(
+    r"(?:"
+    r"\b[Pp]lan\s+\d+\b"
+    r"|\b[Ww]ave\s+(?:[A-Z](?:\d+[A-Za-z0-9._-]*|[._-][A-Za-z0-9]+)?(?![a-z])|[a-z]\d+|\d+[A-Za-z0-9._-]*)\b"
+    r"|(?<![A-Za-z0-9])compound[-_](?:wave[-_][A-Za-z0-9]+|[sgSG]\d+)(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-zA-Z]\d*|\d+)|plan[-_]?\d+)(?![A-Za-z0-9])"
+    r")"
+)
+USER_FACING_JARGON_STORY_ID = re.compile(
+    r"(?:"
+    r"compound[-_](?:wave[-_][A-Za-z0-9]+|[sg]\d+)"
+    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-z]\d*|\d+)|plan[-_]?\d+|[sg]\d+)(?![A-Za-z0-9])"
+    r")",
+    re.IGNORECASE,
+)
+USER_FACING_JARGON_PATH = re.compile(
+    r"(?:"
+    r"compound[-_](?:wave[-_][A-Za-z0-9]+|[sg]\d+)"
+    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-z]\d*|\d+)|plan[-_]?\d+)(?![A-Za-z0-9])"
+    r")",
+    re.IGNORECASE,
+)
+USER_FACING_JARGON_EXPORT = re.compile(
+    r"(?:"
+    r"Compound(?:Wave[A-Z0-9][A-Za-z0-9]*|[SG]\d+\b)"
+    r"|(?:^|(?<=[a-z_]))(?:Plan\d+|Wave(?:[A-Z]\d*|\d+))(?=$|[A-Z_])"
+    r"|(?<![A-Za-z0-9])(?:wave[-_](?:[a-zA-Z]\d*|\d+)|plan[-_]?\d+)(?![A-Za-z0-9])"
+    r")"
+)
+FRET_EXPORT_DECL_KINDS = {"component", "skin", "tokens", "struct", "enum", "theme", "fn"}
+
+
+def _is_user_facing_fret_path(rel: Path) -> bool:
+    if rel.suffix != ".fret":
+        return False
+    return rel.parts[:1] in {("registries",), ("examples",)} or rel.parts[:2] == ("site", "demos")
+
+
+def _fret_string_content(token: str) -> str | None:
+    if token.startswith('"') and token.endswith('"') and len(token) >= 2:
+        return token[1:-1]
+    if token.startswith('f"') and token.endswith('"') and len(token) >= 3:
+        return token[2:-1]
+    if token.startswith("r") and '"' in token:
+        first = token.index('"')
+        hashes = token[1:first]
+        suffix = '"' + hashes
+        if all(ch == "#" for ch in hashes) and token.endswith(suffix) and len(token) > first + len(suffix):
+            return token[first + 1:-len(suffix)]
+    return None
+
+
+def _exported_fret_symbols(tokens: list[str], groups: dict[int, int]) -> Iterator[tuple[int, str]]:
+    for index in ungrouped_indices(groups, 0, len(tokens)):
+        if tokens[index] != "export":
+            continue
+        cursor = index + 1
+        if tokens[cursor:cursor + 1] == ["("] and cursor in groups:
+            cursor = groups[cursor] + 1
+        if cursor >= len(tokens):
+            continue
+        kind = tokens[cursor]
+        if kind in FRET_EXPORT_DECL_KINDS and cursor + 1 < len(tokens):
+            name = tokens[cursor + 1]
+            if name.isidentifier():
+                yield cursor + 1, name
+            continue
+        if kind == "import":
+            cursor += 1
+            if cursor >= len(tokens):
+                continue
+        if tokens[cursor] == "{" and cursor in groups:
+            for left, right in fret_arguments(tokens, groups, cursor):
+                item_tokens = tokens[left:right]
+                if not item_tokens:
+                    continue
+                if "as" in item_tokens:
+                    as_pos = item_tokens.index("as")
+                    if as_pos + 1 < len(item_tokens) and item_tokens[as_pos + 1].isidentifier():
+                        yield left + as_pos + 1, item_tokens[as_pos + 1]
+                elif item_tokens[0].isidentifier():
+                    yield left, item_tokens[0]
+
+
+def check_user_facing_naming(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """Enforce product-domain naming on user-facing Fret files and registry manifests."""
+    for path, source in sorted(sources.items()):
+        if not path.is_relative_to(ROOT):
+            continue
+        rel = path.relative_to(ROOT)
+        rel_posix = rel.as_posix()
+
+        if rel.parts[:1] == ("registries",) and rel.name == "fret.toml":
+            try:
+                manifest = tomllib.loads(source)
+            except tomllib.TOMLDecodeError:
+                continue
+            exports = manifest.get("exports")
+            if isinstance(exports, dict):
+                for subpath, target in sorted(exports.items()):
+                    for candidate in (subpath, target if isinstance(target, str) else ""):
+                        if match := USER_FACING_JARGON_PATH.search(candidate):
+                            errors.append(
+                                f"{rel_posix}: internal planning label {match.group(0)!r} in [exports] entry "
+                                f"{subpath!r}; use a product-domain name"
+                            )
+                            break
+            continue
+
+        if not _is_user_facing_fret_path(rel):
+            continue
+
+        if match := USER_FACING_JARGON_PATH.search(rel_posix):
+            errors.append(
+                f"{rel_posix}: internal planning label {match.group(0)!r} in filename; "
+                "use a product-domain filename"
+            )
+
+        for lineno, line in enumerate(source.splitlines(), start=1):
+            stripped = line.lstrip()
+            if not stripped.startswith("// fret-story "):
+                continue
+            payload = stripped.removeprefix("// fret-story ").strip()
+            try:
+                meta = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(meta, dict):
+                title = meta.get("title")
+                if isinstance(title, str) and (match := USER_FACING_JARGON_TEXT.search(title)):
+                    errors.append(
+                        f"{rel_posix}:{lineno}: internal planning label {match.group(0)!r} in "
+                        f"// fret-story title {title!r}; use product-domain copy"
+                    )
+
+        lexed = list(source_tokens(source, FRET_TOKEN))
+        tokens = [token for token, _ in lexed]
+        groups = rust_groups(tokens)
+        newlines = [match.start() for match in re.finditer("\n", source)]
+
+        def line_of(token_index: int) -> int:
+            return bisect_right(newlines, lexed[token_index][1]) + 1
+
+        story_id_token_indices: set[int] = set()
+        for index in range(len(tokens) - 3):
+            if tokens[index:index + 3] == ["@", "story", "("]:
+                content = _fret_string_content(tokens[index + 3])
+                if content is not None:
+                    story_id_token_indices.add(index + 3)
+                    if match := USER_FACING_JARGON_STORY_ID.search(content):
+                        errors.append(
+                            f"{rel_posix}:{line_of(index + 3)}: internal planning label {match.group(0)!r} "
+                            f"in @story({content!r}); use a product-domain story ID"
+                        )
+
+        for index, name in _exported_fret_symbols(tokens, groups):
+            if match := USER_FACING_JARGON_EXPORT.search(name):
+                errors.append(
+                    f"{rel_posix}:{line_of(index)}: internal planning label {match.group(0)!r} "
+                    f"in exported symbol {name!r}; use a product-domain export name"
+                )
+
+        for index, token in enumerate(tokens):
+            if index in story_id_token_indices:
+                continue
+            content = _fret_string_content(token)
+            if content is None:
+                continue
+            if match := USER_FACING_JARGON_TEXT.search(content):
+                errors.append(
+                    f"{rel_posix}:{line_of(index)}: internal planning label {match.group(0)!r} "
+                    f"in string literal {token}; use product-domain copy or identifiers"
+                )
+
+
 def in_families(name: str, families: set[str]) -> bool:
     name = name.replace("_", "-")
     return any(name == family or name.startswith(f"{family}-") for family in families)
@@ -5762,6 +5937,7 @@ def main() -> int:
     check_official_library_externs(errors)
     legacy_sources = collect_legacy_sources(files)
     check_official_registry_sources(legacy_sources, errors)
+    check_user_facing_naming(legacy_sources, errors)
     check_hardened_seams(legacy_sources, errors)
     check_public_structs(legacy_sources, errors)
     check_public_dependency_types(legacy_sources, errors)

@@ -197,6 +197,19 @@ pub(super) struct StoryHeader {
     pub fixture: Option<StoryFixture>,
 }
 
+/// How the Gallery stage hosts a mounted story.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StoryHost {
+    /// Document-flow stories size to their natural content height and rely on
+    /// the Gallery stage's outer vertical `scroll_view`.
+    Document,
+    /// Viewport-owning stories manage their own bounded layout or primary
+    /// vertical scroll area and must not be nested inside an outer Gallery
+    /// `scroll_view` where double-scrolling or `overscroll: .contain` can trap
+    /// wheel input.
+    Viewport,
+}
+
 #[derive(Clone)]
 #[cfg_attr(test, derive(PartialEq))]
 pub(super) struct Story {
@@ -205,6 +218,35 @@ pub(super) struct Story {
 }
 
 impl Story {
+    pub(super) fn host(&self) -> StoryHost {
+        if self.header.fixture == Some(StoryFixture::StudioWorkspace)
+            || matches!(
+                self.header.id.as_str(),
+                // Stories whose root is a full-viewport vertical `scroll_view`:
+                "app.craft"
+                    | "game.combat-and-rpg"
+                    | "game.hud-kit-suite"
+                    | "studio.canvas_workspace"
+                    // Viewport-filling (`h: 1fr` / `h: 100%` / `size: .fill`), fullscreen HUD/overlay,
+                    // or internal-scroll workbench shells:
+                    | "app.app-shell"
+                    | "app.export-preview"
+                    | "app.list-detail"
+                    | "app.preferences-workbench"
+                    | "game.compound-combat-hud"
+                    | "game.compound-tactical-overlays"
+                    | "game.transition-curtain"
+                    | "studio.code-editor"
+                    | "studio.compound-material-workbench"
+                    | "studio.compound-scene-workbench"
+            )
+        {
+            StoryHost::Viewport
+        } else {
+            StoryHost::Document
+        }
+    }
+
     pub(super) fn seed(&self, store: &mut DataStore) -> Result<()> {
         if let Some(fixture) = self.header.fixture {
             fixture.seed(store);

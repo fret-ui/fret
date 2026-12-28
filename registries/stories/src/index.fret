@@ -9,19 +9,21 @@ export { Story as AppCompoundCarousel } from "./app/compound_carousel.fret"
 
 export { Story as AppCompoundChoices } from "./app/compound_choices.fret"
 
+export { Story as AppCompoundCommandAndTable } from "./app/compound_command_and_table.fret"
+
+export {
+    Story as AppCompoundDisclosureAndSelection,
+} from "./app/compound_disclosure_and_selection.fret"
+
 export { Story as AppCompoundMenus } from "./app/compound_menus.fret"
 
 export { Story as AppCompoundOverlays } from "./app/compound_overlays.fret"
 
 export { Story as AppCompoundPopovers } from "./app/compound_popovers.fret"
 
+export { Story as AppCompoundReleaseConsole } from "./app/compound_release_console.fret"
+
 export { Story as AppCompoundSortable } from "./app/compound_sortable.fret"
-
-export { Story as AppCompoundWaveD } from "./app/compound_wave_d.fret"
-
-export { Story as AppCompoundWaveE1 } from "./app/compound_wave_e1.fret"
-
-export { Story as AppCompoundWaveE2 } from "./app/compound_wave_e2.fret"
 
 export { Story as AppControls } from "./app/controls.fret"
 
@@ -54,9 +56,9 @@ export { Story as Coexistence } from "./coexistence.fret"
 
 export { Story as GameCombatAndRpg } from "./game/combat_and_rpg.fret"
 
-export { Story as GameCompoundG1 } from "./game/compound_g1.fret"
+export { Story as GameCompoundCombatHud } from "./game/compound_combat_hud.fret"
 
-export { Story as GameCompoundG2 } from "./game/compound_g2.fret"
+export { Story as GameCompoundTacticalOverlays } from "./game/compound_tactical_overlays.fret"
 
 export { Story as GameHudKitSuite } from "./game/hud_kit_suite.fret"
 
@@ -72,9 +74,9 @@ export { Story as StudioCanvasWorkspace } from "./studio/canvas_workspace.fret"
 
 export { Story as StudioCodeEditor } from "./studio/code_editor.fret"
 
-export { Story as StudioCompoundS1 } from "./studio/compound_s1.fret"
+export { Story as StudioCompoundMaterialWorkbench } from "./studio/compound_material_workbench.fret"
 
-export { Story as StudioCompoundS2 } from "./studio/compound_s2.fret"
+export { Story as StudioCompoundSceneWorkbench } from "./studio/compound_scene_workbench.fret"
 
 export { Story as StudioEditors } from "./studio/editors.fret"
 

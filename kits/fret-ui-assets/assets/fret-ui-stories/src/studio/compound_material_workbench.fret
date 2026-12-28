@@ -2,7 +2,7 @@
 @fret(1)
 import { active_chord_prefix } from "@fret_ui/app/core"
 
-@story("studio.compound-s2")
+@story("studio.compound-material-workbench")
 
 import "@fret_ui/studio" as studio
 
@@ -14,15 +14,15 @@ export {
     studio_high_contrast as high_contrast,
 } from "@fret_ui/studio"
 
-extern readonly logs: VirtualAdapter<studio::LogEntry>? = "studio.s2.logs"
+extern readonly logs: VirtualAdapter<studio::LogEntry>? = "studio.material_workbench.logs"
 
 // The host publishes the same bounded rows as the virtual window and can
 // resolve a controlled selection outside it without scanning the full log.
-extern readonly log_window: List<studio::LogEntry>? = "studio.s2.log_window"
+extern readonly log_window: List<studio::LogEntry>? = "studio.material_workbench.log_window"
 
-extern readonly log_selection: studio::VirtualLogEntry? = "studio.s2.log_selection"
+extern readonly log_selection: studio::VirtualLogEntry? = "studio.material_workbench.log_selection"
 
-extern readonly prefix: String? = "studio.s2.chord"
+extern readonly prefix: String? = "studio.material_workbench.chord"
 
 tokens Glazes {
     celadon: Color = #3fb79f
@@ -219,7 +219,7 @@ export component Story() {
         hex_sdr_preview: true,
         plane_color: #ff6138,
     }
-    // Plan 85 reference snapshot for hosts without Inspector. Linear foreground
+    // Reference HDR color snapshot for hosts without Inspector. Linear foreground
     // (2, 0.24, 0.08, 0.8) over opaque (0.01, 0.01, 0.01), at +1 EV.
     // An attached ColorPickerController replaces the entire projection.
     state wide: studio::WideColorView = {

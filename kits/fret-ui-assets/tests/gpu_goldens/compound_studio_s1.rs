@@ -32,8 +32,9 @@ fn capture(ui: &FretTester, size: [u32; 2]) -> RgbaImage {
 
 #[test]
 fn workbench_palettes_and_narrow_inspector() {
-    let story = include_str!("../../assets/fret-ui-stories/src/studio/compound_s1.fret")
-        .replace("@story(\"studio.compound-s1\")", "");
+    let story =
+        include_str!("../../assets/fret-ui-stories/src/studio/compound_scene_workbench.fret")
+            .replace("@story(\"studio.compound-scene-workbench\")", "");
     for (theme, filename) in [
         ("studio_dark", "s1-studio-dark.png"),
         ("studio_light", "s1-studio-light.png"),

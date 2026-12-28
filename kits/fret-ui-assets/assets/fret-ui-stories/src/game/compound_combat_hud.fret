@@ -1,6 +1,6 @@
 // fret-story {"schema": 1, "title": "Emberwatch · raid HUD", "symbols": ["AuraStripRoot","AuraStripBadge","AuraStripIcon","AuraStripStacks","AuraStripTimer","AuraStripOverflow","CastBarRoot","CastBarIcon","CastBarLabel","CastBarTrack","CastBarFill","CastBarTick","CombatVitalsRoot","CombatVitalsResource","CombatVitalsReadout","CombatVitalsFill","CombatVitalsTrail","CombatVitalsTrack","InventoryGridRoot","InventoryGridCells","InventoryGridDetails","InventoryGridTransfer","PartyFrameRoot","PartyFrameMember","PartyFrameName","PartyFrameBadges","PartyFrameVitals","ItemSlotRoot","ItemSlotFace","ItemSlotArt","ItemSlotRarity","ItemSlotQuantity","ItemSlotCooldown","ItemSlotOverlay","ItemSlotTransferTarget"], "viewport": [1920, 1080]}
 @fret(1)
-@story("game.compound-g1")
+@story("game.compound-combat-hud")
 
 import "@fret_ui/game" as game
 

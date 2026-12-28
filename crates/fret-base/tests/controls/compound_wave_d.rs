@@ -3257,18 +3257,22 @@ fn compound_wave_d_story_mounts_and_closes_billing_tab() {
 name = "compound_wave_d_story_host"
 version = "1.0.0"
 role = "app"
-entry = "src/app/compound_wave_d.fret"
+entry = "src/app/compound_disclosure_and_selection.fret"
 
 [dependencies]
 "@fret_ui/app" = { path = "../registries/fret-ui-app" }
 "@fret_ui/icons" = { path = "../registries/fret-ui-icons" }
 "#;
-    let story_bytes =
-        std::fs::read(workspace.join("registries/stories/src/app/compound_wave_d.fret"))
-            .expect("read compound_wave_d.fret");
+    let story_bytes = std::fs::read(
+        workspace.join("registries/stories/src/app/compound_disclosure_and_selection.fret"),
+    )
+    .expect("read compound_disclosure_and_selection.fret");
     let mut files = vec![
         ("test/fret.toml".into(), manifest.as_bytes().to_vec()),
-        ("test/src/app/compound_wave_d.fret".into(), story_bytes),
+        (
+            "test/src/app/compound_disclosure_and_selection.fret".into(),
+            story_bytes,
+        ),
     ];
     let themes_dir = workspace.join("registries/stories/src/app/support/themes");
     for entry in std::fs::read_dir(&themes_dir).expect("read story support themes") {

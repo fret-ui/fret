@@ -28,7 +28,7 @@ fn settle(ui: &mut FretTester) {
 fn mount(theme: &str, direction: Direction) -> FretTester {
     let source = format!(
         r#"@fret(1)
-import {{ Story }} from "@fret_ui/stories/game/compound_g2.fret"
+import {{ Story }} from "@fret_ui/stories/game/compound_tactical_overlays.fret"
 import {{ {theme} }} from "@fret_ui/game"
 export component Scene() {{ stack(w: 100vw, h: 100vh) @theme(apply: {theme}) {{ Story() }} }}"#
     );

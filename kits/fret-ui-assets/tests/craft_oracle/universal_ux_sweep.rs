@@ -257,7 +257,7 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
     // Studio DCC Polish (Plan 94-Part-2)
     // =========================================================================
     LegacyDefectTicket {
-        story_id: "studio.compound-s1",
+        story_id: "studio.compound-scene-workbench",
         modes: &[SweepMode::Light, SweepMode::Dark, SweepMode::TextScale2x],
         kind: TicketKind::DualFocus,
         triggers: &["keyboard-tab-1", "keyboard-tab-2", "keyboard-tab-3"],
@@ -267,7 +267,7 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
         reason: "StudioScrollArea mirrors viewport focus_visible onto studio_scroll_area_focus while an inner TreeOutliner button holds focus, painting two 2dp focus rings simultaneously",
     },
     LegacyDefectTicket {
-        story_id: "studio.compound-s1",
+        story_id: "studio.compound-scene-workbench",
         modes: &[SweepMode::HighContrast],
         kind: TicketKind::LowTextContrast,
         triggers: &["initial-mount"],
@@ -571,7 +571,7 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
         reason: "App Popover popup_enter animates opacity 0.0 -> 1.0",
     },
     LegacyDefectTicket {
-        story_id: "app.compound-wave-e1",
+        story_id: "app.compound-command-and-table",
         modes: NON_HC_MODES,
         kind: TicketKind::TranslucentOverlayEnter,
         triggers: &["Button(\"Command Palette\")"],
@@ -743,7 +743,7 @@ const KNOWN_LEGACY_DEFECTS: &[LegacyDefectTicket] = &[
     // Game HUD Overlay Motion & 2x Scale Reflow (Plan 92 / Game HUD follow-up)
     // =========================================================================
     LegacyDefectTicket {
-        story_id: "game.compound-g2",
+        story_id: "game.compound-tactical-overlays",
         modes: NON_HC_MODES,
         kind: TicketKind::TranslucentOverlayEnter,
         triggers: &["Button(\"Pause mission\")"],
@@ -952,7 +952,7 @@ fn mount_story_mode(module: Arc<CompiledModule>, story: &Story<'_>, mode: SweepM
         });
     let input_roles = if matches!(
         story.header.id.as_str(),
-        "game.hud-kit-suite" | "game.compound-g2"
+        "game.hud-kit-suite" | "game.compound-tactical-overlays"
     ) {
         vec![("player_two".into(), SeatId(1))]
     } else {

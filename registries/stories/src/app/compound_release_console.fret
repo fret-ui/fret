@@ -1,6 +1,6 @@
-// fret-story {"schema": 1, "title": "Compound App primitives wave E2", "symbols": ["SidebarProvider", "Sidebar", "SidebarHeader", "SidebarContent", "SidebarFooter", "SidebarGroup", "SidebarGroupLabel", "SidebarMenu", "SidebarMenuItem", "SidebarMenuButton", "SidebarTrigger", "SidebarInset", "FieldRoot", "FieldLabel", "FieldDescription", "FieldError", "FieldContent", "FieldSeparator", "InputGroup", "InputGroupAddon", "InputGroupButton", "InputGroupText", "InputGroupInput", "BreadcrumbRoot", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbPage", "BreadcrumbSeparator", "BreadcrumbEllipsis", "PaginationRoot", "PaginationContent", "PaginationItem", "PaginationLink", "PaginationPrevious", "PaginationNext", "PaginationEllipsis", "CheckboxGroupRoot", "CheckboxGroupSelectAll", "CheckboxGroupItem", "SegmentedControlRoot", "SegmentedControlItem", "AlertRoot", "AlertTitle", "AlertDescription", "AlertAction", "EmptyRoot", "EmptyHeader", "EmptyMedia", "EmptyTitle", "EmptyDescription", "EmptyContent", "StepperRoot", "StepperItem", "StepperTrigger", "StepperIndicator", "StepperTitle", "StepperDescription", "StepperSeparator", "AvatarRoot", "AvatarImage", "AvatarFallback", "AvatarBadge", "AvatarGroup"], "viewport": [1120, 820]}
+// fret-story {"schema": 1, "title": "Compound release console", "symbols": ["SidebarProvider", "Sidebar", "SidebarHeader", "SidebarContent", "SidebarFooter", "SidebarGroup", "SidebarGroupLabel", "SidebarMenu", "SidebarMenuItem", "SidebarMenuButton", "SidebarTrigger", "SidebarInset", "FieldRoot", "FieldLabel", "FieldDescription", "FieldError", "FieldContent", "FieldSeparator", "InputGroup", "InputGroupAddon", "InputGroupButton", "InputGroupText", "InputGroupInput", "BreadcrumbRoot", "BreadcrumbList", "BreadcrumbItem", "BreadcrumbLink", "BreadcrumbPage", "BreadcrumbSeparator", "BreadcrumbEllipsis", "PaginationRoot", "PaginationContent", "PaginationItem", "PaginationLink", "PaginationPrevious", "PaginationNext", "PaginationEllipsis", "CheckboxGroupRoot", "CheckboxGroupSelectAll", "CheckboxGroupItem", "SegmentedControlRoot", "SegmentedControlItem", "AlertRoot", "AlertTitle", "AlertDescription", "AlertAction", "EmptyRoot", "EmptyHeader", "EmptyMedia", "EmptyTitle", "EmptyDescription", "EmptyContent", "StepperRoot", "StepperItem", "StepperTrigger", "StepperIndicator", "StepperTitle", "StepperDescription", "StepperSeparator", "AvatarRoot", "AvatarImage", "AvatarFallback", "AvatarBadge", "AvatarGroup"], "viewport": [1120, 820]}
 @fret(1)
-@story("app.compound-wave-e2")
+@story("app.compound-release-console")
 
 import "@fret_ui/app" as app
 
@@ -41,12 +41,12 @@ export component Story() {
         text_style: $app::AppTokens.font.body,
     ) {
         app::SidebarProvider(
-            key: "wave_e2_provider",
+            key: "release_console_provider",
             collapsed: sidebar_collapsed,
             variant: .Inset,
             h: 1fr,
         ) {
-            app::Sidebar(key: "wave_e2_sidebar", label: "Workspace") {
+            app::Sidebar(key: "release_console_sidebar", label: "Workspace") {
                 app::SidebarHeader() {
                     row(w: 100%, align_y: .center, distribute: .space_between, gap: 8dp) {
                         if !sidebar_collapsed {
@@ -58,7 +58,7 @@ export component Story() {
                                 selectable: false,
                             )
                         }
-                        app::SidebarTrigger(key: "wave_e2_sidebar_toggle") {
+                        app::SidebarTrigger(key: "release_console_sidebar_toggle") {
                             on activate => emit write_intent(sidebar_collapsed, !sidebar_collapsed)
                         }
                     }
@@ -122,7 +122,7 @@ export component Story() {
                     }
                 }
             }
-            app::SidebarInset(key: "wave_e2_inset") {
+            app::SidebarInset(key: "release_console_inset") {
                 scroll_view(w: 100%, h: clamp(0dp, 1fr, 100vh), axis: .y, overscroll: .contain) {
                     col(w: 100%, h: .fit, pad: 16dp, gap: 16dp) {
                         row(w: 100%, align_y: .center, distribute: .space_between, gap: 12dp) {

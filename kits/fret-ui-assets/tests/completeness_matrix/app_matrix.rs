@@ -65,15 +65,15 @@ fn app_bidirectional_exported_catalog_is_complete() {
             (1040.0, 720.0),
         ),
         (
-            "@fret_ui/stories/src/app/compound_wave_d.fret",
+            "@fret_ui/stories/src/app/compound_disclosure_and_selection.fret",
             (980.0, 680.0),
         ),
         (
-            "@fret_ui/stories/src/app/compound_wave_e1.fret",
+            "@fret_ui/stories/src/app/compound_command_and_table.fret",
             (1120.0, 820.0),
         ),
         (
-            "@fret_ui/stories/src/app/compound_wave_e2.fret",
+            "@fret_ui/stories/src/app/compound_release_console.fret",
             (1120.0, 820.0),
         ),
     ] {

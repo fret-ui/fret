@@ -1,6 +1,6 @@
 // fret-story {"schema": 1, "title": "Compound tabs, accordion, collapsible, toggle group, and radio group", "symbols": ["TabsRoot", "TabsList", "TabsTrigger", "TabsContent", "TabsIndicator", "TabsClose", "TabsScrollArea", "AccordionRoot", "AccordionSection", "AccordionTrigger", "AccordionContent", "CollapsibleRoot", "CollapsibleTrigger", "CollapsibleContent", "ToggleGroupRoot", "ToggleGroupItem", "ToggleGroupSeparator", "RadioGroupRoot", "RadioGroupItem", "RadioGroupIndicator", "RadioGroupLabel"], "viewport": [980, 680]}
 @fret(1)
-@story("app.compound-wave-d")
+@story("app.compound-disclosure-and-selection")
 
 import "@fret_ui/app" as app
 

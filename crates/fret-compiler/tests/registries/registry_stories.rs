@@ -282,9 +282,9 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "app/compound_wave_d.fret",
-        id: "app.compound-wave-d",
-        alias: "AppCompoundWaveD",
+        path: "app/compound_disclosure_and_selection.fret",
+        id: "app.compound-disclosure-and-selection",
+        alias: "AppCompoundDisclosureAndSelection",
         title: "Compound tabs, accordion, collapsible, toggle group, and radio group",
         symbols: &[
             "TabsRoot",
@@ -313,10 +313,10 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "app/compound_wave_e1.fret",
-        id: "app.compound-wave-e1",
-        alias: "AppCompoundWaveE1",
-        title: "Compound Card, Command, and Table primitives wave E1",
+        path: "app/compound_command_and_table.fret",
+        id: "app.compound-command-and-table",
+        alias: "AppCompoundCommandAndTable",
+        title: "Compound Card, Command, and Table primitives",
         symbols: &[
             "CardRoot",
             "CardHeader",
@@ -352,10 +352,10 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "app/compound_wave_e2.fret",
-        id: "app.compound-wave-e2",
-        alias: "AppCompoundWaveE2",
-        title: "Compound App primitives wave E2",
+        path: "app/compound_release_console.fret",
+        id: "app.compound-release-console",
+        alias: "AppCompoundReleaseConsole",
+        title: "Compound release console",
         symbols: &[
             "SidebarProvider",
             "Sidebar",
@@ -690,9 +690,9 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "game/compound_g1.fret",
-        id: "game.compound-g1",
-        alias: "GameCompoundG1",
+        path: "game/compound_combat_hud.fret",
+        id: "game.compound-combat-hud",
+        alias: "GameCompoundCombatHud",
         title: "Emberwatch · raid HUD",
         symbols: &[
             "AuraStripRoot",
@@ -735,9 +735,9 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "game/compound_g2.fret",
-        id: "game.compound-g2",
-        alias: "GameCompoundG2",
+        path: "game/compound_tactical_overlays.fret",
+        id: "game.compound-tactical-overlays",
+        alias: "GameCompoundTacticalOverlays",
         title: "Relay siege · split-screen tactics",
         symbols: &[
             "PauseMenuShellRoot",
@@ -906,9 +906,9 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "studio/compound_s1.fret",
-        id: "studio.compound-s1",
-        alias: "StudioCompoundS1",
+        path: "studio/compound_scene_workbench.fret",
+        id: "studio.compound-scene-workbench",
+        alias: "StudioCompoundSceneWorkbench",
         title: "Orbital scene workbench",
         symbols: &[
             "ContextMenuPopupRoot",
@@ -955,9 +955,9 @@ const STORIES: [Story; 42] = [
         fixture: None,
     },
     Story {
-        path: "studio/compound_s2.fret",
-        id: "studio.compound-s2",
-        alias: "StudioCompoundS2",
+        path: "studio/compound_material_workbench.fret",
+        id: "studio.compound-material-workbench",
+        alias: "StudioCompoundMaterialWorkbench",
         title: "Studio material and asset workbench",
         symbols: &[
             "AssetGridRoot",

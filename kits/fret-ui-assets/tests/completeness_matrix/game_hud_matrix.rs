@@ -32,13 +32,13 @@ fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
 
     for (uri, viewport, is_game, is_hud) in [
         (
-            "@fret_ui/stories/src/game/compound_g1.fret",
+            "@fret_ui/stories/src/game/compound_combat_hud.fret",
             (1920.0, 1080.0),
             true,
             false,
         ),
         (
-            "@fret_ui/stories/src/game/compound_g2.fret",
+            "@fret_ui/stories/src/game/compound_tactical_overlays.fret",
             (1920.0, 1080.0),
             true,
             false,
@@ -80,12 +80,13 @@ fn game_and_hud_bidirectional_exported_catalogs_are_complete() {
             true,
         ),
     ] {
-        let roles: &[(&str, SeatId)] =
-            if uri.ends_with("hud_kit_suite.fret") || uri.ends_with("compound_g2.fret") {
-                &[("player_two", SeatId(1))]
-            } else {
-                &[]
-            };
+        let roles: &[(&str, SeatId)] = if uri.ends_with("hud_kit_suite.fret")
+            || uri.ends_with("compound_tactical_overlays.fret")
+        {
+            &[("player_two", SeatId(1))]
+        } else {
+            &[]
+        };
         if is_game {
             game_cov.mount_and_record_story_with_roles(uri, viewport, roles);
         }
@@ -965,7 +966,7 @@ export component Scene() {
 #[test]
 fn g1_story_mounts_each_family_and_rejects_both_sealed_directions() {
     let source = r#"@fret(1)
-import { RaidHud } from "@fret_ui/stories/game/compound_g1.fret"
+import { RaidHud } from "@fret_ui/stories/game/compound_combat_hud.fret"
 export component Scene() { RaidHud() }
 "#;
     let mut ui = SceneBuilder::new(source, [1920, 1080])

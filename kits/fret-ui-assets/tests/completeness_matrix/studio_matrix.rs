@@ -30,7 +30,7 @@ fn studio_bidirectional_exported_catalog_is_complete() {
 
     for (uri, viewport) in [
         (
-            "@fret_ui/stories/src/studio/compound_s1.fret",
+            "@fret_ui/stories/src/studio/compound_scene_workbench.fret",
             (1440.0, 960.0),
         ),
         (
@@ -39,7 +39,7 @@ fn studio_bidirectional_exported_catalog_is_complete() {
         ),
         ("@fret_ui/stories/src/studio/workspace.fret", (960.0, 720.0)),
         (
-            "@fret_ui/stories/src/studio/compound_s2.fret",
+            "@fret_ui/stories/src/studio/compound_material_workbench.fret",
             (1440.0, 960.0),
         ),
         ("@fret_ui/stories/src/studio/editors.fret", (960.0, 720.0)),

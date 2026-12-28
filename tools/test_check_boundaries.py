@@ -2613,6 +2613,128 @@ class BoundaryReportTests(unittest.TestCase):
             any("kits/fret-ui-assets/assets/fret-ui-studio/src/components/panel.fret:2:" in e for e in bad)
         )
 
+    def test_user_facing_naming_allows_product_copy_and_rejects_internal_jargon(self):
+        root = check_boundaries.ROOT
+        clean: list[str] = []
+        check_boundaries.check_user_facing_naming(
+            {
+                root / "registries/stories/src/app/billing_and_audio.fret": dedent(
+                    '''\
+                    // fret-story {"schema": 1, "title": "Billing plans and audio waveform controls", "symbols": [], "viewport": [960, 640]}
+                    @fret(1)
+                    @story("app.billing-and-audio")
+                    // Regular comment mentioning Plan 91 and Wave E2 is ignored.
+                    /* Block comment mentioning studio.compound-s1 is ignored. */
+                    export component BillingPlan() {
+                        col(key: "wave_energy") {
+                            text("Pro plan")
+                            text("Starter plan")
+                            text("Upgrade plan")
+                            text("Billing plan")
+                            text("Audio waveform")
+                            text("Sine wave")
+                            text("Audio wave")
+                            text("Wave Height")
+                            text("wave(0.8, 0.5, 5)")
+                        }
+                    }
+                    export component AudioWaveform() {}
+                    '''
+                ),
+                root / "registries/stories/src/index.fret": dedent(
+                    '''\
+                    @fret(1)
+                    export { Story as AppCompoundDisclosureAndSelection } from "./app/compound_disclosure_and_selection.fret"
+                    export { Story as StudioCompoundSceneWorkbench } from "./studio/compound_scene_workbench.fret"
+                    export { Story as GameCompoundCombatHud } from "./game/compound_combat_hud.fret"
+                    '''
+                ),
+                root / "registries/fret-ui-game/src/index.fret": (
+                    '@fret(1)\nexport import "./components/compound/g1.fret"\n'
+                ),
+                root / "examples/phantom_hud.fret": (
+                    '@fret(1)\nexport component Demo() { text("Launch plan", text_effect: "wave(0.8, 0.5, 5)") }\n'
+                ),
+                root / "site/demos/audio_wave.fret": (
+                    '@fret(1)\nexport component AudioDemo() { text("Audio waveform") }\n'
+                ),
+                # Non-user-facing locations (plans, tests) are intentionally outside scope.
+                root / "docs/plans/plan-91.md": "Plan 91 Wave E2 studio.compound-s1\n",
+                root / "crates/fret-base/tests/controls/compound_wave_d.rs": 'const S: &str = "Wave E2";\n',
+            },
+            clean,
+        )
+        self.assertEqual(clean, [])
+
+        bad: list[str] = []
+        check_boundaries.check_user_facing_naming(
+            {
+                root / "registries/stories/src/app/compound_wave_e2.fret": dedent(
+                    '''\
+                    // fret-story {"schema": 1, "title": "Compound App primitives wave E2", "symbols": [], "viewport": [960, 640]}
+                    @fret(1)
+                    @story("app.compound-wave-e2")
+                    export component WaveE2Panel() {
+                        text("Wave E2")
+                        text("Plan 91")
+                    }
+                    '''
+                ),
+                root / "registries/stories/src/studio/compound_s1.fret": dedent(
+                    '''\
+                    // fret-story {"schema": 1, "title": "Plan 85 workbench", "symbols": [], "viewport": [960, 640]}
+                    @fret(1)
+                    @story("studio.compound-s1")
+                    export component Plan91Scene() {
+                        text("studio.compound-s1")
+                    }
+                    '''
+                ),
+                root / "registries/stories/src/index.fret": dedent(
+                    '''\
+                    @fret(1)
+                    export { Story as AppCompoundWaveE2 } from "./app/release.fret"
+                    export { Story as StudioCompoundS1 } from "./studio/scene.fret"
+                    export { Story as GameCompoundG2 } from "./game/tactics.fret"
+                    '''
+                ),
+                root / "registries/stories/fret.toml": (
+                    '[exports]\n"./app/compound_wave_e2.fret" = "src/app/compound_wave_e2.fret"\n'
+                ),
+                root / "examples/plan91_demo.fret": (
+                    '@fret(1)\nexport component Demo() { text("Wave D showcase") }\n'
+                ),
+                root / "site/demos/wave_e1.fret": (
+                    '@fret(1)\nexport component Demo() { text("Plan 92 preview") }\n'
+                ),
+            },
+            bad,
+        )
+        expected_substrings = [
+            "registries/stories/src/app/compound_wave_e2.fret: internal planning label 'compound_wave_e2' in filename",
+            "registries/stories/src/app/compound_wave_e2.fret:1: internal planning label 'wave E2' in // fret-story title",
+            "registries/stories/src/app/compound_wave_e2.fret:3: internal planning label 'compound-wave-e2' in @story('app.compound-wave-e2')",
+            "registries/stories/src/app/compound_wave_e2.fret:4: internal planning label 'WaveE2' in exported symbol 'WaveE2Panel'",
+            "registries/stories/src/app/compound_wave_e2.fret:5: internal planning label 'Wave E2' in string literal",
+            "registries/stories/src/app/compound_wave_e2.fret:6: internal planning label 'Plan 91' in string literal",
+            "registries/stories/src/studio/compound_s1.fret: internal planning label 'compound_s1' in filename",
+            "registries/stories/src/studio/compound_s1.fret:1: internal planning label 'Plan 85' in // fret-story title",
+            "registries/stories/src/studio/compound_s1.fret:3: internal planning label 'compound-s1' in @story('studio.compound-s1')",
+            "registries/stories/src/studio/compound_s1.fret:4: internal planning label 'Plan91' in exported symbol 'Plan91Scene'",
+            "registries/stories/src/studio/compound_s1.fret:5: internal planning label 'compound-s1' in string literal",
+            "registries/stories/src/index.fret:2: internal planning label 'CompoundWaveE2' in exported symbol 'AppCompoundWaveE2'",
+            "registries/stories/src/index.fret:3: internal planning label 'CompoundS1' in exported symbol 'StudioCompoundS1'",
+            "registries/stories/src/index.fret:4: internal planning label 'CompoundG2' in exported symbol 'GameCompoundG2'",
+            "registries/stories/fret.toml: internal planning label 'compound_wave_e2' in [exports] entry",
+            "examples/plan91_demo.fret: internal planning label 'plan91' in filename",
+            "examples/plan91_demo.fret:2: internal planning label 'Wave D' in string literal",
+            "site/demos/wave_e1.fret: internal planning label 'wave_e1' in filename",
+            "site/demos/wave_e1.fret:2: internal planning label 'Plan 92' in string literal",
+        ]
+        for expected in expected_substrings:
+            self.assertTrue(any(expected in err for err in bad), f"missing {expected!r} in:\n" + "\n".join(bad))
+        self.assertEqual(len(bad), len(expected_substrings), "\n".join(bad))
+
 
 if __name__ == "__main__":
     unittest.main()

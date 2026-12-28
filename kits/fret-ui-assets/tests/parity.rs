@@ -316,7 +316,7 @@ export component Main() {
             "@fret_ui/stories",
             "Story",
             blueprint(&project(
-                "@fret_ui/stories/src/studio/compound_s2.fret",
+                "@fret_ui/stories/src/studio/compound_material_workbench.fret",
                 |_| None,
             )),
         ),

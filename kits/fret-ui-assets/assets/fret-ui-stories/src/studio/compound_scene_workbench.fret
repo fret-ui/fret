@@ -1,6 +1,6 @@
 // fret-story {"schema": 1, "title": "Orbital scene workbench", "symbols": ["ContextMenuPopupRoot", "ContextMenuTarget", "ContextMenuPopupContent", "ContextMenuSubmenu", "ContextMenuAction", "ContextMenuCheck", "ContextMenuRadio", "DockTabBarRoot", "DockTabBarStrip", "DockTabBarTab", "DockTabBarClose", "DockTabBarPanel", "DockTabBarTools", "InspectorSectionRoot", "InspectorSectionTrigger", "InspectorSectionTitle", "InspectorSectionTools", "InspectorSectionContent", "MenuBarRoot", "MenuBarMenu", "MenuBarTrigger", "MenuBarContent", "MenuBarItem", "PropertyRowRoot", "PropertyRowLabel", "PropertyRowMarker", "PropertyRowControl", "PropertyRowActions", "PropertyRowReason", "ToolStripRoot", "ToolStripGroup", "ToolStripItem", "ToolStripDivider", "ToolStripOverflow", "TreeOutlinerRoot", "TreeOutlinerViewport", "TreeOutlinerEntry", "TreeOutlinerColumns", "TreeOutlinerAccessories"], "viewport": [1440, 960]}
 @fret(1)
-@story("studio.compound-s1")
+@story("studio.compound-scene-workbench")
 
 import "@fret_ui/studio" as studio
 

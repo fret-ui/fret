@@ -60,7 +60,7 @@ mod watch;
 
 use collections::GalleryCollections;
 use settings::SettingsForm;
-use stories::{StoryCatalog, StoryFixture, StoryMotion};
+use stories::{StoryCatalog, StoryFixture, StoryHost, StoryMotion};
 use verification::{gallery_key, select_page, verify_settings, verify_staples};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -905,7 +905,7 @@ impl GalleryApp {
         changed |= set_str(&mut ui.store, "showcase.density", self.density.name());
         changed |= set_str(&mut ui.store, "showcase.scale", self.scale_label());
         changed |= set_str(&mut ui.store, "showcase.status", &self.status);
-        if let Some(path) = ui.store.find_path("studio.s2.chord") {
+        if let Some(path) = ui.store.find_path("studio.material_workbench.chord") {
             let chord = ui
                 .tree
                 .pending_key_chords()
@@ -2301,7 +2301,7 @@ fn mount_story_blueprint(
     environment.color_scheme = Some(ColorScheme::Dark);
     let input_roles = if matches!(
         story.header.id.as_str(),
-        "game.hud-kit-suite" | "game.compound-g2"
+        "game.hud-kit-suite" | "game.compound-tactical-overlays"
     ) {
         vec![("player_two".into(), fret_core::SeatId(1))]
     } else {
@@ -2320,10 +2320,10 @@ fn mount_story_blueprint(
         },
     )?;
     ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
-    if story.header.id == "studio.compound-s2" {
+    if story.header.id == "studio.compound-material-workbench" {
         for (hint, name) in [
-            ("Ctrl+K Ctrl+B", "studio.s2.bake"),
-            ("Ctrl+K Ctrl+R", "studio.s2.reveal"),
+            ("Ctrl+K Ctrl+B", "studio.material_workbench.bake"),
+            ("Ctrl+K Ctrl+R", "studio.material_workbench.reveal"),
         ] {
             let action = ui.store.action_interner_mut().intern(name);
             let chord = fret_core::KeyChord::from_hint(hint).ok_or("invalid material shortcut")?;
@@ -2342,16 +2342,10 @@ fn mount_story_blueprint(
 }
 
 fn story_source(story: &stories::Story) -> String {
-    let (content, row_export) = if story.header.fixture == Some(StoryFixture::StudioWorkspace) {
-        (
-            "col(w: .fill, h: 1fr, display: inspector_tab == 1 ? .auto : .none) { Story() }",
-            r#"export import { GalleryOutlinerRow } from "./outliner_row.fret""#,
-        )
+    let row_export = if story.header.fixture == Some(StoryFixture::StudioWorkspace) {
+        r#"export import { GalleryOutlinerRow } from "./outliner_row.fret""#
     } else {
-        (
-            r#"scroll_view(w: .fill, h: 1fr, axis: .y, display: inspector_tab == 1 ? .auto : .none) { Story() }"#,
-            "",
-        )
+        ""
     };
     // The workbenches publish named aliases at the package root only.
     let (entry, module) = match story.uri.rel_path() {
@@ -2362,7 +2356,38 @@ fn story_source(story: &stories::Story) -> String {
         }
         _ => ("Story", story.uri.as_str()),
     };
-    let [vw, vh] = story.header.viewport;
+    story_shell_source(
+        story.host(),
+        entry,
+        module,
+        &story.header.title,
+        &story.header.id,
+        story.uri.as_str(),
+        story.header.viewport,
+        row_export,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn story_shell_source(
+    host: StoryHost,
+    entry: &str,
+    module: &str,
+    title: &str,
+    story_id: &str,
+    uri: &str,
+    viewport: [u32; 2],
+    row_export: &str,
+) -> String {
+    let content = match host {
+        StoryHost::Viewport => {
+            r#"col(key: "story_host_viewport", w: .fill, h: 1fr, overflow: .clip, display: inspector_tab == 1 ? .auto : .none) { Story() }"#
+        }
+        StoryHost::Document => {
+            r#"scroll_view(key: "story_host_scroll", w: .fill, h: 1fr, axis: .y, display: inspector_tab == 1 ? .auto : .none) { Story() }"#
+        }
+    };
+    let [vw, vh] = viewport;
     let viewport_label = format!("{vw}×{vh}");
     format!(
         r#"@fret(1)
@@ -2407,9 +2432,6 @@ export component Showcase() {{
     }}
 }}
 "#,
-        title = story.header.title,
-        story_id = story.header.id,
-        uri = story.uri.as_str(),
     )
 }
 
@@ -4444,7 +4466,7 @@ mod tests {
     #[test]
     fn compound_studio_s1_pin_and_disclosures_update_the_live_workbench() -> Result<()> {
         use fret_core::semantics::SemanticsRole;
-        let (mut gallery, id, mut ui) = headless_story("studio.compound-s1")?;
+        let (mut gallery, id, mut ui) = headless_story("studio.compound-scene-workbench")?;
         let screen = UiSurface::Offscreen {
             width: 1440.,
             height: 960.,
@@ -4489,27 +4511,27 @@ mod tests {
             None
         };
 
-        // 1. app.compound-wave-e2: h: clamp(820dp, 100vh, .unbounded) -> SidebarProvider >= 820dp
+        // 1. app.compound-release-console: h: clamp(820dp, 100vh, .unbounded) -> SidebarProvider >= 820dp
         {
-            let (mut gallery, id, mut ui) = headless_story("app.compound-wave-e2")?;
+            let (mut gallery, id, mut ui) = headless_story("app.compound-release-console")?;
             step_headless(&mut gallery, id, &mut ui, screen)?;
-            let provider = verification::required(&ui, "wave_e2_provider")?;
+            let provider = verification::required(&ui, "release_console_provider")?;
             let provider_bounds = ui
                 .tree
                 .bounds(provider)
-                .ok_or("missing wave_e2_provider bounds")?;
+                .ok_or("missing release_console_provider bounds")?;
             assert!(
                 provider_bounds.height >= 820.0,
-                "app.compound-wave-e2 collapsed in Gallery scroll_view: {provider_bounds:?}"
+                "app.compound-release-console collapsed in Gallery scroll_view: {provider_bounds:?}"
             );
-            let sidebar = verification::required(&ui, "wave_e2_sidebar")?;
+            let sidebar = verification::required(&ui, "release_console_sidebar")?;
             let sidebar_bounds = ui
                 .tree
                 .bounds(sidebar)
-                .ok_or("missing wave_e2_sidebar bounds")?;
+                .ok_or("missing release_console_sidebar bounds")?;
             assert!(
                 sidebar_bounds.height >= 800.0,
-                "app.compound-wave-e2 sidebar collapsed: {sidebar_bounds:?}"
+                "app.compound-release-console sidebar collapsed: {sidebar_bounds:?}"
             );
             if let Some((dir, device, queue, renderer)) = &mut capture {
                 render_png(
@@ -4524,11 +4546,11 @@ mod tests {
             }
         }
 
-        // 2. app.compound-wave-e1: h: clamp(820dp, 100vh, .unbounded)
+        // 2. app.compound-command-and-table: h: clamp(820dp, 100vh, .unbounded)
         {
-            let (mut gallery, id, mut ui) = headless_story("app.compound-wave-e1")?;
+            let (mut gallery, id, mut ui) = headless_story("app.compound-command-and-table")?;
             step_headless(&mut gallery, id, &mut ui, screen)?;
-            let status = verification::required(&ui, "wave_e1_status")?;
+            let status = verification::required(&ui, "command_table_status")?;
             let mut ancestor = status;
             let mut max_h = 0.0_f32;
             while let Some(parent) = ui.tree.parent(ancestor) {
@@ -4539,7 +4561,7 @@ mod tests {
             }
             assert!(
                 max_h >= 820.0,
-                "app.compound-wave-e1 collapsed in Gallery scroll_view: max_h={max_h}"
+                "app.compound-command-and-table collapsed in Gallery scroll_view: max_h={max_h}"
             );
         }
 
@@ -4574,9 +4596,495 @@ mod tests {
         Ok(())
     }
 
+    fn is_interactive_story_node(tree: &UiTree, node: NodeId) -> bool {
+        let Some(sem) = tree.semantic_node(node) else {
+            return false;
+        };
+        if sem.flags.contains(SemanticsFlags::DISABLED)
+            || sem.flags.contains(SemanticsFlags::HIDDEN)
+        {
+            return false;
+        }
+        matches!(
+            sem.role,
+            SemanticsRole::Button
+                | SemanticsRole::CheckBox
+                | SemanticsRole::RadioButton
+                | SemanticsRole::Switch
+                | SemanticsRole::Slider
+                | SemanticsRole::Tab
+                | SemanticsRole::TextInput
+                | SemanticsRole::MultilineTextInput
+                | SemanticsRole::SearchBox
+                | SemanticsRole::ComboBox
+                | SemanticsRole::ListItem
+                | SemanticsRole::TreeItem
+                | SemanticsRole::MenuItem
+                | SemanticsRole::GridCell
+                | SemanticsRole::Link
+                | SemanticsRole::SpinButton
+        ) || sem.flags.contains(SemanticsFlags::FOCUSABLE)
+    }
+
+    fn story_effective_bounds(tree: &UiTree, story_root: NodeId) -> Option<fret_render::Rect> {
+        if let Some(bounds) = tree.bounds(story_root)
+            && (bounds.width > 0.0 || bounds.height > 0.0)
+        {
+            return Some(bounds);
+        }
+        // Only fall back to descendants if the root itself is a `Display::Contents` passthrough.
+        let is_contents = tree
+            .style(story_root)
+            .is_some_and(|style| style.display == fret_core::layout::Display::Contents);
+        if !is_contents {
+            return tree.bounds(story_root);
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut stack = vec![story_root];
+        while let Some(node) = stack.pop() {
+            if node != story_root
+                && let Some(b) = tree.bounds(node)
+                && b.width > 0.0
+                && b.height > 0.0
+            {
+                min_x = min_x.min(b.x);
+                min_y = min_y.min(b.y);
+                max_x = max_x.max(b.x + b.width);
+                max_y = max_y.max(b.y + b.height);
+            }
+            stack.extend(tree.children(node).iter().copied());
+        }
+        if min_x.is_finite() {
+            Some(fret_render::Rect {
+                x: min_x,
+                y: min_y,
+                width: max_x - min_x,
+                height: max_y - min_y,
+            })
+        } else {
+            tree.bounds(story_root)
+        }
+    }
+
+    fn collect_vertical_scrollers(tree: &UiTree, root: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if tree.eligibility(node).is_painted()
+                && tree.scroll_limit(node)[1] > 2.0
+                && tree
+                    .visual_bounds(node)
+                    .is_some_and(|b| b.width >= 20.0 && b.height >= 20.0)
+            {
+                out.push(node);
+            }
+            stack.extend(tree.children(node).iter().copied());
+        }
+        out
+    }
+
+    fn wheel_point_for_scroller(tree: &UiTree, scroller: NodeId) -> Option<[f32; 2]> {
+        let bounds = tree.visual_bounds(scroller)?;
+        Some([
+            bounds.x + bounds.width * 0.5,
+            bounds.y + bounds.height * 0.5,
+        ])
+    }
+
+    fn pump_wheel_step(
+        gallery: &mut HeadlessGallery,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        screen: UiSurface,
+        point: [f32; 2],
+        delta_y: f32,
+    ) -> Result<()> {
+        let event =
+            PointerPhase::Wheel([0.0, delta_y], Default::default()).at(PointerId::Mouse, point);
+        let _ = dispatch_gallery_event(gallery, id, ui, event);
+        advance_headless(gallery, id, ui, screen, Duration::from_millis(16))?;
+        Ok(())
+    }
+
+    fn assert_story_host_invariants(
+        story_id: &str,
+        host: StoryHost,
+        story_viewport: [u32; 2],
+        gallery: &mut HeadlessGallery,
+        id: SurfaceId,
+        ui: &mut HostedSurface,
+        screen: UiSurface,
+    ) -> Result<()> {
+        let screen_h = match screen {
+            UiSurface::Offscreen { height, .. } => height,
+            _ => WINDOW_SIZE[1] as f32,
+        };
+
+        // (a) Mounted story root exists and has non-collapsed layout bounds.
+        let stage = verification::required(ui, "story_stage")?;
+        let stage_bounds = ui
+            .tree
+            .bounds(stage)
+            .ok_or_else(|| format!("{story_id}: missing story_stage bounds"))?;
+        assert!(
+            stage_bounds.width > 0.0 && stage_bounds.height >= screen_h * 0.5,
+            "{story_id}: story_stage collapsed: {stage_bounds:?}"
+        );
+
+        let host_key = match host {
+            StoryHost::Document => "story_host_scroll",
+            StoryHost::Viewport => "story_host_viewport",
+        };
+        let host_node = verification::required(ui, host_key)?;
+        let host_bounds = ui
+            .tree
+            .bounds(host_node)
+            .ok_or_else(|| format!("{story_id}: missing {host_key} bounds"))?;
+        if host_bounds.width <= 0.0 || host_bounds.height < screen_h * 0.5 {
+            return Err(format!(
+                "{story_id}: host container {host_key} collapsed: {host_bounds:?}"
+            )
+            .into());
+        }
+        if host == StoryHost::Viewport && ui.tree.scroll_limit(host_node)[1] > 0.5 {
+            return Err(format!(
+                "{story_id}: Viewport host unexpectedly became scrollable (limit_y={})",
+                ui.tree.scroll_limit(host_node)[1]
+            )
+            .into());
+        }
+
+        let story_root = *ui
+            .tree
+            .children(host_node)
+            .first()
+            .ok_or_else(|| format!("{story_id}: host {host_key} has no mounted Story root"))?;
+        let story_bounds = story_effective_bounds(&ui.tree, story_root)
+            .ok_or_else(|| format!("{story_id}: missing mounted Story root bounds"))?;
+
+        let min_expected_h = (screen_h * 0.35)
+            .min(story_viewport[1] as f32 * 0.5)
+            .max(120.0);
+        let min_expected_w = (host_bounds.width * 0.25)
+            .min(story_viewport[0] as f32 * 0.5)
+            .max(120.0);
+        if story_bounds.width < min_expected_w || story_bounds.height < min_expected_h {
+            return Err(format!(
+                "{story_id}: Story root collapsed in real Gallery {host:?} host: bounds={story_bounds:?} \
+                 (min_w={min_expected_w:.1}, min_h={min_expected_h:.1}, stage={stage_bounds:?})"
+            )
+            .into());
+        }
+
+        // (b) Visible painted content is non-empty and interactive targets have real non-zero rects.
+        if ui.draw_list().commands().is_empty() {
+            return Err(format!("{story_id}: rendered empty draw list").into());
+        }
+        let mut painted_nodes = 0usize;
+        let mut interactive_nodes = 0usize;
+        let mut interactive_with_visual_rect = 0usize;
+        let mut zero_rect_interactive = Vec::new();
+        let mut stack = vec![story_root];
+        while let Some(node) = stack.pop() {
+            if ui.tree.eligibility(node).is_painted() {
+                if ui
+                    .tree
+                    .visual_bounds(node)
+                    .is_some_and(|b| b.width > 0.0 && b.height > 0.0)
+                {
+                    painted_nodes += 1;
+                }
+                if is_interactive_story_node(&ui.tree, node) {
+                    interactive_nodes += 1;
+                    let bounds = ui.tree.bounds(node);
+                    let has_layout = bounds.is_some_and(|b| b.width > 0.0 && b.height > 0.0);
+                    if !has_layout {
+                        zero_rect_interactive.push((
+                            ui.tree.key(node).map(str::to_owned),
+                            ui.tree.semantic_node(node).map(|s| (s.role, s.label)),
+                            bounds,
+                        ));
+                    }
+                    if ui
+                        .tree
+                        .visual_bounds(node)
+                        .is_some_and(|b| b.width > 0.0 && b.height > 0.0)
+                    {
+                        interactive_with_visual_rect += 1;
+                    }
+                }
+            }
+            stack.extend(ui.tree.children(node).iter().copied());
+        }
+        if painted_nodes == 0 {
+            return Err(format!("{story_id}: Story subtree has zero visible painted nodes").into());
+        }
+        if !zero_rect_interactive.is_empty() {
+            return Err(format!(
+                "{story_id}: painted interactive targets have collapsed zero layout rects: {zero_rect_interactive:?}"
+            )
+            .into());
+        }
+        if interactive_nodes > 0 && interactive_with_visual_rect == 0 {
+            return Err(format!(
+                "{story_id}: none of {interactive_nodes} painted interactive targets has a non-zero visible rect"
+            )
+            .into());
+        }
+
+        // (c) Real pointer wheel scroll reachability without getting stuck in an `overscroll: .contain` trap.
+        let scrollers = collect_vertical_scrollers(&ui.tree, host_node);
+        let primary_scroller = match host {
+            StoryHost::Document if ui.tree.scroll_limit(host_node)[1] > 2.0 => Some(host_node),
+            StoryHost::Document => None,
+            StoryHost::Viewport => scrollers
+                .iter()
+                .copied()
+                .filter(|&n| {
+                    ui.tree
+                        .visual_bounds(n)
+                        .is_some_and(|b| b.width >= 160.0 && b.height >= 120.0)
+                })
+                .max_by(|&a, &b| {
+                    let area = |n| ui.tree.visual_bounds(n).map_or(0.0, |r| r.width * r.height);
+                    area(a).total_cmp(&area(b))
+                }),
+        };
+
+        if let Some(target) = primary_scroller {
+            let target_limit = ui.tree.scroll_limit(target)[1];
+            let initial_y = ui.tree.scroll_offset(target)[1];
+            let wheel_point = wheel_point_for_scroller(&ui.tree, target)
+                .ok_or_else(|| format!("{story_id}: missing visual bounds for primary scroller"))?;
+            let mut stalled_steps = 0usize;
+            for _ in 0..32 {
+                let cur_target_y = ui.tree.scroll_offset(target)[1];
+                let cur_limit = ui.tree.scroll_limit(target)[1];
+                if cur_target_y >= cur_limit - 2.0 {
+                    break;
+                }
+                let before_all: Vec<(NodeId, f32)> = scrollers
+                    .iter()
+                    .copied()
+                    .map(|n| (n, ui.tree.scroll_offset(n)[1]))
+                    .collect();
+                pump_wheel_step(gallery, id, ui, screen, wheel_point, 420.0)?;
+                let any_advanced = before_all
+                    .iter()
+                    .any(|&(n, prev)| ui.tree.scroll_offset(n)[1] > prev + 0.5);
+                if any_advanced {
+                    stalled_steps = 0;
+                } else {
+                    stalled_steps += 1;
+                    if stalled_steps >= 3 {
+                        break;
+                    }
+                }
+            }
+            advance_headless(gallery, id, ui, screen, Duration::from_millis(160))?;
+
+            let final_y = ui.tree.scroll_offset(target)[1];
+            let final_limit = ui.tree.scroll_limit(target)[1];
+            if final_y <= initial_y + 0.5 {
+                let inner_details: Vec<_> = scrollers
+                    .iter()
+                    .copied()
+                    .map(|n| {
+                        (
+                            ui.tree.key(n),
+                            ui.tree.scroll_offset(n)[1],
+                            ui.tree.scroll_limit(n)[1],
+                            ui.tree.style(n).map(|s| s.overscroll_behavior),
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "{story_id} ({host:?}): wheel scroll at {wheel_point:?} did not advance primary scroller \
+                     (before={initial_y:.1}, after={final_y:.1}, limit={target_limit:.1}); scrollers={inner_details:?}"
+                )
+                .into());
+            }
+            if final_y < final_limit - 2.0 {
+                let inner_details: Vec<_> = scrollers
+                    .iter()
+                    .copied()
+                    .map(|n| {
+                        (
+                            ui.tree.key(n),
+                            ui.tree.scroll_offset(n)[1],
+                            ui.tree.scroll_limit(n)[1],
+                            ui.tree.style(n).map(|s| s.overscroll_behavior),
+                        )
+                    })
+                    .collect();
+                return Err(format!(
+                    "{story_id} ({host:?}): wheel scroll at {wheel_point:?} got trapped before reaching bottom \
+                     (offset={final_y:.1}, limit={final_limit:.1}); scrollers={inner_details:?}"
+                )
+                .into());
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn all_catalog_stories_render_uncollapsed_and_reachable_in_real_gallery_host() -> Result<()> {
+        let catalog = StoryCatalog::discover()?;
+        let blueprints = compile_catalog(&catalog)?;
+        let (mut gallery, mut showcases) = HeadlessGallery::new()?;
+        let mut shells = blueprints.stories.into_iter();
+        let stories_meta: Vec<_> = catalog.iter().cloned().collect();
+        let mounted = mount_stories(
+            &mut gallery.app,
+            &mut showcases,
+            &catalog,
+            catalog.iter().enumerate(),
+            |id, story| mount_story_blueprint(id, story, shells.next().expect("compiled story")),
+        )?;
+        assert_eq!(mounted.len(), stories_meta.len());
+        assert!(
+            stories_meta.len() >= 40,
+            "expected full story catalog, found {}",
+            stories_meta.len()
+        );
+
+        let mut failures = Vec::new();
+        for (story, (id, mut ui)) in stories_meta.into_iter().zip(mounted) {
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+            if let Err(err) = assert_story_host_invariants(
+                &story.header.id,
+                story.host(),
+                story.header.viewport,
+                &mut gallery,
+                id,
+                &mut ui,
+                SCREEN,
+            ) {
+                failures.push(err.to_string());
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "Gallery real-host oracle failures ({}):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_story_is_caught_by_gallery_host_oracle() -> Result<()> {
+        let (mut gallery, _) = HeadlessGallery::new()?;
+        let cases = [
+            (
+                "synthetic.collapsed-zero",
+                StoryHost::Document,
+                "collapsed",
+                r#"@fret(1)
+export component Story() {
+    col(key: "collapsed_zero", w: 100%, h: 0dp) {}
+}
+"#,
+            ),
+            (
+                "synthetic.collapsed-tiny",
+                StoryHost::Viewport,
+                "collapsed",
+                r#"@fret(1)
+export component Story() {
+    col(key: "collapsed_tiny", w: 100%, h: 12dp) {
+        text("tiny")
+    }
+}
+"#,
+            ),
+            (
+                "synthetic.nested-contain-trap",
+                StoryHost::Document,
+                "trapped",
+                r#"@fret(1)
+export component Story() {
+    col(key: "trap_root", w: 100%, h: 1200dp) {
+        scroll_view(key: "inner_trap", w: 100%, h: 100%, axis: .y, overscroll: .contain) {
+            col(w: 100%, h: 1600dp) {
+                text("Top content")
+            }
+        }
+    }
+}
+"#,
+            ),
+        ];
+
+        for (idx, (story_id, host, expected_err, story_body)) in cases.into_iter().enumerate() {
+            let shell = story_shell_source(
+                host,
+                "Story",
+                "./synthetic_story.fret",
+                "Synthetic gallery oracle fixture",
+                story_id,
+                "synthetic/fixture.fret",
+                [960, 640],
+                "",
+            );
+            let blueprint = package::compile(
+                "story.fret",
+                &[
+                    ("story.fret", &shell),
+                    ("synthetic_story.fret", story_body),
+                    ("chrome.fret", GALLERY_CHROME),
+                    ("themes.fret", GALLERY_THEMES),
+                    ("inspector.fret", GALLERY_INSPECTOR),
+                    ("outliner_row.fret", OUTLINER_ROW),
+                ],
+                REGISTRIES,
+                &custom_tags(),
+            )?;
+            let id = story_surface_id(100 + idx).ok_or("missing synthetic surface id")?;
+            let mut store = DataStore::new();
+            seed_showcase_chrome(&mut store);
+            set_str(&mut store, code_inspector::QUERY, "");
+            set_bool(&mut store, code_inspector::MODIFIED, false);
+            let mut ui = new_gallery_surface(store);
+            let mount = mount_gallery_blueprint(
+                id,
+                blueprint,
+                &custom_tags(),
+                "Showcase",
+                &mut ui,
+                MountOptions::default(),
+            )?;
+            ui.controls.attach(&mut ui.tree, &mut ui.store, &mount)?;
+            gallery.app.mounts.insert(id, mount);
+            step_headless(&mut gallery, id, &mut ui, SCREEN)?;
+
+            let err = assert_story_host_invariants(
+                story_id,
+                host,
+                [960, 640],
+                &mut gallery,
+                id,
+                &mut ui,
+                SCREEN,
+            )
+            .expect_err("gallery host oracle must reject broken synthetic story");
+            let msg = err.to_string();
+            assert!(
+                msg.contains(expected_err)
+                    || (expected_err == "trapped" && msg.contains("did not advance")),
+                "expected {expected_err:?} diagnostic for {story_id}, got: {msg}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn compound_s2_refreshes_inline_assets_without_a_tree_pool() -> Result<()> {
-        let (mut gallery, id, mut ui) = headless_story("studio.compound-s2")?;
+        let (mut gallery, id, mut ui) = headless_story("studio.compound-material-workbench")?;
         let screen = UiSurface::Offscreen {
             width: 1440.,
             height: 960.,
@@ -4599,7 +5107,7 @@ mod tests {
         assert_eq!(ui.store.get(open).and_then(UiValue::as_bool), Some(false));
         let prefix = ui
             .store
-            .find_path("studio.s2.chord")
+            .find_path("studio.material_workbench.chord")
             .ok_or("missing prefix")?;
         let search = verification::required(&ui, "studio_command_palette_search")?;
         assert!(ui.tree.set_focus_in(ui.root, search));

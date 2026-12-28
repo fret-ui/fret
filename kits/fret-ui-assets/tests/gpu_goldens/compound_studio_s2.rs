@@ -46,7 +46,10 @@ fn logs(rtl: bool) -> VirtualAdapters {
     adapter.set_visible(0..8).unwrap();
     let mut adapters = VirtualAdapters::default();
     adapters
-        .insert("studio.s2.logs", adapter.snapshot().unwrap())
+        .insert(
+            "studio.material_workbench.logs",
+            adapter.snapshot().unwrap(),
+        )
         .unwrap();
     adapters
 }
@@ -68,7 +71,7 @@ fn mount(theme: &str, rtl: bool, focus: bool, size: [u32; 2]) -> FretTester {
     let source = format!(
         r#"@fret(1)
 import "@fret_ui/studio" as s
-import {{ Story }} from "@fret_ui/stories/studio/compound_s2.fret"
+import {{ Story }} from "@fret_ui/stories/studio/compound_material_workbench.fret"
 export component Scene() {{
     state opened:Bool=true
     col(w:{width}px,h:{height}px,bg:$s::StudioTokens.surface.frame,color:$s::StudioTokens.text.primary,text_style:$s::StudioTokens.font.body) @theme(apply:[s::{theme},s::{app_theme}]) {{ {body} }}
@@ -88,12 +91,12 @@ export component Scene() {{
         if rtl { Direction::Rtl } else { Direction::Ltr },
     );
     let adapters = logs(rtl);
-    let logs = adapters.get("studio.s2.logs").unwrap();
+    let logs = adapters.get("studio.material_workbench.logs").unwrap();
     let window = logs
         .visible()
         .map(|i| logs.row_at(i).unwrap().clone())
         .collect::<Vec<_>>();
-    let path = store.path("studio.s2.log_window");
+    let path = store.path("studio.material_workbench.log_window");
     assert!(store.set(path, window.into()));
     let mut ui = FretTester::mount_compiled(
         module,

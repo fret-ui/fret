@@ -29,7 +29,7 @@ fn parked(ui: &mut FretTester) {
 fn scene(theme: &str, size: [u32; 2], reduced: bool) -> FretTester {
     let source = format!(
         r#"@fret(1)
-import {{ RaidHud }} from "@fret_ui/stories/game/compound_g1.fret"
+import {{ RaidHud }} from "@fret_ui/stories/game/compound_combat_hud.fret"
 import "@fret_ui/game" as game
 extern readonly removed: Bool
 const buffs: List<game::AuraEffect> = [
