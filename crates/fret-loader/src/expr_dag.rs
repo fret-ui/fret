@@ -8,11 +8,6 @@ use crate::type_table::{
     join_taint, merge_branch_types, taint_of_type_id, type_assignable_to_slot,
 };
 
-pub const MAX_DAG_LEN: usize = 256;
-pub const MAX_BRANCH_DEPTH: usize = 16;
-pub const FMT_PRECISION_FLAG: u16 = 0x0100;
-pub const FMT_MAX_PRECISION: u16 = 18;
-
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DagOwnerKind {
@@ -35,12 +30,6 @@ impl DagOwnerKind {
     }
 }
 
-// Shared pure static & algebraic opcodes: 0x01..=0x13 (zero host bus, zero ambient state; shared by App & Mod)
-pub const OP_CONST_SCALAR: u8 = 0x01;
-pub const OP_CONST_COLOR: u8 = 0x02;
-pub const OP_LOAD_TOKEN: u8 = 0x03;
-pub const OP_LOAD_PSEUDO_STATE: u8 = 0x04;
-
 /// Returns whether a Mod may read the given token address.
 pub const fn mod_allows_token_load(schema: u16, slot: u16, hdr_granted: bool) -> bool {
     match (schema, slot) {
@@ -51,102 +40,126 @@ pub const fn mod_allows_token_load(schema: u16, slot: u16, hdr_granted: bool) ->
         _ => true,
     }
 }
-pub const OP_PURE_ARITH: u8 = 0x05;
-pub const OP_PURE_CLAMP: u8 = 0x06;
-pub const OP_PURE_COLOR_OP: u8 = 0x07;
-pub const OP_BUILD_GRADIENT: u8 = 0x08;
-pub const OP_SELECT: u8 = 0x09;
-pub const OP_BRANCH_FALSE: u8 = 0x0A;
-pub const OP_EQ_NE_CMP: u8 = 0x0B;
-pub const OP_IS_NULL: u8 = 0x0C;
-pub const OP_PHI_MERGE: u8 = 0x0D;
-pub const OP_FIELD_OR_TUPLE_GET: u8 = 0x0E;
-pub const OP_UNWRAP_OPT: u8 = 0x0F;
-pub const OP_MAKE_COMPOSITE: u8 = 0x10;
-pub const OP_LIST_LEN: u8 = 0x11;
-pub const OP_IS_VARIANT: u8 = 0x12;
-pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-// Parameter and live-state extension opcodes: 0x14..=0x23
-pub const OP_LOAD_PARAM: u8 = 0x14;
-pub const OP_LOAD_EXTERN: u8 = 0x15;
-pub const OP_LOAD_STATE: u8 = 0x16;
-pub const OP_LOAD_CONTEXT: u8 = 0x17;
-pub const OP_LOAD_CONTAINER: u8 = 0x18;
-pub const OP_INDEX_LIST: u8 = 0x19;
-pub const OP_LOAD_I18N: u8 = 0x1A;
-pub const OP_CONSTRUCT_SIZE: u8 = 0x1B;
-pub const OP_IS_PROVIDED: u8 = 0x1C;
-pub const OP_RICH_SPAN: u8 = 0x1D;
-pub const OP_BUILD_RICH_TEXT: u8 = 0x1E;
-pub const OP_WRAP_SECRET: u8 = 0x1F;
-pub const OP_FORMAT: u8 = 0x20;
-pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21;
-pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
-pub const OP_KEY_CHORD: u8 = 0x23;
-/// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
-pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
-pub const LOOKUP_REG_MASK: u8 = 0b101;
-/// Immediate B selects a struct field ordinal or membership in a scalar list.
-pub const LOOKUP_CONTAINS: u16 = u16::MAX;
+crate::fingerprint::abi_constants! { VM_CONSTANTS;
+    pub const MAX_DAG_LEN: usize = 256;
+    pub const MAX_BRANCH_DEPTH: usize = 16;
+    pub const FMT_PRECISION_FLAG: u16 = 0x0100;
+    pub const FMT_MAX_PRECISION: u16 = 18;
+    pub const DAG_HEADER_LEN: usize = 16;
+    pub const DAG_DESCRIPTOR_LEN: usize = 16;
+    pub const OP_BYTES: usize = 8;
+    const REG_A: u8 = 1;
+    const REG_B: u8 = 2;
+    const REG_C: u8 = 4;
+    const COARSE_TYPE_SHIFT: u8 = 3;
+    const COARSE_TYPE_MASK: u8 = 0x0F;
+    const NULLABLE_RESULT: u8 = 0x80;
+    const FMT_PRECISION_MASK: u16 = 0x00FF;
 
-pub const KEY_CHORD_CAPTION: u16 = 0;
-pub const KEY_CHORD_ARIA: u16 = 1;
+    // Shared pure static & algebraic opcodes: 0x01..=0x13 (zero host bus, zero ambient state; shared by App & Mod)
+    pub const OP_CONST_SCALAR: u8 = 0x01;
+    pub const OP_CONST_COLOR: u8 = 0x02;
+    pub const OP_LOAD_TOKEN: u8 = 0x03;
+    pub const OP_LOAD_PSEUDO_STATE: u8 = 0x04;
 
-// Frozen v1 scalar modes. These are immediates in arg_c when c_is_reg is clear.
-pub const ARITH_ADD: u16 = 0;
-pub const ARITH_SUB: u16 = 1;
-pub const ARITH_MUL: u16 = 2;
-pub const ARITH_DIV: u16 = 3;
-pub const ARITH_REM: u16 = 4;
-pub const ARITH_NEG: u16 = 5;
-pub const ARITH_NOT: u16 = 6;
-pub const ARITH_LT: u16 = 7;
-pub const ARITH_LE: u16 = 8;
-pub const ARITH_GT: u16 = 9;
-pub const ARITH_GE: u16 = 10;
-// Modes 11 and 12 are reserved. Short-circuit logic uses structured branches.
-pub const ARITH_RATIO: u16 = 13;
-pub const ARITH_MIN: u16 = 14;
-pub const ARITH_MAX: u16 = 15;
-pub const ARITH_ABS: u16 = 16;
-pub const ARITH_ROUND: u16 = 17;
-pub const ARITH_FLOOR: u16 = 18;
-pub const ARITH_CEIL: u16 = 19;
-pub const ARITH_SIN: u16 = 20;
-pub const ARITH_COS: u16 = 21;
-pub const ARITH_ATAN2: u16 = 22;
-pub const ARITH_NUMBER: u16 = 23;
-pub const ARITH_PCT: u16 = 24;
-pub const ARITH_CONCAT: u16 = 25;
-pub const ARITH_LENGTH_TO_SIZE: u16 = 26;
-pub const ARITH_LENGTH_TO_TRACK: u16 = 27;
-pub const ARITH_LERP: u16 = 28;
-pub const ARITH_INVERSE_LERP: u16 = 29;
-pub const ARITH_REMAP: u16 = 30;
+    pub const OP_PURE_ARITH: u8 = 0x05;
+    pub const OP_PURE_CLAMP: u8 = 0x06;
+    pub const OP_PURE_COLOR_OP: u8 = 0x07;
+    pub const OP_BUILD_GRADIENT: u8 = 0x08;
+    pub const OP_SELECT: u8 = 0x09;
+    pub const OP_BRANCH_FALSE: u8 = 0x0A;
+    pub const OP_EQ_NE_CMP: u8 = 0x0B;
+    pub const OP_IS_NULL: u8 = 0x0C;
+    pub const OP_PHI_MERGE: u8 = 0x0D;
+    pub const OP_FIELD_OR_TUPLE_GET: u8 = 0x0E;
+    pub const OP_UNWRAP_OPT: u8 = 0x0F;
+    pub const OP_MAKE_COMPOSITE: u8 = 0x10;
+    pub const OP_LIST_LEN: u8 = 0x11;
+    pub const OP_IS_VARIANT: u8 = 0x12;
+    pub const OP_VARIANT_PAYLOAD_GET: u8 = 0x13;
 
-pub const COLOR_WITH_ALPHA: u16 = 1;
-pub const COLOR_LINEAR_RGBA: u16 = 2;
-pub const COLOR_SRGBA: u16 = 3;
-// Compiler IR selectors for three-register color operations. On the wire,
-// arg_c holds the third register and the first input type selects the operation.
-pub const COLOR_MIX: u16 = 4;
-pub const COLOR_OKLCH: u16 = 5;
-pub const GRADIENT_LINEAR: u16 = 0;
-pub const GRADIENT_RADIAL: u16 = 1;
-pub const GRADIENT_CONIC: u16 = 2;
-pub const SIZE_FR: u16 = 0;
-pub const SIZE_FLEX_FIT: u16 = 1;
-pub const SIZE_MINMAX: u16 = 2;
-pub const SIZE_FIT_CONTENT: u16 = 3;
-pub const SIZE_TRACK_FR: u16 = 4;
-pub const SIZE_FROM_LENGTH: u16 = 5;
-pub const SIZE_REPEAT: u16 = 6;
-pub const SIZE_AUTO_FILL: u16 = 7;
-pub const SIZE_AUTO_FIT: u16 = 8;
-// Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
-pub const ARITH_SIZE_MODE_BASE: u16 = 32;
-pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_AUTO_FIT;
+    // Parameter and live-state extension opcodes: 0x14..=0x23
+    pub const OP_LOAD_PARAM: u8 = 0x14;
+    pub const OP_LOAD_EXTERN: u8 = 0x15;
+    pub const OP_LOAD_STATE: u8 = 0x16;
+    pub const OP_LOAD_CONTEXT: u8 = 0x17;
+    pub const OP_LOAD_CONTAINER: u8 = 0x18;
+    pub const OP_INDEX_LIST: u8 = 0x19;
+    pub const OP_LOAD_I18N: u8 = 0x1A;
+    pub const OP_CONSTRUCT_SIZE: u8 = 0x1B;
+    pub const OP_IS_PROVIDED: u8 = 0x1C;
+    pub const OP_RICH_SPAN: u8 = 0x1D;
+    pub const OP_BUILD_RICH_TEXT: u8 = 0x1E;
+    pub const OP_WRAP_SECRET: u8 = 0x1F;
+    pub const OP_FORMAT: u8 = 0x20;
+    pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21;
+    pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
+    pub const OP_KEY_CHORD: u8 = 0x23;
+    /// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
+    pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
+    pub const LOOKUP_REG_MASK: u8 = 0b101;
+    /// Immediate B selects a struct field ordinal or membership in a scalar list.
+    pub const LOOKUP_CONTAINS: u16 = u16::MAX;
+
+    pub const KEY_CHORD_CAPTION: u16 = 0;
+    pub const KEY_CHORD_ARIA: u16 = 1;
+
+    // Frozen v1 scalar modes. These are immediates in arg_c when c_is_reg is clear.
+    pub const ARITH_ADD: u16 = 0;
+    pub const ARITH_SUB: u16 = 1;
+    pub const ARITH_MUL: u16 = 2;
+    pub const ARITH_DIV: u16 = 3;
+    pub const ARITH_REM: u16 = 4;
+    pub const ARITH_NEG: u16 = 5;
+    pub const ARITH_NOT: u16 = 6;
+    pub const ARITH_LT: u16 = 7;
+    pub const ARITH_LE: u16 = 8;
+    pub const ARITH_GT: u16 = 9;
+    pub const ARITH_GE: u16 = 10;
+    // Modes 11 and 12 are reserved. Short-circuit logic uses structured branches.
+    pub const ARITH_RATIO: u16 = 13;
+    pub const ARITH_MIN: u16 = 14;
+    pub const ARITH_MAX: u16 = 15;
+    pub const ARITH_ABS: u16 = 16;
+    pub const ARITH_ROUND: u16 = 17;
+    pub const ARITH_FLOOR: u16 = 18;
+    pub const ARITH_CEIL: u16 = 19;
+    pub const ARITH_SIN: u16 = 20;
+    pub const ARITH_COS: u16 = 21;
+    pub const ARITH_ATAN2: u16 = 22;
+    pub const ARITH_NUMBER: u16 = 23;
+    pub const ARITH_PCT: u16 = 24;
+    pub const ARITH_CONCAT: u16 = 25;
+    pub const ARITH_LENGTH_TO_SIZE: u16 = 26;
+    pub const ARITH_LENGTH_TO_TRACK: u16 = 27;
+    pub const ARITH_LERP: u16 = 28;
+    pub const ARITH_INVERSE_LERP: u16 = 29;
+    pub const ARITH_REMAP: u16 = 30;
+
+    pub const COLOR_WITH_ALPHA: u16 = 1;
+    pub const COLOR_LINEAR_RGBA: u16 = 2;
+    pub const COLOR_SRGBA: u16 = 3;
+    // Compiler IR selectors for three-register color operations. On the wire,
+    // arg_c holds the third register and the first input type selects the operation.
+    pub const COLOR_MIX: u16 = 4;
+    pub const COLOR_OKLCH: u16 = 5;
+    pub const GRADIENT_LINEAR: u16 = 0;
+    pub const GRADIENT_RADIAL: u16 = 1;
+    pub const GRADIENT_CONIC: u16 = 2;
+    pub const SIZE_FR: u16 = 0;
+    pub const SIZE_FLEX_FIT: u16 = 1;
+    pub const SIZE_MINMAX: u16 = 2;
+    pub const SIZE_FIT_CONTENT: u16 = 3;
+    pub const SIZE_TRACK_FR: u16 = 4;
+    pub const SIZE_FROM_LENGTH: u16 = 5;
+    pub const SIZE_REPEAT: u16 = 6;
+    pub const SIZE_AUTO_FILL: u16 = 7;
+    pub const SIZE_AUTO_FIT: u16 = 8;
+    // Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
+    pub const ARITH_SIZE_MODE_BASE: u16 = 32;
+    pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_AUTO_FIT;
+}
 
 /// Queries over a verified bundle-local type table.
 pub trait DagTypeTable {
@@ -619,7 +632,7 @@ pub fn verify_flat_expr_dag_directory(
     sec: &[u8],
     role: BundleRole,
 ) -> Result<(usize, usize), LoadError> {
-    if sec.len() < 16 {
+    if sec.len() < DAG_HEADER_LEN {
         return Err(LoadError::InvalidExprDagTopology);
     }
     let r = SafeBytes(sec);
@@ -629,12 +642,12 @@ pub fn verify_flat_expr_dag_directory(
         return Err(LoadError::InvalidExprDagTopology);
     }
     let dir_bytes = dag_count
-        .checked_mul(16)
+        .checked_mul(DAG_DESCRIPTOR_LEN)
         .ok_or(LoadError::InvalidExprDagTopology)?;
     let ops_bytes = total_ops
-        .checked_mul(8)
+        .checked_mul(OP_BYTES)
         .ok_or(LoadError::InvalidExprDagTopology)?;
-    let expected_len = 16usize
+    let expected_len = DAG_HEADER_LEN
         .checked_add(dir_bytes)
         .and_then(|v| v.checked_add(ops_bytes))
         .ok_or(LoadError::InvalidExprDagTopology)?;
@@ -643,7 +656,7 @@ pub fn verify_flat_expr_dag_directory(
     }
     let mut cursor: usize = 0;
     for k in 0..dag_count {
-        let off = 16 + k * 16;
+        let off = DAG_HEADER_LEN + k * DAG_DESCRIPTOR_LEN;
         let op_off = r.u32_le(off).ok_or(LoadError::InvalidExprDagTopology)? as usize;
         let op_len = r.u16_le(off + 4).ok_or(LoadError::InvalidExprDagTopology)? as usize;
         let exp_taint = r.u8_at(off + 8).ok_or(LoadError::InvalidExprDagTopology)?;
@@ -669,7 +682,7 @@ pub fn verify_flat_expr_dag_directory(
     if cursor != total_ops {
         return Err(LoadError::InvalidExprDagTopology);
     }
-    Ok((dag_count, 16 + dir_bytes))
+    Ok((dag_count, DAG_HEADER_LEN + dir_bytes))
 }
 
 /// The role, owner policy, and exact result declared for an ABI v1 expression.
@@ -702,7 +715,10 @@ pub fn verify_single_flat_expr_dag(
     let nominal_inherent_taint_of = |ty| types.inherent(ty);
     let unwrap_secret_of = |ty| secret_inner(types, ty);
     let child_ty_of = |op, ty, b, c| infer_child_type(types, op, ty, b, c);
-    if raw_ops.is_empty() || !raw_ops.len().is_multiple_of(8) || (raw_ops.len() / 8) > MAX_DAG_LEN {
+    if raw_ops.is_empty()
+        || !raw_ops.len().is_multiple_of(OP_BYTES)
+        || (raw_ops.len() / OP_BYTES) > MAX_DAG_LEN
+    {
         return Err(LoadError::InvalidExprDagTopology);
     }
     let is_mod_owner = matches!(
@@ -726,7 +742,7 @@ pub fn verify_single_flat_expr_dag(
             || matches!(unwrap_secret_of(t), Some(inner) if (inner & NULLABLE_TYPE_BIT) != 0)
     };
 
-    let count = raw_ops.len() / 8;
+    let count = raw_ops.len() / OP_BYTES;
     let reader = SafeBytes(raw_ops);
     let mut reg_type_id = [TY_BOOL_ID; MAX_DAG_LEN];
     let mut live_mask = [0u64; 4];
@@ -743,7 +759,7 @@ pub fn verify_single_flat_expr_dag(
             live_mask = top.saved_live;
         }
 
-        let base = idx * 8;
+        let base = idx * OP_BYTES;
         let opcode = reader
             .u8_at(base)
             .ok_or(LoadError::InvalidExprDagTopology)?;
@@ -785,11 +801,11 @@ pub fn verify_single_flat_expr_dag(
             }
         }
 
-        let a_is_reg = (flags & 0b001) != 0;
-        let b_is_reg = (flags & 0b010) != 0;
-        let c_is_reg = (flags & 0b100) != 0;
-        let out_coarse_ty = (flags >> 3) & 0x0F;
-        let out_nullable = (flags & 0x80) != 0;
+        let a_is_reg = (flags & REG_A) != 0;
+        let b_is_reg = (flags & REG_B) != 0;
+        let c_is_reg = (flags & REG_C) != 0;
+        let out_coarse_ty = (flags >> COARSE_TYPE_SHIFT) & COARSE_TYPE_MASK;
+        let out_nullable = (flags & NULLABLE_RESULT) != 0;
 
         let at_merge = branch_sp
             .checked_sub(1)
@@ -1403,8 +1419,8 @@ pub fn verify_single_flat_expr_dag(
                     return Err(LoadError::InvalidExprDagTopology);
                 }
                 if arg_c != 0 {
-                    let prec = arg_c & 0x00FF;
-                    if (arg_c & !0x01FF) != 0
+                    let prec = arg_c & FMT_PRECISION_MASK;
+                    if (arg_c & !(FMT_PRECISION_MASK | FMT_PRECISION_FLAG)) != 0
                         || (arg_c & FMT_PRECISION_FLAG) == 0
                         || prec > FMT_MAX_PRECISION
                         || !matches!(inner_b, TY_NUMBER_ID | TY_RATIO_ID)

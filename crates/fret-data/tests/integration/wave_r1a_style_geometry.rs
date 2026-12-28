@@ -36,7 +36,10 @@ fn package(source: &str, assets: &[(&str, Vec<u8>)]) -> FretBundle {
 }
 
 fn relabel_properties(source: &str, renames: &[(&str, &str)]) -> FretBundle {
-    use fret_loader::{DOMAIN_CONTENT, MountProfile, SafeBytes, SectionKind, blake3_128_domain};
+    use fret_loader::{
+        DOMAIN_CONTENT, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, MountProfile, SafeBytes,
+        SectionKind, blake3_128_domain,
+    };
 
     let mut fs = MemoryPackageFs::new();
     fs.insert_text(
@@ -78,8 +81,12 @@ fn relabel_properties(source: &str, renames: &[(&str, &str)]) -> FretBundle {
         let offset = entry.byte_offset as usize + start + index * 20;
         bytes[offset..offset + 4].copy_from_slice(&to.to_le_bytes());
     }
-    let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
-    bytes[48..64].copy_from_slice(&digest);
+    let digest = blake3_128_domain(
+        DOMAIN_CONTENT,
+        &bytes[..FRETB_DIGEST_OFFSET],
+        &bytes[FRETB_HEADER_LEN..],
+    );
+    bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
     FretBundle::from_fretb(&bytes, &profile).unwrap()
 }
 

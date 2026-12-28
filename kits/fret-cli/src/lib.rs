@@ -3,4 +3,5 @@
 
 mod color;
 pub mod dtcg;
+pub mod pso_cache;
 pub use fret_tooling::ProjectSchema;

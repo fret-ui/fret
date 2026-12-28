@@ -202,6 +202,72 @@ pub struct MountProfile {
 }
 
 impl MountProfile {
+    /// Stable cache scope for compilation and admission under this exact policy.
+    /// Kept separate from the format fingerprint so changing a host budget never
+    /// invalidates cooked images on other hosts.
+    pub fn compile_profile_digest(&self) -> [u8; 16] {
+        let Self {
+            max_app_bundle_bytes,
+            max_mod_bundle_bytes,
+            max_mod_pak_bytes,
+            max_texture_dimension,
+            require_ed25519_signature,
+            verify_optional_signature,
+            allow_mod_hdr_headroom,
+            max_mod_offscreen_layers,
+            max_mod_blur_radius_dp,
+            max_mod_dynamic_ink_slots,
+            max_mod_dynamic_gradient_slots,
+            max_mod_dynamic_clamp_calc_slots,
+            max_mod_total_anim_tracks,
+            max_mod_font_atlas_bytes,
+            max_mod_texture_atlas_bytes,
+            min_mod_cue_interval_ms,
+            admission_limits,
+        } = *self;
+        let AdmissionLimits {
+            max_skin_lut_variants,
+            max_skin_lut_entries,
+            max_wire_attachments,
+            max_wire_sparse_edges,
+            max_state_scopes,
+            max_state_scope_bindings,
+            max_theme_patch_contexts,
+            max_theme_patch_entries,
+            max_entries_per_theme_patch,
+        } = admission_limits;
+        let mut hash = crate::Blake3Hasher::new();
+        hash.update(b"fret-pso-profile-v1");
+        hash.update(&max_app_bundle_bytes.to_le_bytes());
+        hash.update(&max_mod_bundle_bytes.to_le_bytes());
+        hash.update(&max_mod_pak_bytes.to_le_bytes());
+        hash.update(&max_texture_dimension.to_le_bytes());
+        hash.update(&[u8::from(require_ed25519_signature)]);
+        hash.update(&[u8::from(verify_optional_signature)]);
+        hash.update(&[u8::from(allow_mod_hdr_headroom)]);
+        hash.update(&max_mod_offscreen_layers.to_le_bytes());
+        hash.update(&max_mod_blur_radius_dp.to_le_bytes());
+        hash.update(&max_mod_dynamic_ink_slots.to_le_bytes());
+        hash.update(&max_mod_dynamic_gradient_slots.to_le_bytes());
+        hash.update(&max_mod_dynamic_clamp_calc_slots.to_le_bytes());
+        hash.update(&max_mod_total_anim_tracks.to_le_bytes());
+        hash.update(&max_mod_font_atlas_bytes.to_le_bytes());
+        hash.update(&max_mod_texture_atlas_bytes.to_le_bytes());
+        hash.update(&min_mod_cue_interval_ms.to_le_bytes());
+        hash.update(&max_skin_lut_variants.to_le_bytes());
+        hash.update(&max_skin_lut_entries.to_le_bytes());
+        hash.update(&max_wire_attachments.to_le_bytes());
+        hash.update(&max_wire_sparse_edges.to_le_bytes());
+        hash.update(&max_state_scopes.to_le_bytes());
+        hash.update(&max_state_scope_bindings.to_le_bytes());
+        hash.update(&max_theme_patch_contexts.to_le_bytes());
+        hash.update(&max_theme_patch_entries.to_le_bytes());
+        hash.update(&max_entries_per_theme_patch.to_le_bytes());
+        let mut digest = [0; 16];
+        digest.copy_from_slice(hash.finalize().split_at(16).0);
+        digest
+    }
+
     /// Configures the host's admission limits and signature policy.
     #[must_use]
     pub fn with(mut self, edit: impl FnOnce(&mut Self)) -> Self {

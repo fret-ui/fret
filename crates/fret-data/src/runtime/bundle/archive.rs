@@ -49,7 +49,7 @@ impl ModArchive {
     pub fn from_fretpak_with_signature_verifier(
         bytes: &[u8],
         profile: &MountProfile,
-        verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+        verify_ed25519: impl Fn(&[u8; fret_loader::FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
     ) -> Result<Self, BundleError> {
         let (start, len) = verify_fretpak_envelope(
             bytes,

@@ -2,41 +2,46 @@ use crate::admission::PoolRelocationBase;
 use crate::container::BundleRole;
 use crate::error::{LoadError, SafeBytes};
 
-/// Frozen built-in primitive `TypeId(0..=21)` table, nominal `TypeTable` verification, and total `taint_of_type_id`.
-/// Every `Secret<U>` encodes as an explicit `SecretWrap` entry in `0x04 TypeTable` (`inherent = TAINT_OUTER_SECRET`).
-pub const NULLABLE_TYPE_BIT: u16 = 0x8000;
-pub const TY_BOOL_ID: u16 = 0;
-pub const TY_INT_ID: u16 = 1;
-pub const TY_U64_ID: u16 = 2;
-pub const TY_NUMBER_ID: u16 = 3;
-pub const TY_RATIO_ID: u16 = 4;
-pub const TY_RATIO_SCALE_ID: u16 = 5;
-pub const TY_LENGTH_ID: u16 = 6;
-pub const TY_ANGLE_ID: u16 = 7;
-pub const TY_DURATION_ID: u16 = 8;
-pub const TY_COLOR_ID: u16 = 9;
-pub const TY_GRADIENT_ID: u16 = 10;
-pub const TY_STRING_ID: u16 = 11;
-pub const TY_RICH_SPAN_ID: u16 = 12;
-pub const TY_RICH_TEXT_ID: u16 = 13;
-pub const TY_ASSET_ICON_ID: u16 = 14;
-pub const TY_NULL_BASE_ID: u16 = 15;
-pub const TY_ASSET_IMAGE_ID: u16 = 16;
-pub const TY_ASSET_CUE_ID: u16 = 17;
-pub const TY_ASSET_FONT_ID: u16 = 18;
-pub const TY_ASSET_CURSOR_ID: u16 = 19;
-pub const TY_SIZE_SPEC_ID: u16 = 20;
-pub const TY_TRACK_SIZE_ID: u16 = 21;
-pub const BUILTIN_TYPE_LIMIT: u16 = 22;
-pub const TY_NULL_LITERAL: u16 = NULLABLE_TYPE_BIT | TY_NULL_BASE_ID;
-pub const FIRST_NOMINAL_TYPE_ID: u16 = 32;
+crate::fingerprint::abi_constants! { TYPE_CONSTANTS;
+    /// Frozen built-in primitive `TypeId(0..=21)` table, nominal `TypeTable` verification, and total `taint_of_type_id`.
+    /// Every `Secret<U>` encodes as an explicit `SecretWrap` entry in `0x04 TypeTable` (`inherent = TAINT_OUTER_SECRET`).
+    pub const NULLABLE_TYPE_BIT: u16 = 0x8000;
+    pub const TY_BOOL_ID: u16 = 0;
+    pub const TY_INT_ID: u16 = 1;
+    pub const TY_U64_ID: u16 = 2;
+    pub const TY_NUMBER_ID: u16 = 3;
+    pub const TY_RATIO_ID: u16 = 4;
+    pub const TY_RATIO_SCALE_ID: u16 = 5;
+    pub const TY_LENGTH_ID: u16 = 6;
+    pub const TY_ANGLE_ID: u16 = 7;
+    pub const TY_DURATION_ID: u16 = 8;
+    pub const TY_COLOR_ID: u16 = 9;
+    pub const TY_GRADIENT_ID: u16 = 10;
+    pub const TY_STRING_ID: u16 = 11;
+    pub const TY_RICH_SPAN_ID: u16 = 12;
+    pub const TY_RICH_TEXT_ID: u16 = 13;
+    pub const TY_ASSET_ICON_ID: u16 = 14;
+    pub const TY_NULL_BASE_ID: u16 = 15;
+    pub const TY_ASSET_IMAGE_ID: u16 = 16;
+    pub const TY_ASSET_CUE_ID: u16 = 17;
+    pub const TY_ASSET_FONT_ID: u16 = 18;
+    pub const TY_ASSET_CURSOR_ID: u16 = 19;
+    pub const TY_SIZE_SPEC_ID: u16 = 20;
+    pub const TY_TRACK_SIZE_ID: u16 = 21;
+    pub const BUILTIN_TYPE_LIMIT: u16 = 22;
+    pub const TY_NULL_LITERAL: u16 = NULLABLE_TYPE_BIT | TY_NULL_BASE_ID;
+    pub const FIRST_NOMINAL_TYPE_ID: u16 = 32;
 
-pub const TAINT_PUBLIC: u8 = 0b00;
-pub const TAINT_CONTAINS_SECRET: u8 = 0b01;
-pub const TAINT_OUTER_SECRET: u8 = 0b10;
+    pub const TAINT_PUBLIC: u8 = 0b00;
+    pub const TAINT_CONTAINS_SECRET: u8 = 0b01;
+    pub const TAINT_OUTER_SECRET: u8 = 0b10;
 
-pub const SLOT_TYPE_TAG_DISCRETE_ENUM: u8 = 11;
-pub const IMPORTED_TOKEN_SLOT_DESC_LEN: usize = 24;
+    pub(crate) const TYPE_TABLE_HEADER_LEN: usize = 16;
+    pub(crate) const NOMINAL_TYPE_HEADER_LEN: usize = 12;
+    pub(crate) const TYPE_CHILD_LEN: usize = 2;
+    pub const SLOT_TYPE_TAG_DISCRETE_ENUM: u8 = 11;
+    pub const IMPORTED_TOKEN_SLOT_DESC_LEN: usize = 24;
+}
 
 /// Hashes a unit enum's nominal name and ordered variant names for the token ABI.
 pub fn discrete_enum_abi_hash<'a>(

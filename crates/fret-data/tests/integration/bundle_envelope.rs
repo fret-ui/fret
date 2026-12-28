@@ -4,7 +4,9 @@ use fret_data::runtime::{BundleError, FretBundle};
 use fret_loader::{DOMAIN_ED25519, LoadError, MountProfile, SectionKind};
 
 use fret_compiler::{CompileOptions, MemoryPackageFs};
-use fret_loader::{DOMAIN_CONTENT, FRETB_HEADER_LEN, SafeBytes, blake3_128_domain};
+use fret_loader::{
+    DOMAIN_CONTENT, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, SafeBytes, blake3_128_domain,
+};
 
 const APP: &str =
     "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n";
@@ -25,11 +27,11 @@ fn reseal(bytes: &mut [u8]) -> Result<(), LoadError> {
     let total = SafeBytes(bytes).u32_le(12).ok_or(INVALID)? as usize;
     let digest = blake3_128_domain(
         DOMAIN_CONTENT,
-        bytes.get(..48).ok_or(INVALID)?,
+        bytes.get(..FRETB_DIGEST_OFFSET).ok_or(INVALID)?,
         bytes.get(FRETB_HEADER_LEN..total).ok_or(INVALID)?,
     );
     bytes
-        .get_mut(48..64)
+        .get_mut(FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN)
         .ok_or(INVALID)?
         .copy_from_slice(&digest);
     Ok(())
@@ -81,7 +83,7 @@ fn signed_bundles_use_the_injected_verifier() -> Result<(), BundleError> {
     let bundle =
         FretBundle::from_fretb_with_signature_verifier(&bytes, &profile, |message, sig| {
             message.starts_with(DOMAIN_ED25519)
-                && message.get(16..) == bytes.get(..64)
+                && message.get(16..) == bytes.get(..FRETB_HEADER_LEN)
                 && sig == &signature
         })?;
     assert!(bundle.header().signature_verified);

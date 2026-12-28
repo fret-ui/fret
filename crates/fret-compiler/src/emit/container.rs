@@ -11,17 +11,17 @@ use std::collections::{BTreeMap, btree_map::Entry};
 
 use fret_loader::LoadError::InvalidHeaderOrDigest;
 use fret_loader::{
-    BundleRole, DOMAIN_CONTENT, DOMAIN_FRETPAK, EXPECTED_SECTION_VERSION, FRETB_HEADER_LEN,
-    FRETB_MAGIC, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, FRETPAK_MAGIC, FretbHeader, LoadError,
-    MAX_FRETPAK_ENTRIES, MAX_SECTIONS, MountProfile, SECTION_ENTRY_LEN, STATIC_ADMISSION_LEN,
-    SectionKind, StaticAdmissionSummary, align16, check_mod_admission_and_semver,
-    verify_fretb_envelope, verify_fretpak_envelope,
+    BundleRole, DOMAIN_CONTENT, DOMAIN_FRETPAK, EXPECTED_SECTION_VERSION, FRETB_DIGEST_OFFSET,
+    FRETB_HEADER_LEN, FRETB_MAGIC, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN, FRETPAK_MAGIC,
+    FretbHeader, LoadError, MAX_FRETPAK_ENTRIES, MAX_SECTIONS, MountProfile, SECTION_ENTRY_LEN,
+    STATIC_ADMISSION_LEN, SectionKind, StaticAdmissionSummary, align16,
+    check_mod_admission_and_semver, current_abi_fingerprint, verify_fretb_envelope,
+    verify_fretpak_envelope,
 };
 
 use crate::blake3::{Blake3Hasher, blake3_128, blake3_128_domain};
 
 const DOMAIN_PRESENTATION: &[u8; 16] = b"fretb-v1-present";
-const FRETB_DIGEST_OFFSET: usize = 48;
 const FRETPAK_DIGEST_OFFSET: usize = 32;
 
 /// An encoded section with its logical element count.
@@ -141,11 +141,15 @@ pub(crate) fn bundle(
         .try_reserve_exact(total_len)
         .map_err(|_| LoadError::QuotaExceededFailClosed)?;
     bytes.extend_from_slice(&FRETB_MAGIC);
-    bytes.extend_from_slice(&[role as u8, u8::from(uses_hdr_color) << 1]);
+    bytes.extend_from_slice(&[
+        role as u8,
+        u8::from(uses_hdr_color) * fret_loader::FRETB_FLAG_HDR,
+    ]);
     bytes.extend_from_slice(&section_count.to_le_bytes());
     bytes.extend_from_slice(&total_byte_len.to_le_bytes());
     bytes.extend_from_slice(&binding_hash);
     bytes.extend_from_slice(&presentation_hash);
+    bytes.extend_from_slice(&current_abi_fingerprint());
     bytes.extend_from_slice(&[0; 16]);
     bytes.extend_from_slice(&directory);
     for section in sections {

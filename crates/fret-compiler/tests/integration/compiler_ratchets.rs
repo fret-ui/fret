@@ -2194,8 +2194,8 @@ fn structured_domains_reject_bad_sources_before_emit() {
 fn loader_rejects_retargeted_builtin_bindings() {
     use fret_compiler::blake3_128_domain;
     use fret_loader::{
-        DOMAIN_CONTENT, DagOwnerKind, MountProfile, ROM_BINDING_LEN, RomOwnerHeader, RomTree,
-        verify_fretb_envelope,
+        DOMAIN_CONTENT, DagOwnerKind, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, MountProfile,
+        ROM_BINDING_LEN, RomOwnerHeader, RomTree, verify_fretb_envelope,
     };
     for (source, from, to) in [
         ("row(visible:true,bg:.transparent)", "visible", "bg"),
@@ -2242,8 +2242,12 @@ fn loader_rejects_retargeted_builtin_bindings() {
         let offset = slot.as_ptr() as usize - bytes.as_ptr() as usize;
         let dest = symbol(to).to_le_bytes();
         bytes[offset..offset + 4].copy_from_slice(&dest);
-        let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
-        bytes[48..64].copy_from_slice(&digest);
+        let digest = blake3_128_domain(
+            DOMAIN_CONTENT,
+            &bytes[..FRETB_DIGEST_OFFSET],
+            &bytes[FRETB_HEADER_LEN..],
+        );
+        bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
         assert!(
             verify_fretb_envelope(
                 &bytes,

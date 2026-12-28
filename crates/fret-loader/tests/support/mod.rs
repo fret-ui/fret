@@ -1,6 +1,7 @@
 use fret_loader::{
-    BundleRole, DOMAIN_CONTENT, EXPECTED_SECTION_VERSION, FRETB_HEADER_LEN, FRETB_MAGIC,
-    SECTION_ENTRY_LEN, SectionKind, align16,
+    BundleRole, DOMAIN_CONTENT, EXPECTED_SECTION_VERSION, FRETB_ABI_FINGERPRINT_OFFSET,
+    FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, FRETB_MAGIC, SECTION_ENTRY_LEN, SectionKind, align16,
+    current_abi_fingerprint,
 };
 
 pub fn fake_digest_parts(domain: &[u8; 16], prefix: &[u8], body: &[u8]) -> [u8; 16] {
@@ -47,9 +48,11 @@ pub fn build_fretb(
     file[10..12].copy_from_slice(&(sections.len() as u16).to_le_bytes());
     file[12..16].copy_from_slice(&(total_byte_len as u32).to_le_bytes());
     file[16..32].copy_from_slice(&binding_hash);
-    file[32..48].copy_from_slice(&[0xAB; 16]);
-    let digest = fake_digest_parts(DOMAIN_CONTENT, &file[0..48], &body);
-    file[48..64].copy_from_slice(&digest);
+    file[32..FRETB_ABI_FINGERPRINT_OFFSET].copy_from_slice(&[0xAB; 16]);
+    file[FRETB_ABI_FINGERPRINT_OFFSET..FRETB_DIGEST_OFFSET]
+        .copy_from_slice(&current_abi_fingerprint());
+    let digest = fake_digest_parts(DOMAIN_CONTENT, &file[..FRETB_DIGEST_OFFSET], &body);
+    file[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
     file.extend_from_slice(&body);
     if let Some(sig) = sig_tail {
         file.extend_from_slice(&sig);

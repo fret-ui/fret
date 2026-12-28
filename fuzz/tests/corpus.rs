@@ -564,6 +564,7 @@ fn decode_fretb_corpus_and_mutations() {
             | "bad_fretpak_digest" => {
                 assert_eq!(err, LoadError::InvalidHeaderOrDigest, "{name}: {err:?}");
             }
+            "stale_abi" => assert_eq!(err, LoadError::IncompatibleAbiFingerprint),
             "bad_binding_hash" => {
                 assert_eq!(err, LoadError::BindingOrVersionMismatch, "{name}: {err:?}");
             }

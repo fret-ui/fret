@@ -8,7 +8,9 @@ use fret_loader::{
 
 use super::*;
 
-use fret_loader::{DOMAIN_CONTENT, FRETB_HEADER_LEN, LoadError, blake3_128_domain};
+use fret_loader::{
+    DOMAIN_CONTENT, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, LoadError, blake3_128_domain,
+};
 
 const APP: &str =
     "[package]\nname = 'app'\nversion = '1.0.0'\nrole = 'app'\nentry = 'src/main.fret'\n";
@@ -29,11 +31,11 @@ fn reseal(bytes: &mut [u8]) -> Result<(), LoadError> {
     let total = SafeBytes(bytes).u32_le(12).ok_or(INVALID)? as usize;
     let digest = blake3_128_domain(
         DOMAIN_CONTENT,
-        bytes.get(..48).ok_or(INVALID)?,
+        bytes.get(..FRETB_DIGEST_OFFSET).ok_or(INVALID)?,
         bytes.get(FRETB_HEADER_LEN..total).ok_or(INVALID)?,
     );
     bytes
-        .get_mut(48..64)
+        .get_mut(FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN)
         .ok_or(INVALID)?
         .copy_from_slice(&digest);
     Ok(())
@@ -296,7 +298,7 @@ fn reseal_bundle_only_archive(archive: &mut [u8]) -> Result<(), LoadError> {
         .copy_from_slice(&entry_len.to_le_bytes());
     let digest = blake3_128_domain(DOMAIN_FRETPAK, header.get(..32).ok_or(INVALID)?, entry);
     header
-        .get_mut(32..48)
+        .get_mut(32..FRETPAK_HEADER_LEN)
         .ok_or(INVALID)?
         .copy_from_slice(&digest);
     Ok(())

@@ -131,9 +131,9 @@ include = ["assets/frames/*.png"]
 
 ## 3. `.fretb` Binary Container Format (Little-Endian, 16 B Zero-Gap, Strict Single-Pass Topological Order)
 
-### 3.1 File Layout and 64-Byte Fixed Header (`FretbHeader`)
+### 3.1 File Layout and 80-Byte Fixed Header (`FretbHeader`)
 
-`.fretb` is a contiguous concatenation of **`64 B` fixed header** + **`N × 16 B` strictly ascending section directory (`1 <= N <= 16`)** + **zero-gap 16 B-aligned read-only sections (all alignment/tail padding bytes `0x00`)** + **optional trailing `64 B` Ed25519 signature**:
+`.fretb` is a contiguous concatenation of **`80 B` fixed header** + **`N × 16 B` strictly ascending section directory (`1 <= N <= 16`)** + **zero-gap 16 B-aligned read-only sections (all alignment/tail padding bytes `0x00`)** + **optional trailing `64 B` Ed25519 signature**:
 
 | Byte Offset | Field | Type | Semantics & Mount-Time Hard Verification |
 | --- | --- | --- | --- |
@@ -141,11 +141,22 @@ include = ["assets/frames/*.png"]
 | `8` | `role` | `u8` | `1 = App`, `2 = Mod` |
 | `9` | `flags` | `u8` | `bit 0`: `HAS_SIGNATURE`; `bit 1`: `USES_HDR_COLOR` (hint only; Mod still verifies every color); `bit 2..7`: must be `0` |
 | `10..12` | `section_count` | `u16` | Directory entries (`1..=16`, else `E608`) |
-| `12..16` | `total_byte_len` | `u32` | Total container bytes excluding signature (`>= 64`, `% 16 == 0`, `total + sig_tail == raw_file.len()`, `== align16(last_sec_end)`) |
+| `12..16` | `total_byte_len` | `u32` | Total container bytes excluding signature (`>= 80`, `% 16 == 0`, `total + sig_tail == raw_file.len()`, `== align16(last_sec_end)`) |
 | `16..32` | `binding_hash` | `[u8; 16]` | `App` = `HostSchemaHash`; `Mod` = `TargetPkgIdHash` (mismatch -> `E609`) |
 | `32..48` | `presentation_hash` | `[u8; 16]` | Presentation snapshot digest |
-| `48..64` | `content_blake3_128` | `[u8; 16]` | **Header+body digest**: `BLAKE3_128(*b"fretb-v1-content" \|\| header[0..48] \|\| raw_file[64..total_byte_len])` |
-| `total..total+64` | `ed25519_sig` (opt) | `[u8; 64]` | Present when `HAS_SIGNATURE == 1`; signs fixed `80 B` `*b"fretb-v1-ed25519" \|\| header[0..64]`; failure -> `E614`; `FretbHeader` exposes only cryptographically verified `signature_verified: bool` |
+| `48..64` | `abi_fingerprint` | `[u8; 16]` | Loader compatibility key, checked after integrity and before directory decoding (`E609`) |
+| `64..80` | `content_blake3_128` | `[u8; 16]` | **Header+body digest**: `BLAKE3_128(*b"fretb-v1-content" \|\| header[0..64] \|\| raw_file[80..total_byte_len])` |
+| `total..total+64` | `ed25519_sig` (opt) | `[u8; 64]` | Present when `HAS_SIGNATURE == 1`; signs fixed `96 B` `*b"fretb-v1-ed25519" \|\| header[0..80]`; failure -> `E614`; `FretbHeader` exposes only cryptographically verified `signature_verified: bool` |
+
+#### ABI compatibility and desktop source packages
+
+The canonical source contract is `@fret(1)`. The compiler writes `fret_loader::current_abi_fingerprint()` and the loader compares it after checking the binding, digest and applicable signature policy. A mismatch returns `LoadError::IncompatibleAbiFingerprint` (`E609`) before any directory entry or section is decoded. A broken digest remains `E608` and a missing required or invalid verified signature remains `E614`.
+
+The fingerprint is the first 16 bytes of BLAKE3 over `b"fretb-v1-abi-fp\0"`, `VM_ISA_VERSION` and `ABI_SEMANTIC_VERSION` (both initially 1, little-endian `u32`), then ten 32 B BLAKE3 digests in order. The [loader](../crates/fret-loader/src/fingerprint.rs) encodes the container, VM instructions and operands, types, controller wires, ROM and motion, HostBus, state scopes, theme patches, ink and text, and built-in schema. The tables carry wire discriminants, lengths, masks and flags. The schema includes each property's name, domain, capabilities, wire type, nullability, field layouts, scroll and Mod flags, element and keyword tables, prelude enums, and both endpoints of each scroll bounce bound. Counts and string lengths use little-endian `u32`. Bump the ISA version for non-tabular VM changes and the semantic version for other compatibility changes such as choreography or verification semantics. Comments, formatting, tests and configurable host budgets do not affect the fingerprint.
+
+Hosts pass canonical `PackageFs` inputs, a trusted digest of all compile inputs (including dependencies and target App), and an optional cooked image to `fret_tooling::pso_cache::PsoCache`. This source package is separate from the flat binary `.fretpak`. The hostless `PsoCacheStore` interface supports `MemoryPsoCacheStore` and the desktop `fret_cli::pso_cache::DiskPsoCacheStore`. `PsoCacheKey` contains `pak_content_hash`, `abi_fingerprint`, `role`, `expected_binding_hash` and `compile_profile_digest`. The last field hashes the complete `MountProfile` including nested admission limits under `fret-pso-profile-v1`. The filename is `<pak_hex>-<abi_fp_hex>-<scope_hex>.fretb` with lowercase 128-bit hex fields. The scope is BLAKE3-128 over `fret-pso-scope-1`, the role byte, binding hash and profile digest.
+
+A compatible prebuilt image takes precedence over a stored entry. Every candidate must pass envelope, role and target checks under the host profile. Only a stale fingerprint, a missing entry or corrupt local cache bytes permit recovery. Desktop storage uses bounded reads and publishes verified bytes by same-directory atomic rename. Binding, forbidden-section and signature failures remain fatal. A signature-required host must supply a compatible signed image. Runtime mount checks still apply to all hits.
 
 ### 3.2 Strict Single-Pass Ascending 17-Section Directory (`0x01..=0x11`)
 
@@ -464,13 +475,18 @@ Before mounting a Mod, snapshot **`PoolRelocationBase`** (12 pool bases includin
 ```rust
 #![forbid(unsafe_code)]
 
+use fret_loader::{PseudoStateMask, current_abi_fingerprint};
+
 pub const FRETB_MAGIC: [u8; 8] = *b"FRETB\x00\x01\x00";
 pub const FRETPAK_MAGIC: [u8; 8] = *b"FRETPAK\0";
 pub const DOMAIN_CONTENT: &[u8; 16] = b"fretb-v1-content";
 pub const DOMAIN_ED25519: &[u8; 16] = b"fretb-v1-ed25519";
 pub const DOMAIN_HOSTABI: &[u8; 16] = b"fretb-v1-hostabi";
 pub const DOMAIN_FRETPAK: &[u8; 16] = b"fretpak-v1-dir\0\0";
-pub const FRETB_HEADER_LEN: usize = 64;
+pub const FRETB_ABI_FINGERPRINT_OFFSET: usize = 48;
+pub const FRETB_DIGEST_OFFSET: usize = FRETB_ABI_FINGERPRINT_OFFSET + 16;
+pub const FRETB_HEADER_LEN: usize = FRETB_DIGEST_OFFSET + 16;
+pub const FRETB_ED25519_MSG_LEN: usize = DOMAIN_ED25519.len() + FRETB_HEADER_LEN;
 pub const FRETPAK_HEADER_LEN: usize = 48;
 pub const FRETPAK_ENTRY_LEN: usize = 32;
 pub const MAX_FRETPAK_ENTRIES: usize = 4096;
@@ -563,6 +579,7 @@ const REQUIRED_MOD_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
 pub enum LoadError {
     InvalidHeaderOrDigest,      // E608
     BindingOrVersionMismatch,   // E609
+    IncompatibleAbiFingerprint, // E609
     ModForbiddenBinarySection,  // E610
     InvalidExprDagTopology,     // E611
     TokenAbiMismatch,           // E612
@@ -623,6 +640,7 @@ pub struct FretbHeader {
     pub total_byte_len: u32,
     pub binding_hash: [u8; 16],
     pub presentation_hash: [u8; 16],
+    pub abi_fingerprint: [u8; 16],
     pub content_blake3_128: [u8; 16],
 }
 
@@ -1726,7 +1744,8 @@ pub fn verify_single_flat_expr_dag(
                 if a_is_reg || b_is_reg || c_is_reg || (role == BundleRole::Mod && arg_c != 0) {
                     return Err(LoadError::ModPolicyOrBoundsViolation);
                 }
-                PseudoStateMask::from_split_u16(arg_a, arg_b)?;
+                PseudoStateMask::from_split_u16(arg_a, arg_b)
+                    .map_err(|_| LoadError::ModPolicyOrBoundsViolation)?;
                 TY_BOOL_ID
             }
             OP_LOAD_TOKEN => {
@@ -2420,7 +2439,7 @@ pub fn verify_fretb_envelope(
     expected_binding_hash: Option<[u8; 16]>,
     profile: &MountProfile,
     digest_blake3_128: impl Fn(&[u8; 16], &[u8], &[u8]) -> [u8; 16],
-    verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+    verify_ed25519: impl Fn(&[u8; FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
 ) -> Result<(FretbHeader, [Option<SectionEntry>; MAX_SECTIONS]), LoadError> {
     if raw_file.len() < FRETB_HEADER_LEN {
         return Err(LoadError::InvalidHeaderOrDigest);
@@ -2474,7 +2493,8 @@ pub fn verify_fretb_envelope(
 
     let binding_hash = r.bytes16(16).ok_or(LoadError::InvalidHeaderOrDigest)?;
     let presentation_hash = r.bytes16(32).ok_or(LoadError::InvalidHeaderOrDigest)?;
-    let content_blake3_128 = r.bytes16(48).ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let abi_fingerprint = r.bytes16(FRETB_ABI_FINGERPRINT_OFFSET).ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let content_blake3_128 = r.bytes16(FRETB_DIGEST_OFFSET).ok_or(LoadError::InvalidHeaderOrDigest)?;
 
     if let Some(expected) = expected_binding_hash {
         if binding_hash != expected {
@@ -2482,7 +2502,7 @@ pub fn verify_fretb_envelope(
         }
     }
 
-    let header_prefix = r.slice(0, 48).ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let header_prefix = r.slice(0, FRETB_DIGEST_OFFSET).ok_or(LoadError::InvalidHeaderOrDigest)?;
     let body = r.slice(FRETB_HEADER_LEN, body_len).ok_or(LoadError::InvalidHeaderOrDigest)?;
     if digest_blake3_128(DOMAIN_CONTENT, header_prefix, body) != content_blake3_128 {
         return Err(LoadError::InvalidHeaderOrDigest);
@@ -2490,15 +2510,20 @@ pub fn verify_fretb_envelope(
 
     let mut signature_verified = false;
     if has_signature && (profile.require_ed25519_signature || profile.verify_optional_signature) {
-        let full_header = r.bytes64(0).ok_or(LoadError::SignatureRequiredOrInvalid)?;
+        let full_header = r.slice(0, FRETB_HEADER_LEN).ok_or(LoadError::SignatureRequiredOrInvalid)?;
         let sig_bytes = r.bytes64(total_usize).ok_or(LoadError::SignatureRequiredOrInvalid)?;
-        let mut sig_msg = [0u8; 80];
-        sig_msg[..16].copy_from_slice(DOMAIN_ED25519);
-        sig_msg[16..80].copy_from_slice(&full_header);
+        let mut sig_msg = [0u8; FRETB_ED25519_MSG_LEN];
+        let (domain, header) = sig_msg.split_at_mut(DOMAIN_ED25519.len());
+        domain.copy_from_slice(DOMAIN_ED25519);
+        header.copy_from_slice(full_header);
         if !verify_ed25519(&sig_msg, &sig_bytes) {
             return Err(LoadError::SignatureRequiredOrInvalid);
         }
         signature_verified = true;
+    }
+
+    if abi_fingerprint != current_abi_fingerprint() {
+        return Err(LoadError::IncompatibleAbiFingerprint);
     }
 
     let mut prev_end = FRETB_HEADER_LEN
@@ -2585,6 +2610,7 @@ pub fn verify_fretb_envelope(
             total_byte_len,
             binding_hash,
             presentation_hash,
+            abi_fingerprint,
             content_blake3_128,
         },
         entries,
@@ -2608,12 +2634,12 @@ pub fn verify_fretb_envelope(
 | **`E606`** | `E_MISSING_ASSET` | Compile/Pack | Referenced `[assets]`/`[fonts]`/`[i18n]` file missing or corrupt |
 | **`E607`** | `E_I18N_CONTRACT_MISMATCH` | Compile/Check | `t("key", ...)` key or `args`/`inline` signature mismatches `.ftl` |
 | **`E608`** | `E_CORRUPT_FRETB_CONTAINER` | Mount | Malformed `.fretb`/`.fretpak`, broken 16 B zero-gap/zero-padding, non-ascending/empty/missing required sections, non-zero `App` target SemVer, `0x04 TypeTable` value-type cycle or taint fixed-point mismatch, or `BLAKE3_128` failure |
-| **`E609`** | `E_BINDING_OR_VERSION_MISMATCH` | Mount | `App` `HostSchemaHash` mismatch, or `Mod` `TargetPkgIdHash` / binary `target_version` SemVer range mismatch |
+| **`E609`** | `E_BINDING_OR_VERSION_MISMATCH` | Mount | `App` `HostSchemaHash` mismatch, or `Mod` `TargetPkgIdHash` / binary `target_version` SemVer range mismatch. A separate `IncompatibleAbiFingerprint` variant shares this code and requests recompilation |
 | **`E610`** | `E_MOD_FORBIDDEN_BINARY_SECTION` | Mount | `mod.fretb` carries App-only sections (`0x0A..=0x0C` or `0x0F..=0x11`), `0x04` contains `SecretWrap` or non-public taint, illegal `owner_raw`, or non-allowlisted `FlatExprDag` opcode |
 | **`E611`** | `E_INVALID_EXPR_DAG` | Mount | `0x0D` orphan ops, cross-branch uninitialized register read, crossing branches, non-zero unused flags/args, mixed-`Struct` or cross-variant `Enum` secret laundering, `Secret<T?>` inner-null penetration, illegal `OP_WRAP_SECRET`/`OP_FORMAT` type or precision, `TypeId`/`SecretWrap` taint mismatch, secret `span` style, `AppSkin` privilege escalation, or `OuterSecret` control-flow escape |
 | **`E612`** | `E_TOKEN_ABI_MISMATCH` | Mount | Demand-imported `(slot_path_hash, SlotTypeTag)` missing or retyped, `DiscreteEnum` `type_abi_hash` / `local_type_id` mismatch, illegal `$view`/`$env` ref in `0x06`/`0x09`/`0x11`, or out-of-range `local_schema` |
 | **`E613`** | `E_MOD_BINARY_BOUNDS_VIOLATION` | Mount | Offline ROM dynamic slot or nested gradient, `NaN`/ungranted HDR static RGBA, Mod `OP_LOAD_PSEUDO_STATE` `arg_c != 0`, forged `PseudoStateMask` high bits (`24..=31`), `@portal`-crossing `0x10` scope binding, invalid `RomCornerRadiusMode` payload, Mod viewport units / `0.01px` micro-font / negative delay / `iterations > 16` strobe / zero-duration spin / forbidden `$env` slot, `0x01` `declared < derived_min`, or PNG decompression bomb |
-| **`E614`** | `E_BUNDLE_SIGNATURE_INVALID` | Mount | Policy requires Ed25519 signature but missing or 80 B domain-separated verification fails |
+| **`E614`** | `E_BUNDLE_SIGNATURE_INVALID` | Mount | Policy requires Ed25519 signature but missing or 96 B domain-separated verification fails |
 | **`E615`** | `E_DIAMOND_VERSION_CONFLICT` | Compile/Link | Incompatible major versions of the same package export colliding public symbols |
 | **`E616`** | `E_SYMBOL_HASH_COLLISION` | Compile/Link | 64-bit little-endian `BLAKE3_64` collision among exported symbols in one package |
 | **`W601`** | `W_MOD_STALE_PART` | Mount | `@mod` targets an `export part` absent in current host (**local soft degradation**; other parts remain active) |

@@ -211,18 +211,20 @@ impl WireAttachment {
     }
 }
 
-/// Byte length of the `0x0F ControllerWireTable` header.
-pub const WIRE_TABLE_HEADER_LEN: usize = 16;
-/// Byte length of one direct wire attachment row in `0x0F ControllerWireTable`.
-pub const WIRE_ATTACHMENT_ROW_LEN: usize = 8;
-/// Byte length of one sparse verified edge metadata row in `0x0F ControllerWireTable`.
-pub const WIRE_SPARSE_EDGE_LEN: usize = 12;
+crate::fingerprint::abi_constants! { WIRE_CONSTANTS;
+    /// Byte length of the `0x0F ControllerWireTable` header.
+    pub const WIRE_TABLE_HEADER_LEN: usize = 16;
+    /// Byte length of one direct wire attachment row in `0x0F ControllerWireTable`.
+    pub const WIRE_ATTACHMENT_ROW_LEN: usize = 8;
+    /// Byte length of one sparse verified edge metadata row in `0x0F ControllerWireTable`.
+    pub const WIRE_SPARSE_EDGE_LEN: usize = 12;
 
-/// Sparse edge flag: binding is optional (`Cardinality::ZeroOrOne` / `ZeroOrMore`).
-pub const WIRE_EDGE_FLAG_OPTIONAL: u8 = 1 << 0;
-/// Sparse edge flag: runtime projects outputs along this edge.
-pub const WIRE_EDGE_FLAG_PROJECTED: u8 = 1 << 1;
-const WIRE_EDGE_VALID_FLAGS: u8 = WIRE_EDGE_FLAG_OPTIONAL | WIRE_EDGE_FLAG_PROJECTED;
+    /// Sparse edge flag: binding is optional (`Cardinality::ZeroOrOne` / `ZeroOrMore`).
+    pub const WIRE_EDGE_FLAG_OPTIONAL: u8 = 1 << 0;
+    /// Sparse edge flag: runtime projects outputs along this edge.
+    pub const WIRE_EDGE_FLAG_PROJECTED: u8 = 1 << 1;
+    const WIRE_EDGE_VALID_FLAGS: u8 = WIRE_EDGE_FLAG_OPTIONAL | WIRE_EDGE_FLAG_PROJECTED;
+}
 
 /// Closed discriminant for sparse multi-role kit wire metadata edges.
 #[repr(u8)]

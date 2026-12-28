@@ -810,7 +810,7 @@ impl BuiltinProp {
         if self != Self::TextStyle || ty != TY_U64_ID {
             return self.accepts_abi(host, ty);
         }
-        let (instructions, tail) = ops.as_chunks::<8>();
+        let (instructions, tail) = ops.as_chunks::<OP_BYTES>();
         if !tail.is_empty() || instructions.is_empty() || instructions.len() > MAX_DAG_LEN {
             return false;
         }
@@ -2855,6 +2855,8 @@ pub enum QueryRoot {
 }
 
 impl QueryRoot {
+    pub(crate) const ALL: [Self; 4] = [Self::View, Self::Env, Self::Container, Self::Scroll];
+
     /// Authored namespace prefix, including `$` for host queries.
     pub const fn prefix(self) -> &'static str {
         match self {
@@ -3236,6 +3238,13 @@ pub mod rich_span_fields {
     ];
 }
 
+pub(crate) const SIMPLE_CURVES: [&str; 5] =
+    ["linear", "ease", "ease_in", "ease_out", "ease_in_out"];
+pub(crate) const CUBIC_BEZIER: &str = "cubic_bezier";
+pub(crate) const SPRING: &str = "spring";
+pub(crate) const STEPS: &str = "steps";
+pub(crate) const STEP_EDGES: [&str; 2] = ["start", "end"];
+
 /// Checks the closed timing-curve domain shared by source and Template ROM.
 /// Each slot carries its exact type and, for a known scalar, its ABI bits.
 /// Only numeric parameters may be deferred to a live binding.
@@ -3259,16 +3268,14 @@ pub fn valid_motion_curve(slots: &[(u16, Option<u64>)]) -> bool {
             })
     };
     match args {
-        [] => ["linear", "ease", "ease_in", "ease_out", "ease_in_out"]
-            .into_iter()
-            .any(named),
-        [x1, y1, x2, y2] if named("cubic_bezier") => {
+        [] => SIMPLE_CURVES.into_iter().any(named),
+        [x1, y1, x2, y2] if named(CUBIC_BEZIER) => {
             number(x1, false, true)
                 && number(x2, false, true)
                 && number(y1, false, false)
                 && number(y2, false, false)
         }
-        [response, damping] if named("spring") => {
+        [response, damping] if named(SPRING) => {
             let valid_response = if response.0 == TY_DURATION_ID {
                 response.1.is_none_or(|bits| {
                     let seconds = f64::from_bits(bits) as f32 / 1000.0;
@@ -3279,9 +3286,9 @@ pub fn valid_motion_curve(slots: &[(u16, Option<u64>)]) -> bool {
             };
             valid_response && number(damping, true, false)
         }
-        [(TY_INT_ID, count), (TY_U64_ID, Some(edge))] if named("steps") => {
+        [(TY_INT_ID, count), (TY_U64_ID, Some(edge))] if named(STEPS) => {
             count.is_none_or(|count| (1..=u64::from(u16::MAX)).contains(&count))
-                && ["start", "end"]
+                && STEP_EDGES
                     .iter()
                     .any(|name| *edge == blake3_64(name.as_bytes()))
         }

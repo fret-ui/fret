@@ -7,7 +7,10 @@ pub const DOMAIN_CONTENT: &[u8; 16] = b"fretb-v1-content";
 pub const DOMAIN_ED25519: &[u8; 16] = b"fretb-v1-ed25519";
 pub const DOMAIN_HOSTABI: &[u8; 16] = b"fretb-v1-hostabi";
 pub const DOMAIN_FRETPAK: &[u8; 16] = b"fretpak-v1-dir\0\0";
-pub const FRETB_HEADER_LEN: usize = 64;
+pub const FRETB_ABI_FINGERPRINT_OFFSET: usize = 48;
+pub const FRETB_DIGEST_OFFSET: usize = FRETB_ABI_FINGERPRINT_OFFSET + 16;
+pub const FRETB_HEADER_LEN: usize = FRETB_DIGEST_OFFSET + 16;
+pub const FRETB_ED25519_MSG_LEN: usize = DOMAIN_ED25519.len() + FRETB_HEADER_LEN;
 pub const FRETPAK_HEADER_LEN: usize = 48;
 pub const FRETPAK_ENTRY_LEN: usize = 32;
 pub const MAX_FRETPAK_ENTRIES: usize = 4096;
@@ -15,6 +18,9 @@ pub const SECTION_ENTRY_LEN: usize = 16;
 pub const STATIC_ADMISSION_LEN: usize = 48;
 pub const MAX_SECTIONS: usize = 16;
 pub const EXPECTED_SECTION_VERSION: u16 = 1;
+pub const FRETB_FLAG_SIGNATURE: u8 = 1;
+pub const FRETB_FLAG_HDR: u8 = 1 << 1;
+pub const FRETB_SIGNATURE_LEN: usize = 64;
 pub const CALC_POOL_INDEX_MASK: u32 = 0x07FF_FFFF;
 
 #[inline]
@@ -34,9 +40,27 @@ pub enum BundleRole {
     Mod = 2,
 }
 
-#[repr(u16)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SectionKind {
+macro_rules! section_kinds {
+    ($($name:ident = $id:literal,)+) => {
+        #[repr(u16)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum SectionKind { $($name = $id,)+ }
+
+        impl SectionKind {
+            pub(crate) const ALL: &[Self] = &[$(Self::$name,)+];
+
+            #[inline]
+            pub const fn from_u16(raw: u16) -> Option<Self> {
+                match raw {
+                    $($id => Some(Self::$name),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+section_kinds! {
     StaticAdmission = 0x01,
     StringAndSymPool = 0x02,
     AssetAndFontTable = 0x03,
@@ -58,41 +82,17 @@ pub enum SectionKind {
 
 impl SectionKind {
     #[inline]
-    pub const fn from_u16(raw: u16) -> Option<Self> {
-        match raw {
-            0x01 => Some(Self::StaticAdmission),
-            0x02 => Some(Self::StringAndSymPool),
-            0x03 => Some(Self::AssetAndFontTable),
-            0x04 => Some(Self::TypeAndSchemaTable),
-            0x05 => Some(Self::SizingAndCalcPool),
-            0x06 => Some(Self::RawTokenTables),
-            0x07 => Some(Self::InkAndGradient),
-            0x08 => Some(Self::TextMetricsPool),
-            0x09 => Some(Self::SkinAndKeyframe),
-            0x0A => Some(Self::HostBusBindings),
-            0x0B => Some(Self::TemplateRom),
-            0x0C => Some(Self::I18nCatalog),
-            0x0D => Some(Self::FlatExprDag),
-            0x0E => Some(Self::ModOverrides),
-            0x0F => Some(Self::ControllerWireTable),
-            0x10 => Some(Self::StateScopeTable),
-            0x11 => Some(Self::ThemePatchTable),
-            _ => None,
-        }
-    }
-
-    #[inline]
     pub const fn bit(self) -> u32 {
         1u32 << (self as u16)
     }
 }
 
-const REQUIRED_APP_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
+pub(crate) const REQUIRED_APP_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
     | SectionKind::StringAndSymPool.bit()
     | SectionKind::HostBusBindings.bit()
     | SectionKind::TemplateRom.bit();
 
-const REQUIRED_MOD_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
+pub(crate) const REQUIRED_MOD_SECTIONS: u32 = SectionKind::StaticAdmission.bit()
     | SectionKind::StringAndSymPool.bit()
     | SectionKind::ModOverrides.bit();
 
@@ -105,6 +105,7 @@ pub struct FretbHeader {
     pub total_byte_len: u32,
     pub binding_hash: [u8; 16],
     pub presentation_hash: [u8; 16],
+    pub abi_fingerprint: [u8; 16],
     pub content_blake3_128: [u8; 16],
 }
 
@@ -241,7 +242,27 @@ pub fn verify_fretb_envelope(
     expected_binding_hash: Option<[u8; 16]>,
     profile: &MountProfile,
     digest_blake3_128: impl Fn(&[u8; 16], &[u8], &[u8]) -> [u8; 16],
-    verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+    verify_ed25519: impl Fn(&[u8; FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
+) -> Result<(FretbHeader, [Option<SectionEntry>; MAX_SECTIONS]), LoadError> {
+    verify_fretb_envelope_for_role(
+        raw_file,
+        None,
+        expected_binding_hash,
+        profile,
+        digest_blake3_128,
+        verify_ed25519,
+    )
+}
+
+/// Like [`verify_fretb_envelope`], with an optional role constraint checked after
+/// integrity and signature verification, before a stale ABI can permit recovery.
+pub fn verify_fretb_envelope_for_role(
+    raw_file: &[u8],
+    expected_role: Option<BundleRole>,
+    expected_binding_hash: Option<[u8; 16]>,
+    profile: &MountProfile,
+    digest_blake3_128: impl Fn(&[u8; 16], &[u8], &[u8]) -> [u8; 16],
+    verify_ed25519: impl Fn(&[u8; FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
 ) -> Result<(FretbHeader, [Option<SectionEntry>; MAX_SECTIONS]), LoadError> {
     if raw_file.len() < FRETB_HEADER_LEN {
         return Err(LoadError::InvalidHeaderOrDigest);
@@ -264,11 +285,11 @@ pub fn verify_fretb_envelope(
     }
 
     let flags = r.u8_at(9).ok_or(LoadError::InvalidHeaderOrDigest)?;
-    if (flags & !0b0000_0011) != 0 {
+    if (flags & !(FRETB_FLAG_SIGNATURE | FRETB_FLAG_HDR)) != 0 {
         return Err(LoadError::InvalidHeaderOrDigest);
     }
-    let has_signature = (flags & 0b01) != 0;
-    let uses_hdr_color = (flags & 0b10) != 0;
+    let has_signature = (flags & FRETB_FLAG_SIGNATURE) != 0;
+    let uses_hdr_color = (flags & FRETB_FLAG_HDR) != 0;
 
     if profile.require_ed25519_signature && !has_signature {
         return Err(LoadError::SignatureRequiredOrInvalid);
@@ -280,7 +301,11 @@ pub fn verify_fretb_envelope(
     let section_count = r.u16_le(10).ok_or(LoadError::InvalidHeaderOrDigest)?;
     let total_byte_len = r.u32_le(12).ok_or(LoadError::InvalidHeaderOrDigest)?;
     let total_usize = total_byte_len as usize;
-    let sig_tail = if has_signature { 64usize } else { 0usize };
+    let sig_tail = if has_signature {
+        FRETB_SIGNATURE_LEN
+    } else {
+        0
+    };
 
     let body_len = total_usize
         .checked_sub(FRETB_HEADER_LEN)
@@ -295,7 +320,12 @@ pub fn verify_fretb_envelope(
 
     let binding_hash = r.bytes16(16).ok_or(LoadError::InvalidHeaderOrDigest)?;
     let presentation_hash = r.bytes16(32).ok_or(LoadError::InvalidHeaderOrDigest)?;
-    let content_blake3_128 = r.bytes16(48).ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let abi_fingerprint = r
+        .bytes16(FRETB_ABI_FINGERPRINT_OFFSET)
+        .ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let content_blake3_128 = r
+        .bytes16(FRETB_DIGEST_OFFSET)
+        .ok_or(LoadError::InvalidHeaderOrDigest)?;
 
     if let Some(expected) = expected_binding_hash
         && binding_hash != expected
@@ -303,7 +333,9 @@ pub fn verify_fretb_envelope(
         return Err(LoadError::BindingOrVersionMismatch);
     }
 
-    let header_prefix = r.slice(0, 48).ok_or(LoadError::InvalidHeaderOrDigest)?;
+    let header_prefix = r
+        .slice(0, FRETB_DIGEST_OFFSET)
+        .ok_or(LoadError::InvalidHeaderOrDigest)?;
     let body = r
         .slice(FRETB_HEADER_LEN, body_len)
         .ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -313,17 +345,27 @@ pub fn verify_fretb_envelope(
 
     let mut signature_verified = false;
     if has_signature && (profile.require_ed25519_signature || profile.verify_optional_signature) {
-        let full_header = r.bytes64(0).ok_or(LoadError::SignatureRequiredOrInvalid)?;
+        let full_header = r
+            .slice(0, FRETB_HEADER_LEN)
+            .ok_or(LoadError::SignatureRequiredOrInvalid)?;
         let sig_bytes = r
             .bytes64(total_usize)
             .ok_or(LoadError::SignatureRequiredOrInvalid)?;
-        let mut sig_msg = [0u8; 80];
-        sig_msg[..16].copy_from_slice(DOMAIN_ED25519);
-        sig_msg[16..80].copy_from_slice(&full_header);
+        let mut sig_msg = [0u8; FRETB_ED25519_MSG_LEN];
+        let (domain, header) = sig_msg.split_at_mut(DOMAIN_ED25519.len());
+        domain.copy_from_slice(DOMAIN_ED25519);
+        header.copy_from_slice(full_header);
         if !verify_ed25519(&sig_msg, &sig_bytes) {
             return Err(LoadError::SignatureRequiredOrInvalid);
         }
         signature_verified = true;
+    }
+
+    if expected_role.is_some_and(|expected| role != expected) {
+        return Err(LoadError::ModForbiddenBinarySection);
+    }
+    if abi_fingerprint != crate::current_abi_fingerprint() {
+        return Err(LoadError::IncompatibleAbiFingerprint);
     }
 
     let mut prev_end = FRETB_HEADER_LEN
@@ -410,10 +452,10 @@ pub fn verify_fretb_envelope(
                 let grads = ir.u32_le(4).ok_or(LoadError::InvalidHeaderOrDigest)?;
                 let images = ir.u32_le(8).ok_or(LoadError::InvalidHeaderOrDigest)?;
                 let reserved = ir.u32_le(12).ok_or(LoadError::InvalidHeaderOrDigest)?;
-                let expected_bytes = 16usize
+                let expected_bytes = crate::ink_and_text::INK_POOL_HEADER_LEN
                     .checked_add(
                         (inks as usize)
-                            .checked_mul(16)
+                            .checked_mul(crate::ink_and_text::STATIC_RGBA_LEN)
                             .ok_or(LoadError::InvalidHeaderOrDigest)?,
                     )
                     .and_then(|v| {
@@ -559,6 +601,7 @@ pub fn verify_fretb_envelope(
             total_byte_len,
             binding_hash,
             presentation_hash,
+            abi_fingerprint,
             content_blake3_128,
         },
         entries,
@@ -607,7 +650,7 @@ pub fn verify_mod_fretpak_bundle(
     profile: &MountProfile,
     digest_domain_blake3_128: impl Fn(&[u8; 16], &[u8], &[u8]) -> [u8; 16],
     digest_payload_blake3_128: impl Fn(&[u8]) -> [u8; 16],
-    verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+    verify_ed25519: impl Fn(&[u8; FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
 ) -> Result<VerifiedModFretpak, LoadError> {
     let (bundle_offset, bundle_len) = verify_fretpak_envelope(
         raw_pak,

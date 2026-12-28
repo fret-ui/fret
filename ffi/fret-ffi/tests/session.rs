@@ -807,10 +807,20 @@ fn v1_load_checks_the_entry_port_hash_and_uses_the_host_direction() {
     mismatched_bus[16..32].copy_from_slice(&asset.host_schema_hash);
     let digest = fret_loader::blake3_128_domain(
         fret_loader::DOMAIN_CONTENT,
-        &mismatched_bus[..48],
+        &mismatched_bus[..fret_loader::FRETB_DIGEST_OFFSET],
         &mismatched_bus[fret_loader::FRETB_HEADER_LEN..],
     );
-    mismatched_bus[48..64].copy_from_slice(&digest);
+    mismatched_bus[fret_loader::FRETB_DIGEST_OFFSET..fret_loader::FRETB_HEADER_LEN]
+        .copy_from_slice(&digest);
+    // The envelope matches the host. Only decoding the embedded bus reveals the mismatch.
+    fret_loader::verify_fretb_envelope(
+        &mismatched_bus,
+        Some(asset.host_schema_hash),
+        &fret_loader::MountProfile::default(),
+        fret_loader::blake3_128_domain,
+        |_, _| false,
+    )
+    .expect("resealed envelope must reach HostBus verification");
     assert_eq!(
         host.load_desc(&FretAssetDesc {
             bytes: FretBytes::of(&mismatched_bus),

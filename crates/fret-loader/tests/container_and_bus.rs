@@ -38,6 +38,7 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
     )
     .expect("valid app bundle should pass");
     assert_eq!(hdr.role, BundleRole::App);
+    assert_eq!(hdr.abi_fingerprint, current_abi_fingerprint());
     assert!(!hdr.signature_verified);
     assert_eq!(hdr.section_count, 4);
     assert_eq!(entries[1].unwrap().slice(&valid_app), Some(&b"hello"[..]));
@@ -60,8 +61,12 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
     let pad_pos = (str_ent.byte_offset + str_ent.byte_len) as usize;
     padded_tamper[pad_pos] = 0x01;
     // Recompute content digest so only the zero-padding invariant catches it
-    let new_digest = fake_digest_parts(DOMAIN_CONTENT, &padded_tamper[0..48], &padded_tamper[64..]);
-    padded_tamper[48..64].copy_from_slice(&new_digest);
+    let new_digest = fake_digest_parts(
+        DOMAIN_CONTENT,
+        &padded_tamper[..FRETB_DIGEST_OFFSET],
+        &padded_tamper[FRETB_HEADER_LEN..],
+    );
+    padded_tamper[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&new_digest);
     assert_eq!(
         verify_fretb_envelope(
             &padded_tamper,
@@ -120,7 +125,7 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         Err(LoadError::ModPolicyOrBoundsViolation)
     );
 
-    // Signed Mod verified against domain-separated 80 B message -> ok, bad sig -> E614
+    // Signed Mod verified against domain-separated 96 B message -> ok, bad sig -> E614
     let sig = [0x77; 64];
     let signed_mod = build_fretb(
         BundleRole::Mod,
@@ -139,7 +144,11 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         Some(host_hash),
         &strict_profile,
         fake_digest_parts,
-        |msg, s| &msg[..16] == DOMAIN_ED25519 && msg[16..80] == signed_mod[0..64] && s == &sig,
+        |msg, s| {
+            &msg[..16] == DOMAIN_ED25519
+                && msg[16..FRETB_ED25519_MSG_LEN] == signed_mod[..FRETB_HEADER_LEN]
+                && s == &sig
+        },
     )
     .expect("valid signed mod should pass");
     assert!(shdr.signature_verified);
@@ -153,6 +162,58 @@ fn fretb_envelope_valid_signed_and_tamper_rejected() {
         ),
         Err(LoadError::SignatureRequiredOrInvalid)
     );
+}
+
+#[test]
+fn integrity_precedes_compatibility_and_compatibility_precedes_sections() {
+    let mut stale = build_fretb(
+        BundleRole::Mod,
+        1,
+        [1; 16],
+        &[(SectionKind::HostBusBindings, 0, &[0; 16])],
+        Some([7; 64]),
+    );
+    let verify = |bytes: &[u8], role, signature_valid| {
+        verify_fretb_envelope_for_role(
+            bytes,
+            Some(role),
+            Some([1; 16]),
+            &MountProfile::default(),
+            blake3_128_domain,
+            |_, _| signature_valid,
+        )
+    };
+    let total = SafeBytes(&stale).u32_le(12).unwrap() as usize;
+    let seal = |bytes: &mut [u8]| {
+        let digest = blake3_128_domain(
+            DOMAIN_CONTENT,
+            &bytes[..FRETB_DIGEST_OFFSET],
+            &bytes[FRETB_HEADER_LEN..total],
+        );
+        bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
+    };
+    seal(&mut stale);
+    assert_eq!(
+        verify(&stale, BundleRole::Mod, true),
+        Err(LoadError::ModForbiddenBinarySection)
+    );
+    stale[FRETB_ABI_FINGERPRINT_OFFSET] ^= 1;
+    assert_eq!(
+        verify(&stale, BundleRole::App, true),
+        Err(LoadError::InvalidHeaderOrDigest)
+    );
+    seal(&mut stale);
+    assert_eq!(
+        verify(&stale, BundleRole::App, false),
+        Err(LoadError::SignatureRequiredOrInvalid)
+    );
+    assert_eq!(
+        verify(&stale, BundleRole::App, true),
+        Err(LoadError::ModForbiddenBinarySection)
+    );
+    let error = verify(&stale, BundleRole::Mod, true).unwrap_err();
+    assert_eq!(error, LoadError::IncompatibleAbiFingerprint);
+    assert_eq!(error.diagnostic_code(), "E609");
 }
 
 #[test]
@@ -192,7 +253,7 @@ fn fretpak_envelope_valid_and_anti_poisoning() {
         &pak[0..32],
         &pak[FRETPAK_HEADER_LEN..dir_end],
     );
-    pak[32..48].copy_from_slice(&dir_digest);
+    pak[32..FRETPAK_HEADER_LEN].copy_from_slice(&dir_digest);
     pak[off0..off0 + payload0.len()].copy_from_slice(payload0);
     pak[off1..off1 + payload1.len()].copy_from_slice(payload1);
 
@@ -452,4 +513,43 @@ fn load_error_diagnostic_codes_match_spec() {
             .to_string()
             .starts_with("E608:")
     );
+}
+
+#[test]
+fn tracked_bundles_match_the_current_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let tracked = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["ls-files", "-z", "--", "*.fretb", "*.fretpak"])
+        .output()
+        .expect("list the tracked binary fixtures");
+    assert!(
+        tracked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tracked.stderr)
+    );
+    assert!(!tracked.stdout.is_empty(), "no binary fixtures found");
+    let profile = MountProfile::default();
+    for path in std::str::from_utf8(&tracked.stdout)
+        .unwrap()
+        .split_terminator('\0')
+    {
+        let raw = std::fs::read(root.join(path)).unwrap_or_else(|err| panic!("{path}: {err}"));
+        let header = if path.ends_with(".fretpak") {
+            verify_mod_fretpak_bundle(
+                &raw,
+                None,
+                &profile,
+                blake3_128_domain,
+                blake3_128,
+                |_, _| false,
+            )
+            .map(|pak| pak.header())
+        } else {
+            verify_fretb_envelope(&raw, None, &profile, blake3_128_domain, |_, _| false)
+                .map(|(header, _)| header)
+        }
+        .unwrap_or_else(|err| panic!("{path}: {err:?}"));
+        assert_eq!(header.abi_fingerprint, current_abi_fingerprint(), "{path}");
+    }
 }

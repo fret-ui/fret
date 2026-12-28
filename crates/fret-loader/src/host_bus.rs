@@ -1,18 +1,20 @@
 use crate::error::{LoadError, SafeBytes};
 
-pub const HOST_BUS_HEADER_LEN: usize = 32;
-pub const HOST_BUS_RECORD_LEN: usize = 32;
-pub const MAX_MATERIAL_PARAM_BYTES: u32 = 64;
+crate::fingerprint::abi_constants! { HOST_BUS_CONSTANTS;
+    pub const HOST_BUS_HEADER_LEN: usize = 32;
+    pub const HOST_BUS_RECORD_LEN: usize = 32;
+    pub const MAX_MATERIAL_PARAM_BYTES: u32 = 64;
 
-pub const EXTERN_FLAG_READONLY: u16 = 1 << 0;
-pub const EXTERN_FLAG_IS_OUTER_SECRET: u16 = 1 << 1;
-pub const EXTERN_FLAG_CONTAINS_SECRET: u16 = 1 << 2;
+    pub const EXTERN_FLAG_READONLY: u16 = 1 << 0;
+    pub const EXTERN_FLAG_IS_OUTER_SECRET: u16 = 1 << 1;
+    pub const EXTERN_FLAG_CONTAINS_SECRET: u16 = 1 << 2;
 
-pub const ACTION_FLAG_HAS_SECRET_FIELD: u32 = 1 << 0;
-pub const CONTROL_WRAP_FLAG_ACCEPTS_SECRET: u32 = 1 << 0;
+    pub const ACTION_FLAG_HAS_SECRET_FIELD: u32 = 1 << 0;
+    pub const CONTROL_WRAP_FLAG_ACCEPTS_SECRET: u32 = 1 << 0;
 
-pub const ENTRY_PORT_FLAG_REQUIRED: u8 = 1 << 0;
-pub const ENTRY_PORT_FLAG_INOUT: u8 = 1 << 1;
+    pub const ENTRY_PORT_FLAG_REQUIRED: u8 = 1 << 0;
+    pub const ENTRY_PORT_FLAG_INOUT: u8 = 1 << 1;
+}
 
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

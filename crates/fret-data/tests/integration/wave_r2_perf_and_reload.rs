@@ -19,7 +19,8 @@ use fret_data::{
     runtime::{BundleError, BundleMaterialBinding, BundleMountOptions, FretBundle, ModArchive},
 };
 use fret_loader::{
-    DOMAIN_CONTENT, LoadError, MountProfile, SafeBytes, SectionKind, blake3_128_domain,
+    DOMAIN_CONTENT, FRETB_ABI_FINGERPRINT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, LoadError,
+    MountProfile, SafeBytes, SectionKind, blake3_128_domain,
 };
 use fret_render::{Color, MaterialId};
 
@@ -55,8 +56,12 @@ fn compile_bytes(source: &str) -> Vec<u8> {
 }
 
 fn seal_content(bytes: &mut [u8]) {
-    let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
-    bytes[48..64].copy_from_slice(&digest);
+    let digest = blake3_128_domain(
+        DOMAIN_CONTENT,
+        &bytes[..FRETB_DIGEST_OFFSET],
+        &bytes[FRETB_HEADER_LEN..],
+    );
+    bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
 }
 
 #[test]
@@ -1313,10 +1318,13 @@ fn malformed_headers_and_hashes_allocate_nothing() {
     let bytes = compile_bytes(source);
     let profile = MountProfile::default();
     let good = FretBundle::from_fretb(&bytes, &profile).unwrap();
-    for offset in [0, 6, 48, 16] {
+    for offset in [0, 6, FRETB_DIGEST_OFFSET, FRETB_ABI_FINGERPRINT_OFFSET, 16] {
         let mut malformed = bytes.clone();
         malformed[offset] ^= 1;
-        let expected = if offset == 16 {
+        let expected = if offset == FRETB_ABI_FINGERPRINT_OFFSET {
+            seal_content(&mut malformed);
+            LoadError::IncompatibleAbiFingerprint
+        } else if offset == 16 {
             seal_content(&mut malformed);
             LoadError::BindingOrVersionMismatch
         } else {

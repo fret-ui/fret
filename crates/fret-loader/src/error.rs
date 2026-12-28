@@ -1,12 +1,14 @@
 use core::fmt;
 
-/// Deterministic load/verification failures mapped 1:1 to `E6xx` / `W603` diagnostics.
+/// Deterministic load/verification failures mapped to `E6xx` / `W603` diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoadError {
     /// `E608`: Corrupt `.fretb`/`.fretpak` header, padding, directory, type table, or digest.
     InvalidHeaderOrDigest,
     /// `E609`: `HostSchemaHash` / `TargetPkgIdHash` or binary SemVer range mismatch.
     BindingOrVersionMismatch,
+    /// `E609`: The verified image needs recompilation for this loader.
+    IncompatibleAbiFingerprint,
     /// `E610`: `ROLE_MOD` carries forbidden section, secret type, or disallowed opcode/owner.
     ModForbiddenBinarySection,
     /// `E611`: `0x0D FlatExprDag` topology, type, taint, branch, or operand invariant failure.
@@ -27,7 +29,7 @@ impl LoadError {
     pub const fn diagnostic_code(self) -> &'static str {
         match self {
             Self::InvalidHeaderOrDigest => "E608",
-            Self::BindingOrVersionMismatch => "E609",
+            Self::BindingOrVersionMismatch | Self::IncompatibleAbiFingerprint => "E609",
             Self::ModForbiddenBinarySection => "E610",
             Self::InvalidExprDagTopology => "E611",
             Self::TokenAbiMismatch => "E612",
@@ -45,6 +47,9 @@ impl fmt::Display for LoadError {
                 "corrupt container header, directory, padding, or digest"
             }
             Self::BindingOrVersionMismatch => "host binding hash or SemVer range mismatch",
+            Self::IncompatibleAbiFingerprint => {
+                "incompatible `.fretb` ABI fingerprint; recompile from canonical `.fret` source"
+            }
             Self::ModForbiddenBinarySection => {
                 "mod bundle uses forbidden binary section, type, or opcode"
             }

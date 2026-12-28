@@ -1,6 +1,8 @@
 use fret_compiler::{CompileOptions, MemoryPackageFs, compile_package};
 use fret_core::layout::ContainerTopology;
-use fret_loader::{DOMAIN_CONTENT, MountProfile, blake3_128_domain};
+use fret_loader::{
+    DOMAIN_CONTENT, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, MountProfile, blake3_128_domain,
+};
 use fret_render::Color;
 
 use super::*;
@@ -61,8 +63,12 @@ fn swap_two_ink_slots(source: &str) -> FretBundle {
         cursor += trailing_tables * 24;
     }
     assert_eq!(cursor, raw.len());
-    let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
-    bytes[48..64].copy_from_slice(&digest);
+    let digest = blake3_128_domain(
+        DOMAIN_CONTENT,
+        &bytes[..FRETB_DIGEST_OFFSET],
+        &bytes[FRETB_HEADER_LEN..],
+    );
+    bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
     FretBundle::from_fretb(&bytes, &profile).unwrap()
 }
 
@@ -375,7 +381,7 @@ export component Main() {
     shrunk[12..16].copy_from_slice(&total_len.to_le_bytes());
     let section_count = SafeBytes(&shrunk).u16_le(10).unwrap() as usize;
     for index in 0..section_count {
-        let off = 64 + index * 16;
+        let off = FRETB_HEADER_LEN + index * fret_loader::SECTION_ENTRY_LEN;
         let kind = SafeBytes(&shrunk).u16_le(off).unwrap();
         let byte_offset = SafeBytes(&shrunk).u32_le(off + 8).unwrap() as usize;
         let byte_len = SafeBytes(&shrunk).u32_le(off + 12).unwrap();
@@ -386,8 +392,12 @@ export component Main() {
             shrunk[off + 8..off + 12].copy_from_slice(&((byte_offset - 16) as u32).to_le_bytes());
         }
     }
-    let digest = blake3_128_domain(DOMAIN_CONTENT, &shrunk[..48], &shrunk[64..]);
-    shrunk[48..64].copy_from_slice(&digest);
+    let digest = blake3_128_domain(
+        DOMAIN_CONTENT,
+        &shrunk[..FRETB_DIGEST_OFFSET],
+        &shrunk[FRETB_HEADER_LEN..],
+    );
+    shrunk[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
     let malformed = FretBundle::from_fretb(&shrunk, &profile).unwrap();
 
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());

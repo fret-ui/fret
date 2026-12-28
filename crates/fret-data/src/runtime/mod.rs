@@ -6,6 +6,17 @@ mod vm;
 
 pub use bundle::{BundleError, EntryParameterError, FretBundle, ModArchive};
 pub use fret_core::behaviors::PortalSpec;
+
+/// Binary envelope contract for hosts that cache images before mounting.
+pub mod envelope {
+    pub use fret_loader::{
+        BundleRole, DOMAIN_CONTENT, DOMAIN_PKGID, FRETB_ABI_FINGERPRINT_OFFSET,
+        FRETB_DIGEST_OFFSET, FRETB_ED25519_MSG_LEN, FRETB_HEADER_LEN, LoadError, MountProfile,
+        blake3_128_domain, current_abi_fingerprint, verify_fretb_envelope,
+        verify_fretb_envelope_for_role,
+    };
+}
+
 pub use fret_loader::schema::{AnchorPlacementKeyword, controller_keywords};
 pub(crate) use mount::ExternType;
 pub use mount::{

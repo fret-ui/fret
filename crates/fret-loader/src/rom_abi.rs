@@ -17,6 +17,34 @@ const _: () = assert!(core::mem::size_of::<PseudoStateMask>() == 4);
 
 impl PseudoStateMask {
     pub const EMPTY: Self = Self(0);
+    pub(crate) const ABI_BITS: &[u32] = &[
+        Self::HOVERED,
+        Self::ACTIVE,
+        Self::FOCUSED,
+        Self::FOCUS_VISIBLE,
+        Self::DISABLED,
+        Self::DRAG_OVER,
+        Self::CHECKED,
+        Self::SELECTED,
+        Self::FOCUS_WITHIN,
+        Self::INVALID,
+        Self::READ_ONLY,
+        Self::INDETERMINATE,
+        Self::OPEN,
+        Self::EXITING,
+        Self::ENGAGED,
+        Self::FOCUS_VISIBLE_WITHIN,
+        Self::STARTING,
+        Self::ENDING,
+        Self::EMPTY_STATE,
+        Self::PLACEHOLDER_SHOWN,
+        Self::DRAGGING,
+        Self::RESIZING,
+        Self::FIRST_ITEM,
+        Self::LAST_ITEM,
+        Self::VALID_BITS,
+        Self::RESERVED_BITS,
+    ];
     pub const HOVERED: u32 = 1 << 0;
     pub const ACTIVE: u32 = 1 << 1;
     pub const FOCUSED: u32 = 1 << 2;
@@ -121,6 +149,8 @@ macro_rules! rom_record_tags {
         }
 
         impl RomRecordTag {
+            pub(crate) const ALL: &[Self] = &[$(Self::$tag,)+];
+
             pub const fn from_u16(raw: u16) -> Option<Self> {
                 match raw {
                     $($number => Some(Self::$tag),)+
@@ -246,103 +276,121 @@ rom_record_tags! {
     Arg = 210,
 }
 
-pub const ROM_OWNER_HEADER_LEN: usize = 12;
-pub const ROM_TREE_RECORD_LEN: usize = 20;
-pub const ROM_BINDING_LEN: usize = 20;
-pub const ROM_MOTION_TRACK_LEN: usize = 52;
+crate::fingerprint::abi_constants! { ROM_CONSTANTS;
+    pub(crate) const ROM_SECTION_HEADER_LEN: usize = 16;
+    const ROM_WORD_LEN: usize = 4;
+    const ROM_OUTPUT_PORT_WORDS: usize = 3;
+    const ROM_FOR_NODE_WORDS: usize = 7;
+    const ROM_TEMPLATE_ROW_LEN: usize = 24;
+    const ROM_BINDING_FORWARD: u16 = 3;
+    const ROM_BINDING_MAX_POOL: u8 = 5;
+    const ROM_SYMBOL_HEADER_LEN: usize = 32;
+    const ROM_SYMBOL_INDEX_LEN: usize = 8;
+    const ROM_KEYFRAME_POINT_LEN: usize = 12;
+    const SKIN_LUT_HEADER_LEN: usize = 16;
+    const SKIN_LUT_PARAM_LEN: usize = 8;
+    const SKIN_LUT_GUARD_LEN: usize = 8;
+    const SKIN_LUT_ENTRY_LEN: usize = 2;
+    const MOD_OVERRIDE_PART_LEN: usize = 32;
+    const MOD_OVERRIDE_GUARD_LEN: usize = 8;
+    pub const ROM_OWNER_HEADER_LEN: usize = 12;
+    pub const ROM_TREE_RECORD_LEN: usize = 20;
+    pub const ROM_BINDING_LEN: usize = 20;
+    pub const ROM_MOTION_TRACK_LEN: usize = 52;
 
-pub const ROM_NODE_COMPONENT: u16 = 1 << 0;
-pub const ROM_NODE_TEXT: u16 = 1 << 1;
-pub const ROM_NODE_SECRET: u16 = 1 << 2;
-pub const ROM_NODE_CLIP_X: u16 = 1 << 3;
-pub const ROM_NODE_CLIP_Y: u16 = 1 << 4;
-pub const ROM_NODE_TRUNCATE: u16 = 1 << 5;
-pub const ROM_NODE_NEAREST: u16 = 1 << 6;
-pub const ROM_NODE_RTL: u16 = 1 << 7;
-pub const ROM_NODE_NO_HIT: u16 = 1 << 8;
-pub const ROM_NODE_DECORATIVE: u16 = 1 << 9;
-pub const ROM_NODE_CONTENTS: u16 = 1 << 10;
-pub const ROM_NODE_HIDDEN: u16 = 1 << 11;
-/// Fixed text measurement and zero scrollable overflow, including empty text.
-pub const ROM_NODE_CONSTANT_GEOMETRY: u16 = 1 << 12;
-/// Both baselines come from the primary font's static metrics.
-pub const ROM_NODE_STATIC_BASELINE: u16 = 1 << 13;
-/// Opt-in `@item_group` container flag maintaining `.first_item`/`.last_item` (`G08`).
-pub const ROM_NODE_ITEM_GROUP: u16 = 1 << 14;
-pub const ROM_NODE_LOCKED_SECRET_TEXT: u16 = ROM_NODE_SECRET
-    | ROM_NODE_CLIP_X
-    | ROM_NODE_CLIP_Y
-    | ROM_NODE_CONSTANT_GEOMETRY
-    | ROM_NODE_STATIC_BASELINE;
-pub const ROM_NODE_FLAGS: u16 = ROM_NODE_COMPONENT
-    | ROM_NODE_TEXT
-    | ROM_NODE_SECRET
-    | ROM_NODE_CLIP_X
-    | ROM_NODE_CLIP_Y
-    | ROM_NODE_TRUNCATE
-    | ROM_NODE_NEAREST
-    | ROM_NODE_RTL
-    | ROM_NODE_NO_HIT
-    | ROM_NODE_DECORATIVE
-    | ROM_NODE_CONTENTS
-    | ROM_NODE_HIDDEN
-    | ROM_NODE_CONSTANT_GEOMETRY
-    | ROM_NODE_STATIC_BASELINE
-    | ROM_NODE_ITEM_GROUP;
+    pub const ROM_NODE_COMPONENT: u16 = 1 << 0;
+    pub const ROM_NODE_TEXT: u16 = 1 << 1;
+    pub const ROM_NODE_SECRET: u16 = 1 << 2;
+    pub const ROM_NODE_CLIP_X: u16 = 1 << 3;
+    pub const ROM_NODE_CLIP_Y: u16 = 1 << 4;
+    pub const ROM_NODE_TRUNCATE: u16 = 1 << 5;
+    pub const ROM_NODE_NEAREST: u16 = 1 << 6;
+    pub const ROM_NODE_RTL: u16 = 1 << 7;
+    pub const ROM_NODE_NO_HIT: u16 = 1 << 8;
+    pub const ROM_NODE_DECORATIVE: u16 = 1 << 9;
+    pub const ROM_NODE_CONTENTS: u16 = 1 << 10;
+    pub const ROM_NODE_HIDDEN: u16 = 1 << 11;
+    /// Fixed text measurement and zero scrollable overflow, including empty text.
+    pub const ROM_NODE_CONSTANT_GEOMETRY: u16 = 1 << 12;
+    /// Both baselines come from the primary font's static metrics.
+    pub const ROM_NODE_STATIC_BASELINE: u16 = 1 << 13;
+    /// Opt-in `@item_group` container flag maintaining `.first_item`/`.last_item` (`G08`).
+    pub const ROM_NODE_ITEM_GROUP: u16 = 1 << 14;
+    pub const ROM_NODE_LOCKED_SECRET_TEXT: u16 = ROM_NODE_SECRET
+        | ROM_NODE_CLIP_X
+        | ROM_NODE_CLIP_Y
+        | ROM_NODE_CONSTANT_GEOMETRY
+        | ROM_NODE_STATIC_BASELINE;
+    pub const ROM_NODE_FLAGS: u16 = ROM_NODE_COMPONENT
+        | ROM_NODE_TEXT
+        | ROM_NODE_SECRET
+        | ROM_NODE_CLIP_X
+        | ROM_NODE_CLIP_Y
+        | ROM_NODE_TRUNCATE
+        | ROM_NODE_NEAREST
+        | ROM_NODE_RTL
+        | ROM_NODE_NO_HIT
+        | ROM_NODE_DECORATIVE
+        | ROM_NODE_CONTENTS
+        | ROM_NODE_HIDDEN
+        | ROM_NODE_CONSTANT_GEOMETRY
+        | ROM_NODE_STATIC_BASELINE
+        | ROM_NODE_ITEM_GROUP;
 
-pub const ROM_FILL_RELAY: u16 = 1 << 0;
+    pub const ROM_FILL_RELAY: u16 = 1 << 0;
 
-/// Directive flag marking a `@portal` boundary on `Directive` / `DirectiveAttachment` records.
-pub const ROM_DIRECTIVE_PORTAL: u16 = 1 << 0;
+    /// Directive flag marking a `@portal` boundary on `Directive` / `DirectiveAttachment` records.
+    pub const ROM_DIRECTIVE_PORTAL: u16 = 1 << 0;
 
-/// `StateScope` record flag: declares a nominal same-tree `state_scope` provider.
-pub const ROM_STATE_SCOPE_PROVIDER: u16 = 1 << 0;
-/// `StateScope` record flag: binds to an active intra-template `state_scope` provider.
-pub const ROM_STATE_SCOPE_CONSUMER: u16 = 1 << 1;
-/// `StateScope` record flag: binds to a same-tree ancestor component's `state_scope` via `0x10`.
-pub const ROM_STATE_SCOPE_IMPORTED_CONSUMER: u16 = 1 << 2;
-pub const ROM_STATE_SCOPE_FLAGS: u16 =
-    ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER;
+    /// `StateScope` record flag: declares a nominal same-tree `state_scope` provider.
+    pub const ROM_STATE_SCOPE_PROVIDER: u16 = 1 << 0;
+    /// `StateScope` record flag: binds to an active intra-template `state_scope` provider.
+    pub const ROM_STATE_SCOPE_CONSUMER: u16 = 1 << 1;
+    /// `StateScope` record flag: binds to a same-tree ancestor component's `state_scope` via `0x10`.
+    pub const ROM_STATE_SCOPE_IMPORTED_CONSUMER: u16 = 1 << 2;
+    pub const ROM_STATE_SCOPE_FLAGS: u16 =
+        ROM_STATE_SCOPE_PROVIDER | ROM_STATE_SCOPE_CONSUMER | ROM_STATE_SCOPE_IMPORTED_CONSUMER;
 
-/// Bit 31 of the TemplateRom global count selects canonical pseudo masks.
-pub const TEMPLATE_WIDE_PSEUDO: u32 = 1 << 31;
-/// WhenBlock carries independent precedence and implicit disabled filtering.
-pub const WHEN_TIER_MASK: u16 = 3;
-pub const WHEN_AUTO_DISABLED: u16 = 4;
+    /// Bit 31 of the TemplateRom global count selects canonical pseudo masks.
+    pub const TEMPLATE_WIDE_PSEUDO: u32 = 1 << 31;
+    /// WhenBlock carries independent precedence and implicit disabled filtering.
+    pub const WHEN_TIER_MASK: u16 = 3;
+    pub const WHEN_AUTO_DISABLED: u16 = 4;
 
-/// Bit 31 of `0x09 SkinAndKeyframe` `header[12..16]` selecting 20-byte wide `u32` `PseudoStateMask` LUT headers.
-pub const SKIN_AND_KEYFRAME_WIDE_LUT_BIT: u32 = 1 << 31;
-/// Byte length of one widened 32-bit `PseudoStateMask` LUT header (`SkinLutHeader`).
-pub const SKIN_LUT_WIDE_HEADER_LEN: usize = 20;
-/// Header flag in `0x0E ModOverrides` (`header[4..8]`) selecting 12-byte wide `u32` `PseudoStateMask` guard buckets.
-pub const MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK: u32 = 1 << 0;
-/// Byte length of one widened 32-bit `ModOverrideGuard` bucket.
-pub const MOD_OVERRIDE_GUARD_WIDE_LEN: usize = 12;
+    /// Bit 31 of `0x09 SkinAndKeyframe` `header[12..16]` selecting 20-byte wide `u32` `PseudoStateMask` LUT headers.
+    pub const SKIN_AND_KEYFRAME_WIDE_LUT_BIT: u32 = 1 << 31;
+    /// Byte length of one widened 32-bit `PseudoStateMask` LUT header (`SkinLutHeader`).
+    pub const SKIN_LUT_WIDE_HEADER_LEN: usize = 20;
+    /// Header flag in `0x0E ModOverrides` (`header[4..8]`) selecting 12-byte wide `u32` `PseudoStateMask` guard buckets.
+    pub const MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK: u32 = 1 << 0;
+    /// Byte length of one widened 32-bit `ModOverrideGuard` bucket.
+    pub const MOD_OVERRIDE_GUARD_WIDE_LEN: usize = 12;
 
-pub const ROM_MOTION_EXIT: u16 = 1 << 0;
-pub const ROM_MOTION_INFINITE: u16 = 1 << 1;
-pub const ROM_MOTION_KEEP: u16 = 1 << 2;
-pub const ROM_MOTION_ENTER: u16 = 1 << 3;
-pub const ROM_MOTION_FILL_SHIFT: u16 = 4;
-pub const ROM_MOTION_DIRECTION_SHIFT: u16 = 6;
-pub const ROM_MOTION_TRANSITION: u16 = 1 << 8;
-pub const ROM_MOTION_CHOREOGRAPHY: u16 = 1 << 9;
-/// Layout FLIP track, with an optional shared element key.
-pub const ROM_MOTION_FLIP: u16 = 1 << 10;
-/// Paint the FLIP by scaling the destination box. Requires `ROM_MOTION_FLIP`.
-pub const ROM_MOTION_FLIP_SCALE: u16 = 1 << 11;
-/// Maximum duration of an authored layout FLIP in milliseconds.
-pub const ROM_FLIP_MAX_DURATION_MS: f32 = 60_000.0;
-pub const ROM_MOTION_FLAGS: u16 = ROM_MOTION_EXIT
-    | ROM_MOTION_INFINITE
-    | ROM_MOTION_KEEP
-    | ROM_MOTION_ENTER
-    | (3 << ROM_MOTION_FILL_SHIFT)
-    | (3 << ROM_MOTION_DIRECTION_SHIFT)
-    | ROM_MOTION_TRANSITION
-    | ROM_MOTION_CHOREOGRAPHY
-    | ROM_MOTION_FLIP
-    | ROM_MOTION_FLIP_SCALE;
+    pub const ROM_MOTION_EXIT: u16 = 1 << 0;
+    pub const ROM_MOTION_INFINITE: u16 = 1 << 1;
+    pub const ROM_MOTION_KEEP: u16 = 1 << 2;
+    pub const ROM_MOTION_ENTER: u16 = 1 << 3;
+    pub const ROM_MOTION_FILL_SHIFT: u16 = 4;
+    pub const ROM_MOTION_DIRECTION_SHIFT: u16 = 6;
+    pub const ROM_MOTION_TRANSITION: u16 = 1 << 8;
+    pub const ROM_MOTION_CHOREOGRAPHY: u16 = 1 << 9;
+    /// Layout FLIP track, with an optional shared element key.
+    pub const ROM_MOTION_FLIP: u16 = 1 << 10;
+    /// Paint the FLIP by scaling the destination box. Requires `ROM_MOTION_FLIP`.
+    pub const ROM_MOTION_FLIP_SCALE: u16 = 1 << 11;
+    /// Maximum duration of an authored layout FLIP in milliseconds.
+    pub const ROM_FLIP_MAX_DURATION_MS: f32 = 60_000.0;
+    pub const ROM_MOTION_FLAGS: u16 = ROM_MOTION_EXIT
+        | ROM_MOTION_INFINITE
+        | ROM_MOTION_KEEP
+        | ROM_MOTION_ENTER
+        | (3 << ROM_MOTION_FILL_SHIFT)
+        | (3 << ROM_MOTION_DIRECTION_SHIFT)
+        | ROM_MOTION_TRANSITION
+        | ROM_MOTION_CHOREOGRAPHY
+        | ROM_MOTION_FLIP
+        | ROM_MOTION_FLIP_SCALE;
+}
 
 const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 const MAX_TREE_DEPTH: usize = 128;
@@ -394,7 +442,7 @@ impl<'a> RomTreeRecord<'a> {
             .payload
             .get(port_start..)
             .ok_or(INVALID)?
-            .as_chunks::<3>();
+            .as_chunks::<ROM_OUTPUT_PORT_WORDS>();
         tail.is_empty().then_some(ports).ok_or(INVALID)
     }
 }
@@ -412,7 +460,7 @@ pub struct RomTree<'cursor, 'bytes> {
 
 impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
     pub fn new(bytes: &'cursor mut &'bytes [u8], binding_count: usize) -> Result<Self, LoadError> {
-        let count = take(bytes, 1, 4)?.u32_le(0).ok_or(INVALID)? as usize;
+        let count = take(bytes, 1, ROM_WORD_LEN)?.u32_le(0).ok_or(INVALID)? as usize;
         if count == 0 || count > bytes.len() / ROM_TREE_RECORD_LEN {
             return Err(INVALID);
         }
@@ -485,7 +533,10 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
         }
         let refs = usize::from(header.u16_le(2).ok_or(INVALID)?);
         let payload = usize::from(header.u16_le(18).ok_or(INVALID)?);
-        let words = take(self.bytes, refs + payload, 4)?.0.as_chunks::<4>().0;
+        let words = take(self.bytes, refs + payload, ROM_WORD_LEN)?
+            .0
+            .as_chunks::<ROM_WORD_LEN>()
+            .0;
         let (refs, payload) = words.split_at_checked(refs).ok_or(INVALID)?;
         if refs
             .iter()
@@ -511,7 +562,9 @@ impl<'cursor, 'bytes> RomTree<'cursor, 'bytes> {
         actual.tag == RomRecordTag::Actual
             && self.index < actual.end
             && next.u16_le(0).and_then(RomRecordTag::from_u16) == Some(RomRecordTag::Binding)
-            && next.u16_le(16).is_some_and(|flags| flags & 3 == 3)
+            && next
+                .u16_le(16)
+                .is_some_and(|flags| flags & ROM_BINDING_FORWARD == ROM_BINDING_FORWARD)
     }
 
     fn parent_end(&self) -> Option<usize> {
@@ -557,7 +610,7 @@ pub(crate) fn verify_template_rom(
     component_count: u32,
     limits: &AdmissionLimits,
 ) -> Result<TemplateRomSummary, LoadError> {
-    let header = take(&mut bytes, 1, 16)?;
+    let header = take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
     if header.u32_le(0) != Some(component_count) {
         return Err(INVALID);
     }
@@ -577,14 +630,14 @@ pub(crate) fn verify_template_rom(
         let rows = take(
             &mut bytes,
             header.u32_le(count_offset).ok_or(INVALID)? as usize,
-            24,
+            ROM_TEMPLATE_ROW_LEN,
         )?;
         if rows
             .0
-            .as_chunks::<24>()
+            .as_chunks::<ROM_TEMPLATE_ROW_LEN>()
             .0
             .iter()
-            .any(|row| !SafeBytes(row).is_all_zero(reserved, 24))
+            .any(|row| !SafeBytes(row).is_all_zero(reserved, ROM_TEMPLATE_ROW_LEN))
         {
             return Err(INVALID);
         }
@@ -631,15 +684,20 @@ fn verify_record_layout(
     let total = types.u32_le(0).ok_or(INVALID)? as usize;
     let headers = SafeBytes(
         types
-            .slice(16, total.checked_mul(12).ok_or(INVALID)?)
+            .slice(
+                crate::TYPE_TABLE_HEADER_LEN,
+                total
+                    .checked_mul(crate::NOMINAL_TYPE_HEADER_LEN)
+                    .ok_or(INVALID)?,
+            )
             .ok_or(INVALID)?,
     );
     let children = SafeBytes(
         types
             .slice(
-                16 + headers.0.len(),
+                crate::TYPE_TABLE_HEADER_LEN + headers.0.len(),
                 (types.u32_le(4).ok_or(INVALID)? as usize)
-                    .checked_mul(2)
+                    .checked_mul(crate::TYPE_CHILD_LEN)
                     .ok_or(INVALID)?,
             )
             .ok_or(INVALID)?,
@@ -648,14 +706,27 @@ fn verify_record_layout(
     // Shadow layers travel as either a single record or a list of records.
     for depth in 0..=1 {
         let index = usize::from(id.checked_sub(FIRST_NOMINAL_TYPE_ID).ok_or(INVALID)?);
-        let header = SafeBytes(headers.slice(index * 12, 12).ok_or(INVALID)?);
+        let header = SafeBytes(
+            headers
+                .slice(
+                    index * crate::NOMINAL_TYPE_HEADER_LEN,
+                    crate::NOMINAL_TYPE_HEADER_LEN,
+                )
+                .ok_or(INVALID)?,
+        );
         let kind = header
             .u8_at(0)
             .and_then(NominalTypeKind::from_u8)
             .ok_or(INVALID)?;
         let first = header.u32_le(4).ok_or(INVALID)? as usize;
         let count = header.u16_le(8).ok_or(INVALID)?;
-        let child = |i: u16| children.u16_le(first.checked_add(usize::from(i))?.checked_mul(2)?);
+        let child = |i: u16| {
+            children.u16_le(
+                first
+                    .checked_add(usize::from(i))?
+                    .checked_mul(crate::TYPE_CHILD_LEN)?,
+            )
+        };
         if depth == 0
             && prop == BuiltinProp::BoxShadow
             && kind == NominalTypeKind::List
@@ -688,8 +759,10 @@ pub(crate) fn verify_template_bindings(
         if id >= n {
             return None;
         }
-        let index = 32usize.checked_add((id as usize).checked_mul(8)?)?;
-        let start = 32usize.checked_add((n as usize).checked_mul(8)?)?;
+        let index =
+            ROM_SYMBOL_HEADER_LEN.checked_add((id as usize).checked_mul(ROM_SYMBOL_INDEX_LEN)?)?;
+        let start =
+            ROM_SYMBOL_HEADER_LEN.checked_add((n as usize).checked_mul(ROM_SYMBOL_INDEX_LEN)?)?;
         let text = SafeBytes(pool.slice(start, pool.u32_le(4)? as usize)?);
         core::str::from_utf8(text.slice(
             pool.u32_le(index)? as usize,
@@ -701,7 +774,7 @@ pub(crate) fn verify_template_bindings(
     // Track both sides of a root delegation without rescanning a caller per bound.
     let mut delegated = std::collections::BTreeSet::new();
     let mut needs_controller = std::collections::BTreeSet::new();
-    take(&mut bytes, 1, 16)?;
+    take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
     for _ in 0..count {
         let owner = RomOwnerHeader::read(&mut bytes, DagOwnerKind::AppComponent)?;
         let mut records = bytes;
@@ -763,10 +836,13 @@ pub(crate) fn verify_template_bindings(
                 if id >= n {
                     return Err(INVALID);
                 }
-                let offset = 16usize
-                    .checked_add(id.checked_mul(16).ok_or(INVALID)?)
+                let offset = crate::DAG_HEADER_LEN
+                    .checked_add(id.checked_mul(crate::DAG_DESCRIPTOR_LEN).ok_or(INVALID)?)
                     .ok_or(INVALID)?;
-                let desc = SafeBytes(dag.slice(offset, 16).ok_or(INVALID)?);
+                let desc = SafeBytes(
+                    dag.slice(offset, crate::DAG_DESCRIPTOR_LEN)
+                        .ok_or(INVALID)?,
+                );
                 let ty = binding.u16_le(10).ok_or(INVALID)?;
                 if desc.u16_le(6) != Some(ty)
                     || desc.u16_le(10) != Some(owner.id)
@@ -780,12 +856,15 @@ pub(crate) fn verify_template_bindings(
                 verify_record_layout(prop, ty, SafeBytes(types))?;
                 let first = desc.u32_le(0).ok_or(INVALID)? as usize;
                 let start = n
-                    .checked_mul(16)
-                    .and_then(|v| v.checked_add(16))
-                    .and_then(|v| v.checked_add(first.checked_mul(8)?))
+                    .checked_mul(crate::DAG_DESCRIPTOR_LEN)
+                    .and_then(|v| v.checked_add(crate::DAG_HEADER_LEN))
+                    .and_then(|v| v.checked_add(first.checked_mul(crate::OP_BYTES)?))
                     .ok_or(INVALID)?;
                 let ops = dag
-                    .slice(start, usize::from(desc.u16_le(4).ok_or(INVALID)?) * 8)
+                    .slice(
+                        start,
+                        usize::from(desc.u16_le(4).ok_or(INVALID)?) * crate::OP_BYTES,
+                    )
                     .ok_or(INVALID)?;
                 // A delegated root's controller is resolved by the caller at mount.
                 if matches!(prop, BuiltinProp::Min | BuiltinProp::Max)
@@ -819,7 +898,7 @@ pub(crate) fn verify_template_imported_state_scopes(
     component_count: u32,
     scope_table: &crate::state_scope::VerifiedStateScopeTable<'_>,
 ) -> Result<(), LoadError> {
-    let header = take(&mut bytes, 1, 16)?;
+    let header = take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
     let check_owner = |bytes: &mut &[u8]| -> Result<(), LoadError> {
         let owner = RomOwnerHeader::read(bytes, DagOwnerKind::AppComponent)?;
         let mut tree = RomTree::new(bytes, owner.binding_count)?;
@@ -845,7 +924,7 @@ pub(crate) fn verify_template_imported_state_scopes(
         take(
             &mut bytes,
             header.u32_le(count_offset).ok_or(INVALID)? as usize,
-            24,
+            ROM_TEMPLATE_ROW_LEN,
         )?;
     }
     for _ in 0..(header.u32_le(12).ok_or(INVALID)? & !TEMPLATE_WIDE_PSEUDO) {
@@ -1140,7 +1219,9 @@ fn verify_tree(
                         .map_or(ctx_id, |prev| prev.max(ctx_id)),
                 );
             }
-            RomRecordTag::ForNode if record.payload.len() != 7 => return Err(INVALID),
+            RomRecordTag::ForNode if record.payload.len() != ROM_FOR_NODE_WORDS => {
+                return Err(INVALID);
+            }
             RomRecordTag::State
                 if !record.refs.is_empty() && !matches!(record.payload, [] | [[_, _, 0, 0]]) =>
             {
@@ -1176,7 +1257,10 @@ fn verify_tree(
     {
         let row = SafeBytes(row);
         let pool = row.u8_at(13).ok_or(INVALID)?;
-        if pool > 5 || row.u16_le(14) != Some(0) || (pool == 0 && row.u32_le(16) != Some(0)) {
+        if pool > ROM_BINDING_MAX_POOL
+            || row.u16_le(14) != Some(0)
+            || (pool == 0 && row.u32_le(16) != Some(0))
+        {
             return Err(INVALID);
         }
     }
@@ -1394,9 +1478,9 @@ fn verify_skin_lut_body(
     if row_count == 0 || row_count > entry_count {
         return Err(INVALID);
     }
-    let params = take(bytes, usize::from(param_count), 8)?;
+    let params = take(bytes, usize::from(param_count), SKIN_LUT_PARAM_LEN)?;
     let mut product: u16 = 1;
-    for param in params.0.as_chunks::<8>().0 {
+    for param in params.0.as_chunks::<SKIN_LUT_PARAM_LEN>().0 {
         let pr = SafeBytes(param);
         let cases = pr.u16_le(4).ok_or(INVALID)?;
         if cases == 0 || !pr.is_all_zero(6, 8) {
@@ -1411,17 +1495,21 @@ fn verify_skin_lut_body(
         return Err(INVALID);
     }
     for _ in 0..row_count {
-        let row = take(bytes, 1, 4)?;
-        let guards = take(bytes, row.u32_le(0).ok_or(INVALID)? as usize, 8)?;
-        for guard in guards.0.as_chunks::<8>().0 {
+        let row = take(bytes, 1, ROM_WORD_LEN)?;
+        let guards = take(
+            bytes,
+            row.u32_le(0).ok_or(INVALID)? as usize,
+            SKIN_LUT_GUARD_LEN,
+        )?;
+        for guard in guards.0.as_chunks::<SKIN_LUT_GUARD_LEN>().0 {
             let eval = SafeBytes(guard).u32_le(4).ok_or(INVALID)?;
             if eval > 1 {
                 return Err(INVALID);
             }
         }
     }
-    let entries = take(bytes, usize::from(entry_count), 2)?;
-    for entry in entries.0.as_chunks::<2>().0 {
+    let entries = take(bytes, usize::from(entry_count), SKIN_LUT_ENTRY_LEN)?;
+    for entry in entries.0.as_chunks::<SKIN_LUT_ENTRY_LEN>().0 {
         if u16::from_le_bytes(*entry) >= row_count {
             return Err(INVALID);
         }
@@ -1435,7 +1523,7 @@ pub(crate) fn verify_skin_and_keyframes(
     role: BundleRole,
     limits: &AdmissionLimits,
 ) -> Result<(), LoadError> {
-    let header = take(&mut bytes, 1, 16)?;
+    let header = take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
     if header.u32_le(0) != Some(owner_count) {
         return Err(INVALID);
     }
@@ -1456,9 +1544,13 @@ pub(crate) fn verify_skin_and_keyframes(
         )?;
     }
     verify_tracks(&mut bytes, header.u32_le(4).ok_or(INVALID)? as usize, role)?;
-    let keyframe_points = take(&mut bytes, header.u32_le(8).ok_or(INVALID)? as usize, 12)?;
+    let keyframe_points = take(
+        &mut bytes,
+        header.u32_le(8).ok_or(INVALID)? as usize,
+        ROM_KEYFRAME_POINT_LEN,
+    )?;
     if role == BundleRole::Mod {
-        for raw in keyframe_points.0.as_chunks::<12>().0 {
+        for raw in keyframe_points.0.as_chunks::<ROM_KEYFRAME_POINT_LEN>().0 {
             if SafeBytes(raw).u16_le(2) != Some(0) {
                 return Err(LoadError::ModPolicyOrBoundsViolation);
             }
@@ -1484,7 +1576,7 @@ pub(crate) fn verify_skin_and_keyframes(
                 limits,
             )?;
         } else {
-            let lut = take(&mut bytes, 1, 16)?;
+            let lut = take(&mut bytes, 1, SKIN_LUT_HEADER_LEN)?;
             let pseudo_mask = PseudoStateMask::from_raw(u32::from(lut.u16_le(2).ok_or(INVALID)?))?;
             let variants = lut.u16_le(4).ok_or(INVALID)?;
             let param_count = lut.u16_le(6).ok_or(INVALID)?;
@@ -1509,7 +1601,7 @@ pub(crate) fn verify_mod_overrides(
     part_count: u32,
     limits: &AdmissionLimits,
 ) -> Result<(), LoadError> {
-    let header = take(&mut bytes, 1, 16)?;
+    let header = take(&mut bytes, 1, ROM_SECTION_HEADER_LEN)?;
     let flags = header.u32_le(4).ok_or(INVALID)?;
     if header.u32_le(0) != Some(part_count)
         || (flags & !MOD_OVERRIDES_FLAG_WIDE_PSEUDO_MASK) != 0
@@ -1523,7 +1615,7 @@ pub(crate) fn verify_mod_overrides(
     }
     let mut summary = TemplateRomSummary::default();
     for _ in 0..part_count {
-        let part = take(&mut bytes, 1, 32)?;
+        let part = take(&mut bytes, 1, MOD_OVERRIDE_PART_LEN)?;
         let peak = part.u8_at(17).ok_or(INVALID)?;
         let bucket_count = part.u32_le(20).ok_or(INVALID)? as usize;
         let binding_count = part.u32_le(24).ok_or(INVALID)? as usize;
@@ -1537,7 +1629,7 @@ pub(crate) fn verify_mod_overrides(
                 ModOverrideGuard::decode_12b(bucket)?;
             }
         } else {
-            take(&mut bytes, bucket_count, 8)?;
+            take(&mut bytes, bucket_count, MOD_OVERRIDE_GUARD_LEN)?;
         }
         verify_tracks(&mut bytes, track_count, BundleRole::Mod)?;
         verify_tree(

@@ -316,15 +316,26 @@ pub(super) fn verify_metrics(
     let Some((mut remaining, count)) = section else {
         return Ok(());
     };
-    let header = SafeBytes(take(&mut remaining, 1, 16).ok_or(INVALID)?);
-    if header.u32_le(0) != Some(count) || !header.is_all_zero(4, 16) {
+    let header =
+        SafeBytes(take(&mut remaining, 1, fret_loader::TEXT_METRICS_HEADER_LEN).ok_or(INVALID)?);
+    if header.u32_le(0) != Some(count)
+        || !header.is_all_zero(4, fret_loader::TEXT_METRICS_HEADER_LEN)
+    {
         return Err(INVALID);
     }
-    let records = take(&mut remaining, count as usize, 80).ok_or(INVALID)?;
+    let records = take(
+        &mut remaining,
+        count as usize,
+        fret_loader::TEXT_METRIC_RECORD_LEN,
+    )
+    .ok_or(INVALID)?;
     if !remaining.is_empty() {
         return Err(INVALID);
     }
-    for record in records.as_chunks::<80>().0 {
+    for record in records
+        .as_chunks::<{ fret_loader::TEXT_METRIC_RECORD_LEN }>()
+        .0
+    {
         let literals = metric_literals(record)?;
         TextStyleTokenSlots::decode_verify_and_relocate(
             literals,
@@ -340,9 +351,19 @@ pub(super) fn verify_metrics(
 }
 
 fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
-    let mut fields = [(0u32, 0u32); 10];
+    use fret_loader::{
+        METRIC_INHERIT, METRIC_LITERAL, METRIC_STYLE_FIELD, METRIC_TOKEN, TEXT_METRIC_COLUMN_LEN,
+        TEXT_METRIC_COLUMNS,
+    };
+    let mut fields = [(0u32, 0u32); TEXT_METRIC_COLUMNS];
     let mut present = 0;
-    for (index, (raw, field)) in bytes.as_chunks::<8>().0.iter().zip(&mut fields).enumerate() {
+    for (index, (raw, field)) in bytes
+        .as_chunks::<TEXT_METRIC_COLUMN_LEN>()
+        .0
+        .iter()
+        .zip(&mut fields)
+        .enumerate()
+    {
         let raw = SafeBytes(raw);
         let provenance = raw.u8_at(0).ok_or(INVALID)?;
         let detail = raw.u8_at(1).ok_or(INVALID)?;
@@ -356,8 +377,8 @@ fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
             return Err(INVALID);
         }
         match provenance {
-            0 if detail == 0 && bits == 0 => {}
-            1 => {
+            METRIC_INHERIT if detail == 0 && bits == 0 => {}
+            METRIC_LITERAL => {
                 if !matches!(index, 1 | 7) && detail != 0 {
                     return Err(INVALID);
                 }
@@ -372,9 +393,10 @@ fn metric_literals(bytes: &[u8]) -> Result<[[u32; 4]; 4], LoadError> {
                 }
                 *field = (u32::from(detail), bits);
             }
-            2 if detail == 0 && valid_token_address(bits) => {}
-            3 if member == Some(usize::from(detail)) && valid_token_address(bits) => {}
-            2 | 3 => return Err(TOKEN_ABI),
+            METRIC_TOKEN if detail == 0 && valid_token_address(bits) => {}
+            METRIC_STYLE_FIELD
+                if member == Some(usize::from(detail)) && valid_token_address(bits) => {}
+            METRIC_TOKEN | METRIC_STYLE_FIELD => return Err(TOKEN_ABI),
             _ => return Err(INVALID),
         }
     }

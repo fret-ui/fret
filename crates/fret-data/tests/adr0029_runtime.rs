@@ -216,12 +216,15 @@ export component Main() {
         let at = p + 40;
         rom[at..at + 2].copy_from_slice(&T::Actuals.to_le_bytes());
     }
-    let mut result = bytes[..64].to_vec();
+    let mut result = bytes[..abi::FRETB_HEADER_LEN].to_vec();
     result[10..12].copy_from_slice(&(sections.len() as u16).to_le_bytes());
-    result.resize(64 + 16 * sections.len(), 0);
+    result.resize(
+        abi::FRETB_HEADER_LEN + abi::SECTION_ENTRY_LEN * sections.len(),
+        0,
+    );
     for (i, (kind, count, section)) in sections.into_iter().enumerate() {
         let start = result.len();
-        let d = 64 + 16 * i;
+        let d = abi::FRETB_HEADER_LEN + abi::SECTION_ENTRY_LEN * i;
         result[d] = kind as u8;
         result[d + 2] = 1;
         put(&mut result, d + 4, count as usize);
@@ -232,8 +235,12 @@ export component Main() {
     }
     let len = result.len();
     put(&mut result, 12, len);
-    let digest = abi::blake3_128_domain(abi::DOMAIN_CONTENT, &result[..48], &result[64..]);
-    result[48..64].copy_from_slice(&digest);
+    let digest = abi::blake3_128_domain(
+        abi::DOMAIN_CONTENT,
+        &result[..abi::FRETB_DIGEST_OFFSET],
+        &result[abi::FRETB_HEADER_LEN..],
+    );
+    result[abi::FRETB_DIGEST_OFFSET..abi::FRETB_HEADER_LEN].copy_from_slice(&digest);
     FretBundle::from_fretb(&result, &Default::default()).unwrap()
 }
 

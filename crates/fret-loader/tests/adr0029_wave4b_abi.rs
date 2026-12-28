@@ -33,7 +33,7 @@ fn build_fretpak_with_entry0(bundle_bytes: &[u8]) -> Vec<u8> {
         &pak[0..32],
         &pak[FRETPAK_HEADER_LEN..dir_end],
     );
-    pak[32..48].copy_from_slice(&dir_digest);
+    pak[32..FRETPAK_HEADER_LEN].copy_from_slice(&dir_digest);
     pak[off0..off0 + bundle_bytes.len()].copy_from_slice(bundle_bytes);
     pak
 }

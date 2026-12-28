@@ -2,28 +2,40 @@ use crate::admission::PoolRelocationBase;
 use crate::container::{BundleRole, CALC_POOL_INDEX_MASK};
 use crate::error::{LoadError, SafeBytes};
 
-const DYNAMIC_INK_BIT: u32 = 1 << 31;
-const TOKEN_INK_BIT: u32 = 1 << 30;
-const INK_TAG_MASK: u32 = DYNAMIC_INK_BIT | TOKEN_INK_BIT;
-const GRADIENT_INK_BITS: u32 = DYNAMIC_INK_BIT | TOKEN_INK_BIT;
-const GRADIENT_DYNAMIC_BIT: u32 = 1 << 29;
-const GRADIENT_INDEX_MASK: u32 = 0x1FFF_FFFF;
-const INK_INDEX_MASK: u32 = !INK_TAG_MASK;
+crate::fingerprint::abi_constants! { INK_CONSTANTS;
+    pub(crate) const INK_POOL_HEADER_LEN: usize = 16;
+    pub(crate) const STATIC_RGBA_LEN: usize = 16;
+    const TOKEN_RESERVED_BITS: u32 = 0x3F00_0000;
+    const GRADIENT_FLAG_OKLAB: u16 = 1;
+    const GRADIENT_MAX_KIND: u8 = crate::GRADIENT_CONIC as u8;
+    const MIN_GRADIENT_STOPS: u8 = 2;
+    const MAX_GRADIENT_STOPS: usize = 8;
+    const IMAGE_MAX_FIT: u8 = 3;
+    const IMAGE_MAX_REPEAT: u8 = 3;
+    const IMAGE_MAX_SAMPLING: u8 = 1;
+    const DYNAMIC_INK_BIT: u32 = 1 << 31;
+    const TOKEN_INK_BIT: u32 = 1 << 30;
+    const INK_TAG_MASK: u32 = DYNAMIC_INK_BIT | TOKEN_INK_BIT;
+    const GRADIENT_INK_BITS: u32 = DYNAMIC_INK_BIT | TOKEN_INK_BIT;
+    const GRADIENT_DYNAMIC_BIT: u32 = 1 << 29;
+    const GRADIENT_INDEX_MASK: u32 = 0x1FFF_FFFF;
+    const INK_INDEX_MASK: u32 = !INK_TAG_MASK;
 
-/// Reserved top-256 static ink sentinel range (`0x3FFF_FF00..=0x3FFF_FFFF`).
-///
-/// Relocated static RGBA indices are strictly capped below this prefix so they never collide with
-/// canonical color sentinels (`.inherit`, `.transparent`).
-pub const INK_SENTINEL_PREFIX: u32 = 0x3FFF_FF00;
-/// Canonical `InkSlotId` sentinel for `.inherit` (`G12`).
-pub const INK_SENTINEL_INHERIT: u32 = INK_SENTINEL_PREFIX | 1;
-/// Canonical `InkSlotId` sentinel for `.transparent` (`G12`).
-pub const INK_SENTINEL_TRANSPARENT: u32 = INK_SENTINEL_PREFIX | 2;
+    /// Reserved top-256 static ink sentinel range (`0x3FFF_FF00..=0x3FFF_FFFF`).
+    ///
+    /// Relocated static RGBA indices are strictly capped below this prefix so they never collide with
+    /// canonical color sentinels (`.inherit`, `.transparent`).
+    pub const INK_SENTINEL_PREFIX: u32 = 0x3FFF_FF00;
+    /// Canonical `InkSlotId` sentinel for `.inherit` (`G12`).
+    pub const INK_SENTINEL_INHERIT: u32 = INK_SENTINEL_PREFIX | 1;
+    /// Canonical `InkSlotId` sentinel for `.transparent` (`G12`).
+    pub const INK_SENTINEL_TRANSPARENT: u32 = INK_SENTINEL_PREFIX | 2;
 
-pub const GRADIENT_TEMPLATE_LEN: usize = 80;
-pub const BG_IMAGE_TEMPLATE_LEN: usize = 32;
-/// Fixed byte length of a [`RomCornerRadiusSpec`] record (`[mode: u8, pad: [u8; 3], corners: [f32; 4]]`).
-pub const ROM_CORNER_RADIUS_SPEC_LEN: usize = 20;
+    pub const GRADIENT_TEMPLATE_LEN: usize = 80;
+    pub const BG_IMAGE_TEMPLATE_LEN: usize = 32;
+    /// Fixed byte length of a [`RomCornerRadiusSpec`] record (`[mode: u8, pad: [u8; 3], corners: [f32; 4]]`).
+    pub const ROM_CORNER_RADIUS_SPEC_LEN: usize = 20;
+}
 
 /// Explicit ROM discriminant for paint-domain corner radius derivation (`G12`).
 ///
@@ -388,7 +400,7 @@ pub fn verify_and_relocate_rom_ink_with_sentinels(
         return Ok(InkSlotId::from_gradient(global_idx, false));
     }
     if let Some((local_schema, local_slot)) = raw.as_token() {
-        if (raw.0 & 0x3F00_0000) != 0 || local_schema < 2 {
+        if (raw.0 & TOKEN_RESERVED_BITS) != 0 || local_schema < 2 {
             return Err(LoadError::TokenAbiMismatch);
         }
         let (global_schema, global_slot) = resolve_color_token(local_schema, local_slot)
@@ -445,9 +457,9 @@ impl GradientTemplateDesc {
         let center_x = r.f32_le(8).ok_or(LoadError::InvalidHeaderOrDigest)?;
         let center_y = r.f32_le(12).ok_or(LoadError::InvalidHeaderOrDigest)?;
 
-        if kind > 2
-            || !(2..=8).contains(&stop_count)
-            || (flags & !1) != 0
+        if kind > GRADIENT_MAX_KIND
+            || !(MIN_GRADIENT_STOPS..=MAX_GRADIENT_STOPS as u8).contains(&stop_count)
+            || (flags & !GRADIENT_FLAG_OKLAB) != 0
             || !angle_or_from_rad.is_finite()
             || !center_x.is_finite()
             || !center_y.is_finite()
@@ -459,7 +471,7 @@ impl GradientTemplateDesc {
         let mut stops_pos = [0.0f32; 8];
         let used = stop_count as usize;
         let mut prev_pos = 0.0f32;
-        for i in 0..8 {
+        for i in 0..MAX_GRADIENT_STOPS {
             let raw_ink = r
                 .u32_le(16 + i * 4)
                 .ok_or(LoadError::InvalidHeaderOrDigest)?;
@@ -546,7 +558,12 @@ impl BgImageTemplateDesc {
         let slice_start = r.f32_le(24).ok_or(LoadError::InvalidHeaderOrDigest)?;
         let slice_end = r.f32_le(28).ok_or(LoadError::InvalidHeaderOrDigest)?;
 
-        if flags != 0 || reserved != 0 || fit > 3 || repeat > 3 || sampling > 1 {
+        if flags != 0
+            || reserved != 0
+            || fit > IMAGE_MAX_FIT
+            || repeat > IMAGE_MAX_REPEAT
+            || sampling > IMAGE_MAX_SAMPLING
+        {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
         if local_asset >= local_asset_len {
@@ -607,14 +624,36 @@ pub struct TextStyleTokenSlots {
     pub letter_spacing_parts: (u32, u32),
 }
 
-pub const LEN_TAG_PX: u32 = 3;
-pub const LEN_TAG_DP: u32 = 4;
-pub const LEN_TAG_REM: u32 = 5;
-pub const LEN_TAG_VW: u32 = 11;
-pub const LEN_TAG_VH: u32 = 12;
-pub const LEN_TAG_VMIN: u32 = 13;
-pub const LEN_TAG_VMAX: u32 = 14;
-pub const LEN_TAG_STATIC_CALC: u32 = 15;
+crate::fingerprint::abi_constants! { TEXT_CONSTANTS;
+    pub const TEXT_METRICS_HEADER_LEN: usize = 16;
+    pub const TEXT_METRIC_COLUMN_LEN: usize = 8;
+    pub const TEXT_METRIC_COLUMNS: usize = 10;
+    pub const TEXT_METRIC_RECORD_LEN: usize = TEXT_METRIC_COLUMN_LEN * TEXT_METRIC_COLUMNS;
+    pub const METRIC_INHERIT: u8 = 0;
+    pub const METRIC_LITERAL: u8 = 1;
+    pub const METRIC_TOKEN: u8 = 2;
+    pub const METRIC_STYLE_FIELD: u8 = 3;
+    const TEXT_STYLE_SLOTS: usize = 4;
+    const TEXT_PRESENT_MASK: u32 = 0x01FF;
+    const TEXT_RESERVED_MASK: u32 = 0xFF00_0000;
+    const TEXT_FAMILY: u32 = 1 << 0;
+    const TEXT_SIZE: u32 = 1 << 1;
+    const TEXT_WEIGHT: u32 = 1 << 2;
+    const TEXT_LINE_HEIGHT: u32 = 1 << 3;
+    const TEXT_STYLE: u32 = 1 << 4;
+    const TEXT_NUMERIC: u32 = 1 << 5;
+    const TEXT_LETTER_SPACING: u32 = 1 << 6;
+    const TEXT_LOCALE: u32 = 1 << 7;
+    const TEXT_OVERFLOW_WRAP: u32 = 1 << 8;
+    pub const LEN_TAG_PX: u32 = 3;
+    pub const LEN_TAG_DP: u32 = 4;
+    pub const LEN_TAG_REM: u32 = 5;
+    pub const LEN_TAG_VW: u32 = 11;
+    pub const LEN_TAG_VH: u32 = 12;
+    pub const LEN_TAG_VMIN: u32 = 13;
+    pub const LEN_TAG_VMAX: u32 = 14;
+    pub const LEN_TAG_STATIC_CALC: u32 = 15;
+}
 
 #[inline]
 fn is_viewport_len_tag(tag: u32) -> bool {
@@ -632,7 +671,7 @@ fn is_valid_non_percent_len_tag(tag: u32) -> bool {
 impl TextStyleTokenSlots {
     #[allow(clippy::too_many_arguments)]
     pub fn decode_verify_and_relocate(
-        s: [[u32; 4]; 4],
+        s: [[u32; 4]; TEXT_STYLE_SLOTS],
         local_font_len: u32,
         local_calc_len: u32,
         reloc: &PoolRelocationBase,
@@ -644,8 +683,8 @@ impl TextStyleTokenSlots {
             || s[1][3] != 0
             || s[2][2] != 0
             || s[2][3] != 0
-            || (s[0][0] & !0x01FF) != 0
-            || (s[0][3] & 0xFF00_0000) != 0
+            || (s[0][0] & !TEXT_PRESENT_MASK) != 0
+            || (s[0][3] & TEXT_RESERVED_MASK) != 0
         {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
@@ -657,22 +696,22 @@ impl TextStyleTokenSlots {
         let font_numeric = ((s[0][3] >> 8) & 0xFF) as u8;
         let overflow_wrap = ((s[0][3] >> 16) & 0xFF) as u8;
 
-        if ((pm & (1 << 0)) == 0 && font_family_id != 0)
-            || ((pm & (1 << 1)) == 0 && (s[1][0] != 0 || s[1][1] != 0))
-            || ((pm & (1 << 2)) == 0 && font_weight != 0)
-            || ((pm & (1 << 3)) == 0 && s[1][2] != 0)
-            || ((pm & (1 << 4)) == 0 && font_style != 0)
-            || ((pm & (1 << 5)) == 0 && font_numeric != 0)
-            || ((pm & (1 << 6)) == 0 && (s[2][0] != 0 || s[2][1] != 0))
-            || ((pm & (1 << 7)) == 0 && locale_id != 0)
-            || ((pm & (1 << 8)) == 0 && overflow_wrap != 0)
+        if ((pm & TEXT_FAMILY) == 0 && font_family_id != 0)
+            || ((pm & TEXT_SIZE) == 0 && (s[1][0] != 0 || s[1][1] != 0))
+            || ((pm & TEXT_WEIGHT) == 0 && font_weight != 0)
+            || ((pm & TEXT_LINE_HEIGHT) == 0 && s[1][2] != 0)
+            || ((pm & TEXT_STYLE) == 0 && font_style != 0)
+            || ((pm & TEXT_NUMERIC) == 0 && font_numeric != 0)
+            || ((pm & TEXT_LETTER_SPACING) == 0 && (s[2][0] != 0 || s[2][1] != 0))
+            || ((pm & TEXT_LOCALE) == 0 && locale_id != 0)
+            || ((pm & TEXT_OVERFLOW_WRAP) == 0 && overflow_wrap != 0)
         {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
         if font_style > 1 || font_numeric > 1 || overflow_wrap > 1 {
             return Err(LoadError::InvalidHeaderOrDigest);
         }
-        if (pm & (1 << 0)) != 0 {
+        if (pm & TEXT_FAMILY) != 0 {
             if font_family_id >= local_font_len {
                 return Err(LoadError::InvalidHeaderOrDigest);
             }
@@ -683,7 +722,7 @@ impl TextStyleTokenSlots {
         }
 
         let mut font_size_parts = (s[1][0], s[1][1]);
-        if (pm & (1 << 1)) != 0 {
+        if (pm & TEXT_SIZE) != 0 {
             let (tag, raw) = font_size_parts;
             if !is_valid_non_percent_len_tag(tag)
                 || (role == BundleRole::Mod && is_viewport_len_tag(tag))
@@ -717,10 +756,10 @@ impl TextStyleTokenSlots {
                 }
             }
         }
-        if (pm & (1 << 2)) != 0 && !(1..=1000).contains(&font_weight) {
+        if (pm & TEXT_WEIGHT) != 0 && !(1..=1000).contains(&font_weight) {
             return Err(LoadError::ModPolicyOrBoundsViolation);
         }
-        if (pm & (1 << 3)) != 0 {
+        if (pm & TEXT_LINE_HEIGHT) != 0 {
             let lh = f32::from_bits(s[1][2]);
             if !lh.is_finite()
                 || lh <= 0.0
@@ -731,7 +770,7 @@ impl TextStyleTokenSlots {
         }
 
         let mut letter_spacing_parts = (s[2][0], s[2][1]);
-        if (pm & (1 << 6)) != 0 {
+        if (pm & TEXT_LETTER_SPACING) != 0 {
             let (tag, raw) = letter_spacing_parts;
             if !is_valid_non_percent_len_tag(tag)
                 || (role == BundleRole::Mod && is_viewport_len_tag(tag))
@@ -765,7 +804,7 @@ impl TextStyleTokenSlots {
                 }
             }
         }
-        if (pm & (1 << 7)) != 0 {
+        if (pm & TEXT_LOCALE) != 0 {
             locale_id =
                 resolve_interned_locale(locale_id).ok_or(LoadError::InvalidHeaderOrDigest)?;
         }

@@ -26,7 +26,6 @@ pub(super) use text::{LocaleRequest, Localized, ResolveText, Scratch, Text, Text
 pub(super) use value::straight as straight_color;
 pub(super) use value::{Input, InputValue, RichSpan, ValueRef};
 
-const OP_BYTES: usize = 8;
 const MAX_SCAN: usize = 256;
 // Every localized text run and inline placement retains one piece for this evaluation.
 const MAX_LOCALIZED_PIECES: usize = MAX_DAG_LEN;

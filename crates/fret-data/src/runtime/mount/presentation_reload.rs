@@ -420,8 +420,12 @@ impl MountedBundle {
             if before.len() != after.len() || before.get(..16) != after.get(..16) {
                 return None;
             }
-            let (before, before_tail) = before.get(16..)?.as_chunks::<80>();
-            let (after, after_tail) = after.get(16..)?.as_chunks::<80>();
+            let (before, before_tail) = before
+                .get(fret_loader::TEXT_METRICS_HEADER_LEN..)?
+                .as_chunks::<{ fret_loader::TEXT_METRIC_RECORD_LEN }>();
+            let (after, after_tail) = after
+                .get(fret_loader::TEXT_METRICS_HEADER_LEN..)?
+                .as_chunks::<{ fret_loader::TEXT_METRIC_RECORD_LEN }>();
             if !before_tail.is_empty() || !after_tail.is_empty() {
                 return None;
             }

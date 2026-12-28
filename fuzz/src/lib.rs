@@ -38,8 +38,9 @@ use fret_data::{
     runtime::{BundleError, FretBundle, ModArchive},
 };
 use fret_loader::{
-    DOMAIN_CONTENT, FRETB_HEADER_LEN, FRETPAK_MAGIC, LoadError, MountProfile, SectionKind,
-    blake3_128, blake3_128_domain, verify_fretb_envelope, verify_fretpak_envelope,
+    DOMAIN_CONTENT, FRETB_ABI_FINGERPRINT_OFFSET, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN,
+    FRETPAK_MAGIC, LoadError, MountProfile, SectionKind, blake3_128, blake3_128_domain,
+    verify_fretb_envelope, verify_fretpak_envelope,
 };
 use fret_test::stateful::{Observations, UiOp, decode_ops, run_ops};
 use fret_tooling::{
@@ -250,7 +251,7 @@ export component Screen() {
             .unwrap_or_else(|| panic!("reference ABI v1 .fretb compiles: {:?}", app_out.diagnostics));
         let binding_hash: [u8; 16] = fretb[16..32]
             .try_into()
-            .expect("64-byte ABI v1 .fretb header carries 16-byte binding hash");
+            .expect("ABI v1 .fretb header carries 16-byte binding hash");
 
         let mod_out = compile_package(
             &fs,
@@ -284,8 +285,12 @@ pub fn sample_fretpak() -> &'static [u8] {
 
 fn repair_fretb_digest(bytes: &mut [u8]) {
     if bytes.len() >= FRETB_HEADER_LEN {
-        let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[FRETB_HEADER_LEN..]);
-        bytes[48..FRETB_HEADER_LEN].copy_from_slice(&digest);
+        let digest = blake3_128_domain(
+            DOMAIN_CONTENT,
+            &bytes[..FRETB_DIGEST_OFFSET],
+            &bytes[FRETB_HEADER_LEN..],
+        );
+        bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
     }
 }
 
@@ -305,7 +310,11 @@ pub fn sample_fretb_layer_mutations() -> Vec<(&'static str, Vec<u8>)> {
 
     // 2. Corrupt outer BLAKE3_128 content digest -> LoadError::InvalidHeaderOrDigest.
     let mut bad_digest = base.to_vec();
-    bad_digest[48] ^= 0x55;
+    bad_digest[FRETB_DIGEST_OFFSET] ^= 0x55;
+
+    let mut stale_abi = base.to_vec();
+    stale_abi[FRETB_ABI_FINGERPRINT_OFFSET] ^= 1;
+    repair_fretb_digest(&mut stale_abi);
 
     // 3. Corrupt 16-byte host_schema_hash + repair digest -> LoadError::BindingOrVersionMismatch.
     let mut bad_binding_hash = base.to_vec();
@@ -353,6 +362,7 @@ pub fn sample_fretb_layer_mutations() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("bad_magic", bad_magic),
         ("bad_digest", bad_digest),
+        ("stale_abi", stale_abi),
         ("bad_binding_hash", bad_binding_hash),
         ("bad_header_padding", bad_header_padding),
         ("bad_section_dir", bad_section_dir),

@@ -952,10 +952,12 @@ impl MetricValue {
 
     fn write(self, bytes: &mut Vec<u8>) {
         let (provenance, detail, bits) = match self {
-            Self::Inherit => (0, 0, 0),
-            Self::Literal { unit, bits } => (1, unit, bits),
-            Self::Token(address) => (2, 0, address),
-            Self::TextStyleField { member, address } => (3, member, address),
+            Self::Inherit => (fret_loader::METRIC_INHERIT, 0, 0),
+            Self::Literal { unit, bits } => (fret_loader::METRIC_LITERAL, unit, bits),
+            Self::Token(address) => (fret_loader::METRIC_TOKEN, 0, address),
+            Self::TextStyleField { member, address } => {
+                (fret_loader::METRIC_STYLE_FIELD, member, address)
+            }
         };
         bytes.extend_from_slice(&[provenance, detail, 0, 0]);
         bytes.extend_from_slice(&bits.to_le_bytes());
@@ -963,7 +965,7 @@ impl MetricValue {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Metrics(pub(crate) [MetricValue; 10]);
+pub(crate) struct Metrics(pub(crate) [MetricValue; fret_loader::TEXT_METRIC_COLUMNS]);
 
 impl Metrics {
     pub(crate) fn write(self, bytes: &mut Vec<u8>) {

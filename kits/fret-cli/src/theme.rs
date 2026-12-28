@@ -399,8 +399,8 @@ const PALETTES: &[Palette] = &[
 
 const STARTER_SKIN: &str = r#"
 export skin BrandControl {
-    w: clamp(96dp, .fit, .fill)
-    h: clamp(32dp, .fit, .fill)
+    w: clamp(96dp, .fit, 1fr)
+    h: clamp(32dp, .fit, 1fr)
     pad_x: 16dp
     radius: 6dp
     bg: $BrandTokens.accent.primary

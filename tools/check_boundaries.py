@@ -2114,7 +2114,7 @@ FIXED_RECORDS = {
         "FretbHeader": (
             "role : BundleRole, signature_verified : bool, uses_hdr_color : bool, section_count : u16, "
             "total_byte_len : u32, binding_hash : [ u8 ; 1 6 ], presentation_hash : [ u8 ; 1 6 ], "
-            "content_blake3_128 : [ u8 ; 1 6 ]"
+            "abi_fingerprint : [ u8 ; 1 6 ], content_blake3_128 : [ u8 ; 1 6 ]"
         ),
         "SectionEntry": "kind : SectionKind, version : u16, elem_count : u32, byte_offset : u32, byte_len : u32",
     },
@@ -6198,7 +6198,7 @@ def check_editor_contracts(sources: Mapping[Path, str], errors: list[str]) -> No
               if not path.is_relative_to(core) and "src" in path.parts
               and not {"repo-ref", "tests", "target"}.intersection(path.relative_to(ROOT).parts)}
     for path, line, name in production_rust_violations(others, declaration, markers=tuple(EDITOR_CONTRACTS)):
-        errors.append(f"{path.relative_to(ROOT)}:{line}: {name} must be owned by fret-core")
+        errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {name} must be owned by fret-core")
 
 
 def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:

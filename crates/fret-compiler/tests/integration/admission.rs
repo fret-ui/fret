@@ -67,7 +67,8 @@ fn mod_admission_declares_the_decoded_asset_bound_and_obeys_tighter_limits() {
     .unwrap();
     let digest = blake3_128(bundle);
     assert_eq!(
-        output.fretpak.as_deref().and_then(|pak| pak.get(48..64)),
+        output.fretpak.as_deref().and_then(|pak| pak
+            .get(fret_loader::FRETPAK_HEADER_LEN..fret_loader::FRETPAK_HEADER_LEN + digest.len())),
         Some(digest.as_slice())
     );
 

@@ -5,22 +5,24 @@ use crate::container::BundleRole;
 use crate::error::{LoadError, SafeBytes};
 use crate::rom_abi::PseudoStateMask;
 
-/// Byte length of the `0x10 StateScopeTable` header.
-pub const STATE_SCOPE_HEADER_LEN: usize = 16;
-/// Byte length of one `StateScopeDesc` row in `0x10 StateScopeTable`.
-pub const STATE_SCOPE_DESC_LEN: usize = 16;
-/// Byte length of one `StateScopeBindingDesc` row in `0x10 StateScopeTable`.
-pub const STATE_SCOPE_BINDING_LEN: usize = 16;
+crate::fingerprint::abi_constants! { STATE_SCOPE_CONSTANTS;
+    /// Byte length of the `0x10 StateScopeTable` header.
+    pub const STATE_SCOPE_HEADER_LEN: usize = 16;
+    /// Byte length of one `StateScopeDesc` row in `0x10 StateScopeTable`.
+    pub const STATE_SCOPE_DESC_LEN: usize = 16;
+    /// Byte length of one `StateScopeBindingDesc` row in `0x10 StateScopeTable`.
+    pub const STATE_SCOPE_BINDING_LEN: usize = 16;
 
-/// Scope flag: nominal scope is visible to same-tree descendant components (`O(1)` mount cursor).
-pub const STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE: u8 = 1 << 0;
-const STATE_SCOPE_VALID_FLAGS: u8 = STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE;
+    /// Scope flag: nominal scope is visible to same-tree descendant components (`O(1)` mount cursor).
+    pub const STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE: u8 = 1 << 0;
+    const STATE_SCOPE_VALID_FLAGS: u8 = STATE_SCOPE_FLAG_EXPORTED_WITHIN_TREE;
 
-/// Forbidden binding flag: indicates a binding crossed a `@portal` boundary (always rejected!).
-pub const STATE_SCOPE_BINDING_CROSSES_PORTAL: u8 = 1 << 0;
-/// Binding flag: predicate negates the watched pseudo-state mask.
-pub const STATE_SCOPE_BINDING_NEGATED: u8 = 1 << 1;
-const STATE_SCOPE_BINDING_ALLOWED_FLAGS: u8 = STATE_SCOPE_BINDING_NEGATED;
+    /// Forbidden binding flag: indicates a binding crossed a `@portal` boundary (always rejected!).
+    pub const STATE_SCOPE_BINDING_CROSSES_PORTAL: u8 = 1 << 0;
+    /// Binding flag: predicate negates the watched pseudo-state mask.
+    pub const STATE_SCOPE_BINDING_NEGATED: u8 = 1 << 1;
+    const STATE_SCOPE_BINDING_ALLOWED_FLAGS: u8 = STATE_SCOPE_BINDING_NEGATED;
+}
 
 /// Decoded 16-byte `state_scope` declaration record in `0x10 StateScopeTable`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

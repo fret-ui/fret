@@ -195,8 +195,11 @@ impl Pools {
         }
         if let Some(bytes) = section(SectionKind::TextMetricsPool) {
             let mut records = Records(bytes);
-            pools.metrics = u32_at(records.header::<16>()?, 0)?;
-            records.take(pools.metrics, 80)?;
+            pools.metrics = u32_at(
+                records.header::<{ fret_loader::TEXT_METRICS_HEADER_LEN }>()?,
+                0,
+            )?;
+            records.take(pools.metrics, fret_loader::TEXT_METRIC_RECORD_LEN)?;
         }
         Ok(pools)
     }

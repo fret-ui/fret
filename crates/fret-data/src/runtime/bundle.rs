@@ -421,11 +421,11 @@ impl FretBundle {
         Ok(Self::snapshot(bytes, 0..bytes.len(), verified)?)
     }
 
-    /// Loads a `.fretb` using the host's Ed25519 verifier for the ABI's 80-byte signed message.
+    /// Loads a `.fretb` using the host's Ed25519 verifier for the ABI's 96-byte signed message.
     pub fn from_fretb_with_signature_verifier(
         bytes: &[u8],
         profile: &MountProfile,
-        verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+        verify_ed25519: impl Fn(&[u8; fret_loader::FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
     ) -> Result<Self, BundleError> {
         let verified = VerifiedBundle::decode(bytes, profile, None, verify_ed25519)?;
         Ok(Self::snapshot(bytes, 0..bytes.len(), verified)?)
@@ -684,7 +684,7 @@ impl VerifiedBundle {
         bytes: &[u8],
         profile: &MountProfile,
         expected_binding_hash: Option<[u8; 16]>,
-        verify_ed25519: impl Fn(&[u8; 80], &[u8; 64]) -> bool,
+        verify_ed25519: impl Fn(&[u8; fret_loader::FRETB_ED25519_MSG_LEN], &[u8; 64]) -> bool,
     ) -> Result<Self, LoadError> {
         let (header, directory) = verify_fretb_envelope(
             bytes,

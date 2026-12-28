@@ -7,42 +7,44 @@ use crate::ink_and_text::{
     InkSlotId, LEN_TAG_DP, LEN_TAG_PX, LEN_TAG_REM, RomInkSentinel, verify_static_rgba_slot,
 };
 
-/// Byte length of the `0x11 ThemePatchTable` section header.
-pub const THEME_PATCH_HEADER_LEN: usize = 16;
-/// Byte length of one deduplicated `ThemePatchContextDesc` row.
-pub const THEME_PATCH_CONTEXT_LEN: usize = 24;
-/// Byte length of one static `ThemePatchEntryDesc` row.
-pub const THEME_PATCH_ENTRY_LEN: usize = 24;
+crate::fingerprint::abi_constants! { THEME_PATCH_CONSTANTS;
+    /// Byte length of the `0x11 ThemePatchTable` section header.
+    pub const THEME_PATCH_HEADER_LEN: usize = 16;
+    /// Byte length of one deduplicated `ThemePatchContextDesc` row.
+    pub const THEME_PATCH_CONTEXT_LEN: usize = 24;
+    /// Byte length of one static `ThemePatchEntryDesc` row.
+    pub const THEME_PATCH_ENTRY_LEN: usize = 24;
 
-/// Theme diff bit: patch alters paint-domain tokens.
-pub const THEME_PATCH_DIFF_PAINT: u8 = 1 << 0;
-/// Theme diff bit: patch alters text-metrics tokens.
-pub const THEME_PATCH_DIFF_METRICS: u8 = 1 << 1;
-/// Theme diff bit: patch alters layout-domain tokens.
-pub const THEME_PATCH_DIFF_LAYOUT: u8 = 1 << 2;
-const THEME_PATCH_DIFF_ALL: u8 =
-    THEME_PATCH_DIFF_PAINT | THEME_PATCH_DIFF_METRICS | THEME_PATCH_DIFF_LAYOUT;
+    /// Theme diff bit: patch alters paint-domain tokens.
+    pub const THEME_PATCH_DIFF_PAINT: u8 = 1 << 0;
+    /// Theme diff bit: patch alters text-metrics tokens.
+    pub const THEME_PATCH_DIFF_METRICS: u8 = 1 << 1;
+    /// Theme diff bit: patch alters layout-domain tokens.
+    pub const THEME_PATCH_DIFF_LAYOUT: u8 = 1 << 2;
+    const THEME_PATCH_DIFF_ALL: u8 =
+        THEME_PATCH_DIFF_PAINT | THEME_PATCH_DIFF_METRICS | THEME_PATCH_DIFF_LAYOUT;
 
-/// Theme patch context flag: patch activates `@high_contrast`.
-pub const THEME_PATCH_FLAG_HIGH_CONTRAST: u8 = 1 << 0;
-const THEME_PATCH_VALID_FLAGS: u8 = THEME_PATCH_FLAG_HIGH_CONTRAST;
+    /// Theme patch context flag: patch activates `@high_contrast`.
+    pub const THEME_PATCH_FLAG_HIGH_CONTRAST: u8 = 1 << 0;
+    const THEME_PATCH_VALID_FLAGS: u8 = THEME_PATCH_FLAG_HIGH_CONTRAST;
 
-/// Maximum valid `SlotTypeTag` (`0 = Color` through `12 = TextStyle`).
-const MAX_SLOT_TYPE_TAG: u8 = 12;
-const SLOT_TAG_COLOR: u8 = 0;
-const SLOT_TAG_LENGTH: u8 = 1;
-const SLOT_TAG_NUMBER: u8 = 2;
-const SLOT_TAG_INT: u8 = 3;
-const SLOT_TAG_RATIO: u8 = 4;
-const SLOT_TAG_RATIO_SCALE: u8 = 5;
-const SLOT_TAG_ANGLE: u8 = 6;
-const SLOT_TAG_DURATION: u8 = 7;
-const SLOT_TAG_BOOL: u8 = 8;
-const SLOT_TAG_STRING: u8 = 9;
-const SLOT_TAG_ASSET: u8 = 10;
-const SLOT_TAG_DISCRETE_ENUM: u8 = 11;
-const SLOT_TAG_TEXT_STYLE: u8 = 12;
-const LEN_TAG_PERCENT: u32 = 6;
+    /// Maximum valid `SlotTypeTag` (`0 = Color` through `12 = TextStyle`).
+    const MAX_SLOT_TYPE_TAG: u8 = 12;
+    const SLOT_TAG_COLOR: u8 = 0;
+    const SLOT_TAG_LENGTH: u8 = 1;
+    const SLOT_TAG_NUMBER: u8 = 2;
+    const SLOT_TAG_INT: u8 = 3;
+    const SLOT_TAG_RATIO: u8 = 4;
+    const SLOT_TAG_RATIO_SCALE: u8 = 5;
+    const SLOT_TAG_ANGLE: u8 = 6;
+    const SLOT_TAG_DURATION: u8 = 7;
+    const SLOT_TAG_BOOL: u8 = 8;
+    const SLOT_TAG_STRING: u8 = 9;
+    const SLOT_TAG_ASSET: u8 = 10;
+    const SLOT_TAG_DISCRETE_ENUM: u8 = crate::SLOT_TYPE_TAG_DISCRETE_ENUM;
+    const SLOT_TAG_TEXT_STYLE: u8 = 12;
+    const LEN_TAG_PERCENT: u32 = 6;
+}
 
 /// Verified entry counts from `0x07 InkAndGradient` used to bounds-check `StaticInkSlot` patch values (`P1-5`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

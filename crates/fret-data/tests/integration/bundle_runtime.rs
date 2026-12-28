@@ -1052,8 +1052,9 @@ mod mod_mount_tests {
         runtime::{BundleError, BundleMountOptions, FretBundle, ModArchive, MountedBundle},
     };
     use fret_loader::{
-        DOMAIN_CONTENT, DOMAIN_FRETPAK, FRETB_HEADER_LEN, FRETPAK_ENTRY_LEN, FRETPAK_HEADER_LEN,
-        LoadError, MountProfile, SafeBytes, SectionKind, blake3_128, blake3_128_domain,
+        DOMAIN_CONTENT, DOMAIN_FRETPAK, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, FRETPAK_ENTRY_LEN,
+        FRETPAK_HEADER_LEN, LoadError, MountProfile, SafeBytes, SectionKind, blake3_128,
+        blake3_128_domain,
     };
 
     const BAD_FIXTURE: LoadError = LoadError::InvalidHeaderOrDigest;
@@ -1693,11 +1694,11 @@ export component ModHost() { Items() { export part card = item } }
             .copy_from_slice(&17.0f32.to_le_bytes());
         let content_hash = blake3_128_domain(
             DOMAIN_CONTENT,
-            fretb.get(..48).ok_or(BAD_FIXTURE)?,
+            fretb.get(..FRETB_DIGEST_OFFSET).ok_or(BAD_FIXTURE)?,
             fretb.get(FRETB_HEADER_LEN..).ok_or(BAD_FIXTURE)?,
         );
         fretb
-            .get_mut(48..FRETB_HEADER_LEN)
+            .get_mut(FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN)
             .ok_or(BAD_FIXTURE)?
             .copy_from_slice(&content_hash);
         let payload_hash = blake3_128(fretb);

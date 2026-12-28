@@ -223,9 +223,17 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
    `None`).
 2. **Binary verification.** `fret-loader` enforces `#![forbid(unsafe_code)]` and
    accepts supplied bytes, binding expectations, and profile limits.
-   `verify_fretb_envelope` checks the 64 B header, ascending section directory
-   (`0x01..=0x11`), 16 B alignment, zero padding, domain-separated BLAKE3-128
-   digest, and signature policy, rejecting App-only sections (`0x0A..=0x0C`,
+   `verify_fretb_envelope` checks the 80 B `.fretb` header. Its first 48 B
+   carry identity and binding data, followed by the 16 B `abi_fingerprint` and
+   the 16 B content digest. BLAKE3-128 covers the content domain, header bytes
+   `0..64` and the remaining body from byte 80. The optional 64 B Ed25519
+   trailer signs a 96 B message containing the signature domain and full header.
+   After integrity and signature checks, the loader compares the structured
+   fingerprint of the wire tables, property schema and ISA and semantic versions.
+   Both `BindingOrVersionMismatch` and `IncompatibleAbiFingerprint` report `E609`.
+   Only the latter permits recompilation for compatibility. The loader then
+   checks the ascending section directory (`0x01..=0x11`), 16 B alignment and
+   zero padding, rejecting App-only sections (`0x0A..=0x0C`,
    `0x0F..=0x11`) in Mods (`E610`) and `0x0E` in Apps. `verify_fretpak_envelope`
    checks the 48 B header, ordered directory and its digest, 16 B zero-gap
    alignment, and the payload digest of entry 0 (`mod.fretb`). Full archive

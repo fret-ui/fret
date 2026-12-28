@@ -471,7 +471,8 @@ fn shortcut_and_emit_share_size_projection() {
 
 fn bundle_with_legacy_fit_shortcuts(source: &str) -> FretBundle {
     use fret_loader::{
-        DOMAIN_CONTENT, LEN_TAG_PX, SafeBytes, SectionKind, TY_SIZE_SPEC_ID, blake3_128_domain,
+        DOMAIN_CONTENT, FRETB_DIGEST_OFFSET, FRETB_HEADER_LEN, LEN_TAG_PX, SafeBytes, SectionKind,
+        TY_SIZE_SPEC_ID, blake3_128_domain,
     };
 
     // Model a bundle emitted before source validation by replacing the marked Size constants.
@@ -494,8 +495,12 @@ fn bundle_with_legacy_fit_shortcuts(source: &str) -> FretBundle {
         }
     }
     assert!(replaced > 0);
-    let digest = blake3_128_domain(DOMAIN_CONTENT, &bytes[..48], &bytes[64..]);
-    bytes[48..64].copy_from_slice(&digest);
+    let digest = blake3_128_domain(
+        DOMAIN_CONTENT,
+        &bytes[..FRETB_DIGEST_OFFSET],
+        &bytes[FRETB_HEADER_LEN..],
+    );
+    bytes[FRETB_DIGEST_OFFSET..FRETB_HEADER_LEN].copy_from_slice(&digest);
     FretBundle::from_fretb(&bytes, &profile).unwrap()
 }
 

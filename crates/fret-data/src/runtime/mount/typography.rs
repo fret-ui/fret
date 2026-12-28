@@ -330,8 +330,11 @@ impl Typography {
 }
 
 fn metric_record(bundle: &FretBundle, id: u32) -> Option<&[u8]> {
-    let offset = (id as usize).checked_mul(80)?.checked_add(16)?;
-    SafeBytes(bundle.section(SectionKind::TextMetricsPool)?).slice(offset, 80)
+    use fret_loader::{TEXT_METRIC_RECORD_LEN, TEXT_METRICS_HEADER_LEN};
+    let offset = (id as usize)
+        .checked_mul(TEXT_METRIC_RECORD_LEN)?
+        .checked_add(TEXT_METRICS_HEADER_LEN)?;
+    SafeBytes(bundle.section(SectionKind::TextMetricsPool)?).slice(offset, TEXT_METRIC_RECORD_LEN)
 }
 
 pub(super) fn metric_tokens(
@@ -344,8 +347,11 @@ pub(super) fn metric_tokens(
         .into_iter()
         .flat_map(|record| record.as_chunks::<8>().0)
         .filter_map(|&[provenance, _, _, _, a, b, c, d]| {
-            matches!(provenance, 2 | 3)
-                .then_some((u16::from_le_bytes([c, d]), u16::from_le_bytes([a, b])))
+            matches!(
+                provenance,
+                fret_loader::METRIC_TOKEN | fret_loader::METRIC_STYLE_FIELD
+            )
+            .then_some((u16::from_le_bytes([c, d]), u16::from_le_bytes([a, b])))
         })
 }
 
