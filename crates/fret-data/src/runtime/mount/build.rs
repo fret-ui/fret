@@ -189,6 +189,8 @@ struct Build<'a> {
     mode: super::reload::ReconcileMode,
     prior_state: Option<&'a super::reload::PriorState<'a>>,
     prior_layout: Option<(&'a super::reload::PriorState<'a>, &'a UiTree)>,
+    entering: Option<&'a [(usize, u32)]>,
+    scoped: bool,
     seeded_entry: bool,
 }
 
@@ -256,6 +258,7 @@ impl Expansion {
 pub(crate) struct ScopeSelection<'a> {
     pub(super) indices: &'a [usize],
     pub(super) frames: &'a [usize],
+    pub(super) entering: Option<&'a [(usize, u32)]>,
 }
 
 #[derive(Clone)]
@@ -263,6 +266,7 @@ pub(super) struct StructureScope {
     pub(super) parent: Option<usize>,
     pub(super) expansion: Expansion,
     pub(super) local: bool,
+    pub(super) keyed: Option<Box<super::reload::RetainedKeyedLoop>>,
     record: usize,
     site: Site,
 }
@@ -288,6 +292,9 @@ impl StructureScope {
         frames: impl Fn(usize) -> usize,
         nodes: impl Fn(usize) -> usize,
     ) {
+        if let Some(keyed) = &mut self.keyed {
+            keyed.rebase(&frames, &nodes);
+        }
         self.site.rebase_frames(&frames);
         self.site.parent = self.site.parent.map(&nodes);
         self.site.theme_parent = self.site.theme_parent.map(&nodes);
@@ -819,6 +826,8 @@ impl<'a> Build<'a> {
             mode,
             prior_state: prior.filter(|_| !reset),
             prior_layout: prior.zip(prior_tree),
+            entering: scopes.and_then(|s| s.entering),
+            scoped: scopes.is_some(),
             seeded_entry: scopes.is_some(),
         }
     }
@@ -829,7 +838,10 @@ impl<'a> Build<'a> {
         mount.branches = self.branches;
         mount.loop_dags = self.loop_dags;
         mount.bind_attachments()?;
-        mount.link_structure()?;
+        // Scoped builds link once, after their lexical context is joined to the live mount.
+        if !self.scoped {
+            mount.link_structure()?;
+        }
         let mut selectors = mount
             .nodes
             .iter()
@@ -849,7 +861,6 @@ impl<'a> Build<'a> {
             .collect();
         let schemas = mount.walk_property_reads(&mut selectors).theme_schemas;
         mount.extend_structural_theme_schemas(schemas);
-        mount.nodes.shrink_to_fit();
         for (index, node) in mount.nodes.iter_mut().enumerate() {
             node.features = super::dirty::Features::read(&node.props);
             if node.features.has(super::dirty::Features::FOCUS_REQUEST) {
@@ -1290,6 +1301,7 @@ impl<'a> Build<'a> {
                 record: index,
                 site: site.clone(),
                 local,
+                keyed: None,
                 expansion: Expansion {
                     nodes: self.mount.nodes.len()..self.mount.nodes.len(),
                     frames: self.mount.instances.len()..self.mount.instances.len(),
@@ -2014,8 +2026,11 @@ impl<'a> Build<'a> {
             }
         }
         if projects_directives
-            && self.mount.nodes[before..]
+            && self
+                .mount
+                .nodes
                 .iter()
+                .skip(before)
                 .filter(|node| node.parent == site.parent)
                 .nth(1)
                 .is_some()
@@ -2107,7 +2122,7 @@ impl<'a> Build<'a> {
                     })
             })
             .map(|(name, _)| SmolStr::new(name));
-        let mut writebacks = SmallVec::new();
+        let mut writebacks = Vec::new();
         let mut props = Vec::new();
         let actuals = self.projected_actuals(owner, index, site.instance);
         for (instance, actual) in actuals {
@@ -2335,7 +2350,7 @@ impl<'a> Build<'a> {
             keyed_row: site.keyed_row,
             structural_branch: site.structural_branch,
             defaults: Arc::clone(defaults),
-            writebacks,
+            writebacks: writebacks.into_boxed_slice(),
             node,
             identity,
             instance: site.instance,
@@ -3008,8 +3023,7 @@ impl<'a> Build<'a> {
                 site.theme_parent,
                 Some(self.tree),
             );
-            let Some(UiValue::List(items)) = style::owned_dag(&bundle, source, &inputs, self.tree)
-            else {
+            let Some(items) = style::loop_items(&bundle, source, &inputs, self.tree) else {
                 return Ok(None);
             };
             (Some(items), None)
@@ -3026,6 +3040,16 @@ impl<'a> Build<'a> {
         }
         if count > MAX_MOUNT_NODES.saturating_sub(self.mount.nodes.len()) {
             return Err(QUOTA.into());
+        }
+        if !virtualized && let Some(scope) = site.scope {
+            self.scopes[scope].keyed = Some(Box::new(super::reload::RetainedKeyedLoop::new(
+                site.instance,
+                site.parent_node,
+                self.tree.children(site.parent_node).len(),
+                [source, key],
+                [item_slot, index_slot],
+                max,
+            )));
         }
         Ok(Some(Box::new(LoopFrame {
             site,
@@ -3049,6 +3073,18 @@ impl<'a> Build<'a> {
 
     #[inline(never)]
     fn step_loop(&mut self, frame: &mut LoopFrame) -> Result<Option<(usize, Site)>, BundleError> {
+        if let Some((id, first, _)) = frame.active_row
+            && !frame.virtualized
+            && let Some(scope) = frame.site.scope
+            && let Some(keyed) = &mut self.scopes[scope].keyed
+        {
+            keyed.finish_row(
+                first..self.mount.nodes.len(),
+                id..self.mount.instances.len(),
+                self.mount,
+                frame.site.parent,
+            );
+        }
         if let Some((id, first_node, row_ordinal)) = frame.active_row.take()
             && let Some((adapter, snapshot, window, occupants)) = &mut frame.window
         {
@@ -3080,15 +3116,19 @@ impl<'a> Build<'a> {
                 nodes: first_node..self.mount.nodes.len(),
                 occupant,
                 lease,
-                public_geometry: self.mount.nodes[first_node..]
+                public_geometry: self
+                    .mount
+                    .nodes
                     .iter()
+                    .skip(first_node)
                     .all(|node| !node.secret),
             });
         }
-        if frame.ordinal >= frame.count {
+        let selected = self.entering.filter(|_| frame.site.scope == Some(0));
+        if frame.ordinal >= selected.map_or(frame.count, <[_]>::len) {
             return Ok(None);
         }
-        let ordinal = frame.ordinal;
+        let ordinal = selected.map_or(frame.ordinal, |slots| slots[frame.ordinal].0);
         frame.ordinal += 1;
         let id = self.mount.instances.len();
         let (item, virtual_key, item_index) =
@@ -3166,10 +3206,12 @@ impl<'a> Build<'a> {
                 blake3_64(adapter.as_bytes()),
             )
         } else {
-            self.loop_dags.push(LoopRead {
-                instance: id,
-                ..LoopRead::new(&frame.site, frame.key)
-            });
+            if ordinal == 0 || self.mount.rom.reads_keyed_table(&bundle, frame.key) {
+                self.loop_dags.push(LoopRead {
+                    instance: id,
+                    ..LoopRead::new(&frame.site, frame.key)
+                });
+            }
             match style::owned_dag(&bundle, frame.key, &input, self.tree) {
                 Some(UiValue::Str(value)) => blake3_64(value.as_bytes()),
                 Some(UiValue::I64(value)) => blake3_64(&value.to_le_bytes()),
@@ -3183,6 +3225,15 @@ impl<'a> Build<'a> {
             }
         };
         let duplicate = frame.duplicates.entry(key_hash).or_default();
+        if let Some(selected) = selected {
+            *duplicate = selected[frame.ordinal - 1].1;
+        }
+        if !frame.virtualized
+            && let Some(scope) = frame.site.scope
+            && let Some(keyed) = &mut self.scopes[scope].keyed
+        {
+            keyed.begin_row(key_hash, *duplicate);
+        }
         let identity = row_identity(frame.loop_identity, key_hash, *duplicate);
         *duplicate += 1;
         self.mount.instances[id].identity = identity;

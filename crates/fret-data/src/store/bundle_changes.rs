@@ -33,6 +33,7 @@ pub(crate) struct Subscription {
     source: Weak<Registry>,
     inbox: Arc<Inbox>,
     paths: Vec<PathId>,
+    appended: FxHashMap<PathId, usize>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -79,6 +80,7 @@ impl BundleChanges {
             source: Arc::downgrade(source),
             inbox,
             paths,
+            appended: Default::default(),
         })
     }
 
@@ -100,7 +102,7 @@ impl Subscription {
         };
         let mut readers = lock(&source);
         if active {
-            if let Ok(index) = self.paths.binary_search(&path) {
+            if let Some(index) = self.index(path) {
                 readers.entry(path).or_default().push(Reader {
                     inbox: Arc::downgrade(&self.inbox),
                     index,
@@ -131,13 +133,40 @@ impl Subscription {
     }
 
     pub(crate) fn index(&self, path: PathId) -> Option<usize> {
-        self.paths.binary_search(&path).ok()
+        self.paths[..self.paths.len() - self.appended.len()]
+            .binary_search(&path)
+            .ok()
+            .or_else(|| self.appended.get(&path).copied())
+    }
+
+    /// Add a newly reachable row input without renumbering pending deliveries.
+    pub(crate) fn ensure_path(&mut self, path: PathId) -> usize {
+        if let Some(i) = self.index(path) {
+            return i;
+        }
+        let index = self.paths.len();
+        self.paths.push(path);
+        self.appended.insert(path, index);
+        if let Some(source) = self.source.upgrade() {
+            let mut registry = lock(&source);
+            let mut pending = lock(&self.inbox);
+            pending.marked.push(false);
+            if pending.queue.capacity() < self.paths.len() {
+                let len = pending.queue.len();
+                pending.queue.reserve(self.paths.len() - len);
+            }
+            registry.entry(path).or_default().push(Reader {
+                inbox: Arc::downgrade(&self.inbox),
+                index,
+            });
+        }
+        index
     }
 
     pub(crate) fn inherit_pending(&self, previous: &Self) {
         let mut pending = lock(&self.inbox);
         for &index in &lock(&previous.inbox).queue {
-            if let Ok(index) = self.paths.binary_search(&previous.paths[index]) {
+            if let Some(index) = self.index(previous.paths[index]) {
                 pending.mark(index);
             }
         }

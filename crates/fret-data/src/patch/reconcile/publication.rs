@@ -1046,7 +1046,7 @@ impl DataStore {
                 plan.bundle
                     .as_ref()
                     .and_then(|bundle| bundle.structure())
-                    .map(|structure| structure.controller_view(current))
+                    .and_then(|structure| structure.controller_view(current))
             }),
         };
         if let Some(admission) = admission {

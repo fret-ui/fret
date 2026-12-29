@@ -226,16 +226,14 @@ impl PreparedRowMount {
     pub(crate) fn wires(&self) -> impl Iterator<Item = (usize, fret_loader::WireAttachment)> {
         self.mount
             .nodes
-            .iter()
-            .enumerate()
+            .indexed()
             .filter_map(|(index, node)| node.wire.is_present().then_some((index, node.wire)))
     }
 
     pub(crate) fn parts(&self) -> impl Iterator<Item = (usize, &str)> {
         self.mount
             .nodes
-            .iter()
-            .enumerate()
+            .indexed()
             .filter_map(|(index, node)| Some((index, node.part_name.as_deref()?)))
     }
 
@@ -493,7 +491,7 @@ impl MountedBundle {
             ids.insert(staged, node.node);
         }
         super::reload::remap_handles(
-            &mut self.instances,
+            self.instances.iter_mut(),
             &ids,
             super::reload::MissingHandle::Error,
         )?;
@@ -588,8 +586,7 @@ impl MountedBundle {
 
     pub(crate) fn accepts_row_write(&self, path: PathId, value: &UiValue) -> bool {
         self.instances
-            .iter()
-            .enumerate()
+            .indexed()
             .filter(|(index, instance)| *index == instance.state_scope)
             .flat_map(|(instance, frame)| {
                 self.row_states(frame.owner)
@@ -658,16 +655,22 @@ impl MountedBundle {
     }
 
     pub(crate) fn row_reload_compatible(&self, prepared: &PreparedReload) -> bool {
-        let candidate = prepared.candidate();
+        let Some(candidate) = prepared.candidate() else {
+            return false;
+        };
         !candidate.has_structure
             && prepared.retains_all_nodes(self.nodes.len())
-            && self.nodes.iter().zip(&candidate.nodes).all(|(old, new)| {
-                old.identity == new.identity
-                    && old.parent == new.parent
-                    && old.part_name == new.part_name
-                    && old.self_part == new.self_part
-                    && old.host_slot == new.host_slot
-            })
+            && self
+                .nodes
+                .iter()
+                .zip(candidate.nodes.iter())
+                .all(|(old, new)| {
+                    old.identity == new.identity
+                        && old.parent == new.parent
+                        && old.part_name == new.part_name
+                        && old.self_part == new.self_part
+                        && old.host_slot == new.host_slot
+                })
     }
 
     fn row_state_layout(&self) -> Option<BTreeMap<WriteTarget, RowState>> {
@@ -698,7 +701,7 @@ impl MountedBundle {
                 }
                 Some(())
             };
-        for (index, instance) in self.instances.iter().enumerate() {
+        for (index, instance) in self.instances.indexed() {
             if instance.state_scope == index {
                 add_states(instance.owner, index, &instance.values)?;
             }
@@ -706,7 +709,7 @@ impl MountedBundle {
         for &owner in &self.rom.globals {
             add_states(owner, usize::MAX, &self.globals)?;
         }
-        for (index, instance) in self.instances.iter().enumerate() {
+        for (index, instance) in self.instances.indexed() {
             for (&slot, channel) in &instance.channels {
                 let target = WriteTarget::Backing {
                     instance: index,
@@ -754,7 +757,7 @@ impl MountedBundle {
         layout: RetainedRowLayout<'_>,
         same_initializers: bool,
     ) -> Option<()> {
-        let next = prepared.candidate();
+        let next = prepared.candidate()?;
         let old_layout = self.row_state_layout()?;
         let new_layout = next.row_state_layout()?;
         if old_layout.len() != new_layout.len() || layout.names.len() != layout.fields.len() {
@@ -845,7 +848,7 @@ impl MountedBundle {
         self.preserve_event_edit_paths(tree, store);
         self.clear_event_routes(tree, store);
         tree.uninstall_keymap(self.root);
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             tree.set_write_bindings(node.node, &[]);
             store.cancel_focus_request(self.tree, node.node);
         }

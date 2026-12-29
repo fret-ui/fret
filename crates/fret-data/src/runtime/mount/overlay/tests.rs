@@ -59,7 +59,7 @@ impl VirtualKeyOracle for RowKeys {
 }
 
 fn window(generation: u64, revision: u64, visible: Range<usize>) -> VirtualWindowSnapshot {
-    keyed_window(generation, revision, visible, false, false)
+    keyed_window(generation, revision, visible, false, false, 20.0)
 }
 
 fn keyed_window(
@@ -68,6 +68,7 @@ fn keyed_window(
     visible: Range<usize>,
     text: bool,
     delayed: bool,
+    height: f32,
 ) -> VirtualWindowSnapshot {
     let revision = VirtualRevision {
         generation,
@@ -85,7 +86,7 @@ fn keyed_window(
             visible: visible.clone(),
             sticky: Vec::new(),
             pinned: Vec::new(),
-            sizes: VirtualAxisSize::Fixed(20.0),
+            sizes: VirtualAxisSize::Fixed(height),
         },
         None,
         visible.map(|row| VirtualWindowItem {
@@ -96,6 +97,47 @@ fn keyed_window(
         }),
     )
     .unwrap()
+}
+
+#[test]
+fn virtual_row_reveal_keeps_the_viewport_inside_an_oversized_row() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+export component Main() {
+    scroll_view &list(w: 100px, h: 100px) {
+        for item in @virtual(rows, extent: 300px, capacity: 2, overscan: 0) { text(f"{item}") }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", keyed_window(1, 1, 0..2, false, false, 300.0))
+        .unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions {
+                virtual_adapters: Some(&adapters),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 100.0])));
+    for (current, expected) in [(400.0, 400.0), (200.0, 300.0), (550.0, 500.0)] {
+        assert!(tree.set_scroll_offset(list, [0.0, current]));
+        mount
+            .virtual_row_reveal(&tree, list, &ValueKey::I64(1))
+            .unwrap()
+            .scroll(&mut tree, list);
+        assert_eq!(tree.scroll_offset_f64(list), [0.0, expected]);
+    }
 }
 
 fn text_reveal(delayed: bool) -> (UiTree, DataStore, MountedBundle, NodeId) {
@@ -113,7 +155,7 @@ export component Main() {
     let (mut tree, mut store) = (UiTree::new(), DataStore::new());
     let mut adapters = VirtualAdapters::default();
     adapters
-        .insert("rows", keyed_window(1, 1, 0..2, true, delayed))
+        .insert("rows", keyed_window(1, 1, 0..2, true, delayed, 20.0))
         .unwrap();
     let mut mount = bundle
         .mount(
@@ -146,7 +188,7 @@ fn user_scroll_cancels_search_before_a_delayed_key_arrives() {
             &mut tree,
             &mut store,
             "rows",
-            keyed_window(1, 2, 0..2, true, false),
+            keyed_window(1, 2, 0..2, true, false, 20.0),
         )
         .unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([100.0, 40.0])));
@@ -448,7 +490,7 @@ export component Main() { Group(levels: levels) }
             BundleMountOptions::default().with_extern_paths(&[path]),
         )
         .unwrap();
-    let node = mount.nodes.last().unwrap().node;
+    let node = mount.nodes.iter().next_back().unwrap().node;
     assert_eq!(tree.style(node).unwrap().opacity, 0.75);
     let key = ValueKey::Str("volume".into());
     store

@@ -1695,6 +1695,45 @@ impl UiTree {
         true
     }
 
+    /// Removes distinct direct children and their subtrees in one lifecycle transition.
+    /// Invalid roots leave the tree unchanged. Surviving children keep their order.
+    pub fn remove_child_subtrees(
+        &mut self,
+        parent: NodeId,
+        roots: &[NodeId],
+    ) -> Result<(), TreeError> {
+        self.links.get(parent).ok_or(TreeError::MissingNode)?;
+        if roots.is_empty() {
+            return Ok(());
+        }
+        self.child_order_scratch.clear();
+        for &root in roots {
+            let links = self.links.get(root).ok_or(TreeError::MissingNode)?;
+            if links.parent != Some(parent) || !self.child_order_scratch.insert(root) {
+                return Err(TreeError::InvalidChildOrder);
+            }
+        }
+        self.on_lifecycle_transition(Transition::NodesRemoved(roots));
+        let children = &mut self.child_lists[parent];
+        children.retain(|id| !self.child_order_scratch.contains(id));
+        if children.is_empty() {
+            self.child_lists.remove(parent);
+        }
+        for &root in roots {
+            if self.styles.flags[root].z_index != 0 {
+                self.update_child_z(parent, false);
+            }
+            self.on_item_group_child_removed(parent, root);
+        }
+        // Layout removal detaches each root from its parent's list. Keep that
+        // list absent during retirement, then rebuild it once from survivors.
+        self.layout.reorder_children(parent, []);
+        self.children_changed([parent]);
+        self.remove_detached_subtrees(SmallVec::from_slice(roots));
+        self.sync_layout_child_order(parent);
+        Ok(())
+    }
+
     /// Removes every child subtree, returning the number of direct children removed.
     pub fn remove_children(&mut self, parent: NodeId) -> Result<usize, TreeError> {
         self.links.get(parent).ok_or(TreeError::MissingNode)?;
@@ -3383,5 +3422,32 @@ fn small_child_reorders_leave_large_validation_scratch_untouched() -> Result<(),
             .iter()
             .all(|child| tree.child_order_scratch.contains(child))
     );
+    Ok(())
+}
+
+#[test]
+fn removing_child_subtrees_validates_the_whole_batch_and_keeps_sibling_order()
+-> Result<(), TreeError> {
+    let mut tree = UiTree::new();
+    let parent = tree.spawn(NodeKind::Box, NodeStyle::default());
+    let mut child = |parent| tree.spawn_child(parent, NodeKind::Box, NodeStyle::default());
+    let [a, b, c, d] = [
+        child(parent)?,
+        child(parent)?,
+        child(parent)?,
+        child(parent)?,
+    ];
+    let nested = child(b)?;
+    for invalid in [[a, a], [d, nested]] {
+        assert!(tree.remove_child_subtrees(parent, &invalid).is_err());
+        assert_eq!(tree.children(parent), [a, b, c, d]);
+    }
+    tree.remove_child_subtrees(parent, &[d, b])?;
+    assert_eq!(tree.children(parent), [a, c]);
+    assert!(tree.kind(nested).is_none());
+    assert!(tree.remove_child_subtrees(parent, &[a, b]).is_err());
+    assert_eq!(tree.children(parent), [a, c]);
+    tree.remove_child_subtrees(parent, &[c, a])?;
+    assert!(tree.children(parent).is_empty());
     Ok(())
 }

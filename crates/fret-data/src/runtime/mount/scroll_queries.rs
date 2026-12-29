@@ -140,7 +140,7 @@ impl ScrollQueries {
         if !mount.bundle.reads_scroll_queries() {
             return queries;
         }
-        for (index, node) in mount.nodes.iter().enumerate() {
+        for (index, node) in mount.nodes.indexed() {
             let fields = |dag| fields(&mount.bundle, dag);
             let mut reads = 0;
             for prop in &node.props {

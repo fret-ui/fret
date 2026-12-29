@@ -26,7 +26,7 @@ pub struct VirtualViewportSummary<'a> {
     adapter: &'a str,
     window: &'a VirtualWindow,
     snapshot: &'a VirtualAdapterSnapshot,
-    nodes: &'a [Retained],
+    nodes: &'a super::Slots<Retained>,
     tree: &'a UiTree,
     viewport_size: [f32; 2],
     row_axis: Option<usize>,
@@ -213,7 +213,7 @@ impl<'a> VirtualViewportSummary<'a> {
     }
 
     fn row_root_node(&self, row: &super::build::VirtualRow) -> Option<NodeId> {
-        self.nodes[row.nodes.clone()].iter().find_map(|retained| {
+        self.nodes.range(row.nodes.clone()).find_map(|retained| {
             (retained.parent == self.window.parent
                 && !retained.exiting
                 && !retained.secret
@@ -426,7 +426,7 @@ impl MountedBundle {
         &self,
     ) -> rustc_hash::FxHashMap<PathId, Vec<(NodeId, SmolStr)>> {
         let mut readers = rustc_hash::FxHashMap::<_, Vec<_>>::default();
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             if !node.captures_control_properties() {
                 continue;
             }
@@ -883,12 +883,24 @@ impl MountedBundle {
             known: true,
         };
         // Forwarded row-template defaults can cross several component and slot scopes.
-        let mut visited = SmallVec::<[_; 16]>::new();
-        while let Some((instance, id)) = pending.pop() {
-            if visited.contains(&(instance, id)) {
-                continue;
+        // Common single-property walks must stay allocation-free. Promote
+        // once when a structural batch exceeds the inline set.
+        let mut inline = SmallVec::<[_; 16]>::new();
+        let mut visited = rustc_hash::FxHashSet::default();
+        while let Some(key @ (instance, id)) = pending.pop() {
+            if inline.len() < inline.inline_size() {
+                if inline.contains(&key) {
+                    continue;
+                }
+                inline.push(key);
+            } else {
+                if visited.is_empty() {
+                    visited.extend(inline.iter().copied());
+                }
+                if !visited.insert(key) {
+                    continue;
+                }
             }
-            visited.push((instance, id));
             let Some(dag) = self.bundle.dag(id) else {
                 origins.known = false;
                 continue;

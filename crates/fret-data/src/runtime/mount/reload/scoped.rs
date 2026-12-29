@@ -32,7 +32,7 @@ impl Default for ScopeScratch {
 pub(super) struct Staging {
     tree: Arc<UiTree>,
     scratch: Option<Scratch>,
-    root: NodeId,
+    pub(super) root: NodeId,
 }
 
 impl Staging {
@@ -47,7 +47,7 @@ impl Staging {
         }
     }
 
-    fn borrow(scratch: &ScopeScratch) -> Option<Self> {
+    pub(super) fn borrow(scratch: &ScopeScratch) -> Option<Self> {
         let tree = scratch
             .0
             .lock()
@@ -138,12 +138,7 @@ impl ScopedPlan {
                 prior_frames[index] = Some(old);
             }
         }
-        for (index, frame) in next
-            .instances
-            .iter()
-            .enumerate()
-            .skip(selection.frames.len())
-        {
+        for (index, frame) in next.instances.indexed().skip(selection.frames.len()) {
             if new_identities.get(&frame.identity.reload) == Some(&Some(index))
                 && let Some(&Some(old)) = indices.instances.get(&frame.identity.reload)
                 && current.instances[old].owner == frame.owner
@@ -279,7 +274,7 @@ fn set_write_target(target: &mut WriteTarget, frames: impl Fn(usize) -> usize) {
     }
 }
 
-fn set_node_indices(
+pub(super) fn set_node_indices(
     node: &mut Retained,
     frames: impl Fn(usize) -> usize,
     nodes: impl Fn(usize) -> usize,
@@ -305,17 +300,15 @@ fn set_node_indices(
     }
 }
 
-fn merge_ranges<T>(
-    current: &mut Vec<T>,
-    staged: Vec<T>,
+fn merge_ranges<T, C: Default + IntoIterator<Item = T> + Extend<T>>(
+    current: &mut C,
+    staged: C,
     edits: &[Edit],
-    delta: isize,
     range: impl Fn(&Expansion) -> &Range<usize>,
 ) {
     // Lexical context frames precede the inserted frames. Their handles were merged separately.
     let prefix = edits.first().map_or(0, |edit| range(&edit.next).start);
-    let final_len = current.len().strict_add_signed(delta);
-    let mut merged = Vec::with_capacity(final_len);
+    let mut merged = C::default();
     let mut previous = std::mem::take(current).into_iter();
     let mut staged = staged.into_iter().skip(prefix);
     let mut start = 0;
@@ -326,9 +319,8 @@ fn merge_ranges<T>(
         merged.extend(staged.by_ref().take(range(&edit.next).len()));
         start = old.end;
     }
-    debug_assert_eq!(staged.len(), 0);
+    debug_assert!(staged.next().is_none());
     merged.extend(previous);
-    debug_assert_eq!(merged.len(), final_len);
     *current = merged;
 }
 
@@ -355,6 +347,13 @@ impl MountedBundle {
         reconcile: BundleReconcile<'_>,
         selection: ScopeSelection<'_>,
     ) -> Result<Option<Box<PreparedReload>>, BundleError> {
+        if let Some(plan) = self.prepare_keyed(tree, store, options, reconcile, selection)? {
+            return Ok(Some(plan));
+        }
+        // Preorder ranges are meaningful only on a dense build.
+        if self.sparse_scopes {
+            return Ok(None);
+        }
         let affected = |index| {
             selection
                 .indices
@@ -377,8 +376,9 @@ impl MountedBundle {
                 let scope = &self.scopes[scope];
                 self.nearest_theme_index(scope.parent).is_some()
                     || self.structure_reads_external_container(&scope.expansion)
-                    || self.nodes[scope.expansion.nodes.clone()]
-                        .iter()
+                    || self
+                        .nodes
+                        .range(scope.expansion.nodes.clone())
                         .any(needs_full_projection)
             })
         {
@@ -468,8 +468,7 @@ impl MountedBundle {
             &plan.indices,
         ));
         Ok(Some(Box::new(PreparedReload {
-            candidate,
-            staging,
+            payload: ReloadPayload::Staged { candidate, staging },
             plan,
             events: None,
             anchors: Default::default(),
@@ -479,16 +478,23 @@ impl MountedBundle {
     #[inline(never)]
     pub(super) fn commit_scoped(
         &mut self,
-        PreparedReload {
-            mut candidate,
-            staging,
-            mut plan,
-            events,
-            anchors,
-        }: PreparedReload,
+        prepared: PreparedReload,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
+        let PreparedReload {
+            payload:
+                super::ReloadPayload::Staged {
+                    mut candidate,
+                    staging,
+                },
+            mut plan,
+            events,
+            anchors,
+        } = prepared
+        else {
+            return Err(rom::INVALID.into());
+        };
         if let Some(mut dirty) = self.invalidation.take() {
             dirty.collect(self, store, tree);
             dirty.collect_effects(self, tree);
@@ -599,7 +605,7 @@ impl MountedBundle {
                 (previous, Vec::new())
             });
         };
-        for (index, node) in candidate.nodes.iter().enumerate() {
+        for (index, node) in candidate.nodes.indexed() {
             let parent = node.parent.map_or_else(
                 || scoped.parent(self, index),
                 |parent| candidate.nodes[parent].node,
@@ -676,7 +682,8 @@ impl MountedBundle {
                 read.theme_parent = read.theme_parent.map(next_node).or(parent);
                 read.scope = read.scope.map(next_scope);
             }
-            for instance in &mut candidate.instances[edit.next.frames.clone()] {
+            for id in edit.next.frames.clone() {
+                let instance = &mut candidate.instances[id];
                 instance.rebase_indices(next_frame, |index| Some(next_node(index)));
                 instance.theme_parent = instance.theme_parent.or(parent);
             }
@@ -689,7 +696,11 @@ impl MountedBundle {
                     .retain(|_, (_, node)| !removed.contains(node) && !saved.contains(node));
             }
         }
-        for (&old, staged) in scoped.context_frames.iter().zip(&mut candidate.instances) {
+        for (&old, staged) in scoped
+            .context_frames
+            .iter()
+            .zip(candidate.instances.iter_mut())
+        {
             self.instances[old]
                 .handles
                 .extend(std::mem::take(&mut staged.handles));
@@ -768,45 +779,32 @@ impl MountedBundle {
         }
         for (index, scope) in self.scopes.iter_mut().enumerate() {
             if scopes.old[index].is_some() {
+                // A rewritten nested branch may have changed this row's roots.
+                let start = edits.partition_point(|edit| edit.scope < index);
+                let end = edits.partition_point(|edit| edit.scope < scope.expansion.scopes.end);
+                if start != end {
+                    scope.keyed = None;
+                }
                 scope.rebase(old_frame, old_node);
                 scope.rebase_scope(old_scope);
-                let start = offsets[edits.partition_point(|edit| edit.scope < index)];
-                let end =
-                    offsets[edits.partition_point(|edit| edit.scope < scope.expansion.scopes.end)];
-                shift_expansion(&mut scope.expansion, start, end);
+                shift_expansion(&mut scope.expansion, offsets[start], offsets[end]);
             }
         }
-        merge_ranges(&mut self.nodes, candidate.nodes, edits, offset[0], |e| {
-            &e.nodes
+        merge_ranges(&mut self.nodes, candidate.nodes, edits, |e| &e.nodes);
+        merge_ranges(&mut self.instances, candidate.instances, edits, |e| {
+            &e.frames
         });
-        merge_ranges(
-            &mut self.instances,
-            candidate.instances,
-            edits,
-            offset[1],
-            |e| &e.frames,
-        );
-        merge_ranges(
-            &mut self.branches,
-            candidate.branches,
-            edits,
-            offset[2],
-            |e| &e.branches,
-        );
-        merge_ranges(
-            &mut self.loop_dags,
-            candidate.loop_dags,
-            edits,
-            offset[3],
-            |e| &e.loops,
-        );
-        merge_ranges(&mut self.scopes, candidate.scopes, edits, offset[4], |e| {
-            &e.scopes
+        merge_ranges(&mut self.branches, candidate.branches, edits, |e| {
+            &e.branches
         });
+        merge_ranges(&mut self.loop_dags, candidate.loop_dags, edits, |e| {
+            &e.loops
+        });
+        merge_ranges(&mut self.scopes, candidate.scopes, edits, |e| &e.scopes);
         self.reindex_nodes();
         MountCommitPipeline::structure(self, tree, nodes.next.iter().copied());
         self.focus_sites.clear();
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
             if let Some((_, ordered)) = orders.get_mut(
                 &node
                     .parent
@@ -831,6 +829,18 @@ impl MountedBundle {
                 self.node_index(id).is_some()
             })?;
         }
+        for scope in &mut self.scopes {
+            if let Some(keyed) = &mut scope.keyed {
+                let parent = scope.parent.map_or(self.root, |i| self.nodes[i].node);
+                keyed.reanchor(
+                    parent,
+                    tree.children(parent),
+                    &self.nodes,
+                    scope.expansion.nodes.start,
+                    scope.parent,
+                );
+            }
+        }
         self.structure_environment = candidate.structure_environment;
         self.structure_direction = candidate.structure_direction;
         self.structure_generation = self.structure_generation.wrapping_add(1);
@@ -854,7 +864,7 @@ impl MountedBundle {
     }
 }
 
-fn needs_full_projection(node: &Retained) -> bool {
+pub(super) fn needs_full_projection(node: &Retained) -> bool {
     node.host_container && node.host_slot.is_none()
         || node.theme_scope.is_some()
         || node
@@ -888,16 +898,10 @@ fn wide_siblings_merge_each_interval_in_sequence() {
             .collect();
         let mut old: Vec<_> = (0..2 * count).collect();
         let visits = std::cell::Cell::new(0);
-        merge_ranges(
-            &mut old,
-            (2 * count..4 * count).collect(),
-            &edits,
-            count as isize,
-            |e| {
-                visits.set(visits.get() + 1);
-                &e.nodes
-            },
-        );
+        merge_ranges(&mut old, (2 * count..4 * count).collect(), &edits, |e| {
+            visits.set(visits.get() + 1);
+            &e.nodes
+        });
         assert_eq!(old.len(), 3 * count);
         assert!(visits.get() <= 3 * count);
         for (i, row) in old.as_chunks::<3>().0.iter().enumerate() {

@@ -704,12 +704,14 @@ impl crate::runtime::mount::PreparedReload {
         Option<FxHashSet<u64>>,
         Option<crate::runtime::mount::ControllerOutputs>,
     ) {
+        let Some(view) = self.controller_view(current) else {
+            return (None, None);
+        };
         let mut overrides = FxHashMap::default();
         let mut outputs = SmallVec::new();
-        let mut pending: SmallVec<[_; 16]> =
-            ControllerCandidate::bundle_roots(self.controller_view(current), program)
-                .rev()
-                .collect();
+        let mut pending: SmallVec<[_; 16]> = ControllerCandidate::bundle_roots(view, program)
+            .rev()
+            .collect();
         while let Some(candidate) = pending.pop() {
             pending.extend(candidate.children().rev());
             let (bundle, id) = (candidate.bundle, candidate.id);
@@ -725,7 +727,6 @@ impl crate::runtime::mount::PreparedReload {
             );
         }
         let mut samples = crate::runtime::mount::ControllerOutputs::default();
-        let view = self.controller_view(current);
         for (node, name, value) in outputs {
             view.mount()
                 .stage_controller_output(&mut samples, store, node, name, &value);

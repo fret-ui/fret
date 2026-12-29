@@ -76,13 +76,13 @@ impl InkEdits {
 #[derive(Default)]
 pub(super) struct Sites {
     slots: Vec<u16>,
-    shared: FxHashMap<u32, SmallVec<[u16; 4]>>,
+    shared: FxHashMap<u32, FxHashSet<u16>>,
     tokens: FxHashMap<(u16, u16), DagReaders>,
     reverse_ink_edit: Option<ReverseInkEdit>,
     template_inks: Option<FxHashSet<u32>>,
     metrics: FxHashMap<u32, DagReaders>,
-    skins: Vec<u16>,
-    motion: Vec<u16>,
+    skins: FxHashSet<u16>,
+    motion: FxHashSet<u16>,
 }
 
 impl Sites {
@@ -165,40 +165,7 @@ impl Sites {
                 }
             }
         }
-        for (index, node) in mount.nodes.iter().enumerate() {
-            let index = index as u16;
-            use super::dirty::Features;
-            if node.features.has(Features::SKIN) {
-                sites.skins.push(index);
-            }
-            if node.features.has(Features::MOTION) || node.motion.is_some() {
-                sites.motion.push(index);
-            }
-            for prop in &node.props {
-                if prop
-                    .guards
-                    .iter()
-                    .any(|guard| style::container_condition(bundle, guard.dag))
-                {
-                    sites.slots[prop.binding.dag as usize] = BLOCKED;
-                } else {
-                    sites.add(prop.binding.dag, index);
-                }
-            }
-            for caller in mount
-                .caller_styles
-                .get(&usize::from(index))
-                .into_iter()
-                .flatten()
-            {
-                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
-                for record in &owner.records[caller.record..owner.records[caller.record].end] {
-                    for binding in owner.refs(record) {
-                        sites.add(binding.dag, index);
-                    }
-                }
-            }
-        }
+        sites.add_nodes(mount, mount.nodes.indexed().map(|(index, _)| index));
         for id in 0..bundle.dag_count() as u32 {
             if let Some(dag) = bundle.dag(id) {
                 for source in dag
@@ -216,6 +183,78 @@ impl Sites {
         sites
     }
 
+    pub(super) fn add_nodes(
+        &mut self,
+        mount: &MountedBundle,
+        indices: impl Iterator<Item = usize>,
+    ) {
+        if self.slots.is_empty() {
+            return;
+        }
+        if mount.nodes.len() >= usize::from(KEYFRAME) {
+            *self = Self::default();
+            return;
+        }
+        let bundle = &mount.bundle;
+        for index in indices {
+            let node = &mount.nodes[index];
+            let index = index as u16;
+            use super::dirty::Features;
+            if node.features.has(Features::SKIN) {
+                self.skins.insert(index);
+            }
+            if node.features.has(Features::MOTION) || node.motion.is_some() {
+                self.motion.insert(index);
+            }
+            for prop in &node.props {
+                if prop
+                    .guards
+                    .iter()
+                    .any(|guard| style::container_condition(bundle, guard.dag))
+                {
+                    self.slots[prop.binding.dag as usize] = BLOCKED;
+                } else {
+                    self.add(prop.binding.dag, index);
+                }
+            }
+            for caller in mount
+                .caller_styles
+                .get(&usize::from(index))
+                .into_iter()
+                .flatten()
+            {
+                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                for record in &owner.records[caller.record..owner.records[caller.record].end] {
+                    for binding in owner.refs(record) {
+                        self.add(binding.dag, index);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn remove_nodes(&mut self, mount: &MountedBundle, indices: &[usize]) {
+        if self.slots.is_empty() {
+            return;
+        }
+        for &i in indices {
+            let index = i as u16;
+            self.skins.remove(&index);
+            self.motion.remove(&index);
+            for prop in &mount.nodes[i].props {
+                let dag = prop.binding.dag;
+                let slot = &mut self.slots[dag as usize];
+                if *slot == index {
+                    *slot = UNUSED;
+                } else if *slot == SHARED
+                    && let Some(readers) = self.shared.get_mut(&dag)
+                {
+                    readers.remove(&index);
+                }
+            }
+        }
+    }
+
     fn add(&mut self, dag: u32, index: u16) {
         let slot = &mut self.slots[dag as usize];
         match *slot {
@@ -226,13 +265,11 @@ impl Sites {
                     *slot = BLOCKED;
                     return;
                 };
-                if readers.last() != Some(&index) {
-                    readers.push(index);
-                }
+                readers.insert(index);
             }
             first if first != index => {
                 self.shared
-                    .insert(dag, SmallVec::from_slice(&[first, index]));
+                    .insert(dag, [first, index].into_iter().collect());
                 *slot = SHARED;
             }
             _ => {}
@@ -287,18 +324,18 @@ impl Sites {
                 UNUSED => {}
                 SKIN => skins = true,
                 KEYFRAME => motion = true,
-                SHARED => nodes.extend_from_slice(self.shared.get(&dag)?),
+                SHARED => nodes.extend(self.shared.get(&dag)?.iter().copied()),
                 index => nodes.push(index),
             }
         }
         if skins {
-            nodes.extend_from_slice(&self.skins);
+            nodes.extend(self.skins.iter().copied());
         }
         if motion {
             if has_choreography {
                 return None;
             }
-            nodes.extend_from_slice(&self.motion);
+            nodes.extend(self.motion.iter().copied());
         }
         nodes.sort_unstable();
         nodes.dedup();

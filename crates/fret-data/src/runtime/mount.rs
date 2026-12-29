@@ -5,6 +5,8 @@ mod attachments;
 mod build;
 pub(crate) mod choreography;
 mod controls;
+mod slots;
+use slots::Slots;
 mod dirty;
 pub(crate) mod events;
 mod inspection;
@@ -1133,7 +1135,8 @@ struct WriteChannel {
     fields: SmallVec<[crate::store::ValueField; 2]>,
 }
 
-type NodeWritebacks = SmallVec<[(SmolStr, WriteChannel); 2]>;
+// Empty on most primitives. Store only a slice pointer in the hot record.
+type NodeWritebacks = Box<[(SmolStr, WriteChannel)]>;
 
 #[derive(Clone, Copy)]
 enum LiveBinding {
@@ -1246,7 +1249,7 @@ pub struct MountedBundle {
     store: StoreId,
     lifetime: Arc<()>,
     bus: HostBus,
-    nodes: Vec<Retained>,
+    nodes: Slots<Retained>,
     attachments: attachments::Mounted,
     tables: tables::MountNodeTables,
     row_exits: Vec<reload::RowExit>,
@@ -1272,9 +1275,10 @@ pub struct MountedBundle {
     pub(crate) changed_properties: FxHashSet<NodeId>,
     pub(crate) reset_sessions: BTreeSet<NodeId>,
     pub(crate) changed_parts: BTreeSet<NodeId>,
-    instances: Vec<Instance>,
+    instances: Slots<Instance>,
     port_schedule: ports::Schedule,
     event_sites: Vec<events::Site>,
+    event_positions: FxHashMap<usize, SmallVec<[usize; 1]>>,
     event_scope: Option<events::Scope>,
     direct_binding_exprs: std::sync::OnceLock<FxHashMap<PathId, crate::store::BindingExpr>>,
     binding_mount: Option<MountToken>,
@@ -1285,6 +1289,8 @@ pub struct MountedBundle {
     branches: Vec<build::Branch>,
     scopes: Vec<build::StructureScope>,
     scoped_tree: Option<reload::ScopeScratch>,
+    keyed_scratch: std::sync::Mutex<reload::KeyedLoopScratch>,
+    sparse_scopes: bool,
     dormant_children: FxHashSet<u64>,
     branch_probe: ports::BranchProbe,
     loop_reads: BTreeSet<WriteTarget>,
@@ -1683,6 +1689,10 @@ impl FretBundle {
                 tree.append_child(parent, mounted.root)
                     .map_err(tree_error)?;
             }
+            if prior.is_some_and(|(_, r)| r.scopes.is_some_and(|s| s.entering.is_some())) {
+                // The delta is projected once, after its slots have joined the live mount.
+                return Ok(());
+            }
             mounted.install_shortcuts(tree, store)?;
             mounted.refresh(tree, store)?;
             mounted.refresh_virtual_geometry(tree, store)?;
@@ -1782,7 +1792,7 @@ impl FretBundle {
             store: store.id(),
             lifetime: Arc::new(()),
             bus,
-            nodes: Vec::new(),
+            nodes: Slots::default(),
             attachments: Default::default(),
             tables: Default::default(),
             row_exits: Vec::new(),
@@ -1807,9 +1817,10 @@ impl FretBundle {
             changed_properties: FxHashSet::default(),
             reset_sessions: BTreeSet::new(),
             changed_parts: BTreeSet::new(),
-            instances: Vec::new(),
+            instances: Slots::default(),
             port_schedule: ports::Schedule::default(),
             event_sites: Vec::new(),
+            event_positions: Default::default(),
             event_scope: None,
             direct_binding_exprs: Default::default(),
             binding_mount: None,
@@ -1820,6 +1831,8 @@ impl FretBundle {
             branches: Vec::new(),
             scopes: Vec::new(),
             scoped_tree: None,
+            keyed_scratch: Default::default(),
+            sparse_scopes: false,
             dormant_children,
             branch_probe: ports::BranchProbe::default(),
             loop_reads: BTreeSet::new(),
@@ -1965,10 +1978,10 @@ impl MountedBundle {
         let Some(sandbox) = &self.sandbox else {
             return Ok(());
         };
-        self.check_sandbox_limit(SandboxLimit::Nodes, self.nodes.len())?;
+        self.check_sandbox_limit(SandboxLimit::Nodes, self.nodes.live_len())?;
         let mut subscribers = BTreeMap::<_, usize>::new();
-        let mut depths = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
+        let mut depths = vec![0; self.nodes.len()];
+        for (index, node) in self.nodes.indexed() {
             sandbox
                 .check_bundle_tag(&self.tags, &node.tag)
                 .map_err(BundleError::Sandbox)?;
@@ -1979,7 +1992,7 @@ impl MountedBundle {
                 .unwrap_or(0)
                 + 1;
             self.check_sandbox_limit(SandboxLimit::Depth, depth)?;
-            depths.push(depth);
+            depths[index] = depth;
             if !node.visual_sources.is_empty() {
                 let mut directives = BTreeSet::new();
                 for prop in &node.props {
@@ -2026,7 +2039,7 @@ impl MountedBundle {
         });
         let mut budget = GpuAdmissionBudget::default();
         let mut branches = vec![false; self.nodes.len()];
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             if let Some(parent) = node.parent.and_then(|parent| branches.get_mut(parent)) {
                 *parent = true;
             }
@@ -2034,7 +2047,7 @@ impl MountedBundle {
         let mut drag = false;
         let mut blur = 0.0_f32;
         let mut filter_attachments = 0_u64;
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
             let mut effects = BundleEffects::default();
             for prop in &node.props {
                 effects.consider(&self.bundle, prop.binding)?;
@@ -2328,16 +2341,10 @@ impl MountedBundle {
         &'a self,
         key: &'a str,
     ) -> impl Iterator<Item = (usize, NodeId)> + 'a {
-        let mut slots = self
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(move |(index, node)| {
-                (node.visible
-                    && node.host_slot.as_deref() == Some(key)
-                    && self.is_live_node(node.node))
+        let mut slots = self.nodes.indexed().filter_map(move |(index, node)| {
+            (node.visible && node.host_slot.as_deref() == Some(key) && self.is_live_node(node.node))
                 .then_some((index, node.node))
-            });
+        });
         let mut ordered = self.has_authored_reorder().then(|| {
             let mut slots: Vec<_> = slots.clone().collect();
             slots.sort_by_cached_key(|&(index, _)| self.authored_order_key(index));
@@ -2451,7 +2458,7 @@ impl MountedBundle {
         if let Some((owner, record)) = self.entry_source_key() {
             self.bind_source(tree, self.root, owner, record);
         }
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             self.bind_source(
                 tree,
                 node.node,
@@ -2503,13 +2510,9 @@ impl MountedBundle {
         template: Option<&str>,
         name: &str,
     ) -> Option<PathId> {
-        let mut matches = self
-            .instances
-            .iter()
-            .enumerate()
-            .filter(|&(index, instance)| {
-                index == instance.state_scope && self.scoped_instance_id(root, index) == Some(id)
-            });
+        let mut matches = self.instances.indexed().filter(|&(index, instance)| {
+            index == instance.state_scope && self.scoped_instance_id(root, index) == Some(id)
+        });
         let (scope, instance) = matches.next()?;
         if matches.next().is_some() {
             return None;

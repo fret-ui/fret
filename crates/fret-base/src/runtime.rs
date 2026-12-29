@@ -850,7 +850,7 @@ impl BaseRuntime {
                     store,
                     instance,
                     &candidate,
-                    candidate.bundle_parts(),
+                    || candidate.bundle_parts(),
                     edits,
                 );
                 self.stage_candidate_value(now, view, store, instance, &candidate, edits);

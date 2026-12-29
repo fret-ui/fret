@@ -154,14 +154,16 @@ impl TextureInputs {
             .any_pending(|path| work.readers.contains_key(&path))
     }
 
-    pub(super) fn collect(&self, mut visit: impl FnMut(usize)) {
+    pub(super) fn collect(&self, tree: &UiTree, mut visit: impl FnMut(usize)) {
         let work = self.work();
         self.changes.drain_paths(|path| {
             work.readers
                 .get(&path)
                 .into_iter()
                 .flatten()
-                .map(|node| work.bindings[node].index)
+                .filter_map(|node| work.bindings.get(node))
+                .filter(|binding| binding.occupant.is_live_in(tree))
+                .map(|binding| binding.index)
                 .for_each(&mut visit);
         });
     }

@@ -538,3 +538,59 @@ export component Main() {
             if [*first, *second] == [first_page, second_page]
     ));
 }
+
+#[test]
+fn keyed_media_rows_refresh_survivors_and_new_readers_after_shrink() {
+    use fret_data::UiValue;
+    for body in [
+        r#"frame(size: 16px, bg_image: { src: asset("assets/first.png") })"#,
+        "frame(size: 16px, skin: Thumbnail)",
+        r#"sprite(texture: asset("assets/first.png"), size: 16px)"#,
+    ] {
+        let source = r#"@fret(1)
+extern readonly items: List<Int>
+skin Thumbnail { bg_image: { src: asset("assets/first.png") } }
+export component Main() { col &table { for item in items key item { BODY } } }
+"#
+        .replace("BODY", body);
+        let program = blueprint(&source).compile(&[]).unwrap();
+        let bundle =
+            FretBundle::from_fretb(program.fretb_bytes().unwrap(), &Default::default()).unwrap();
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let uri = AssetUri::new(FIRST).unwrap();
+        let items = store.path("items");
+        let list = |count| UiValue::from((0..count).map(UiValue::I64).collect::<Vec<_>>());
+        assert!(store.set(items, list(3)));
+        assert!(store.set_texture_resolution(&uri, TextureResolution::Ready(TextureId(20))));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[items]),
+            )
+            .unwrap();
+        let parent = mount.named_node("table").unwrap();
+        for (count, texture) in [(1, TextureId(21)), (0, TextureId(22)), (2, TextureId(23))] {
+            assert!(store.set(items, list(count)));
+            mount.flush(&mut tree, &mut store).unwrap();
+            let ready = TextureResolution::Ready(texture);
+            assert!(store.set_texture_resolution(&uri, ready));
+            mount.flush(&mut tree, &mut store).unwrap();
+            assert_eq!(tree.children(parent).len(), count as usize);
+            if body.starts_with("sprite") {
+                for &child in tree.children(parent) {
+                    assert_eq!(
+                        tree.texture_resource(child).unwrap().resolution,
+                        Some(ready)
+                    );
+                }
+            } else {
+                assert_eq!(
+                    background_textures(&mut tree, mount.root()),
+                    vec![texture; count as usize]
+                );
+            }
+        }
+    }
+}

@@ -53,7 +53,7 @@ const LIVE: u32 = 1 << 31;
 #[derive(Debug, Default)]
 pub(crate) struct StructureChanges {
     // Each entry carries the baseline and latest state across publications until drain.
-    parents: BTreeMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
+    parents: FxHashMap<NodeId, (Option<NodeId>, Option<NodeId>)>,
     // Active slice is `orders[..active_orders]`; tail slots retain inner Vec capacity (`0 B` steady state).
     orders: Vec<(NodeId, Vec<NodeId>, Vec<NodeId>)>,
     active_orders: usize,
@@ -71,6 +71,10 @@ impl StructureChanges {
             current.clear();
         }
         self.active_orders = 0;
+    }
+
+    pub(super) fn reserve_parent_changes(&mut self, additional: usize) {
+        self.parents.reserve(additional);
     }
 
     pub(super) fn record_parent(
@@ -157,11 +161,7 @@ impl StructureChanges {
         is_present: impl Fn(NodeId) -> bool,
         is_spawned: impl Fn(NodeId) -> bool,
     ) -> (BTreeSet<NodeId>, BTreeSet<NodeId>) {
-        let Self {
-            parents,
-            orders,
-            active_orders,
-        } = std::mem::take(self);
+        let parents = &self.parents;
         let is_present = |parent| {
             is_present(parent)
                 && parents
@@ -179,25 +179,30 @@ impl StructureChanges {
                 );
             }
         }
-        let reordered = orders
-            .into_iter()
-            .take(active_orders)
-            .filter_map(|(parent, original, current)| {
+        let reordered = self.orders[..self.active_orders]
+            .iter()
+            .filter_map(|&(parent, ref original, ref current)| {
                 if !is_present(parent)
                     || original == current
                     || original.len().min(current.len()) < 2
                 {
                     return None;
                 }
+                // With no parent changes the two orders are permutations.
+                // Keep the order buffers warm across controller delta drains.
+                if parents.is_empty() && original.len() == current.len() {
+                    return Some(parent);
+                }
                 // Entering and departing children affect membership. Compare only
                 // children that the parent owned at both drains to test order.
                 let old: FxHashSet<_> = original.iter().copied().collect();
                 let new: FxHashSet<_> = current.iter().copied().collect();
-                let before = original.into_iter().filter(|node| new.contains(node));
-                let after = current.into_iter().filter(|node| old.contains(node));
+                let before = original.iter().filter(|node| new.contains(node));
+                let after = current.iter().filter(|node| old.contains(node));
                 (!before.eq(after)).then_some(parent)
             })
             .collect();
+        self.clear_preserving_capacity();
         (reordered, dirty_parents)
     }
 }
@@ -316,7 +321,7 @@ impl MountedBundle {
     pub(super) fn reindex_nodes(&mut self) {
         let nodes = &mut self.control_changes.nodes;
         self.focus_policy_sites.clear();
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
             let entry = nodes.entry(node.node).or_default();
             *entry = (*entry & LIVE) | index as u32;
             if node.features.has(Features::FOCUS_POLICY) {
@@ -327,10 +332,11 @@ impl MountedBundle {
 
     pub(super) fn remove_scoped_control(&mut self, node: NodeId, host_children: bool) {
         let changes = &mut self.control_changes;
-        let was_live = changes
-            .nodes
-            .remove(&node)
-            .is_some_and(|index| index & LIVE != 0);
+        let old = changes.nodes.remove(&node);
+        if let Some(index) = old {
+            changes.authored_ranks.remove(&((index & !LIVE) as usize));
+        }
+        let was_live = old.is_some_and(|index| index & LIVE != 0);
         if changes.cancel_unobserved_spawn(node) && !host_children {
             changes.structure.cancel_unpublished_removal(node);
         } else if was_live {
@@ -339,7 +345,6 @@ impl MountedBundle {
         if host_children {
             changes.removed_host_attachments.insert(node);
         }
-        changes.authored_ranks.clear();
     }
 
     pub(super) fn retire_control_nodes(&mut self) {
@@ -436,7 +441,7 @@ impl MountedBundle {
         self.control_changes.structure.clear_preserving_capacity();
     }
 
-    pub(super) fn record_virtual_reorder(
+    pub(super) fn record_loop_reorder(
         &mut self,
         parent: NodeId,
         before: &[NodeId],
@@ -449,6 +454,14 @@ impl MountedBundle {
             before.iter().copied().filter(authored),
             after.iter().copied().filter(authored),
         );
+        if before.len() != after.len() || before.iter().any(|id| !authored(id)) {
+            for (rank, &node) in after.iter().enumerate() {
+                if let Some(index) = changes.node_index(node) {
+                    changes.authored_ranks.insert(index, rank);
+                }
+            }
+            return;
+        }
         let mut ranks = std::mem::take(&mut changes.reorder_scratch);
         ranks.extend(
             before

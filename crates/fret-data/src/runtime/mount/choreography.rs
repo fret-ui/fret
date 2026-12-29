@@ -293,7 +293,7 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let mut declarations = Vec::new();
         let mut channels = BTreeSet::new();
-        for (instance, frame) in self.instances.iter().enumerate() {
+        for (instance, frame) in self.instances.indexed() {
             let owner = &self.rom.owners[&frame.owner];
             for (index, record) in owner
                 .children(0)

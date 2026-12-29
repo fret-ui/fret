@@ -135,7 +135,7 @@ impl Queries {
     // failures, using the live IDs assigned before subscriber indices rebase.
     pub(super) fn publish_guard_faults(
         &self,
-        nodes: &[super::Retained],
+        nodes: &super::Slots<super::Retained>,
         faults: &mut style::LowerFaults,
     ) {
         for (&index, subscriber) in &self.subscribers {
@@ -859,7 +859,7 @@ impl MountedBundle {
                 *event_axes_by_node.entry(site.node).or_default() |= axes;
             }
         }
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
             let mut hosts = [None; 2];
             let mut declarations = Vec::new();
             let mut exact = branch_axes.remove(&index).unwrap_or_default();

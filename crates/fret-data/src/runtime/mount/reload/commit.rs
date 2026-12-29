@@ -140,7 +140,11 @@ impl MountedBundle {
                 let _ = anchor.set(live);
             }
         }
-        super::remap_handles(&mut self.instances, &ids, super::MissingHandle::Remove)?;
+        super::remap_handles(
+            self.instances.iter_mut(),
+            &ids,
+            super::MissingHandle::Remove,
+        )?;
         Ok(ids)
     }
 }
@@ -213,6 +217,9 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
+        if let super::ReloadPayload::KeyedLoops(plan) = prepared.payload {
+            return self.commit_keyed(plan, tree, store);
+        }
         if prepared.plan.scoped.is_some() {
             if let Some(dirty) = &mut self.invalidation {
                 dirty.scoped_handles_changed();
@@ -228,16 +235,23 @@ impl MountedBundle {
     #[inline(never)]
     fn commit_reload(
         &mut self,
-        PreparedReload {
-            mut candidate,
-            staging,
-            mut plan,
-            events,
-            anchors,
-        }: PreparedReload,
+        prepared: PreparedReload,
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
+        let PreparedReload {
+            payload:
+                super::ReloadPayload::Staged {
+                    mut candidate,
+                    staging,
+                },
+            mut plan,
+            events,
+            anchors,
+        } = prepared
+        else {
+            return Err(rom::INVALID.into());
+        };
         let replacement = plan.mode.replaces_image();
         if replacement {
             self.clear_ambiguous_loop_focus(&candidate, &plan, tree);
@@ -273,7 +287,7 @@ impl MountedBundle {
         candidate.closing_layers = std::mem::take(&mut plan.closing_layers);
         let reset_sessions = &plan.reset_sessions;
         if plan.reset {
-            for node in &self.nodes {
+            for node in self.nodes.iter() {
                 tree.reset_interactive_state(node.node);
             }
         }
@@ -334,7 +348,7 @@ impl MountedBundle {
                 children.iter().copied(),
             );
         }
-        for node in &candidate.nodes {
+        for node in candidate.nodes.iter() {
             let parent = parent_of(&candidate, node);
             if tree.parent(node.node) != Some(parent) {
                 tree.append_child(parent, node.node).map_err(tree_error)?;
@@ -509,6 +523,20 @@ impl MountedBundle {
         candidate.publish_sandbox_gpu(Some(self), store, surface);
         // Staging used temporary node IDs. Only live publication contributes
         // new samples, and the history belongs to the mount across images.
+        for scope in &mut candidate.scopes {
+            if let Some(keyed) = &mut scope.keyed {
+                let parent = scope
+                    .parent
+                    .map_or(candidate.root, |i| candidate.nodes[i].node);
+                keyed.reanchor(
+                    parent,
+                    tree.children(parent),
+                    &candidate.nodes,
+                    scope.expansion.nodes.start,
+                    scope.parent,
+                );
+            }
+        }
         candidate.lower_faults = std::mem::take(&mut self.lower_faults);
         let mut previous = std::mem::replace(self, *candidate);
         if prune_portals {
@@ -612,7 +640,7 @@ impl MountedBundle {
             .enumerate()
             .flat_map(|(index, exit)| exit.nodes.iter().map(move |node| (node.node, index)))
             .collect();
-        for node in &mut previous.nodes {
+        for node in previous.nodes.iter_mut() {
             if let Some(&index) = closing_nodes.get(&node.node)
                 && let Some(motion) = node.motion.take()
             {
@@ -697,7 +725,7 @@ impl MountedBundle {
 
 impl MountedBundle {
     pub(crate) fn retire_positional_drags(&self, tree: &mut UiTree) {
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             if node.positional
                 && !node.keyed_row
                 && tree.drag_source_active(node.node)

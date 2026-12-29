@@ -95,6 +95,11 @@ struct Handler {
     signature: Option<Signature>,
 }
 
+pub(super) struct RowEvents {
+    entering: Vec<Site>,
+    sites: BTreeMap<usize, Vec<Handler>>,
+}
+
 pub(super) struct PreparedEvents {
     registration: EventRegistration,
     sites: BTreeMap<usize, Vec<Handler>>,
@@ -937,7 +942,7 @@ impl MountedBundle {
                     })
                 })
             });
-        let has_backing = self.instances.iter().enumerate().any(|(index, instance)| {
+        let has_backing = self.instances.indexed().any(|(index, instance)| {
             instance.channels.iter().any(|(&slot, channel)| {
                 channel.target
                     == WriteTarget::Backing {
@@ -1147,13 +1152,23 @@ impl MountedBundle {
         nodes: impl Fn(usize) -> Option<usize>,
         frames: impl Fn(usize) -> Option<usize>,
     ) -> Result<(), BundleError> {
+        self.link_event_sites(&self.event_sites, sites, nodes, frames)
+    }
+
+    fn link_event_sites(
+        &self,
+        events: &[Site],
+        sites: &mut BTreeMap<usize, Vec<Handler>>,
+        nodes: impl Fn(usize) -> Option<usize>,
+        frames: impl Fn(usize) -> Option<usize>,
+    ) -> Result<(), BundleError> {
         for &Site {
             node,
             frame,
             theme_parent,
             body,
             native,
-        } in &self.event_sites
+        } in events
         {
             let Some(node) = nodes(node) else {
                 continue;
@@ -1259,7 +1274,7 @@ impl MountedBundle {
         let mut state = BTreeMap::new();
         let mut backing = BTreeMap::new();
         let entry_contracts = self.entry_port_contracts();
-        for (index, instance) in self.instances.iter().enumerate() {
+        for (index, instance) in self.instances.indexed() {
             if instance.state_scope == index
                 && let Some(owner) = self.rom.owners.get(&instance.owner)
             {
@@ -1369,6 +1384,13 @@ impl MountedBundle {
             }
         }
         let has_handlers = !sites.is_empty();
+        self.event_positions.clear();
+        for (index, site) in self.event_sites.iter().enumerate() {
+            self.event_positions
+                .entry(site.node)
+                .or_default()
+                .push(index);
+        }
         let mut image = Image {
             bundle: self.bundle.clone(),
             rom: has_handlers.then(|| Arc::clone(&self.rom)),
@@ -1395,18 +1417,17 @@ impl MountedBundle {
                     Default::default()
                 },
                 frames: if has_handlers {
-                    self.instances
-                        .iter()
-                        .enumerate()
-                        .map(|(index, instance)| Frame::from_instance(self, index, instance))
-                        .collect()
+                    let mut frames = vec![Frame::default(); self.instances.len()];
+                    for (index, instance) in self.instances.indexed() {
+                        frames[index] = Frame::from_instance(self, index, instance);
+                    }
+                    frames
                 } else {
                     Vec::new()
                 },
                 theme_scopes: if has_handlers {
                     self.nodes
-                        .iter()
-                        .enumerate()
+                        .indexed()
                         .filter_map(|(index, node)| {
                             node.theme_scope.map(|_| {
                                 (
@@ -1469,6 +1490,26 @@ impl MountedBundle {
         }
         let image = Arc::new(image);
         let lifetime = Arc::new(());
+        self.install_routes(tree, store, sites, (&image, &lifetime, token), preserved);
+        self.event_scope = Some(Scope {
+            has_handlers,
+            registration,
+            _lifetime: lifetime,
+            image,
+        });
+        self.bind_native_outputs(store, token);
+        self.install_write_bindings(tree);
+        store.retain_published_mount(token);
+    }
+
+    fn install_routes(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        sites: BTreeMap<usize, Vec<Handler>>,
+        (image, lifetime, token): (&Arc<Image>, &Arc<()>, MountToken),
+        preserved: Option<&PreservedRoutes>,
+    ) {
         for (retained_index, handlers) in sites {
             let node = &self.nodes[retained_index];
             let theme_scope = self.nearest_theme_index(Some(retained_index));
@@ -1513,22 +1554,117 @@ impl MountedBundle {
                 tree,
                 node.node,
                 token,
-                &lifetime,
+                lifetime,
                 routes,
                 preserved
                     .and_then(|map| map.get(&node.node))
                     .map(SmallVec::as_slice),
             );
         }
-        self.event_scope = Some(Scope {
-            has_handlers,
-            registration,
-            _lifetime: lifetime,
-            image,
+    }
+
+    pub(super) fn has_event_handlers(&self) -> bool {
+        self.event_scope.as_ref().is_some_and(|s| s.has_handlers)
+    }
+
+    pub(super) fn remove_row_events(
+        &mut self,
+        removed: &[usize],
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) {
+        let Some(scope) = self.event_scope.as_ref().filter(|s| s.has_handlers) else {
+            return;
+        };
+        let mut cleared = SmallVec::<[_; 16]>::new();
+        for &id in removed {
+            while let Some(index) = self
+                .event_positions
+                .get_mut(&id)
+                .and_then(|slots| slots.pop())
+            {
+                let last = self.event_sites.len() - 1;
+                let site = self.event_sites.swap_remove(index);
+                if let Some(moved) = self.event_sites.get(index)
+                    && let Some(slots) = self.event_positions.get_mut(&moved.node)
+                    && let Some(slot) = slots.iter_mut().find(|slot| **slot == last)
+                {
+                    *slot = index;
+                }
+                store.retire_node_events(tree, self.nodes[id].node);
+                cleared.push(site.frame);
+            }
+            self.event_positions.remove(&id);
+        }
+        if !cleared.is_empty() {
+            scope.image.update_snapshot(|snapshot| {
+                for index in cleared {
+                    if let Some(frame) = snapshot.frames.get_mut(index) {
+                        *frame = Frame::default();
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn prepare_row_events(
+        &mut self,
+        nodes: &[usize],
+        frames: &[usize],
+    ) -> Result<RowEvents, BundleError> {
+        let mut sites = BTreeMap::new();
+        self.link_handlers(
+            &mut sites,
+            |i| nodes.get(i).copied(),
+            |i| frames.get(i).copied(),
+        )?;
+        let mut entering = std::mem::take(&mut self.event_sites);
+        for site in &mut entering {
+            site.node = *nodes.get(site.node).ok_or(rom::INVALID)?;
+            site.frame = *frames.get(site.frame).ok_or(rom::INVALID)?;
+            if let Some(parent) = &mut site.theme_parent {
+                *parent = *nodes.get(*parent).ok_or(rom::INVALID)?;
+            }
+        }
+        Ok(RowEvents { entering, sites })
+    }
+
+    pub(super) fn add_row_events(
+        &mut self,
+        RowEvents { entering, sites }: RowEvents,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+    ) -> Result<(), BundleError> {
+        if entering.is_empty() {
+            return Ok(());
+        }
+        let scope = self.event_scope.as_ref().ok_or(rom::INVALID)?;
+        scope.image.update_snapshot(|snapshot| {
+            if snapshot.frames.len() < self.instances.len() {
+                snapshot
+                    .frames
+                    .resize_with(self.instances.len(), Frame::default);
+            }
+            for site in &entering {
+                snapshot.frames[site.frame] =
+                    Frame::from_instance(self, site.frame, &self.instances[site.frame]);
+            }
         });
-        self.bind_native_outputs(store, token);
-        self.install_write_bindings(tree);
-        store.retain_published_mount(token);
+        self.install_routes(
+            tree,
+            store,
+            sites,
+            (&scope.image, &scope._lifetime, scope.registration.token),
+            None,
+        );
+        for site in entering {
+            self.event_positions
+                .entry(site.node)
+                .or_default()
+                .push(self.event_sites.len());
+            self.event_sites.push(site);
+        }
+        Ok(())
     }
 
     pub(super) fn deactivate_events(&mut self, tree: &mut UiTree, store: &mut DataStore) {
@@ -1615,7 +1751,7 @@ impl MountedBundle {
     }
 
     fn install_write_bindings(&self, tree: &mut UiTree) {
-        for index in 0..self.nodes.len() {
+        for (index, _) in self.nodes.indexed() {
             self.install_node_write_bindings(tree, index);
         }
     }
@@ -1665,8 +1801,10 @@ impl MountedBundle {
     pub(super) fn refresh_event_inputs(&self) {
         if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
             scope.image.update_snapshot(|snapshot| {
-                for (frame, instance) in snapshot.frames.iter_mut().zip(&self.instances) {
-                    frame.refresh(instance);
+                for (index, instance) in self.instances.indexed() {
+                    if let Some(frame) = snapshot.frames.get_mut(index) {
+                        frame.refresh(instance);
+                    }
                 }
                 refresh_slots(&mut snapshot.globals, &self.globals);
                 snapshot.environment = self.environment;

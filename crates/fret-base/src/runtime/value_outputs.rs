@@ -743,7 +743,7 @@ impl MountPublication for BasePublication<'_> {
             store,
             instance,
             &candidate,
-            candidate.bundle_parts(),
+            || candidate.bundle_parts(),
             edits,
         );
         self.controls.stage_candidate_value(
@@ -881,7 +881,7 @@ impl MountPublication for BasePublication<'_> {
             store,
             mount.root_instance(),
             &candidate,
-            candidate.owned_parts(tree, mount),
+            || candidate.owned_parts(tree, mount),
             edits,
         );
         controls.stage_candidate_value(

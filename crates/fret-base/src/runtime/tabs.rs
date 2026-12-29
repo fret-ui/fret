@@ -1009,12 +1009,15 @@ impl BaseRuntime {
         )
     }
 
-    pub(super) fn stage_tabs_candidate<'candidate>(
+    pub(super) fn stage_tabs_candidate<
+        'candidate,
+        I: Iterator<Item = ControllerCandidate<'candidate>>,
+    >(
         &self,
         store: &mut DataStore,
         instance: fret_data::patch::InstanceId,
         candidate: &ControllerCandidate<'_>,
-        parts: impl Iterator<Item = ControllerCandidate<'candidate>>,
+        parts: impl FnOnce() -> I,
         edits: &mut ControllerProjections<'_>,
     ) {
         let previous = candidate.previous();
@@ -1046,7 +1049,7 @@ impl BaseRuntime {
         }
         let mut panels = SmallVec::<[_; 4]>::new();
         let mut headers = SmallVec::<[(RowKey, bool); 4]>::new();
-        for part in parts {
+        for part in parts() {
             if part.is_part(PANEL.0) {
                 if candidate_tab_key(store, &part).is_some()
                     && !part.has_ancestor_part_within(candidate, PANEL.0)

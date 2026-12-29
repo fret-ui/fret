@@ -284,6 +284,11 @@ impl<'a> Inputs<'a> {
         }
     }
 
+    pub(super) fn with_loop_params(mut self, params: &'a [(u16, UiValue)]) -> Self {
+        self.skin_params = Some(params);
+        self
+    }
+
     pub(super) fn with_structure_inputs(
         mut self,
         environment: Option<crate::SurfaceEnvironment>,
@@ -1224,6 +1229,55 @@ fn collect_skins(
     }
     out.push((id, params));
     Ok(())
+}
+
+// Primitive list inputs already have the VM's stored representation. Preserve
+// their Arc after the usual privacy and exact element type checks.
+pub(super) fn loop_items(
+    bundle: &FretBundle,
+    id: u32,
+    input: &Inputs<'_>,
+    tree: &mut UiTree,
+) -> Option<std::sync::Arc<[UiValue]>> {
+    let dag = bundle.dag(id)?;
+    if dag.ops.len() == 8
+        && dag.ops[0] == OP_LOAD_EXTERN
+        && dag.taint == TAINT_PUBLIC
+        && let Some(src) = dag.sources().next()
+        && let Some(ty) = bundle.child_type(src.ty, 0)
+        && matches!(
+            ty,
+            fret_loader::TY_INT_ID | fret_loader::TY_U64_ID | fret_loader::TY_STRING_ID
+        )
+        && let vm::Input::Ui(UiValue::List(items)) = vm::VmInputs::load(
+            input,
+            vm::Source {
+                dag_id: id,
+                kind: dag.kind,
+                owner: dag.owner,
+                opcode: src.opcode,
+                a: src.a,
+                b: src.b,
+                ty: src.ty,
+            },
+        )?
+        .value
+        && items.len() <= super::build::MAX_MOUNT_NODES
+        && items.iter().all(|v| {
+            matches!(
+                (ty, v),
+                (fret_loader::TY_INT_ID, UiValue::I64(_))
+                    | (fret_loader::TY_U64_ID, UiValue::U64(_))
+                    | (fret_loader::TY_STRING_ID, UiValue::Str(_))
+            )
+        })
+    {
+        return Some(items.clone());
+    }
+    match owned_dag(bundle, id, input, tree)? {
+        UiValue::List(items) => Some(items),
+        _ => None,
+    }
 }
 
 pub(super) fn owned_dag(

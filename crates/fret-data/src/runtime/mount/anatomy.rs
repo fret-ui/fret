@@ -92,6 +92,7 @@ enum Attachment<'a> {
     Admitted(Option<&'a str>),
 }
 
+#[derive(Default)]
 struct Site<'a> {
     parent: Option<usize>,
     boundary: Option<usize>,
@@ -355,7 +356,7 @@ impl MountedBundle {
         let mut boundaries: Vec<Option<usize>> = vec![None; self.nodes.len()];
         let mut owners: Vec<(usize, &crate::schema::TagDescriptor)> = Vec::new();
         let mut parts: BTreeMap<(usize, String), u32> = BTreeMap::new();
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
             if !node.visible || node.exiting {
                 continue;
             }
@@ -430,7 +431,9 @@ impl MountedBundle {
             .map(|edge| (edge.decorator, edge.route.as_deref()))
             .collect();
         let mut anatomy = Anatomy::default();
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
+            // Vacant slots have no parts or control, but still occupy an ordinal.
+            anatomy.nodes.resize_with(index, Site::default);
             let attachment = attached
                 .get(&node.node)
                 .copied()
@@ -489,7 +492,7 @@ impl MountedBundle {
                         .map(|key| crate::ValueKey::Str(key.into()))
                 })
         };
-        for node in &self.nodes {
+        for node in self.nodes.iter() {
             if node.structural_branch
                 && let Some(parent) = node.parent
                 && let Some(root) = anatomy.nodes[parent].boundary

@@ -1134,3 +1134,601 @@ export component Main() {
         "dropping a previously staged controller output must clear prior overrides"
     );
 }
+
+#[test]
+fn keyed_loop_reorders_and_filters_three_thousand_rows() {
+    let source = r#"@fret(1)
+extern readonly orders: List<Int>
+extern readonly levels: KeyedTable<Int, Number>
+action sort() = "sort"
+skin Choice { bg: #22334b
+    when .hover { bg: #365787 } }
+export component Main() {
+    col {
+        row &sorter { on click => emit sort() }
+        scroll_view &table(axis: .y) {
+            for order in orders key order {
+                row(skin: Choice, h: 72px, opacity: lookup(levels,order) ?? 1.0) {
+                    col { text(f"ID {order}")
+                        text("Web store") }
+                    row { text(order % 2 == 0 ? "Open" : "Sent") }
+                    text(f"Order {order}")
+                }
+            }
+        }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let orders = store.path("orders");
+    let levels = store.path("levels");
+    let table = store.create_keyed_table();
+    store.set_keyed_table(levels, table).unwrap();
+    let list = |it: Vec<i64>| UiValue::from(it.into_iter().map(UiValue::I64).collect::<Vec<_>>());
+    let all = list((0..3000).collect());
+    let reverse = list((0..3000).rev().collect());
+    assert!(store.set(orders, all.clone()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[orders, levels])
+                .with_actions(&["sort"])
+                .with(|o| o.capture_properties = true),
+        )
+        .unwrap();
+    let parent = mount.named_node("table").unwrap();
+    let sorter = mount.named_node("sorter").unwrap();
+    let old = tree.children(parent).to_vec();
+    assert_eq!(old.len(), 3000);
+    let owner = mount.publication_owner();
+    assert_eq!(mount.loop_dags.len(), 2);
+    assert_eq!(mount.nodes.live_len(), 21_003);
+    let survivor = mount.node_index(old[102]).unwrap();
+    let survivor_address = std::ptr::from_ref(&mount.nodes[survivor]);
+    let _ = mount.take_delta();
+    for (i, next) in [reverse.clone(), all.clone(), reverse, all.clone()]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(store.set(orders, next));
+        let measured = allocation_counter::measure(|| {
+            mount
+                .flush_with_controllers(&mut tree, &mut store, false, &|_, _| None, |_, _, _| {
+                    panic!("no row controllers")
+                })
+                .unwrap();
+            let delta = mount.take_delta();
+            assert_eq!(delta.reordered, [parent]);
+            assert!(
+                delta.props_changed.is_empty()
+                    && delta.spawned.is_empty()
+                    && delta.removed.is_empty()
+            );
+        });
+        assert_eq!(mount.last_flush_node_count(), 0);
+        assert!(
+            tree.children(parent)
+                .iter()
+                .copied()
+                .eq((0..3000).map(|j| old[if i % 2 == 0 { 2999 - j } else { j }]))
+        );
+        if i >= 2 {
+            eprintln!("warm sort: {measured:?}");
+            assert!(
+                measured.bytes_total < 4096 && measured.count_total <= 16,
+                "{measured:?}"
+            );
+        }
+    }
+    for (ids, projected) in [
+        ((0..3000).step_by(2).collect::<Vec<_>>(), 0),
+        ((0..3000).collect(), 10500),
+        ((100..200).collect(), 0),
+        ((101..201).collect(), 7),
+    ] {
+        assert!(store.set(orders, list(ids.clone())));
+        if ids.len() == 1500 {
+            let start = std::time::Instant::now();
+            let allocations =
+                allocation_counter::measure(|| mount.flush(&mut tree, &mut store).unwrap());
+            eprintln!("shrink 3000 to 1500: {:?} {allocations:?}", start.elapsed());
+            // Two temporary vectors per departing row would exhaust this budget alone.
+            assert!(allocations.count_total < 3000, "{allocations:?}");
+        } else {
+            mount.flush(&mut tree, &mut store).unwrap();
+        }
+        assert_eq!(mount.last_flush_node_count(), projected);
+        assert_eq!(ids.len(), tree.children(parent).len());
+        for (i, &id) in ids.iter().enumerate() {
+            if id % 2 == 0 && id != 200 {
+                assert_eq!(tree.children(parent)[i], old[id as usize]);
+            }
+        }
+        assert_eq!(mount.publication_owner(), owner);
+        assert_eq!(mount.node_index(old[102]), Some(survivor));
+        assert_eq!(std::ptr::from_ref(&mount.nodes[survivor]), survivor_address);
+        assert!(mount.has_authored_event(sorter, "click"));
+        assert!(tree.trigger(
+            sorter,
+            &fret_core::EventKind::Click,
+            fret_core::ChangeSource::Mouse
+        ));
+        assert_eq!(store.drain_actions(&mut tree).len(), 1);
+    }
+    for key in [102i64, 200] {
+        store
+            .upsert_keyed_entry(table, key.into(), UiValue::F64(0.5))
+            .unwrap();
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(
+            tree.style(tree.children(parent)[key as usize - 101])
+                .unwrap()
+                .opacity,
+            0.5
+        );
+        assert!(mount.last_flush_node_count() < 100);
+    }
+}
+
+#[test]
+fn keyed_duplicate_ordinals_and_event_frames_survive_slot_reuse() {
+    let source = r#"@fret(1)
+extern readonly orders: List<Int>
+export component Main() {
+    state selected: Int = 0
+    col {
+        text &result(f"{selected}")
+        col &table {
+            for item, index in orders key item % 10 {
+                row {
+                    on click => set selected = item * 10 + index
+                    text(f"{item} at {index}")
+                }
+            }
+        }
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let orders = store.path("orders");
+    let list = |values: &[i64]| {
+        UiValue::from(values.iter().copied().map(UiValue::I64).collect::<Vec<_>>())
+    };
+    assert!(store.set(orders, list(&[1, 2, 11])));
+    let paths = [orders];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let parent = mount.named_node("table").unwrap();
+    let result = mount.named_node("result").unwrap();
+    let old = tree.children(parent).to_vec();
+    for (items, expected) in [
+        (&[12, 1, 21][..], 3),
+        (&[12, 1], 0),
+        (&[12, 1, 3], 2),
+        (&[1, 3], 2),
+        (&[], 0),
+        (&[4, 5, 6, 7], 8),
+    ] {
+        assert!(store.set(orders, list(items)));
+        store
+            .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+            .unwrap();
+        assert_eq!(mount.last_flush_node_count(), expected, "{items:?}");
+        if items == [12, 1, 21] {
+            assert_eq!(tree.children(parent), [old[1], old[0], old[2]]);
+        }
+        for (i, &item) in items.iter().enumerate() {
+            let row = tree.children(parent)[i];
+            let label = tree.children(row)[0];
+            assert_eq!(
+                tree.text_content(label).unwrap().as_str(),
+                format!("{item} at {i}")
+            );
+            assert!(tree.trigger(
+                row,
+                &fret_core::EventKind::Click,
+                fret_core::ChangeSource::Mouse
+            ));
+            store
+                .publish_frame_with_bundles(&mut tree, [], [&mut mount])
+                .unwrap();
+            assert_eq!(
+                tree.text_content(result).unwrap().as_str(),
+                (item * 10 + i as i64).to_string()
+            );
+        }
+    }
+    assert!(store.set(orders, list(&[7])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let survivor = tree.children(parent)[0];
+    let replacement = FretBundle::compile_single_module(&source.replace(" at ", " now ")).unwrap();
+    mount
+        .reload(&replacement, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(tree.children(parent), [survivor]);
+    assert_eq!(
+        tree.text_content(tree.children(survivor)[0])
+            .unwrap()
+            .as_str(),
+        "7 now 0"
+    );
+    assert!(store.set(orders, list(&[7, 8])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(parent)[0], survivor);
+    assert_eq!(mount.last_flush_node_count(), 2);
+}
+
+#[test]
+fn independent_keyed_loops_recycle_slots_in_parent_first_order() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly first: List<Int>
+extern readonly second: List<Int>
+extern readonly shown: Bool
+export component Main() {
+    col {
+        col &left { for item in first key item { text(f"{item}") } }
+        col &right(visible: shown) {
+            for item in second key item { row { text(f"{item}") } }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [first, second, shown] = ["first", "second", "shown"].map(|p| store.path(p));
+    let items = |n: i64| UiValue::from((0..n).map(UiValue::I64).collect::<Vec<_>>());
+    assert!(store.set(first, items(8)));
+    assert!(store.set(second, items(0)));
+    assert!(store.set(shown, true.into()));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[first, second, shown]),
+        )
+        .unwrap();
+    let right = mount.named_node("right").unwrap();
+    for (path, count, projected) in [
+        (first, 0, 0),
+        (second, 4, 8),
+        (second, 1, 0),
+        (first, 6, 6),
+        (second, 4, 6),
+    ] {
+        assert!(store.set(path, items(count)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.last_flush_node_count(), projected);
+    }
+    for visible in [false, true] {
+        assert!(store.set(shown, visible.into()));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(mount.last_flush_node_count(), 9);
+        for &row in tree.children(right) {
+            let label = tree.children(row)[0];
+            assert_eq!(
+                mount.nodes[mount.node_index(label).unwrap()].visible,
+                visible
+            );
+        }
+    }
+}
+
+fn int_items(values: &[i64]) -> UiValue {
+    UiValue::from(values.iter().copied().map(UiValue::I64).collect::<Vec<_>>())
+}
+
+#[test]
+fn keyed_outer_reorder_and_nonlocal_inner_edits_preserve_nested_rows() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly groups: List<Int>
+extern readonly entries: List<Int>
+export component Main() {
+    col &table {
+        for group in groups key group {
+            row { for entry in entries key entry { text(f"{group}/{entry}") } }
+        }
+    }
+}"#,
+    )
+    .unwrap();
+    for reorder in [true, false] {
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let [groups, entries] = ["groups", "entries"].map(|p| store.path(p));
+        assert!(store.set(groups, int_items(&[1, 2])));
+        assert!(store.set(entries, int_items(&[3])));
+        let mut mount = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_extern_paths(&[groups, entries]),
+            )
+            .unwrap();
+        let parent = mount.named_node("table").unwrap();
+        let order = if reorder {
+            assert!(store.set(groups, int_items(&[2, 1])));
+            [2, 1]
+        } else {
+            // Force the enclosing loop to own the inner loops' invalidation.
+            for scope in &mut mount.scopes[1..] {
+                scope.local = false;
+            }
+            [1, 2]
+        };
+        assert!(store.set(entries, int_items(&[4, 5])));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_eq!(tree.children(parent).len(), 2);
+        for (&row, group) in tree.children(parent).iter().zip(order) {
+            assert_eq!(tree.children(row).len(), 2, "reorder={reorder}");
+            for (&label, entry) in tree.children(row).iter().zip([4, 5]) {
+                assert_eq!(
+                    tree.text_content(label).unwrap().as_str(),
+                    format!("{group}/{entry}")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn keyed_table_watches_each_row_key() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+extern readonly row_keys: KeyedTable<Int, Int>
+export component Main() {
+    col &table { for item in items key (lookup(row_keys, item) ?? item) { text(f"{item}") } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [items, keys] = ["items", "row_keys"].map(|p| store.path(p));
+    let table = store.create_keyed_table();
+    store.set_keyed_table(keys, table).unwrap();
+    assert!(store.set(items, int_items(&[1, 2, 3])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[items, keys]),
+        )
+        .unwrap();
+    let parent = mount.named_node("table").unwrap();
+    let before = tree.children(parent).to_vec();
+    store
+        .upsert_keyed_entry(table, 2i64.into(), UiValue::I64(42))
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    let after = tree.children(parent);
+    assert_eq!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+    assert_eq!(after[2], before[2]);
+    assert_eq!(tree.text_content(after[1]).unwrap().as_str(), "2");
+}
+
+#[test]
+fn keyed_table_list_follows_the_new_selection() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly lists: KeyedTable<Int, List<Int>>
+extern readonly active_key: Int
+export component Main() {
+    col &table { for item in (lookup(lists, active_key) ?? []) key item { text(f"{item}") } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let [lists, active] = ["lists", "active_key"].map(|p| store.path(p));
+    let table = store.create_keyed_table();
+    store.set_keyed_table(lists, table).unwrap();
+    for i in [1i64, 2] {
+        store
+            .upsert_keyed_entry(table, i.into(), int_items(&[i]))
+            .unwrap();
+    }
+    assert!(store.set(active, UiValue::I64(1)));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[lists, active]),
+        )
+        .unwrap();
+    let parent = mount.named_node("table").unwrap();
+    assert!(store.set(active, UiValue::I64(2)));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(
+        tree.text_content(tree.children(parent)[0])
+            .unwrap()
+            .as_str(),
+        "2"
+    );
+    store
+        .upsert_keyed_entry(table, 2i64.into(), int_items(&[2, 9]))
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(parent).len(), 2);
+    assert_eq!(
+        tree.text_content(tree.children(parent)[1])
+            .unwrap()
+            .as_str(),
+        "9"
+    );
+}
+
+#[test]
+fn keyed_host_slot_reports_retired_attachments() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() { col { for item in items key item { host_slot(key: "editor") } } }
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    assert!(store.set(items, int_items(&[1, 2])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[items]),
+        )
+        .unwrap();
+    let slot = mount.host_slots("editor")[1];
+    let host = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    tree.append_child(slot, host).unwrap();
+    let _ = mount.take_control_membership();
+    assert!(store.set(items, int_items(&[1])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.take_control_membership().2, BTreeSet::from([slot]));
+    assert!(tree.kind(host).is_none());
+}
+
+#[test]
+fn keyed_row_replaces_nodes_when_their_own_key_changes() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    col &table { for item in items key item % 10 { row(key: f"{item}") { text("editor") } } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    assert!(store.set(items, int_items(&[1, 2])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[items]),
+        )
+        .unwrap();
+    let parent = mount.named_node("table").unwrap();
+    let before = tree.children(parent).to_vec();
+    let child = tree.children(before[1])[0];
+    assert!(store.set(items, int_items(&[1, 12])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let after = tree.children(parent);
+    assert_eq!(after[0], before[0]);
+    assert_ne!(after[1], before[1]);
+    assert_eq!(tree.key(after[1]), Some("12"));
+    assert!(tree.kind(child).is_none());
+}
+
+#[test]
+fn keyed_publication_rejects_stale_siblings_and_missing_event_scope_before_retirement() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly items: List<Int>
+action choose() = "choose"
+export component Main() {
+    col &table { for item in items key item { row { on click => emit choose() } } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    assert!(store.set(items, int_items(&[1, 2])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[items])
+                .with_actions(&["choose"]),
+        )
+        .unwrap();
+    let parent = mount.named_node("table").unwrap();
+    let before = tree.children(parent).to_vec();
+    let generation = mount.structure_generation();
+    let _ = mount.take_delta();
+    assert!(store.set(items, int_items(&[2, 3])));
+    for disable_events in [false, true] {
+        let plan = mount
+            .prepare_structure(&mut tree, &mut store, None, None, Default::default())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
+        let events = if disable_events {
+            mount.event_scope.take()
+        } else {
+            tree.reorder_children(parent, &[before[1], before[0]])
+                .unwrap();
+            None
+        };
+        let expected = tree.children(parent).to_vec();
+        assert!(
+            mount
+                .publish_reconciliation(*plan, &mut tree, &mut store)
+                .is_err()
+        );
+        assert_eq!(tree.children(parent), expected);
+        assert_eq!(mount.structure_generation(), generation);
+        assert!(mount.scopes[0].keyed.is_some() && mount.invalidation.is_some());
+        assert_eq!(mount.nodes.live_len(), 3);
+        assert_eq!(mount.instances.live_len(), 3);
+        assert!(mount.take_delta().removed.is_empty());
+        if disable_events {
+            mount.event_scope = events;
+        } else {
+            tree.reorder_children(parent, &before).unwrap();
+        }
+    }
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.children(parent)[0], before[1]);
+    assert!(tree.kind(before[0]).is_none());
+    assert!(mount.has_authored_event(tree.children(parent)[1], "click"));
+}
+
+#[test]
+fn empty_keyed_range_reanchors_after_host_children() {
+    let source = r#"@fret(1)
+extern readonly items: List<Int>
+export component Main() {
+    host_slot &panel(key: "panel") {
+        for item in items key item { text(f"{item}") }
+        text &footer("footer")
+    }
+}"#;
+    let bundle = FretBundle::compile_single_module(source).unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let items = store.path("items");
+    assert!(store.set(items, int_items(&[])));
+    let paths = [items];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let panel = mount.named_node("panel").unwrap();
+    let footer = mount.named_node("footer").unwrap();
+    let host = tree.spawn(fret_core::NodeKind::Box, Default::default());
+    tree.append_child(panel, host).unwrap();
+    tree.reorder_children(panel, &[host, footer]).unwrap();
+    let updated =
+        FretBundle::compile_single_module(&source.replace(r#""footer""#, r#""summary""#)).unwrap();
+    mount
+        .reload(&updated, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(tree.children(panel), [host, footer]);
+    assert!(store.set(items, int_items(&[7])));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let children = tree.children(panel);
+    assert_eq!(children[0], host);
+    assert_eq!(children[2], footer);
+    assert_eq!(tree.text_content(children[1]).unwrap().as_str(), "7");
+}

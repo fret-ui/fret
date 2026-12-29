@@ -62,6 +62,73 @@ impl Features {
     }
 }
 
+impl MountedBundle {
+    fn skin_ids(&self, dag: u32) -> SmallVec<[u32; 4]> {
+        use crate::runtime::bundle::ConstantValue::Bits;
+        use fret_loader::{OP_CONST_SCALAR, TY_U64_ID};
+
+        let bundle = &self.bundle;
+        let Some(dag) = bundle.dag(dag) else {
+            return SmallVec::new();
+        };
+        // The compiler encodes every admitted skin choice as a literal skin ID.
+        dag.ops
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .filter_map(|&[op, _, lo, hi, ..]| {
+                if op != OP_CONST_SCALAR {
+                    return None;
+                }
+                let constant =
+                    bundle.constant(dag.const_base + u32::from(u16::from_le_bytes([lo, hi])))?;
+                let (TY_U64_ID, Bits(bits)) = (constant.ty, constant.value) else {
+                    return None;
+                };
+                u32::try_from(bits).ok()
+            })
+            .collect()
+    }
+
+    fn skin_owners(
+        &self,
+        mut skins: SmallVec<[u32; 4]>,
+    ) -> impl Iterator<Item = (&rom::Skin, &rom::Owner)> {
+        let mut seen = SmallVec::<[_; 4]>::new();
+        std::iter::from_fn(move || {
+            while let Some(id) = skins.pop() {
+                let Some(skin) = self.rom.skins.get(&id) else {
+                    continue;
+                };
+                if seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let owner = &self.rom.owners[&skin.owner];
+                skins.extend(owner.records.iter().filter_map(|record| {
+                    match (record.tag, owner.payload(record)) {
+                        (rom::SKIN_SPREAD, [id]) => Some(*id),
+                        _ => None,
+                    }
+                }));
+                return Some((skin, owner));
+            }
+            None
+        })
+    }
+
+    pub(super) fn skin_binds_media(&self, dag: u32) -> bool {
+        self.skin_owners(self.skin_ids(dag)).any(|(_, owner)| {
+            owner.bindings.iter().any(|binding| {
+                matches!(
+                    binding.key,
+                    PropKey::Builtin(BuiltinProp::BgImage | BuiltinProp::Icon)
+                )
+            })
+        })
+    }
+}
+
 #[derive(Default)]
 struct OrderedBits {
     levels: Vec<Vec<u64>>,
@@ -107,7 +174,11 @@ impl OrderedBits {
 
     fn pop_from(&mut self, start: usize) -> Option<usize> {
         let result = self.first(0, start)?;
-        let mut index = result;
+        self.remove(result);
+        Some(result)
+    }
+
+    fn remove(&mut self, mut index: usize) {
         for words in &mut self.levels {
             let mask = 1u64 << (index % 64);
             index /= 64;
@@ -116,7 +187,24 @@ impl OrderedBits {
                 break;
             }
         }
-        Some(result)
+    }
+
+    fn grow(&mut self, count: usize) {
+        let mut words = count.div_ceil(64);
+        let mut level = 0;
+        while words > 0 {
+            if level == self.levels.len() {
+                let occupied = level > 0 && self.levels[level - 1][0] != 0;
+                self.levels.push(vec![u64::from(occupied)]);
+            }
+            words = words.max(self.levels[level].len());
+            self.levels[level].resize(words, 0);
+            if words == 1 {
+                break;
+            }
+            words = words.div_ceil(64);
+            level += 1;
+        }
     }
 }
 
@@ -190,7 +278,7 @@ impl KeyedReaders {
         }
     }
     fn collect(&mut self, store: &DataStore, mut mark: impl FnMut(Target)) {
-        for target in self.unseeded.drain(..) {
+        for target in std::mem::take(&mut self.unseeded).values {
             mark(target);
         }
         if self.epoch == store.keyed_table_epoch() {
@@ -233,9 +321,83 @@ impl Drop for QueryCapture<'_> {
 }
 
 type Target = u32;
-type Edges = SmallVec<[Target; 2]>;
+type Edges = EdgeSet<Target>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+// Keep tiny fan-outs inline. Wide lists also index the position of each
+// reader so removing a row never scans the remaining subscribers.
+#[derive(Clone)]
+struct EdgeSet<T> {
+    values: SmallVec<[T; 2]>,
+    positions: Option<Box<FxHashMap<T, usize>>>,
+}
+impl<T> Default for EdgeSet<T> {
+    fn default() -> Self {
+        Self {
+            values: SmallVec::new(),
+            positions: None,
+        }
+    }
+}
+impl<T> std::ops::Deref for EdgeSet<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.values
+    }
+}
+impl<'a, T> IntoIterator for &'a EdgeSet<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.iter()
+    }
+}
+impl<T: Copy + Eq + std::hash::Hash> EdgeSet<T> {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn push(&mut self, value: T) {
+        if let Some(positions) = &mut self.positions {
+            if positions.contains_key(&value) {
+                return;
+            }
+            positions.insert(value, self.values.len());
+        } else if self.values.contains(&value) {
+            return;
+        }
+        self.values.push(value);
+        if self.values.len() == 16 && self.positions.is_none() {
+            self.positions = Some(Box::new(
+                self.values
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(i, v)| (v, i))
+                    .collect(),
+            ));
+        }
+    }
+    fn remove(&mut self, value: T) {
+        let index = match &mut self.positions {
+            Some(positions) => positions.remove(&value),
+            None => self.values.iter().position(|v| *v == value),
+        };
+        if let Some(index) = index {
+            self.values.swap_remove(index);
+            if let Some(positions) = &mut self.positions
+                && let Some(&moved) = self.values.get(index)
+            {
+                positions.insert(moved, index);
+            }
+        }
+    }
+    fn patch(&mut self, delta: &Self, add: bool) {
+        for &v in delta {
+            if add { self.push(v) } else { self.remove(v) }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TokenReader {
     scope: Option<usize>,
     target: Target,
@@ -254,7 +416,7 @@ struct Readers {
     surface_motion: Edges,
     theme: FxHashMap<usize, Edges>,
     tokens: Edges,
-    token_readers: FxHashMap<Address, SmallVec<[TokenReader; 2]>>,
+    token_readers: FxHashMap<Address, EdgeSet<TokenReader>>,
     direction: FxHashMap<NodeId, Edges>,
     layout: FxHashMap<usize, Edges>,
     locale: Edges,
@@ -264,7 +426,7 @@ struct Readers {
     direction_writers: FxHashSet<usize>,
     pseudo: FxHashMap<NodeId, Edges>,
     editor_readers: FxHashMap<NodeId, Edges>,
-    outputs: Vec<Edges>,
+    outputs: FxHashMap<usize, Edges>,
     parameters: FxHashMap<(usize, u16), Edges>,
 }
 
@@ -369,6 +531,9 @@ fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
 }
 
 struct Link<'a> {
+    // During flat row retirement all readers of a row parameter leave together.
+    // Drop its live list directly instead of allocating a duplicate list to subtract.
+    retiring_parameters: Option<&'a mut FxHashMap<(usize, u16), Edges>>,
     store: Option<&'a DataStore>,
     mount: &'a MountedBundle,
     tree: Option<&'a UiTree>,
@@ -384,6 +549,139 @@ fn push(list: &mut Edges, target: Target) {
 }
 
 impl Link<'_> {
+    fn link_nodes(
+        &mut self,
+        indices: impl Iterator<Item = usize>,
+        offset: usize,
+        part_nodes: &mut FxHashMap<(u64, u64), SmallVec<[u32; 1]>>,
+    ) {
+        let mount = self.mount;
+        for index in indices {
+            let node = &mount.nodes[index];
+            let target = (offset + index) as Target;
+            let scope = Some(index);
+            let query = (offset + mount.nodes.len() + index) as Target;
+            if let Some((tokens, units)) =
+                mount.queries.definition_inputs(mount, index, |frame, dag| {
+                    self.dag(dag, Some(frame), scope, query);
+                })
+            {
+                self.readers.add_units(units, query);
+                for address in tokens {
+                    if address.0 < 2 {
+                        push(
+                            self.readers.environment_tokens.entry(address).or_default(),
+                            query,
+                        );
+                    } else {
+                        self.token(address, scope, query);
+                    }
+                }
+            }
+            for guard in &node.gates {
+                self.dag(guard.dag, Some(guard.instance), scope, target);
+            }
+            for prop in &node.props {
+                for guard in &prop.guards {
+                    self.dag(guard.dag, Some(guard.instance), scope, target);
+                }
+                self.dag(prop.binding.dag, Some(prop.instance), scope, target);
+                self.property_effects(&mount.bundle, prop.binding, index, target);
+                self.pooled_tokens(prop.binding, scope, target);
+                if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
+                    self.skin_choices(prop.binding.dag, scope, index, target, None);
+                }
+                if let Some(track) = prop.directive.and_then(|record| {
+                    mount.rom.owners[&mount.instances[prop.instance].owner]
+                        .motion
+                        .get(&record)
+                }) {
+                    self.motion_tokens(track, Some(prop.instance), scope, index, target);
+                }
+                if prop.binding.key == PropKey::Theme {
+                    for guard in &prop.guards {
+                        self.dag(guard.dag, Some(guard.instance), node.theme_parent, target);
+                    }
+                    self.dag(
+                        prop.binding.dag,
+                        Some(prop.instance),
+                        node.theme_parent,
+                        target,
+                    );
+                }
+            }
+            for caller in mount.caller_styles.get(&index).into_iter().flatten() {
+                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
+                for record in &owner.records[caller.record..owner.records[caller.record].end] {
+                    for binding in owner.refs(record) {
+                        self.property_effects(&mount.bundle, binding, index, target);
+                        self.pooled_tokens(binding, caller.theme_parent, target);
+                        self.dag_at(
+                            binding.dag,
+                            Some(caller.instance),
+                            caller.theme_parent,
+                            scope,
+                            target,
+                        );
+                        if binding.key == PropKey::Builtin(BuiltinProp::Skin) {
+                            self.skin_choices(
+                                binding.dag,
+                                caller.theme_parent,
+                                index,
+                                target,
+                                None,
+                            );
+                        }
+                    }
+                    if record.tag == rom::WHEN
+                        && let Some(&dag) = owner.payload(record).first()
+                    {
+                        self.dag_at(
+                            dag,
+                            Some(caller.instance),
+                            caller.theme_parent,
+                            scope,
+                            target,
+                        );
+                    }
+                    if let (rom::SKIN_SPREAD, [skin]) = (record.tag, owner.payload(record)) {
+                        self.skins(
+                            SmallVec::from_slice(&[*skin]),
+                            caller.theme_parent,
+                            index,
+                            target,
+                            None,
+                        );
+                    }
+                }
+                for (_, track) in owner
+                    .motion
+                    .range(caller.record..owner.records[caller.record].end)
+                {
+                    self.motion_tokens(
+                        track,
+                        Some(caller.instance),
+                        caller.theme_parent,
+                        index,
+                        target,
+                    );
+                }
+            }
+            if node
+                .features
+                .has(Features::SKIN | Features::DISABLED | Features::INVALID)
+            {
+                self.pseudo(index, target, true);
+            }
+            if node.features.has(Features::SKIN) {
+                self.direction(Some(index), target);
+            }
+            for &part in &node.parts {
+                part_nodes.entry(part).or_default().push(index as u32);
+            }
+        }
+    }
+
     fn theme_selectors(&mut self, steps: &[ports::ValueStep], target: Target) {
         let mount = self.mount;
         let mut scopes: Vec<_> = self.readers.theme.keys().copied().collect();
@@ -486,7 +784,7 @@ impl Link<'_> {
 
     fn slot(&mut self, key: ports::ProbeSlot, target: Target) {
         if let Some(&source) = self.slots.get(&key) {
-            push(&mut self.readers.outputs[source], target);
+            push(self.readers.outputs.entry(source).or_default(), target);
         }
     }
 
@@ -593,59 +891,20 @@ impl Link<'_> {
         target: Target,
         include: Option<&dyn Fn(PropKey) -> bool>,
     ) -> bool {
-        use crate::runtime::bundle::ConstantValue::Bits;
-        use fret_loader::{OP_CONST_SCALAR, TY_U64_ID};
-
-        let bundle = &self.mount.bundle;
-        let Some(dag) = bundle.dag(dag) else {
-            return false;
-        };
-        // The compiler encodes every admitted skin choice as a literal skin ID.
-        let skins = dag
-            .ops
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .filter_map(|&[op, _, lo, hi, ..]| {
-                if op != OP_CONST_SCALAR {
-                    return None;
-                }
-                let constant =
-                    bundle.constant(dag.const_base + u32::from(u16::from_le_bytes([lo, hi])))?;
-                let (TY_U64_ID, Bits(bits)) = (constant.ty, constant.value) else {
-                    return None;
-                };
-                u32::try_from(bits).ok()
-            })
-            .collect();
+        let skins = self.mount.skin_ids(dag);
         self.skins(skins, scope, subject, target, include)
     }
 
     fn skins(
         &mut self,
-        mut skins: SmallVec<[u32; 4]>,
+        skins: SmallVec<[u32; 4]>,
         scope: Option<usize>,
         subject: usize,
         target: Target,
         include: Option<&dyn Fn(PropKey) -> bool>,
     ) -> bool {
-        let mut seen = SmallVec::<[_; 4]>::new();
         let mut matched = false;
-        while let Some(id) = skins.pop() {
-            let Some(skin) = self.mount.rom.skins.get(&id) else {
-                continue;
-            };
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id);
-            let owner = &self.mount.rom.owners[&skin.owner];
-            skins.extend(owner.records.iter().filter_map(|record| {
-                match (record.tag, owner.payload(record)) {
-                    (rom::SKIN_SPREAD, [id]) => Some(*id),
-                    _ => None,
-                }
-            }));
+        for (skin, owner) in self.mount.skin_owners(skins) {
             let matches =
                 |binding: super::Binding| include.is_none_or(|include| include(binding.key));
             if !owner.bindings.iter().copied().any(matches) {
@@ -1009,20 +1268,21 @@ impl Link<'_> {
                     OP_LOAD_PARAM => {
                         let key = self.mount.value_slot(frame, source.opcode, source.a);
                         self.slot(key, target);
-                        if let Some(frame) = key.0
-                            && self.mount.instances[frame]
+                        if let Some(owner) = key.0
+                            && self.mount.instances[owner]
                                 .loop_inputs
                                 .is_some_and(|inputs| {
                                     [inputs.item, inputs.index].contains(&Some(source.a))
                                 })
                         {
-                            push(
-                                self.readers
-                                    .parameters
-                                    .entry((frame, source.a))
-                                    .or_default(),
-                                target,
-                            );
+                            let key = (owner, source.a);
+                            if frame == Some(owner)
+                                && let Some(retiring) = &mut self.retiring_parameters
+                            {
+                                retiring.remove(&key);
+                            } else {
+                                push(self.readers.parameters.entry(key).or_default(), target);
+                            }
                         }
                     }
                     _ => {}
@@ -1096,8 +1356,7 @@ impl SpacerInputs {
         let mut inputs = Self::default();
         for (index, node) in mount
             .nodes
-            .iter()
-            .enumerate()
+            .indexed()
             .filter(|(_, node)| node.tag == "spacer")
         {
             let parent = tree.layout_box_parent(node.node);
@@ -1129,7 +1388,7 @@ impl SpacerInputs {
                     if let Some(old) = old
                         && let Some((_, nodes)) = self.parents.get_mut(&old)
                     {
-                        nodes.retain(|&mut reader| reader != index);
+                        nodes.remove(index);
                         if nodes.is_empty() {
                             self.parents.remove(&old);
                         }
@@ -1175,8 +1434,8 @@ impl DirectionSource {
 #[derive(Default)]
 struct Directions {
     root: Direction,
-    sources: FxHashMap<NodeId, (DirectionSource, SmallVec<[NodeId; 2]>)>,
-    surfaces: FxHashMap<NodeId, (Direction, SmallVec<[NodeId; 2]>)>,
+    sources: FxHashMap<NodeId, (DirectionSource, EdgeSet<NodeId>)>,
+    surfaces: FxHashMap<NodeId, (Direction, EdgeSet<NodeId>)>,
     resolved: FxHashMap<NodeId, Direction>,
 }
 
@@ -1186,25 +1445,45 @@ impl Directions {
             root: tree.root_direction(),
             ..Self::default()
         };
+        result.add(tree, nodes);
+        result
+    }
+    fn add(&mut self, tree: &UiTree, nodes: impl Iterator<Item = NodeId>) {
         for node in nodes {
-            result
-                .resolved
+            self.resolved
                 .insert(node, style::layout_direction(tree, node));
             let surface = tree.interaction_root(node);
-            let (_, sites) = result
-                .surfaces
+            self.surfaces
                 .entry(surface)
-                .or_insert_with(|| (style::layout_direction(tree, surface), SmallVec::new()));
-            sites.push(node);
+                .or_insert_with(|| (style::layout_direction(tree, surface), EdgeSet::new()))
+                .1
+                .push(node);
             for ancestor in std::iter::successors(Some(node), |&node| tree.parent(node)) {
-                let (_, sites) = result
-                    .sources
+                self.sources
                     .entry(ancestor)
-                    .or_insert_with(|| (DirectionSource::sample(tree, ancestor), SmallVec::new()));
-                sites.push(node);
+                    .or_insert_with(|| (DirectionSource::sample(tree, ancestor), EdgeSet::new()))
+                    .1
+                    .push(node);
             }
         }
-        result
+    }
+    fn remove(&mut self, tree: &UiTree, node: NodeId) {
+        self.resolved.remove(&node);
+        let surface = tree.interaction_root(node);
+        if let Some((_, sites)) = self.surfaces.get_mut(&surface) {
+            sites.remove(node);
+            if sites.is_empty() {
+                self.surfaces.remove(&surface);
+            }
+        }
+        for ancestor in std::iter::successors(Some(node), |&id| tree.parent(id)) {
+            if let Some((_, sites)) = self.sources.get_mut(&ancestor) {
+                sites.remove(node);
+                if sites.is_empty() {
+                    self.sources.remove(&ancestor);
+                }
+            }
+        }
     }
 
     fn collect(&mut self, tree: &UiTree, surface_changed: bool, mut changed: impl FnMut(NodeId)) {
@@ -1325,6 +1604,7 @@ impl BranchInputs {
         virtual_rows: &mut BTreeSet<usize>,
     ) -> Self {
         let mut link = Link {
+            retiring_parameters: None,
             mount,
             store: Some(store),
             tree: Some(tree),
@@ -1338,7 +1618,6 @@ impl BranchInputs {
                     epoch: store.keyed_table_epoch(),
                     ..Default::default()
                 },
-                outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
             virtual_rows: BTreeSet::new(),
@@ -1795,6 +2074,7 @@ impl Effects {
 
 pub(super) struct Invalidation {
     steps: Vec<ports::ValueStep>,
+    slots: FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
     path_readers: Vec<Edges>,
     subscription: Option<Subscription>,
@@ -1848,17 +2128,15 @@ impl AdmissionInputs {
         projection: AdmissionProjection,
     ) -> Self {
         let mut link = Link {
+            retiring_parameters: None,
             mount,
             store: None,
             tree: None,
             slots: slots.clone(),
-            readers: Readers {
-                outputs: vec![Edges::new(); steps.len()],
-                ..Readers::default()
-            },
+            readers: Readers::default(),
             virtual_rows: BTreeSet::new(),
         };
-        for (index, node) in mount.nodes.iter().enumerate() {
+        for (index, node) in mount.nodes.indexed() {
             let portal = node.features.has(Features::PORTAL);
             let endpoint = effects.portal_inputs.contains_key(&node.node);
             let include = |key| match projection {
@@ -2028,6 +2306,201 @@ struct ControlWork {
 }
 
 impl Invalidation {
+    fn loop_target(mount: &MountedBundle, scope: usize, target: usize) -> bool {
+        target
+            .checked_sub(mount.branches.len())
+            .is_some_and(|index| {
+                mount.scopes[scope].expansion.loops.contains(&index)
+                    && mount
+                        .loop_dags
+                        .get(index)
+                        .is_some_and(|read| read.scope == Some(scope))
+            })
+    }
+
+    pub(super) fn has_pending_nested_structure(&self, mount: &MountedBundle, scope: usize) -> bool {
+        self.branches.as_ref().is_some_and(|inputs| {
+            let inputs = inputs.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut start = 0;
+            while let Some(target) = inputs.queue.first(0, start) {
+                if !Self::loop_target(mount, scope, target) {
+                    return true;
+                }
+                start = target + 1;
+            }
+            false
+        })
+    }
+
+    pub(super) fn accept_loop_changes(&self, mount: &MountedBundle, scope: usize) {
+        if let Some(inputs) = &self.branches {
+            let mut inputs = inputs.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut start = 0;
+            while let Some(target) = inputs.queue.first(0, start) {
+                if Self::loop_target(mount, scope, target) {
+                    inputs.queue.remove(target);
+                }
+                start = target + 1;
+            }
+        }
+    }
+
+    pub(super) fn link_nodes(
+        &mut self,
+        mount: &MountedBundle,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        indices: &[usize],
+    ) {
+        self.work.node_count = mount.nodes.len();
+        self.work.nodes.grow(self.work.node_count);
+        let delta = self.node_edges(mount, tree, indices.iter().copied(), false);
+        if !delta.locale.is_empty() && self.locale.is_none() {
+            self.locale = Some(LocaleKey::sample(store));
+        }
+        for &node in delta.pseudo.keys() {
+            Self::watch_node(tree, node);
+        }
+        self.direction.add(
+            tree,
+            delta
+                .direction
+                .keys()
+                .copied()
+                .filter(|id| !self.readers.direction.contains_key(id)),
+        );
+        if self.subscription.is_none() && !delta.paths.is_empty() {
+            let mut paths: Vec<_> = delta.paths.keys().copied().collect();
+            paths.sort_unstable();
+            self.path_readers.resize_with(paths.len(), Edges::new);
+            self.subscription = store.bundle_changes.subscribe(paths);
+        }
+        if let Some(subscription) = &mut self.subscription {
+            for &path in delta.paths.keys() {
+                let index = subscription.ensure_path(path);
+                if index == self.path_readers.len() {
+                    self.path_readers.push(Edges::new());
+                }
+            }
+        }
+        self.patch_edges(delta, true);
+        for &i in indices {
+            self.mark_node(i);
+        }
+    }
+
+    pub(super) fn unlink_nodes(&mut self, mount: &MountedBundle, tree: &UiTree, indices: &[usize]) {
+        let delta = self.node_edges(mount, tree, indices.iter().copied(), true);
+        for (&id, removed) in &delta.direction {
+            if self
+                .readers
+                .direction
+                .get(&id)
+                .is_some_and(|edges| edges.len() == removed.len())
+            {
+                self.direction.remove(tree, id);
+            }
+        }
+        self.patch_edges(delta, false);
+        let missing = &mut self
+            .removals
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .missing;
+        for &i in indices {
+            self.work.nodes.remove(i);
+            missing.remove(&i);
+            let target = (self.steps.len() + i) as Target;
+            self.readers.keyed.targets.remove(&target);
+            self.readers.keyed.unseeded.remove(target);
+        }
+    }
+
+    // Replay the static dependency walk only for changed sites. No store means
+    // no speculative VM sample. The live projection seeds new keyed watches.
+    fn node_edges(
+        &mut self,
+        mount: &MountedBundle,
+        tree: &UiTree,
+        indices: impl Iterator<Item = usize>,
+        retiring: bool,
+    ) -> Readers {
+        let mut link = Link {
+            retiring_parameters: retiring.then_some(&mut self.readers.parameters),
+            mount,
+            tree: Some(tree),
+            store: None,
+            slots: std::mem::take(&mut self.slots),
+            readers: Readers::default(),
+            virtual_rows: Default::default(),
+        };
+        link.link_nodes(indices, self.steps.len(), &mut Default::default());
+        self.slots = link.slots;
+        link.readers
+    }
+
+    fn patch_edges(&mut self, delta: Readers, add: bool) {
+        fn patch_map<K: Eq + std::hash::Hash + Copy, T: Copy + Eq + std::hash::Hash>(
+            live: &mut FxHashMap<K, EdgeSet<T>>,
+            delta: FxHashMap<K, EdgeSet<T>>,
+            add: bool,
+        ) {
+            for (key, edges) in delta {
+                let entries = live.entry(key).or_default();
+                entries.patch(&edges, add);
+                if entries.is_empty() {
+                    live.remove(&key);
+                }
+            }
+        }
+        if let Some(subscription) = &self.subscription {
+            for (path, edges) in delta.paths {
+                if let Some(i) = subscription.index(path) {
+                    self.path_readers[i].patch(&edges, add);
+                }
+            }
+        }
+        let live = &mut self.readers;
+        if add {
+            live.keyed.targets.extend(delta.keyed.targets);
+        }
+        for index in delta.direction_writers {
+            if add {
+                live.direction_writers.insert(index);
+            } else {
+                live.direction_writers.remove(&index);
+            }
+        }
+        for (old, new) in live.units.iter_mut().zip(delta.units) {
+            old.patch(&new, add);
+        }
+        macro_rules! edges {($($name:ident),*)=>{$(live.$name.patch(&delta.$name,add);)*}}
+        macro_rules! maps {($($name:ident),*)=>{$(patch_map(&mut live.$name,delta.$name,add);)*}}
+        edges!(
+            env,
+            contrast_preference,
+            motion_preference,
+            transparency_preference,
+            surface_motion,
+            tokens,
+            locale,
+            prompts,
+            materials,
+            handles
+        );
+        maps!(
+            outputs,
+            environment_tokens,
+            theme,
+            token_readers,
+            direction,
+            layout,
+            pseudo,
+            editor_readers,
+            parameters
+        );
+    }
+
     pub(super) fn theme_needs_projection_admission(&self, changed: &[Address]) -> bool {
         [&self.sandbox_projection, &self.portal_projection]
             .into_iter()
@@ -2042,6 +2515,7 @@ impl Invalidation {
     pub(super) fn build(mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
         let steps = mount.value_steps();
         let mut link = Link {
+            retiring_parameters: None,
             mount,
             store: Some(store),
             tree: Some(tree),
@@ -2055,7 +2529,6 @@ impl Invalidation {
                     epoch: store.keyed_table_epoch(),
                     ..Default::default()
                 },
-                outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
             virtual_rows: BTreeSet::new(),
@@ -2073,129 +2546,11 @@ impl Invalidation {
             }
         }
         let mut part_nodes: FxHashMap<_, SmallVec<[u32; 1]>> = FxHashMap::default();
-        for (index, node) in mount.nodes.iter().enumerate() {
-            let target = (steps.len() + index) as Target;
-            let scope = Some(index);
-            let query = (steps.len() + mount.nodes.len() + index) as Target;
-            if let Some((tokens, units)) =
-                mount.queries.definition_inputs(mount, index, |frame, dag| {
-                    link.dag(dag, Some(frame), scope, query);
-                })
-            {
-                link.readers.add_units(units, query);
-                for address in tokens {
-                    if address.0 < 2 {
-                        push(
-                            link.readers.environment_tokens.entry(address).or_default(),
-                            query,
-                        );
-                    } else {
-                        link.token(address, scope, query);
-                    }
-                }
-            }
-            for guard in &node.gates {
-                link.dag(guard.dag, Some(guard.instance), scope, target);
-            }
-            for prop in &node.props {
-                for guard in &prop.guards {
-                    link.dag(guard.dag, Some(guard.instance), scope, target);
-                }
-                link.dag(prop.binding.dag, Some(prop.instance), scope, target);
-                link.property_effects(&mount.bundle, prop.binding, index, target);
-                link.pooled_tokens(prop.binding, scope, target);
-                if prop.binding.key == PropKey::Builtin(BuiltinProp::Skin) {
-                    link.skin_choices(prop.binding.dag, scope, index, target, None);
-                }
-                if let Some(track) = prop.directive.and_then(|record| {
-                    mount.rom.owners[&mount.instances[prop.instance].owner]
-                        .motion
-                        .get(&record)
-                }) {
-                    link.motion_tokens(track, Some(prop.instance), scope, index, target);
-                }
-                if prop.binding.key == PropKey::Theme {
-                    for guard in &prop.guards {
-                        link.dag(guard.dag, Some(guard.instance), node.theme_parent, target);
-                    }
-                    link.dag(
-                        prop.binding.dag,
-                        Some(prop.instance),
-                        node.theme_parent,
-                        target,
-                    );
-                }
-            }
-            for caller in mount.caller_styles.get(&index).into_iter().flatten() {
-                let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
-                for record in &owner.records[caller.record..owner.records[caller.record].end] {
-                    for binding in owner.refs(record) {
-                        link.property_effects(&mount.bundle, binding, index, target);
-                        link.pooled_tokens(binding, caller.theme_parent, target);
-                        link.dag_at(
-                            binding.dag,
-                            Some(caller.instance),
-                            caller.theme_parent,
-                            scope,
-                            target,
-                        );
-                        if binding.key == PropKey::Builtin(BuiltinProp::Skin) {
-                            link.skin_choices(
-                                binding.dag,
-                                caller.theme_parent,
-                                index,
-                                target,
-                                None,
-                            );
-                        }
-                    }
-                    if record.tag == rom::WHEN
-                        && let Some(&dag) = owner.payload(record).first()
-                    {
-                        link.dag_at(
-                            dag,
-                            Some(caller.instance),
-                            caller.theme_parent,
-                            scope,
-                            target,
-                        );
-                    }
-                    if let (rom::SKIN_SPREAD, [skin]) = (record.tag, owner.payload(record)) {
-                        link.skins(
-                            SmallVec::from_slice(&[*skin]),
-                            caller.theme_parent,
-                            index,
-                            target,
-                            None,
-                        );
-                    }
-                }
-                for (_, track) in owner
-                    .motion
-                    .range(caller.record..owner.records[caller.record].end)
-                {
-                    link.motion_tokens(
-                        track,
-                        Some(caller.instance),
-                        caller.theme_parent,
-                        index,
-                        target,
-                    );
-                }
-            }
-            if node
-                .features
-                .has(Features::SKIN | Features::DISABLED | Features::INVALID)
-            {
-                link.pseudo(index, target, true);
-            }
-            if node.features.has(Features::SKIN) {
-                link.direction(Some(index), target);
-            }
-            for &part in &node.parts {
-                part_nodes.entry(part).or_default().push(index as u32);
-            }
-        }
+        link.link_nodes(
+            mount.nodes.indexed().map(|(i, _)| i),
+            steps.len(),
+            &mut part_nodes,
+        );
         link.mod_parts(&part_nodes, steps.len());
         let effects = Effects::new(mount, tree);
         let mut virtual_rows = BTreeSet::new();
@@ -2215,6 +2570,7 @@ impl Invalidation {
             .then(|| admission(AdmissionProjection::Sandbox));
         let portal_projection =
             (!mount.portal_sites.is_empty()).then(|| admission(AdmissionProjection::Portals));
+        let slots = link.slots;
         let mut readers = link.readers;
         readers.keyed.index_rows(mount, &steps);
         for admission in [&sandbox_projection, &portal_projection]
@@ -2272,6 +2628,7 @@ impl Invalidation {
                 node_count: mount.nodes.len(),
             },
             steps,
+            slots,
             readers,
             path_readers,
             subscription,
@@ -2739,7 +3096,7 @@ impl Invalidation {
             }
         }
         if let Some(textures) = &mount.texture_inputs {
-            textures.collect(|index| self.work.nodes.insert(index));
+            textures.collect(tree, |index| self.work.nodes.insert(index));
         }
         if let Some(icons) = &mount.icon_inputs {
             icons.collect(tree, |index| self.work.nodes.insert(index));
@@ -2837,6 +3194,11 @@ impl Invalidation {
     }
 
     pub(super) fn watch_state_attrs(&self, tree: &mut UiTree) {
+        for &node in self.readers.pseudo.keys() {
+            Self::watch_node(tree, node);
+        }
+    }
+    fn watch_node(tree: &mut UiTree, node: NodeId) {
         const ATTRS: [&str; 10] = [
             "data-active",
             "data-dragging",
@@ -2849,9 +3211,7 @@ impl Invalidation {
             "data-autoplay",
             "data-tree-focused",
         ];
-        for &node in self.readers.pseudo.keys() {
-            tree.watch_state_attrs(node, ATTRS);
-        }
+        tree.watch_state_attrs(node, ATTRS);
     }
 
     pub(super) fn update_values(
@@ -2865,7 +3225,9 @@ impl Invalidation {
             self.readers.keyed.begin(mount, index as Target);
             self.steps[index].refresh(mount, store, tree);
             self.readers.keyed.finish(mount, index as Target);
-            self.work.extend(&self.readers.outputs[index]);
+            if let Some(targets) = self.readers.outputs.get(&index) {
+                self.work.extend(targets);
+            }
             next = index + 1;
         }
     }
@@ -3079,13 +3441,12 @@ impl Invalidation {
         let Removals { cursor, missing } = &mut *removed;
         match tree.drain_removals(cursor) {
             Ok(nodes) => missing.extend(nodes.filter_map(|node| mount.node_index(node))),
-            Err(_) => {
-                missing.extend(
-                    mount.nodes.iter().enumerate().filter_map(|(index, node)| {
-                        tree.kind(node.node).is_none().then_some(index)
-                    }),
-                )
-            }
+            Err(_) => missing.extend(
+                mount
+                    .nodes
+                    .indexed()
+                    .filter_map(|(index, node)| tree.kind(node.node).is_none().then_some(index)),
+            ),
         }
         removed
     }
@@ -3157,4 +3518,16 @@ fn environment_partitions_units_and_tokens() {
         readers.environment_changed(before, after, |targets| work.extend_from_slice(targets));
         assert_eq!(work, [512, 513, 514]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn growing_a_smaller_range_preserves_pending_high_ordinals() {
+    let mut work = OrderedBits::new(8193);
+    work.insert(8192);
+    work.grow(1);
+    work.insert(2);
+    assert_eq!(work.pop_from(0), Some(2));
+    assert_eq!(work.pop_from(0), Some(8192));
+    assert_eq!(work.pop_from(0), None);
 }

@@ -245,7 +245,9 @@ impl MountedBundle {
         self.refresh_globals(tree, store, false);
         if self.port_schedule.is_empty() {
             for index in 0..self.instances.len() {
-                self.refresh_instance(index, store, tree)?;
+                if self.instances.get(index).is_some() {
+                    self.refresh_instance(index, store, tree)?;
+                }
             }
         } else {
             self.refresh_linked_outputs(tree, store);
@@ -593,7 +595,7 @@ impl MountedBundle {
         // Resolve a single nested editor at structural binding time. A group keeps its
         // own focus-within state and only borrows the editor's visual field flags.
         let instances = &self.instances;
-        for node in &mut self.nodes {
+        for node in self.nodes.iter_mut() {
             if tree.kind(node.node).is_none() {
                 continue;
             }
@@ -720,15 +722,7 @@ impl MountedBundle {
                     continue;
                 };
                 dirty.mark_node(index);
-                for (child, _) in self
-                    .nodes
-                    .iter()
-                    .enumerate()
-                    .skip(index + 1)
-                    .take_while(|(_, child)| child.parent.is_some_and(|parent| parent >= index))
-                {
-                    dirty.mark_node(child);
-                }
+                self.mark_descendants(tree, node, &mut dirty);
             }
         }
         dirty.relink_mods(self, tree, store);
@@ -842,6 +836,17 @@ impl MountedBundle {
         Ok(())
     }
 
+    fn mark_descendants(&self, tree: &UiTree, root: NodeId, dirty: &mut Invalidation) {
+        let mut stack = smallvec::SmallVec::<[_; 16]>::new();
+        stack.extend_from_slice(tree.children(root));
+        while let Some(child) = stack.pop() {
+            if let Some(index) = self.node_index(child) {
+                dirty.mark_node(index);
+                stack.extend_from_slice(tree.children(child));
+            }
+        }
+    }
+
     fn refresh_nodes(
         &mut self,
         tree: &mut UiTree,
@@ -858,7 +863,7 @@ impl MountedBundle {
         self.motion_faults = [0; 2];
         while let Some(index) = match &mut dirty {
             Some(dirty) => dirty.next_node(next),
-            None => (next < self.nodes.len()).then_some(next),
+            None => (next..self.nodes.len()).find(|&index| self.nodes.get(index).is_some()),
         } {
             next = index + 1;
             self.last_flush_nodes += 1;
@@ -880,15 +885,7 @@ impl MountedBundle {
                 let node = &self.nodes[index];
                 dirty.mark_effects(node, index);
                 if node.visible != visible || exiting && !tree.is_exiting_snapshot(node.node) {
-                    for (child, _) in self
-                        .nodes
-                        .iter()
-                        .enumerate()
-                        .skip(next)
-                        .take_while(|(_, child)| child.parent.is_some_and(|parent| parent >= index))
-                    {
-                        dirty.mark_node(child);
-                    }
+                    self.mark_descendants(tree, node.node, dirty);
                 }
                 if node.exiting {
                     dirty.mark_node(index);
@@ -1796,7 +1793,7 @@ impl MountedBundle {
         let mut samples = rustc_hash::FxHashMap::default();
         let mut paint = Vec::new();
         if !self.tables.pseudo_previews.is_empty() {
-            for (index, node) in self.nodes.iter().enumerate() {
+            for (index, node) in self.nodes.indexed() {
                 if tree.kind(node.node).is_none() || tree.is_exiting_snapshot(node.node) {
                     continue;
                 }

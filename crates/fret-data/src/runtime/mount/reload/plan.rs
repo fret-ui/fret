@@ -86,22 +86,25 @@ impl ReloadImpact {
         let mut sibling_ordinals = rustc_hash::FxHashMap::default();
         let mut entries: Vec<_> = mount
             .nodes
-            .iter()
-            .enumerate()
+            .indexed()
             .map(|(index, node)| {
                 let old_site = (mount.instances[node.instance].owner, node.record);
                 let next_site = match structure {
-                    Some(prepared) => prepared
+                    Some(super::PreparedReload {
+                        payload: super::ReloadPayload::KeyedLoops(plan),
+                        ..
+                    }) => (!plan.removes(index)).then_some(old_site),
+                    Some(
+                        prepared @ super::PreparedReload {
+                            payload: super::ReloadPayload::Staged { candidate, .. },
+                            ..
+                        },
+                    ) => prepared
                         .plan
                         .next_by_old
                         .get(&index)
-                        .and_then(|&next| prepared.candidate.nodes.get(next))
-                        .map(|next| {
-                            (
-                                prepared.candidate.instances[next.instance].owner,
-                                next.record,
-                            )
-                        })
+                        .and_then(|&next| candidate.nodes.get(next))
+                        .map(|next| (candidate.instances[next.instance].owner, next.record))
                         .or_else(|| {
                             prepared
                                 .plan
@@ -320,6 +323,7 @@ impl MountedBundle {
                         .into_iter()
                         .flatten(),
                 )
+                .filter(|&i| self.nodes.get(i).is_some())
         };
         let indices = candidate.prior_indices.take().ok_or(rom::INVALID)?;
         let prior_state = PriorState::borrow(self, &indices);
@@ -368,7 +372,7 @@ impl MountedBundle {
             }
         }
         let mut scopes = 0;
-        for (next, node) in candidate.nodes.iter().enumerate() {
+        for (next, node) in candidate.nodes.indexed() {
             let kind = staging.kind(node.node).ok_or(rom::INVALID)?;
             let parent_key_changed = node.parent.is_some_and(|parent| key_changed[parent]);
             let key = node.identity.key(mode);

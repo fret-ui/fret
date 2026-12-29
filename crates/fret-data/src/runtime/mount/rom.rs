@@ -1092,16 +1092,16 @@ pub(super) struct Templates {
 
 impl Templates {
     pub(super) fn reads_keyed_table(&self, bundle: &FretBundle, root: u32) -> bool {
+        self.contains_opcode(bundle, root, fret_loader::OP_KEYED_LOOKUP)
+    }
+
+    pub(super) fn contains_opcode(&self, bundle: &FretBundle, root: u32, opcode: u8) -> bool {
         std::iter::once(root)
             .chain(self.split_lets(bundle, root).iter().map(|chunk| chunk.dag))
             .any(|id| {
-                bundle.dag(id).is_some_and(|dag| {
-                    dag.ops
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .any(|op| op[0] == fret_loader::OP_KEYED_LOOKUP)
-                })
+                bundle
+                    .dag(id)
+                    .is_some_and(|dag| dag.ops.as_chunks::<8>().0.iter().any(|op| op[0] == opcode))
             })
     }
 

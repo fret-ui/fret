@@ -884,7 +884,7 @@ impl MountedBundle {
                         ) || explicit.is_some())
                         .then_some("safe_action")
                     })?;
-                self.nodes.iter().enumerate().find_map(|(index, part)| {
+                self.nodes.indexed().find_map(|(index, part)| {
                     (part.visible
                         && part.part_name.as_deref() == Some(focus)
                         && controller.map_or(part.instance == node.instance, |(owner, _)| {

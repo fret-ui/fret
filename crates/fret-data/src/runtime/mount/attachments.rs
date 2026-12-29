@@ -360,7 +360,7 @@ impl MountedBundle {
         let mut portal = None;
         let mut boundaries: Vec<[Option<usize>; 51]> = Vec::with_capacity(self.nodes.len());
         let mut boundary_specs = Vec::with_capacity(self.nodes.len());
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.indexed() {
             while stack.last().map(|&(i, _, _)| i) != node.parent {
                 let (_, mark, previous) = stack.pop().ok_or(INVALID)?;
                 portal = previous;

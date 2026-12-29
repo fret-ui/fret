@@ -944,7 +944,7 @@ impl WindowGeometry {
         tree: &UiTree,
         parent: NodeId,
         window: &VirtualWindow,
-        nodes: &[Retained],
+        nodes: &super::Slots<Retained>,
         snapshot: &VirtualAdapterSnapshot,
     ) -> bool {
         let passes = if !tree.is_applying_layout_feedback()
@@ -993,8 +993,8 @@ impl WindowGeometry {
             if !row.public_geometry || !self.intrinsic(snapshot, row.occupant.row) {
                 continue;
             }
-            let measured = nodes[row.nodes.clone()]
-                .iter()
+            let measured = nodes
+                .range(row.nodes.clone())
                 .filter(|node| node.parent == window.parent && !node.secret)
                 .filter_map(|node| tree.local_bounds(node.node))
                 .map(|bounds| [bounds.width, bounds.height][component])
@@ -1440,7 +1440,7 @@ impl MountedBundle {
             .filter(|row| match &row.occupant.key {
                 VirtualItemKey::Row(row) | VirtualItemKey::Cell { row, .. } => row == key,
             })
-            .flat_map(|row| self.nodes[row.nodes.clone()].iter())
+            .flat_map(|row| self.nodes.range(row.nodes.clone()))
             .find_map(|retained| {
                 let node = retained.node;
                 (retained.parent == window.parent
@@ -1455,7 +1455,7 @@ impl MountedBundle {
 impl VirtualWindow {
     pub(super) fn reveal_offset(
         &self,
-        nodes: &[Retained],
+        nodes: &super::Slots<Retained>,
         tree: &UiTree,
         viewport: NodeId,
         snapshot: &VirtualAdapterSnapshot,
@@ -1488,8 +1488,8 @@ impl VirtualWindow {
             1.0
         };
         let head = (start - band).max(0.0);
-        let tail = (start + size - span).clamp(0.0, head);
-        offset[axis] = (offset[axis] * sign).clamp(tail, head) * sign;
+        let tail = (start + size - span).max(0.0);
+        offset[axis] = nearest_offset(offset[axis] * sign, head, tail) * sign;
         Some(offset)
     }
 
@@ -1501,7 +1501,11 @@ impl VirtualWindow {
         }
     }
 
-    pub(super) fn scroll_axes(&self, nodes: &[Retained], tree: &UiTree) -> WindowScroll {
+    pub(super) fn scroll_axes(
+        &self,
+        nodes: &super::Slots<Retained>,
+        tree: &UiTree,
+    ) -> WindowScroll {
         let Some(parent) = self.parent.and_then(|index| nodes.get(index)) else {
             return WindowScroll::default();
         };
@@ -1519,7 +1523,12 @@ impl VirtualWindow {
         }
     }
 
-    fn owns_viewport_children(&self, nodes: &[Retained], tree: &UiTree, parent: NodeId) -> bool {
+    fn owns_viewport_children(
+        &self,
+        nodes: &super::Slots<Retained>,
+        tree: &UiTree,
+        parent: NodeId,
+    ) -> bool {
         self.rows
             .iter()
             .flat_map(|row| row.nodes.clone())
@@ -1832,8 +1841,9 @@ impl MountedBundle {
                     };
                     for row in rows {
                         if row.public_geometry && geometry.intrinsic(snapshot, row.occupant.row) {
-                            let size = self.nodes[row.nodes.clone()]
-                                .iter()
+                            let size = self
+                                .nodes
+                                .range(row.nodes.clone())
                                 .filter(|node| node.parent == window.parent && !node.secret)
                                 .filter_map(|node| tree.local_bounds(node.node))
                                 .map(|bounds| [bounds.width, bounds.height][component])
@@ -2058,7 +2068,7 @@ impl MountedBundle {
 
 struct WindowProjection<'a> {
     snapshot: &'a VirtualAdapterSnapshot,
-    nodes: &'a [Retained],
+    nodes: &'a super::Slots<Retained>,
     placements: &'a mut FxHashMap<NodeId, Placement>,
     computed: &'a mut FxHashMap<NodeId, style::ComputedStyle>,
     sample: Sample,
@@ -2227,4 +2237,24 @@ impl WindowProjection<'_> {
         });
         Ok([width?, height?])
     }
+}
+
+// A short row must fit inside the viewport. An oversized row must cover it.
+fn nearest_offset(current: f64, head: f64, tail: f64) -> f64 {
+    if !head.is_finite() || !tail.is_finite() {
+        return current;
+    }
+    current.clamp(head.min(tail), head.max(tail))
+}
+
+#[test]
+fn nearest_reveal_preserves_a_viewport_inside_an_oversized_row() {
+    for (current, expected) in [(50., 100.), (200., 200.), (350., 300.)] {
+        assert_eq!(nearest_offset(current, 100., 400. - 100.), expected);
+    }
+    for bound in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(nearest_offset(80., bound, 12.), 80.);
+        assert_eq!(nearest_offset(80., 12., bound), 80.);
+    }
+    assert_eq!(nearest_offset(80., 100., 150. - 100.), 80.);
 }

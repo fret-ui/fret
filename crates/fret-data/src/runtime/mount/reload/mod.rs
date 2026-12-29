@@ -16,6 +16,8 @@ use super::{
 use crate::liveops::{LiveOpsReceipt, LiveOpsReloadPlan};
 
 mod commit;
+mod keyed_loop;
+pub(super) use keyed_loop::{KeyedLoopScratch, RetainedKeyedLoop};
 mod pipeline;
 mod plan;
 mod prior;
@@ -135,8 +137,8 @@ pub(super) enum MissingHandle {
     Error,
 }
 
-pub(super) fn remap_handles(
-    instances: &mut [Instance],
+pub(super) fn remap_handles<'a>(
+    instances: impl IntoIterator<Item = &'a mut Instance>,
     ids: &rustc_hash::FxHashMap<NodeId, NodeId>,
     missing: MissingHandle,
 ) -> Result<(), BundleError> {
@@ -159,9 +161,16 @@ pub(super) fn remap_handles(
 
 type StagedAnchors = std::sync::Mutex<BTreeMap<NodeId, Arc<std::sync::OnceLock<NodeId>>>>;
 
+enum ReloadPayload {
+    Staged {
+        candidate: Box<MountedBundle>,
+        staging: scoped::Staging,
+    },
+    KeyedLoops(keyed_loop::KeyedLoopPlan),
+}
+
 pub(crate) struct PreparedReload {
-    candidate: Box<MountedBundle>,
-    staging: scoped::Staging,
+    payload: ReloadPayload,
     plan: Box<ReloadPlan>,
     events: Option<super::events::PreparedEvents>,
     anchors: StagedAnchors,
@@ -241,7 +250,7 @@ impl PreparedReload {
         &self,
         decisions: rustc_hash::FxHashMap<u64, bool>,
     ) -> Option<FxHashSet<u64>> {
-        let dormant = &self.candidate.dormant_children;
+        let dormant = &self.candidate()?.dormant_children;
         if decisions.is_empty() && dormant.is_empty() {
             return None;
         }
@@ -252,16 +261,26 @@ impl PreparedReload {
         (&next != dormant).then_some(next)
     }
 
-    pub(crate) fn controller_view<'a>(&'a self, current: &'a MountedBundle) -> BundleCandidate<'a> {
-        BundleCandidate {
+    pub(crate) fn controller_view<'a>(
+        &'a self,
+        current: &'a MountedBundle,
+    ) -> Option<BundleCandidate<'a>> {
+        let ReloadPayload::Staged { staging, candidate } = &self.payload else {
+            return None;
+        };
+        Some(BundleCandidate {
             prepared: Some(self),
             current,
-            tree: &self.staging,
-        }
+            candidate,
+            tree: staging,
+        })
     }
 
-    pub(super) fn candidate(&self) -> &MountedBundle {
-        &self.candidate
+    pub(super) fn candidate(&self) -> Option<&MountedBundle> {
+        match &self.payload {
+            ReloadPayload::Staged { candidate, .. } => Some(candidate),
+            ReloadPayload::KeyedLoops(_) => None,
+        }
     }
 
     pub(super) fn retains_all_nodes(&self, count: usize) -> bool {
@@ -278,7 +297,7 @@ impl PreparedReload {
         store: &DataStore,
         rebind: bool,
     ) -> (usize, &[NodeId]) {
-        if self.candidate.sandbox.is_some() {
+        if self.candidate().is_none_or(|c| c.sandbox.is_some()) {
             return (0, &[]);
         }
         if !rebind {
@@ -294,6 +313,7 @@ impl PreparedReload {
 #[derive(Clone, Copy)]
 pub(crate) struct BundleCandidate<'a> {
     prepared: Option<&'a PreparedReload>,
+    candidate: &'a MountedBundle,
     current: &'a MountedBundle,
     tree: &'a UiTree,
 }
@@ -302,6 +322,7 @@ impl<'a> BundleCandidate<'a> {
     pub(crate) fn retained(current: &'a MountedBundle, tree: &'a UiTree) -> Self {
         Self {
             prepared: None,
+            candidate: current,
             current,
             tree,
         }
@@ -312,8 +333,7 @@ impl<'a> BundleCandidate<'a> {
     }
 
     pub(crate) fn mount(self) -> &'a MountedBundle {
-        self.prepared
-            .map_or(self.current, |prepared| &prepared.candidate)
+        self.candidate
     }
 
     pub(crate) fn tree(self) -> &'a UiTree {
@@ -677,9 +697,13 @@ impl MountedBundle {
             (tree, store),
             options,
             BundleReconcile {
-                scopes: scopes
-                    .zip(frames.as_deref())
-                    .map(|(indices, frames)| super::build::ScopeSelection { indices, frames }),
+                scopes: scopes.zip(frames.as_deref()).map(|(indices, frames)| {
+                    super::build::ScopeSelection {
+                        indices,
+                        frames,
+                        entering: None,
+                    }
+                }),
                 window_only,
                 ..reconcile
             },
@@ -945,7 +969,9 @@ impl MountedBundle {
                 .prepare_scoped((tree, store), options, reconcile, scopes)
                 .and_then(|mut prepared| {
                     if prepared.as_ref().is_some_and(|prepared| {
-                        self.scope_changes_external_links(scopes, &prepared.candidate)
+                        prepared.candidate().is_some_and(|candidate| {
+                            self.scope_changes_external_links(scopes, candidate)
+                        })
                     }) {
                         return Ok(None);
                     }
@@ -1006,8 +1032,7 @@ impl MountedBundle {
             plan.retained(self, index)
         })?;
         Ok(Box::new(PreparedReload {
-            candidate,
-            staging,
+            payload: ReloadPayload::Staged { candidate, staging },
             plan,
             events: None,
             anchors: Default::default(),
@@ -1065,7 +1090,7 @@ impl MountedBundle {
             selection
                 .frames
                 .iter()
-                .zip(&candidate.instances)
+                .zip(candidate.instances.iter())
                 .any(|(&live, staged)| {
                     staged
                         .handles
@@ -1076,8 +1101,10 @@ impl MountedBundle {
             .indices
             .iter()
             .any(|&scope| self.scopes[scope].parent.is_some())
-            && candidate.instances[selection.frames.len()..]
+            && candidate
+                .instances
                 .iter()
+                .skip(selection.frames.len())
                 .any(|instance| {
                     // A missing staged anchor here represents the lexical boundary.
                     // Keep value bindings that read it in the complete candidate.

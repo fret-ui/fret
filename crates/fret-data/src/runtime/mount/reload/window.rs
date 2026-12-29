@@ -550,7 +550,7 @@ impl MountedBundle {
         let nodes_start = recycled_nodes.len();
         let mut roots = SmallVec::new();
         owned.clear();
-        for node in &self.nodes[row.nodes.clone()] {
+        for node in self.nodes.range(row.nodes.clone()) {
             owned.insert(node.node);
         }
         for index in row.nodes.clone() {
@@ -902,7 +902,7 @@ impl MountedBundle {
             self.refresh_dirty(tree, store)?;
         }
         for order in &scratch.orders {
-            self.record_virtual_reorder(order.parent, &order.before, &order.after);
+            self.record_loop_reorder(order.parent, &order.before, &order.after);
         }
         Ok(())
     }

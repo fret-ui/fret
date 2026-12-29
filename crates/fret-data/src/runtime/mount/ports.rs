@@ -984,7 +984,7 @@ impl Schedule {
         let mut entries: Vec<(Slot, Value)> = Vec::with_capacity(total);
         let mut index_of: FxHashMap<Slot, usize> =
             FxHashMap::with_capacity_and_hasher(total, Default::default());
-        for (index, instance) in mount.instances.iter().enumerate() {
+        for (index, instance) in mount.instances.indexed() {
             for &actual in &instance.actuals {
                 let slot = (index, OP_LOAD_PARAM, actual.slot);
                 let pos = entries.len();
@@ -1138,7 +1138,7 @@ impl MountedBundle {
             })
             .collect();
         if self.port_schedule.is_empty() {
-            for (frame, instance) in self.instances.iter().enumerate() {
+            for (frame, instance) in self.instances.indexed() {
                 steps.extend(instance.actuals.iter().map(|&actual| ValueStep {
                     target: (Some(frame), OP_LOAD_PARAM, actual.slot),
                     value: Value::Actual(actual),

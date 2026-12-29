@@ -199,11 +199,17 @@ impl<'a> PriorOwnershipSnapshot<'a> {
         } else {
             #[cfg(test)]
             INDEX_BUILDS.with(|count| count.set(count.get() + 1));
-            PriorIndices {
-                instances: unique_indices((0..mount.instances.len()).map(instance_key)),
-                nodes: unique_indices((0..mount.nodes.len()).map(node_key)),
+            let mut indices = PriorIndices {
                 mode: self.mode,
+                ..Default::default()
+            };
+            for (i, _) in mount.instances.indexed() {
+                insert_unique(&mut indices.instances, instance_key(i), i);
             }
+            for (i, _) in mount.nodes.indexed() {
+                insert_unique(&mut indices.nodes, node_key(i), i);
+            }
+            indices
         };
         for row in mount.revoked_virtual_rows(adapters) {
             for index in row.frames.clone() {
@@ -244,9 +250,16 @@ impl<'a> PriorState<'a> {
         };
         Self {
             ownership,
-            indices: Arc::new(
-                ownership.indices(reconcile.scopes.map(|scopes| scopes.indices), adapters),
-            ),
+            indices: Arc::new(ownership.indices(
+                reconcile.scopes.map(|s| {
+                    if s.entering.is_some() {
+                        &[][..]
+                    } else {
+                        s.indices
+                    }
+                }),
+                adapters,
+            )),
             retained_output: reconcile.retained_output,
             controller_outputs: reconcile.controller_outputs,
         }

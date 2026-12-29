@@ -470,8 +470,11 @@ impl PreparedReload {
                 topology.record_exit(child, order + 1);
             }
         }
-        let mut real_ancestors = Vec::with_capacity(self.candidate.nodes.len());
-        for (index, node) in self.candidate.nodes.iter().enumerate() {
+        let Some(candidate) = self.candidate() else {
+            return;
+        };
+        let mut real_ancestors = Vec::with_capacity(candidate.nodes.len());
+        for (index, node) in candidate.nodes.indexed() {
             // New nodes have no snapshot of their own. Follow the final parentage
             // through them to the first real ancestor, including the mount root.
             let parent = node.parent.map_or_else(
@@ -545,7 +548,10 @@ impl PreparedReload {
         tree: &UiTree,
         store: &DataStore,
     ) {
-        for &index in &self.candidate.portal_sites {
+        let super::ReloadPayload::Staged { candidate, staging } = &mut self.payload else {
+            return;
+        };
+        for &index in &candidate.portal_sites {
             let Some(prior) = self.plan.previous[index] else {
                 continue;
             };
@@ -556,9 +562,9 @@ impl PreparedReload {
             {
                 continue;
             }
-            let hidden = !self.candidate.nodes[index].visible;
-            let closed = self.staging.tree_mut().ok().is_some_and(|staging| {
-                self.candidate.portal_bool(index, "open", staging, store) == Some(false)
+            let hidden = !candidate.nodes[index].visible;
+            let closed = staging.tree_mut().ok().is_some_and(|staging| {
+                candidate.portal_bool(index, "open", staging, store) == Some(false)
             });
             // A live busy modal may need to outlast an exiting child. Its
             // presence can only be settled after child exits are installed.
@@ -578,13 +584,14 @@ impl PreparedReload {
         tree: &UiTree,
         rebind: bool,
     ) -> usize {
-        self.candidate
+        let super::ReloadPayload::Staged { candidate, staging } = &self.payload else {
+            return 0;
+        };
+        candidate
             .portal_sites
             .iter()
             .filter(|&&index| {
-                self.staging
-                    .layer_surface(self.candidate.nodes[index].node)
-                    .is_some()
+                staging.layer_surface(candidate.nodes[index].node).is_some()
                     && (rebind || {
                         let prior = self.plan.retained(current, index);
                         prior.is_none_or(|node| {
@@ -603,13 +610,15 @@ impl PreparedReload {
         tree: &UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        let candidate = &self.candidate;
+        let super::ReloadPayload::Staged { candidate, staging } = &mut self.payload else {
+            return Ok(());
+        };
         let plan = &self.plan;
-        let staging = self.staging.tree_mut()?;
+        let staging = staging.tree_mut()?;
         let retained = |index| plan.retained(current, index);
         if candidate.queries.has_subscribers() {
             let mut routes = Vec::with_capacity(candidate.nodes.len());
-            for (index, node) in candidate.nodes.iter().enumerate() {
+            for (index, node) in candidate.nodes.indexed() {
                 let retains_boundary = retained(index).is_some_and(|live| {
                     tree.layers().is_layer_root(live) && !plan.unregistering_layers.contains(&live)
                 });
@@ -655,7 +664,7 @@ impl PreparedReload {
                 surface: tree.interaction_root(current.root),
             };
             let mut scopes = Vec::with_capacity(candidate.nodes.len());
-            for (index, node) in candidate.nodes.iter().enumerate() {
+            for (index, node) in candidate.nodes.indexed() {
                 let mut scope = node.parent.map_or(root, |parent| scopes[parent]);
                 if let Some(live) = retained(index) {
                     if tree
@@ -690,8 +699,7 @@ impl PreparedReload {
                 std::iter::once((candidate.root, current.root)).chain(
                     candidate
                         .nodes
-                        .iter()
-                        .enumerate()
+                        .indexed()
                         .filter_map(|(index, node)| Some((node.node, retained(index)?))),
                 ),
                 releases,
@@ -744,17 +752,22 @@ impl MountedBundle {
         store: &mut DataStore,
         prepared: &mut PreparedReload,
     ) -> Result<(), BundleError> {
+        if prepared.candidate().is_none() {
+            return Ok(());
+        }
         let openings = prepared.new_overlays(self, tree, false);
         if prepared.plan.scoped.is_none() {
             prepared.admit_retained_boundaries(self, tree, store)?;
         }
         let PreparedReload {
-            candidate,
-            staging,
+            payload: super::ReloadPayload::Staged { candidate, staging },
             plan,
             events,
             ..
-        } = prepared;
+        } = prepared
+        else {
+            return Ok(());
+        };
         if let Some(scoped) = &plan.scoped {
             *events = scoped.prepare_events(self, candidate, tree, store)?;
             return Ok(());
@@ -762,8 +775,7 @@ impl MountedBundle {
         let retained = |index| plan.retained(self, index);
         let parents: Vec<_> = candidate
             .nodes
-            .iter()
-            .enumerate()
+            .indexed()
             .map(|(index, node)| (retained(index), node.parent))
             .collect();
         tree.check_mount_reparenting(self.root, &parents, |node| {
