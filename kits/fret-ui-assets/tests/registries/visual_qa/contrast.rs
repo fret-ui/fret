@@ -112,6 +112,24 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             part_in(ui, root, "input")
         }
     };
+    // ScrubNumber paints its surface behind the range fill. The transparent
+    // editor above it owns the stroke, including its hover state.
+    fn control_quad(
+        ui: &FretTester,
+        rect: fret_render::Rect,
+        app: bool,
+    ) -> (Color, BorderWidths, Option<&fret_render::QuadPaint>) {
+        let mut layers = super::quads(ui, rect);
+        let (fill, widths, paint) = layers.next().expect("missing control surface");
+        if app {
+            (fill, widths, paint)
+        } else {
+            assert_eq!(widths, BorderWidths::all(0.));
+            let (overlay, widths, paint) = layers.next().expect("missing editor border");
+            assert_eq!(overlay.a, 0.);
+            (fill, widths, paint)
+        }
+    }
     gpu_only! { let image = pixels::capture(&ui); }
     for (surface, app_light_ground) in SURFACES.into_iter().zip([
         Color::WHITE,
@@ -123,7 +141,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
             assert_eq!(ground, app_light_ground, "{surface}");
         }
         let rect = visual(&ui, control(&ui, surface));
-        let (fill, widths, paint) = quad(&ui, rect);
+        let (fill, widths, paint) = control_quad(&ui, rect, app);
         assert_eq!(
             fill,
             if app {
@@ -235,7 +253,7 @@ fn assert_straight_edge_border_contrast(registry: &'static str, theme: &str) {
     let rect = visual(&ui, hover);
     let _ = ui.dispatch(PointerPhase::Move([0.0; 2]).at(PointerId::Mouse, center(rect)));
     settle(&mut ui);
-    let hover_quad = quad(&ui, rect);
+    let hover_quad = control_quad(&ui, rect, app);
     let (_, widths, paint) = hover_quad;
     assert_eq!(widths, BorderWidths::all(1.0));
     let paint = paint.unwrap();

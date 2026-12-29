@@ -366,11 +366,26 @@ fn custom_tags() -> Vec<CustomTagSpec> {
     .concat()
 }
 
-fn palette_panel(ui: &HostedSurface) -> Option<fret_core::NodeId> {
+fn palette_open(store: &DataStore) -> bool {
+    store
+        .find_path(PALETTE_OPEN_PATH)
+        .and_then(|path| store.get(path))
+        .and_then(UiValue::as_bool)
+        == Some(true)
+}
+
+fn gallery_palette_panel(ui: &HostedSurface) -> Option<NodeId> {
+    let wrapper = ui.tree.find_by_key(ui.root, "gallery_command_palette")?;
+    ui.tree.find_by_key(wrapper, "command_palette_panel")
+}
+
+fn palette_panel(ui: &HostedSurface) -> Option<NodeId> {
+    let panel = gallery_palette_panel(ui)?;
+    ui.tree.opening_id(panel)?;
     ui.tree
         .surface_layers(ui.root)
-        .rfind(|layer| ui.tree.key(layer.root) == Some("command_palette_panel"))
-        .map(|layer| layer.root)
+        .any(|layer| layer.root == panel)
+        .then_some(panel)
 }
 
 fn mount_showcase(
@@ -449,7 +464,34 @@ fn mount_gallery_blueprint(
     options.track_changes = true;
     let mount = compiled.mount(tree, store, entry, options)?;
     ui.root = mount.root();
+    install_palette_shortcuts(ui);
     Ok(mount)
+}
+
+// The modal intentionally excludes global bindings. Give its focus route only
+// its own launcher bindings, retaining the authored aliases and command remaps.
+fn install_palette_shortcuts(ui: &mut HostedSurface) {
+    let Some(panel) = gallery_palette_panel(ui) else {
+        return;
+    };
+    let catalog = fret_core::ShortcutCatalog::from_sources(
+        ui.tree.shortcut_platform(),
+        ui.tree.keymap(),
+        ui.tree.commands(),
+    );
+    let bindings: Vec<_> = catalog.entries().iter()
+        .filter(|entry| matches!(entry.owner(), fret_core::ShortcutOwner::MountedBinding(root) if root == ui.root))
+        .filter_map(|entry| entry.binding())
+        .filter(|binding| ui.store.action_interner().resolve(binding.action) == Some(PALETTE_OPEN))
+        .cloned().collect();
+    // A story's modal search field also excludes global shortcuts. Forward just
+    // the launcher to its focus route without claiming the story's modal layer.
+    if let Some(stage) = ui.tree.find_by_key(ui.root, "story_stage") {
+        for search in find_nodes_by_key(&ui.tree, stage, "command_palette_search") {
+            ui.tree.install_keymap(search, bindings.clone());
+        }
+    }
+    ui.tree.install_keymap(panel, bindings);
 }
 
 fn register_gallery_commands(ui: &mut HostedSurface, id: SurfaceId) {
@@ -748,6 +790,7 @@ struct PerfTelemetryState {
     awaiting_telemetry_draw_rev: bool,
     last_frame_needs_snapshot: bool,
     business_activity: bool,
+    deferred_telemetry: bool,
     synced_in_prepare: bool,
     last_wake: Option<HudWakeStatus>,
     last_cmds: Option<usize>,
@@ -764,13 +807,19 @@ struct PerfTelemetryState {
     last_preview_store_rev: Option<u64>,
 }
 
+struct PaletteSession {
+    launch: Arc<CommandContext>,
+    presented: bool,
+    commands: fret_core::CommandProjectionBuffers,
+}
+
 struct GalleryApp {
     #[cfg(feature = "hot-reload")]
     watch_enabled: bool,
     #[cfg(feature = "hot-reload")]
     watch: Option<Box<watch::Watch>>,
     mounts: BTreeMap<SurfaceId, MountedBlueprint>,
-    palette_contexts: BTreeMap<SurfaceId, Arc<CommandContext>>,
+    palette_contexts: BTreeMap<SurfaceId, PaletteSession>,
     theme: GalleryTheme,
     density: GalleryDensity,
     text_scale_override: Option<f32>,
@@ -861,13 +910,25 @@ impl GalleryApp {
             state.settled_draw_revision = draw_rev;
             state.awaiting_telemetry_draw_rev = false;
         }
+        // The host already drives active motion. Consume one deferred sample when
+        // it stops, even if the focused editor still has a caret deadline.
+        let animating = tree.has_active_animations();
+        let settling = state.deferred_telemetry && !animating;
+        let caret_only =
+            tree.caret_redraw_after(root).is_some() && state.last_wake == Some(wake_status);
+        state.deferred_telemetry = animating;
+        if !has_business_work && !settling && (animating || caret_only) {
+            state.telemetry_only_frame = false;
+            state.last_frame_needs_snapshot = false;
+            return;
+        }
         if draw_rev == state.settled_draw_revision
             && state.last_wake == Some(wake_status)
             && state.last_frame_us == frame_us
         {
             // Steady-state fast path: return before `live_nodes()` scan or any formatting (0 B).
             state.telemetry_only_frame = false;
-            state.last_frame_needs_snapshot = has_business_work;
+            state.last_frame_needs_snapshot = has_business_work || settling;
             return;
         }
         let glyphs = draw_list.glyphs().len();
@@ -916,7 +977,7 @@ impl GalleryApp {
             state.last_frame_us = frame_us;
         }
         state.settled_draw_revision = draw_rev;
-        if has_business_work {
+        if has_business_work || settling {
             // Mixed interactive + telemetry frame: NEVER swallow as telemetry-only; measure its
             // real frame time and allow one bounded settle redraw for its final metrics.
             state.telemetry_only_frame = false;
@@ -1014,54 +1075,71 @@ impl GalleryApp {
         if changed {
             self.telemetry.entry(id).or_default().business_activity = true;
         }
-        if let Some(launch) = self.palette_contexts.get(&id) {
+        if let Some(session) = self.palette_contexts.get_mut(&id) {
             let panel = palette_panel(ui);
+            // The controlled flag precedes layer admission by one flush.
+            if !palette_open(&ui.store) || (session.presented && panel.is_none()) {
+                self.dismiss_palette(id, &mut ui.store);
+                return;
+            }
+            session.presented |= panel.is_some();
+            let launch = &session.launch;
             let context = panel
                 .and_then(|panel| ui.tree.layer_command_context(panel, launch.seat()))
                 .unwrap_or(launch);
-            let rows = ui
-                .tree
-                .commands()
-                .iter()
-                .filter_map(|command| {
-                    let name = ui.store.action_interner().resolve(command.action)?;
-                    if name == PALETTE_OPEN {
-                        return None;
-                    }
-                    let availability = if let Some(panel) = panel {
-                        ui.tree
-                            .evaluate_overlay_command(panel, command.action, context, None)
-                    } else {
-                        ui.tree.evaluate_command(command.action, context, None)
-                    };
-                    if availability == CommandAvailability::Hidden {
-                        return None;
-                    }
-                    let shortcut = ui
-                        .tree
-                        .effective_command_shortcut(command.action, context)
-                        .map(|chord| chord.label(ui.tree.shortcut_platform()));
-                    Some(record([
-                        ("id", u64::from(command.action.0).into()),
-                        ("label", text(&command.label)),
-                        ("shortcut", shortcut.as_deref().map_or(UiValue::Null, text)),
-                        ("detail", UiValue::Null),
-                        ("disabled_reason", UiValue::Null),
-                        ("icon", UiValue::Null),
-                        ("keywords", UiValue::Null),
-                        ("always_visible", UiValue::Bool(false)),
-                        ("has_submenu", UiValue::Bool(false)),
-                        (
-                            "disabled",
-                            UiValue::Bool(matches!(
-                                availability,
-                                CommandAvailability::Disabled { .. }
-                            )),
-                        ),
-                    ]))
-                })
-                .collect::<Vec<_>>();
-            set_list(&mut ui.store, PALETTE_RESULTS_PATH, rows);
+            // Validate the route and resolve shortcut winners once for the whole batch.
+            // Remaps and availability can change independently of store revisions.
+            let commands = match panel {
+                Some(panel) => {
+                    ui.tree
+                        .project_overlay_commands_into(panel, context, &mut session.commands)
+                }
+                None => ui
+                    .tree
+                    .project_commands_into(context, &mut session.commands),
+            };
+            let path = ui.store.path(PALETTE_RESULTS_PATH);
+            let commands = commands.iter().filter(|row| {
+                row.availability() != &CommandAvailability::Hidden
+                    && ui
+                        .store
+                        .action_interner()
+                        .resolve(row.action())
+                        .is_some_and(|name| name != PALETTE_OPEN)
+            });
+            let disabled = |row: &fret_core::CommandProjection| {
+                matches!(row.availability(), CommandAvailability::Disabled { .. })
+            };
+            if let Some(previous) = ui.store.get(path).and_then(UiValue::as_list) {
+                let mut rows = previous.iter();
+                if commands.clone().all(|row| {
+                    rows.next().and_then(UiValue::as_object).is_some_and(|old| {
+                        old.get("id").and_then(UiValue::as_u64) == Some(u64::from(row.action().0))
+                            && old.get("label").and_then(UiValue::as_str) == Some(row.label())
+                            && old.get("shortcut").and_then(UiValue::as_str) == row.shortcut()
+                            && old.get("disabled").and_then(UiValue::as_bool) == Some(disabled(row))
+                    })
+                }) && rows.next().is_none()
+                {
+                    return;
+                }
+            }
+            let rows = commands.map(|row| {
+                record([
+                    ("id", u64::from(row.action().0).into()),
+                    ("label", text(row.label())),
+                    ("shortcut", row.shortcut().map_or(UiValue::Null, text)),
+                    ("detail", UiValue::Null),
+                    ("disabled_reason", UiValue::Null),
+                    ("icon", UiValue::Null),
+                    ("keywords", UiValue::Null),
+                    ("always_visible", UiValue::Bool(false)),
+                    ("has_submenu", UiValue::Bool(false)),
+                    ("disabled", UiValue::Bool(disabled(row))),
+                ])
+            });
+            let rows = UiValue::List(rows.collect());
+            let _ = ui.store.set(path, rows);
         }
     }
 
@@ -1153,7 +1231,11 @@ impl GalleryApp {
         }
     }
 
-    fn compile_lazy_story(&mut self, story: &stories::Story) -> Result<UiBlueprint> {
+    fn compile_lazy_story(
+        &mut self,
+        _id: SurfaceId,
+        story: &stories::Story,
+    ) -> Result<(UiBlueprint, Option<String>)> {
         #[cfg(test)]
         if let Some(target_id) = self
             .fail_next_story_compile
@@ -1161,14 +1243,21 @@ impl GalleryApp {
         {
             return Err(format!("injected compile failure for `{target_id}`").into());
         }
-        compile_story(story)
+        #[cfg(feature = "hot-reload")]
+        if let Some(watch) = &mut self.watch {
+            return watch.compile(_id);
+        }
+        Ok((
+            compile_story(story)?,
+            code_highlight::load_story_source(story.uri.rel_path()),
+        ))
     }
 
     fn ensure_story_mounted(&mut self, id: SurfaceId, ui: &mut HostedSurface) -> Result<bool> {
         let Some(story) = self.pending_stories.get(&id).cloned() else {
             return Ok(false);
         };
-        let blueprint = self.compile_lazy_story(&story).map_err(|error| {
+        let (blueprint, source) = self.compile_lazy_story(id, &story).map_err(|error| {
             format!(
                 "story `{}` ({}): {error}",
                 story.header.id,
@@ -1228,7 +1317,7 @@ impl GalleryApp {
         if let Some(viewport) = viewport {
             self.story_viewports.insert(id, viewport);
         }
-        if let Some(raw) = code_highlight::load_story_source(story.uri.rel_path()) {
+        if let Some(raw) = source {
             self.story_sources.insert(id, raw);
             self.editors.remove(&id);
             self.parked_editors.remove(&id);
@@ -1447,10 +1536,14 @@ impl HostApp for GalleryApp {
                 let state = self.telemetry.entry(id).or_default();
                 let store_changed = store.value_revision() != state.post_flush_store_revision;
                 let pending_pub = store.has_pending_publication(tree);
-                let tree_dirty = !tree.dirty_nodes().is_empty()
-                    || tree.has_dirty_visuals()
-                    || tree.has_active_animations()
-                    || tree.has_anim_frame_request();
+                // Motion can enqueue pure paint and hit-test invalidations before the flush.
+                let tree_dirty = tree.dirty_nodes().iter().any(|&node| {
+                    tree.dirty_flags(node).intersects(
+                        fret_core::DirtyFlags::STYLE
+                            | fret_core::DirtyFlags::LAYOUT
+                            | fret_core::DirtyFlags::A11Y,
+                    )
+                });
                 let activity = std::mem::take(&mut state.business_activity);
                 activity || store_changed || pending_pub || tree_dirty
             };
@@ -2088,6 +2181,10 @@ impl HostApp for GalleryApp {
                 | "gallery.motion.reverse"
                 | "gallery.motion.step" => {}
                 PALETTE_OPEN | "showcase.chrome.palette.open" => {
+                    if palette_open(&ui.store) {
+                        self.dismiss_palette(id, &mut ui.store);
+                        continue;
+                    }
                     let opening = command_context.or_else(|| {
                         ui.tree
                             .capture_command_context(ui.root, seat, Some(source))
@@ -2095,13 +2192,19 @@ impl HostApp for GalleryApp {
                     });
                     if let Some(context) = opening
                         && context.surface() == ui.root
-                        && let Entry::Vacant(entry) = self.palette_contexts.entry(id)
-                        && let Some(panel) = ui.tree.find_by_key(ui.root, "command_palette_panel")
+                        && let Some(panel) = gallery_palette_panel(ui)
                         && ui
                             .tree
                             .set_next_layer_command_context(panel, Arc::clone(&context))
                     {
-                        entry.insert(context);
+                        self.palette_contexts.insert(
+                            id,
+                            PaletteSession {
+                                launch: context,
+                                presented: false,
+                                commands: Default::default(),
+                            },
+                        );
                         let open = ui.store.path(PALETTE_OPEN_PATH);
                         let _ = ui.store.set(open, UiValue::Bool(true));
                     }
@@ -2110,8 +2213,11 @@ impl HostApp for GalleryApp {
                     self.dismiss_palette(id, &mut ui.store);
                 }
                 "showcase.palette.pick" => {
-                    let opening =
-                        command_context.or_else(|| self.palette_contexts.get(&id).cloned());
+                    let opening = command_context.or_else(|| {
+                        self.palette_contexts
+                            .get(&id)
+                            .map(|session| session.launch.clone())
+                    });
                     if let Some(action) = payload
                         .as_ref()
                         .and_then(UiValue::as_u64)
@@ -2495,7 +2601,9 @@ export component Showcase() {{
                     StoryPerfPanel(story_id: {story_id:?}, viewport_label: {viewport_label:?})
                 }}
             }}
-            GalleryCommandPalette()
+            col(key: "gallery_command_palette", display: .contents) {{
+                GalleryCommandPalette()
+            }}
         }}
         ToastViewport(pad: $AppTokens.space.lg)
     }}
@@ -3035,7 +3143,9 @@ export component CatalogShowcase() {{
                 }}
             }}
         }}
-        GalleryCommandPalette()
+        col(key: "gallery_command_palette", display: .contents) {{
+            GalleryCommandPalette()
+        }}
     }}
 }}
 "#
@@ -3092,6 +3202,7 @@ struct HeadlessGallery {
     app: Box<GalleryApp>,
     text_cache: Box<TextLayoutCache>,
     frame_times: BTreeMap<SurfaceId, Instant>,
+    touches: BTreeMap<SurfaceId, Vec<PointerId>>,
     text_scale: f32,
 }
 
@@ -3113,6 +3224,7 @@ impl HeadlessGallery {
             app,
             text_cache: headless_fonts(),
             frame_times: BTreeMap::new(),
+            touches: BTreeMap::new(),
             text_scale: 1.0,
         };
         Ok((gallery, surfaces))
@@ -3393,12 +3505,22 @@ fn dispatch_gallery_event(
         response.consumed = true;
         return (response, Vec::new());
     }
-    let mut response = ui.controls.dispatch(
-        &mut ui.tree,
-        &mut ui.store,
-        ui.root,
-        event.clone(),
-        Default::default(),
+    // Defer dismissals to the host publication pass just as native input does.
+    let mut response = fret_host::driver_core::dispatch_input(
+        fret_host::driver_core::InputTarget {
+            tree: &mut ui.tree,
+            store: &mut ui.store,
+            controls: &mut ui.controls,
+            root: ui.root,
+            active_touches: gallery.touches.entry(id).or_default(),
+        },
+        fret_host::driver_core::DriverInput {
+            event: &event,
+            origin: fret_core::InputOrigin::Real,
+            scroll: None,
+            pointer: (None, None),
+        },
+        |_| None,
     );
     let commands = gallery.settle_input(id, ui, Some(&event), &mut response);
     (response, commands)
@@ -3494,24 +3616,16 @@ fn advance_headless(
             return Err("Gallery frame failed to publish pending effects".into());
         }
     }
-    let started = Instant::now();
-    ui.step_with_app_at(
+    gallery.app.frame_started.insert(id, Instant::now());
+    let result = ui.step_with_app_at(
         id,
         input,
         now,
         &mut gallery.text_cache,
         gallery.app.as_mut(),
     )?;
-    if !gallery
-        .app
-        .telemetry
-        .get(&id)
-        .is_some_and(|state| state.telemetry_only_frame)
-    {
-        gallery
-            .app
-            .last_frame_us
-            .insert(id, started.elapsed().as_micros() as u64);
+    if result.repainted {
+        let _ = gallery.app.finish_presented_telemetry(id);
     }
     Ok(())
 }
@@ -4326,27 +4440,6 @@ struct CatalogBlueprints {
 }
 
 fn compile_catalog(catalog: &StoryCatalog) -> Result<CatalogBlueprints> {
-    // Tests share only immutable default inputs. Discovery still runs for each caller,
-    // and the small-stack test calls compile_story directly for every story.
-    #[cfg(test)]
-    if package::cache_enabled() && std::env::var_os("FRET_REGISTRIES_DIR").is_none() {
-        use std::sync::Mutex;
-        static DEFAULT: Mutex<Option<(StoryCatalog, CatalogBlueprints)>> = Mutex::new(None);
-        let mut cache = DEFAULT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((original, compiled)) = cache.as_ref() {
-            if original == catalog {
-                return Ok(compiled.clone());
-            }
-        } else {
-            let compiled = compile_catalog_parallel(catalog)?;
-            *cache = Some((catalog.clone(), compiled.clone()));
-            return Ok(compiled);
-        }
-    }
-    compile_catalog_parallel(catalog)
-}
-
-fn compile_catalog_parallel(catalog: &StoryCatalog) -> Result<CatalogBlueprints> {
     enum Job<'a> {
         Index,
         Story(&'a stories::Story),
@@ -4499,6 +4592,7 @@ fn run_native(watch: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    mod chaos;
     mod code;
 
     use super::*;
@@ -8144,7 +8238,7 @@ export component Story() {
             .ok_or("missing Camera Rig row")?;
         click_node(&mut gallery, id, &mut ui, row, screen)?;
         open_palette(&mut gallery, &mut ui, outline)?;
-        let context = &gallery.app.palette_contexts[&id];
+        let context = &gallery.app.palette_contexts[&id].launch;
         assert_eq!(context.surface(), root);
         assert_eq!(context.seat(), fret_core::SeatId::PRIMARY);
         assert_eq!(context.focus(), Some(outline));

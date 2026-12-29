@@ -53,6 +53,7 @@ skin ScrubPillSkin(joined: Bool, invalid: Bool) {
 
 skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
     ...StudioInputSkin
+    bg: #0000
     h: clamp($StudioDensityTokens.density.input, .fit, 60dp)
     font_size: $StudioTokens.font.size_sm
     text_align: .end
@@ -64,12 +65,7 @@ skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
         when .invalid { border_color: external_invalid ? #0000 : $StudioTokens.status.danger }
     }
     when .dragging {
-        bg: $StudioTokens.scrub.fill
         when !.invalid { border_color: $StudioTokens.border.focus }
-    }
-    when .pressed && !.dragging {
-        bg: $StudioTokens.surface.pressed
-        @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
 }
 
@@ -187,6 +183,7 @@ export(package) component ScrubField<Value>(
 ) wraps headless::DragNumber {
     event change(value: Number?)
 
+    let ranged = settings.soft_min != null && settings.soft_max != null
     let joined = settings.compact || label != "" || settings.show_steppers
     let invalid = settings.invalid || settings.error != ""
     col &scrub(
@@ -243,7 +240,42 @@ export(package) component ScrubField<Value>(
                         }
                     }
                 }
-                stack(w: 1fr, align_y: .stretch) {
+                stack(
+                    w: 1fr,
+                    align_y: .stretch,
+                    overflow: .clip,
+                    bg: !joined ? $StudioTokens.surface.input : #0000,
+                    radius: joined ? 0px : $StudioTokens.radius.md,
+                ) {
+                    when &scrub.pressed && !&scrub.dragging {
+                        bg: $StudioTokens.surface.pressed
+                        @transition(prop: .bg, duration: 0ms, curve: .linear)
+                    }
+                    when &scrub.dragging { bg: $StudioTokens.scrub.fill }
+                    if ranged {
+                        stack(h: 1fr, anchor: .top_start, hit: .none, a11y: .decorative)
+                            @wire(headless::DragNumber::Fill)
+                            as export part fill: Skin<Paint> {
+                            if !settings.dense && !$StudioTokens.high_contrast {
+                                frame(
+                                    w: 1fr,
+                                    h: 1fr,
+                                    radius: $StudioTokens.radius.xs,
+                                    bg: $StudioTokens.scrub.range,
+                                    opacity: 0.055,
+                                )
+                            }
+                            frame(
+                                w: 1fr,
+                                h: 2px,
+                                anchor: .bottom_start,
+                                offset_y: joined ? 0px : -$StudioTokens.border.control_width,
+                                bg: $StudioTokens.scrub.range,
+                            ) {
+                                when &scrub.focus_within { offset_y: -$StudioTokens.focus.width }
+                            }
+                        }
+                    }
                     slot editor(part: input) {
                         text_input(
                             w: 1fr,
@@ -264,28 +296,6 @@ export(package) component ScrubField<Value>(
                             @wire(headless::DragNumber::Input)
                             as export part input: Skin<Paint, Typography> {
                             when invalid && !joined { border_color: $StudioTokens.status.danger }
-                        }
-                    }
-                    if settings.soft_min != null && settings.soft_max != null {
-                        stack(h: 1fr, anchor: .top_start, hit: .none, a11y: .decorative)
-                            @wire(headless::DragNumber::Fill)
-                            as export part fill: Skin<Paint> {
-                            frame(
-                                w: 1fr,
-                                h: settings.dense || $StudioTokens.high_contrast ? 2px : 1fr,
-                                anchor: .bottom_start,
-                                radius: $StudioTokens.radius.xs,
-                                bg: $StudioTokens.scrub.range,
-                                opacity: settings.dense || $StudioTokens.high_contrast ? 1.0 : 0.055,
-                            )
-                            if !settings.dense {
-                                frame(
-                                    w: 2dp,
-                                    h: 1fr,
-                                    anchor: .top_end,
-                                    bg: $StudioTokens.scrub.range,
-                                )
-                            }
                         }
                     }
                 }

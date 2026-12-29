@@ -744,7 +744,9 @@ export component Gallery(
                     label: t("fret-ui-app-gallery-section"),
                 )
                 if show_palette {
-                    GalleryCommandPalette()
+                    col(key: "gallery_command_palette", display: .contents) {
+                        GalleryCommandPalette()
+                    }
                 }
             }
             scroll_view(

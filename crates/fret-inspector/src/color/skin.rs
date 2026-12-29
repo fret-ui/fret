@@ -2186,24 +2186,15 @@ impl ColorPickerController {
         let ev = picker.exposure().ev();
         let [low, high] = EV_SOFT_RANGE;
         let percent = |v: f64| UiValue::from(Length::Percent((v.clamp(0., 1.) * 100.) as f32));
-        // Claim the local writer before touching any leaves. No edits can interleave
-        // between this check and publication to the mounted tree.
-        for path in [Some(view), self.parts.wide].into_iter().flatten() {
-            let current = store
-                .public_value(path)
-                .ok_or(ColorSkinError::Port(VIEW))?
-                .clone();
-            store
-                .commit_local_value(path, current)
-                .ok_or(ColorSkinError::Port(VIEW))?;
+        for (path, port) in [(Some(view), VIEW), (self.parts.wide, WIDE)] {
+            if let Some(path) = path
+                && (!store.can_commit_local(path) || store.public_value(path).is_none())
+            {
+                return Err(ColorSkinError::Port(port));
+            }
         }
         for (key, value) in [
             ("linear", paint_linear(color).into()),
-            ("hue", h.into()),
-            ("saturation", s.into()),
-            ("tone", t.into()),
-            ("alpha", color.a.into()),
-            ("ev", ev.into()),
             ("plane_x", percent(s)),
             ("plane_y", percent(1. - t)),
             ("hue_x", percent(h / 360.)),
@@ -2213,27 +2204,31 @@ impl ColorPickerController {
         ] {
             let _ = store.set_object_field(view, key, value);
         }
-        let (tuple, rgba) = if self.parts.studio {
-            for (name, value) in ["red", "green", "blue"]
+        for (key, value) in [
+            ("hue", h.into()),
+            ("saturation", s.into()),
+            ("tone", t.into()),
+            ("alpha", color.a.into()),
+            ("ev", ev.into()),
+            ("plane_color", picker.plane_color().into()),
+        ] {
+            let _ = store.set_object_field(view, key, value);
+        }
+        for (i, v) in color.to_array().into_iter().enumerate() {
+            let _ = store.update_in_place(view, &[Field("linear_rgba"), Index(i)], v.into());
+        }
+        if self.parts.studio {
+            for (key, v) in ["red", "green", "blue"]
                 .into_iter()
                 .zip(picker.rgb_readout())
             {
-                let _ = store.set_object_field(view, name, value.into());
+                let _ = store.set_object_field(view, key, v.into());
             }
-            let [r, g, b] = match picker.plane() {
-                ColorPlane::Sv => super::space::from_hsv([h, 1., 1.]),
-                ColorPlane::Okhsl => super::space::from_okhsl([h, 1., 0.5]),
-            }
-            .map(|v| v as f32);
-            let _ =
-                store.set_object_field(view, "plane_color", Color::from_linear(r, g, b, 1.).into());
-            ("linear_rgba", color.to_array())
         } else {
             let [r, g, b] = picker.exposure().base_rgb().map(|v| v as f32);
-            ("base_rgba", [r, g, b, color.a])
-        };
-        for (i, v) in rgba.into_iter().enumerate() {
-            let _ = store.update_in_place(view, &[Field(tuple), Index(i)], v.into());
+            for (i, v) in [r, g, b, color.a].into_iter().enumerate() {
+                let _ = store.update_in_place(view, &[Field("base_rgba"), Index(i)], v.into());
+            }
         }
         if let Some(path) = self.parts.wide {
             let rtl = tree.resolved_layout_direction(self.parts.root).is_rtl();
@@ -2269,7 +2264,7 @@ impl ColorPickerController {
     }
 
     fn publish_view(&self, tree: &UiTree, store: &mut DataStore) -> Result<(), ColorSkinError> {
-        if self.gesture.is_some() && self.parts.wide.is_some() {
+        if self.gesture.is_some() {
             return self.publish_drag(tree, store);
         }
         let picker = &self.picker;
@@ -2328,20 +2323,36 @@ impl ColorPickerController {
         .map(|(name, value)| (name.into(), value))
         .collect::<BTreeMap<_, _>>();
         let rgb = picker.rgb_readout();
+        view.insert(
+            "linear_rgba".into(),
+            UiValue::List(color.to_array().map(UiValue::from).into()),
+        );
+        view.insert("plane_color".into(), picker.plane_color().into());
         if self.parts.studio {
             view.remove("base_rgba");
+            // DragNumber reads this snapshot while shaders, markers and accessibility
+            // continue to consume the live projection during capture.
+            let [red, green, blue] = rgb;
+            let channels = [
+                ("hue", hue),
+                ("saturation", saturation),
+                ("tone", tone),
+                ("chroma", picker.wide_view().oklch().c),
+                ("alpha", color.a.into()),
+                ("red", red),
+                ("green", green),
+                ("blue", blue),
+                ("ev", ev),
+            ];
             view.insert(
-                "linear_rgba".into(),
-                UiValue::List(color.to_array().map(UiValue::from).into()),
-            );
-            let [red, green, blue] = match picker.plane() {
-                ColorPlane::Sv => super::space::from_hsv([hue, 1.0, 1.0]),
-                ColorPlane::Okhsl => super::space::from_okhsl([hue, 1.0, 0.5]),
-            }
-            .map(|value| value as f32);
-            view.insert(
-                "plane_color".into(),
-                Color::from_linear(red, green, blue, 1.0).into(),
+                "editors".into(),
+                UiValue::Object(
+                    channels
+                        .into_iter()
+                        .map(|(key, value)| (key.into(), value.into()))
+                        .collect::<BTreeMap<_, _>>()
+                        .into(),
+                ),
             );
             view.extend(
                 ["red", "green", "blue"]
@@ -2791,6 +2802,16 @@ impl Command {
 }
 
 impl ColorPicker {
+    fn plane_color(&self) -> Color {
+        let [hue, _, _] = self.coordinates();
+        let [r, g, b] = match self.plane() {
+            ColorPlane::Sv => super::space::from_hsv([hue, 1., 1.]),
+            ColorPlane::Okhsl => super::space::from_okhsl([hue, 1., 0.5]),
+        }
+        .map(|v| v as f32);
+        Color::from_linear(r, g, b, 1.)
+    }
+
     /// Studio snapshot for hosts that publish the projection without a mounted controller.
     pub fn studio_wide_view(&self, rtl: bool) -> UiValue {
         self.project_wide(rtl, None)

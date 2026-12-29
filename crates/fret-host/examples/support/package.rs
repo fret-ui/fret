@@ -7,13 +7,11 @@ use std::{
 
 use fret_data::UiBlueprint;
 
-#[cfg(test)]
 #[path = "cache.rs"]
 mod cache;
 
 struct Registry {
     files: Vec<(String, Vec<u8>)>,
-    #[cfg(test)]
     digest: OnceLock<[u8; 32]>,
 }
 
@@ -25,12 +23,10 @@ fn registry(directory: &Path, mounted_at: &str) -> io::Result<PackageFiles> {
     files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Arc::new(Registry {
         files,
-        #[cfg(test)]
         digest: OnceLock::new(),
     }))
 }
 
-#[cfg(test)]
 pub(super) fn cache_enabled() -> bool {
     std::env::var_os("FRET_WORKBENCH_STACK_CHILD").is_none()
         && std::env::var_os("FRET_NO_TEST_CACHE").is_none()
@@ -140,7 +136,6 @@ pub(super) fn compile<'a>(
         )
     }));
     // The manifest includes the entry, registries and lint levels.
-    #[cfg(test)]
     let mut inputs = cache_enabled().then(|| vec![cache::digest(&files)]);
     let root = registries_dir();
     for directory in [
@@ -163,14 +158,12 @@ pub(super) fn compile<'a>(
             let package = root.join(directory);
             let cached = cached_registry_package(&package, &format!("registries/{directory}"))
                 .map_err(|error| format!("read package at {}: {error}", package.display()))?;
-            #[cfg(test)]
             if let Some(inputs) = &mut inputs {
                 inputs.push(*cached.digest.get_or_init(|| cache::digest(&cached.files)));
             }
             files.extend(cached.files.iter().cloned());
         }
     }
-    #[cfg(test)]
     if let Some(inputs) = inputs {
         return cache::compile(files, &inputs, tags);
     }

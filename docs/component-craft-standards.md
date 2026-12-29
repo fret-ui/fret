@@ -246,6 +246,11 @@ The commits and diagnostic IDs identify the checks used during those audits.
 
 ## 5. Dogfooding-Driven DSL Lint & Preview Oracle Candidate Ledger
 
+For each component, record the five-layer wiring ledger before editing. Trace host data → controller → topology, skin and brand → layout, paint, clip and stacking order → host wake and frame cost. Keep live and test caches identical. Capture rest, hover, press and focus at both endpoints with independent accent overlays.
+
+- **Geometry oracle.** Compare short underlines to shaped labels, contain endpoint markers in their clips, and verify scrub fills precede editor ink. Reject full-width label borders and vertical bars through digits.
+- **Stateful oracle.** Probe optional-part removal, 60 parked frames with zero store revision delta after motion, ten rapid toggles with mid-gesture Escape and blur followed by reopening, and brand hue fidelity alongside contrast. Measure editor writes on moves and defer telemetry during paint-only motion.
+
 - **First paint and hosted tables**. Test checked controls at zero elapsed time with motion enabled. Compare the exposed track and thumb pixels as well as the projected state. A settled frame or reduced motion can hide a transition from the unchecked fill. Compare header and cell content origins in both authored and pooled rows. Hover the real resize target and measure its painted child separately from the transparent hit area. The App craft oracle and Gallery capture tests cover these cases.
 
 Record the smallest reproduction with its source, viewport, scale, theme,
@@ -353,6 +358,9 @@ above (including `desynced_bg_color_transition` and `implicit_icon_color`) defau
 
 | Check | Status | Reproduction and expected behavior |
 | --- | --- | --- |
+| Live color projections | Studio registry and inspector tests | Drag the plane, hue, alpha and exposure to both endpoints. Keep the two linear color tuples and exposure synchronized, retain the contrast report and contain each marker. Native editors consume the committed snapshot until release or cancellation. |
+| Brand fills and joined controls | Registry CPU pixel tests | Check the polarity of filled and empty rails on both schemes. Compare caption and surface contrast separately, then sample both edges of the selected middle button for clipping by a sibling. |
+| Overlay ownership and idle telemetry | Gallery interaction tests | Launch a palette while a story search field owns focus. Check the owning layer, focus, capture and store revisions through dismissal, a full caret blink and 60 parked frames. |
 | Modal input during exit | HUD craft oracle | Uncover `TransitionCurtain` at 480×320. At 90 ms the live busy modal must still block clicks, Enter and gamepad South while its visual child fades. Return focus at 180 ms or immediately with reduced motion. |
 | Physical marker coordinates and locale | HUD craft oracle | Populate all four edges of `WorldMarkerPool` at 640×400 dp, at 1× and 1.5× density. Normalize viewport pixels before comparing dp coordinates. Rotate only the glyph and preserve surface direction for text through a live locale change. |
 | `bounded_carrier_center_drift` | Implemented in `fret-tooling` | Sample a centered nameplate, marker, or tooltip after layout at wide and narrow viewport widths. Supply the intended anchor and safe viewport in surface logical pixels. Use the resolved width to center the carrier and clamp it at either edge. |

@@ -380,42 +380,115 @@ fn oklch_chroma_set_value_and_fixed_hue_are_stable() {
 }
 
 #[test]
-fn oklch_mounted_continuous_drag_zero_allocations() {
-    for key in ["sheet", "spectrum", "opacity", "light_power"] {
-        let mut skin = projected_skin();
-        let surface = skin.mount.root();
-        let node = skin.node(key);
-        let start = skin.point(node, 0.2, 0.45);
-        skin.pointer(PointerPhase::Down(PointerButton::Primary), start);
-        let mut bytes = 0;
-        for n in 0..12 {
-            let point = skin.point(node, 0.25 + n as f32 * 0.04, 0.45);
-            let event = PointerPhase::Move([4., 0.]).at(PointerId::Mouse, point);
-            let mut response = skin
-                .tree
-                .dispatch(surface, event.clone(), Default::default());
-            let alloc = allocation_counter::measure(|| {
-                skin.picker
-                    .handle_input(
-                        &mut skin.tree,
-                        &mut skin.store,
-                        surface,
-                        &event,
-                        &mut response,
+fn studio_hue_preview_is_live_and_cancellation_restores_the_editors() {
+    let studio = SKIN
+        .replace("ink_console", "color_picker")
+        .replace("base_rgba", "linear_rgba");
+    for cancel in [
+        InputEvent::KeyDown {
+            stroke: KeyStroke::logical(KeyCode::Escape, Default::default()),
+            repeat: false,
+        },
+        InputEvent::PointerCancel {
+            id: PointerId::Mouse,
+        },
+        InputEvent::WindowFocus(false),
+    ] {
+        let mut skin = Skin::with_tags(&studio, &[ColorPickerParts::STUDIO_TAG]);
+        let node = skin.node("spectrum");
+        let original = skin.color();
+        let fields = ["hex", "hue", "linear_rgba", "plane_color", "editors"];
+        let before = fields.map(|key| skin.value(key).clone());
+        let ports = ["hex_text", "stops", "red_text", "alpha_text"]
+            .map(|key| skin.mount.state_path(None, key).unwrap());
+        let text = ports.map(|path| skin.store.public_value(path).unwrap().clone());
+        skin.pointer(
+            PointerPhase::Down(PointerButton::Primary),
+            skin.point(node, 0.2, 0.5),
+        );
+        let down = skin.value("hue").clone();
+        skin.pointer(PointerPhase::Move([10., 0.]), skin.point(node, 0.7, 0.5));
+        assert_ne!(skin.value("hue"), &down);
+        assert_eq!(
+            skin.value("hue"),
+            &UiValue::from(skin.picker.picker().coordinates()[0])
+        );
+        assert_ne!(skin.color(), original);
+        assert_eq!(skin.value("editors"), &before[4]);
+        skin.send(cancel);
+        assert!(!skin.picker.is_previewing());
+        assert_eq!(skin.color(), original);
+        assert_eq!(fields.map(|key| skin.value(key).clone()), before);
+        assert_eq!(
+            ports.map(|path| skin.store.public_value(path).unwrap().clone()),
+            text
+        );
+        assert!(skin.tree.pointer_capture(PointerId::Mouse).is_none());
+    }
+}
+
+#[test]
+fn mounted_continuous_drag_defers_editors_and_allocates_nothing() {
+    let studio = SKIN
+        .replace("ink_console", "color_picker")
+        .replace("base_rgba", "linear_rgba");
+    for wide in [false, true] {
+        for key in ["sheet", "spectrum", "opacity", "light_power"] {
+            let mut skin = if wide {
+                projected_skin()
+            } else {
+                Skin::with_tags(&studio, &[ColorPickerParts::STUDIO_TAG])
+            };
+            let surface = skin.mount.root();
+            let node = skin.node(key);
+            let start = skin.point(node, 0.2, 0.45);
+            skin.pointer(PointerPhase::Down(PointerButton::Primary), start);
+            let editors = ["hex_text", "stops", "red_text", "alpha_text"]
+                .map(|name| skin.mount.state_path(None, name).unwrap());
+            let revisions = editors.map(|path| skin.store.revision(path).unwrap());
+            let hex = skin.value("hex").clone();
+            let mut bytes = 0;
+            for n in 0..20 {
+                let point = skin.point(node, n as f32 / 19.0, 0.45);
+                let event = PointerPhase::Move([4., 0.]).at(PointerId::Mouse, point);
+                let mut response = skin
+                    .tree
+                    .dispatch(surface, event.clone(), Default::default());
+                let alloc = allocation_counter::measure(|| {
+                    skin.picker
+                        .handle_input(
+                            &mut skin.tree,
+                            &mut skin.store,
+                            surface,
+                            &event,
+                            &mut response,
+                        )
+                        .unwrap();
+                });
+                assert_eq!(skin.value("hex"), &hex);
+                assert_eq!(
+                    editors.map(|path| skin.store.revision(path).unwrap()),
+                    revisions,
+                    "{key}/{n}"
+                );
+                assert!(
+                    skin.picker.drain_events().any(
+                        |e| matches!(e, ColorPickerEvent::Edit(e) if e.phase==EditPhase::Live)
                     )
-                    .unwrap();
-            });
-            assert!(
-                skin.picker
-                    .drain_events()
-                    .any(|e| matches!(e, ColorPickerEvent::Edit(e) if e.phase==EditPhase::Live))
-            );
-            if n >= 4 {
-                bytes += alloc.bytes_total;
+                );
+                if n >= 4 {
+                    bytes += alloc.bytes_total;
+                }
             }
+            let end = skin.point(node, 1.0, 0.45);
+            skin.pointer(PointerPhase::Up(PointerButton::Primary), end);
+            assert_eq!(
+                skin.value("hex").as_str(),
+                Some(skin.picker.picker().hex_preview().as_str())
+            );
+            assert_eq!(skin.store.public_value(editors[0]), Some(skin.value("hex")));
+            assert_eq!(bytes, 0, "{key}");
         }
-        eprintln!("{key} 8 moves {bytes} B");
-        assert_eq!(bytes, 0, "{key}");
     }
 }
 

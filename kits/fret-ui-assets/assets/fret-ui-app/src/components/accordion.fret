@@ -185,21 +185,23 @@ export(package) component AccordionTriggerRow<K>(
         ) @wire(headless::Accordion::Trigger) as export part trigger: Skin<Paint, Typography> {
             slot {
                 if !attached {
-                    text(
-                        label,
-                        key: "accordion_title",
-                        w: flex_fit(1),
-                        border_bottom: { width: 1px, color: #00000000 },
-                        font_weight: 500,
-                    )
-                        as export part title: Skin<Paint, Typography>
-                        @visual_from(&trigger, .hover, .pressed, .disabled) {
-                        when .pressed {
-                            color: $AppTokens.text.secondary
-                            border_bottom: { width: 1px, color: $AppTokens.text.secondary }
-                        }
-                        else when .hover {
-                            border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                    row(w: flex_fit(1)) {
+                        text(
+                            label,
+                            key: "accordion_title",
+                            w: clamp(0dp, .fit, 100%),
+                            border_bottom: { width: 1px, color: #00000000 },
+                            font_weight: 500,
+                        )
+                            as export part title: Skin<Paint, Typography>
+                            @visual_from(&trigger, .hover, .pressed, .disabled) {
+                            when .pressed && !.disabled {
+                                color: $AppTokens.text.secondary
+                                border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                            }
+                            else when .hover && !.disabled {
+                                border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                            }
                         }
                     }
                 }
@@ -328,14 +330,16 @@ export component CollapsibleTrigger(
     ) as export part trigger: Skin<Paint, Typography> {
         slot {
             if !attached {
-                text(label, w: flex_fit(1), border_bottom: { width: 1px, color: #00000000 })
-                    @visual_from(&trigger, .hover, .pressed, .disabled) {
-                    when .pressed {
-                        color: $AppTokens.text.secondary
-                        border_bottom: { width: 1px, color: $AppTokens.text.secondary }
-                    }
-                    else when .hover {
-                        border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                row(w: flex_fit(1)) {
+                    text(label, w: clamp(0dp, .fit, 100%), border_bottom: { width: 1px, color: #00000000 })
+                        @visual_from(&trigger, .hover, .pressed, .disabled) {
+                        when .pressed && !.disabled {
+                            color: $AppTokens.text.secondary
+                            border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                        }
+                        else when .hover && !.disabled {
+                            border_bottom: { width: 1px, color: $AppTokens.text.primary }
+                        }
                     }
                 }
             }

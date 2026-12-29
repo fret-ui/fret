@@ -75,7 +75,7 @@ export component ProgressBar(
                     w: 32%,
                     h: 100%,
                     radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
-                    bg: brand::solid_primary(),
+                    bg: brand::slider_fill(),
                     a11y: .decorative,
                 ) as export part fill: Skin<Paint> {
                     when !.reduced_motion && !.high_contrast {
@@ -94,7 +94,7 @@ export component ProgressBar(
                     transform: { scale_x: fraction, pivot: (0.0, 0.5) },
                     h: 100%,
                     radius: (radii::radius_md() == 0dp ? 0dp : radii::radius_pill()),
-                    bg: brand::solid_primary(),
+                    bg: brand::slider_fill(),
                     a11y: .decorative,
                 ) as export part fill: Skin<Paint> {
                     when .rtl { transform: { scale_x: fraction, pivot: (1.0, 0.5) } }

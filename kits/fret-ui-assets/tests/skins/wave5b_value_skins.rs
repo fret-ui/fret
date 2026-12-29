@@ -90,7 +90,7 @@ fn release(ui: &mut FretTester, point: [f32; 2]) {
 
 #[test]
 fn slider_track_contrasts_on_all_surfaces_and_pressed_hc_thumb_keeps_its_edge() {
-    for palette in PALETTES {
+    for palette in PALETTES.into_iter().chain(["pine_light"]) {
         let mut ui = mount(
             palette,
             "state volume: Number = 50",
@@ -118,6 +118,17 @@ frame &raised(key: "raised", w: 320px, bg: $AppTokens.surface.raised) {
         ] {
             let ratio = color_contrast(style(&ui, track).background, token(&ui, surface));
             assert!(ratio >= minimum, "{palette}/{surface}: {ratio:.3}:1");
+        }
+        if palette != "high-contrast" {
+            let ink = style(&ui, fill).background;
+            assert_eq!(ink, token(&ui, "accent.primary"), "{palette}");
+            assert!(
+                color_contrast(ink, style(&ui, track).background) >= 3.,
+                "{palette}"
+            );
+        }
+        if palette == "pine_light" {
+            crate::craft_harness::capture_fixture(&mut ui, "pine-light-slider.png");
         }
         ui.hover(&Finder::Key("slider_thumb"), true).unwrap();
         settle(&mut ui);
@@ -995,5 +1006,192 @@ extern readonly checked: Bool
         assert_eq!(ui.store.get(selected), Some(&UiValue::U64(1)));
         assert_eq!(ui.store.get(picks), Some(&old_picks));
         assert_eq!(ui.store.get(checked), Some(&UiValue::Bool(false)));
+    }
+}
+
+#[test]
+fn independent_accents_reach_every_selection_surface() {
+    for palette in ["light", "dark"] {
+        for brand in ["blue", "pine", "rose", "amber"] {
+            let body = r#"
+col(w: 360dp, gap: 10dp) @theme(apply: accent_BRAND) {
+    frame(key: "expected", size: 1dp, bg: $AppAccentTokens.accent.primary)
+    frame(key: "dark_fill", size: 1dp, bg: $AppAccentTokens.accent.on_dark)
+    Button(label: "Save")
+    Switch(checked: true)
+    Checkbox(checked: true)
+    ProgressBar(key: "meter", value: 45)
+    Tabs(variant: .Underline, selected: 1u64, items: [{id: 1u64, label: "Document"}])
+    Slider(value: 55)
+}"#
+            .replace("BRAND", brand);
+            let ui = mount(palette, "", &body, DataStore::new());
+            let meter = keyed(&ui, "meter");
+            let progress = ui
+                .mounted()
+                .unwrap()
+                .live_nodes()
+                .find(|&id| {
+                    ui.mounted().unwrap().part(id) == Some("fill")
+                        && std::iter::successors(Some(id), |&n| ui.tree.parent(n))
+                            .any(|n| n == meter)
+                })
+                .unwrap();
+            let expected = token(&ui, "expected");
+            assert_ne!(expected, token(&ui, "accent.primary"));
+            let rail = token(&ui, "slider_track");
+            let fill = if palette == "dark" {
+                token(&ui, "dark_fill")
+            } else {
+                expected
+            };
+            assert_eq!(token(&ui, "slider_fill"), fill);
+            assert!(color_contrast(fill, rail) >= 3.);
+            for surface in [
+                "surface.base",
+                "surface.raised",
+                "surface.elevated",
+                "surface.overlay",
+            ] {
+                assert!(
+                    color_contrast(rail, token(&ui, surface)) >= 1.12,
+                    "{palette}/{brand}/{surface}"
+                );
+            }
+            for key in ["button", "switch_track", "checkbox_mark", "tabs_indicator"] {
+                assert_eq!(token(&ui, key), expected, "{palette}/{brand}/{key}");
+            }
+            assert_eq!(
+                style(&ui, progress).background,
+                fill,
+                "{palette}/{brand}/progress"
+            );
+        }
+    }
+}
+
+#[test]
+fn disclosure_hover_ink_follows_intrinsic_label_width() {
+    use crate::craft_harness::{capture_fixture, required_bounds, required_text, text_glyphs};
+    for width in [500, 142] {
+        let mut ui = mount_app_fixture(
+            "light",
+            IMPORTS,
+            "state expanded: RowKey? = null",
+            r#"
+Accordion(items: [{ id: 1u64, label: "Account" }], expanded <=> expanded)
+Collapsible(label: "Privacy", open: false) { text("More") }
+Collapsible(label: "Long labels should wrap across narrow panels", open: false) { text("More") }
+"#,
+            (width as f32, 330.),
+            DataStore::new(),
+        );
+        settle(&mut ui);
+        for (label, file) in [
+            ("Account", "accordion-hover.png"),
+            ("Privacy", "collapsible-hover.png"),
+        ] {
+            let title = required_text(&ui, label);
+            hover(&mut ui, title);
+            let rect = required_bounds(&ui, title);
+            if width == 500 {
+                capture_fixture(&mut ui, file);
+            }
+            assert!(
+                crate::craft_harness::paint_commands(&ui).any(|(cmd, world)| {
+                    matches!(cmd, fret_render::DrawCmd::SdfQuad { bounds, border_width, .. }
+                    if world.bounds(*bounds) == rect && border_width.0[3] > 0.)
+                }),
+                "missing underline on {label} {rect:?}"
+            );
+            let right = text_glyphs(&ui)
+                .filter(|(_, g)| rect.contains(g.x, g.y))
+                .map(|(_, g)| g.x)
+                .reduce(f32::max)
+                .unwrap();
+            assert!(
+                (rect.x + rect.width - right).abs() <= 18.,
+                "{label} {rect:?}, last glyph {right}"
+            );
+        }
+        if width == 142 {
+            let long = required_bounds(
+                &ui,
+                required_text(&ui, "Long labels should wrap across narrow panels"),
+            );
+            assert!(
+                long.height > 2. * required_bounds(&ui, required_text(&ui, "Privacy")).height
+                    && long.x + long.width <= width as f32
+            );
+        }
+    }
+}
+
+#[test]
+fn disabled_disclosures_never_draw_interactive_underlines() {
+    use crate::craft_harness::{required_bounds, required_text};
+    let mut ui = mount_app_fixture(
+        "light",
+        IMPORTS,
+        "state expanded: RowKey? = null",
+        r#"
+Accordion(items: [{ id: 1u64, label: "Account", disabled: true }], expanded <=> expanded)
+Collapsible(label: "Privacy", open: false, disabled: true) { text("More") }
+"#,
+        (360., 220.),
+        DataStore::new(),
+    );
+    settle(&mut ui);
+    for label in ["Account", "Privacy"] {
+        let title = required_text(&ui, label);
+        let rect = required_bounds(&ui, title);
+        let point = center(rect);
+        let rest = style(&ui, title);
+        for phase in [
+            PointerPhase::Move([0.; 2]),
+            PointerPhase::Down(PointerButton::Primary),
+        ] {
+            ui.dispatch(phase.at(PointerId::Mouse, point));
+            settle(&mut ui);
+            let current = style(&ui, title);
+            assert_eq!(current.border_color, rest.border_color, "{label}");
+            assert_eq!(current.decoration, rest.decoration, "{label}");
+        }
+        release(&mut ui, point);
+    }
+}
+
+#[test]
+fn range_gestures_publish_bounded_work_and_release_capture() {
+    for component in [
+        "Slider(value <=> volume)",
+        "RangeSlider(value <=> bounds, collision: .swap)",
+    ] {
+        let mut ui = mount(
+            "light",
+            "state volume: Number = 10\nstate bounds: List<Number> = [10, 80]",
+            component,
+            DataStore::new(),
+        );
+        let track = ui.tree.visual_bounds(keyed(&ui, "slider_track")).unwrap();
+        let mut point = [track.x + 1., center(track)[1]];
+        ui.dispatch(PointerPhase::Down(PointerButton::Primary).at(PointerId::Mouse, point));
+        let start = ui.store.value_revision();
+        for step in 0..20 {
+            let x = track.x + track.width * step as f32 / 19.;
+            let previous = ui.store.value_revision();
+            let dx = x - point[0];
+            point[0] = x;
+            ui.dispatch(PointerPhase::Move([dx, 0.]).at(PointerId::Mouse, point));
+            ui.pump(Duration::from_millis(16)).unwrap();
+            assert!(ui.tree.pointer_capture(PointerId::Mouse).is_some());
+            assert!(
+                ui.store.value_revision() - previous <= 2,
+                "{component} at {step}"
+            );
+        }
+        release(&mut ui, point);
+        assert!(ui.store.value_revision() > start);
+        assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
     }
 }

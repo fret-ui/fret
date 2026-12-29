@@ -129,7 +129,7 @@ impl Watch {
             .map(|(_, story)| story.uri.rel_path())
     }
 
-    fn compile(&mut self, id: SurfaceId) -> Result<(UiBlueprint, Option<String>)> {
+    pub(super) fn compile(&mut self, id: SurfaceId) -> Result<(UiBlueprint, Option<String>)> {
         let mut files = Vec::new();
         self.gallery.load("host-example/src", &mut files)?;
         self.app.load("registries/fret-ui-app", &mut files)?;
@@ -275,6 +275,7 @@ impl GalleryApp {
         }
         ui.root = mount.root();
         result?;
+        super::install_palette_shortcuts(ui);
         let viewport = mount
             .live_nodes()
             .find(|&node| mount.tag(node) == Some("toast_viewport"))
@@ -330,6 +331,38 @@ fn disk_sources_follow_nested_edits_without_embedding_or_caching_them() -> Resul
     files.clear();
     sources.load("src", &mut files)?;
     assert_eq!(files[0].1, b"after");
+    Ok(())
+}
+
+#[test]
+fn first_navigation_compiles_the_watched_story_and_publishes_the_same_source() -> Result<()> {
+    let (mut gallery, _) = HeadlessGallery::new()?;
+    let catalog = StoryCatalog::discover()?;
+    let (index, story) = catalog
+        .iter()
+        .enumerate()
+        .find(|(_, s)| s.header.id == "app.controls")
+        .unwrap();
+    let id = story_surface_id(index).unwrap();
+    let temp = tempfile::tempdir()?;
+    let stories = temp.path().join("stories");
+    copy_dir_recursive(&package::registries_dir().join("stories"), &stories)?;
+    let path = stories.join("src").join(story.uri.rel_path());
+    let source = fs::read_to_string(&path)?.replace("Project name", "Watched project");
+    fs::write(&path, &source)?;
+    gallery.app.watch = Some(Box::new(Watch::open_with_roots(
+        package::repository().join("crates/fret-host/examples/gallery"),
+        package::registries_dir().join("fret-ui-app"),
+        stories,
+        || {},
+        [id].into(),
+    )?));
+    gallery.app.pending_stories.insert(id, story.clone());
+    let mut ui = story_surface(story)?;
+    gallery.app.reload_changed(id, &mut ui)?;
+    step_headless(&mut gallery, id, &mut ui, super::capture::SCREEN)?;
+    assert_eq!(gallery.app.story_sources[&id], source);
+    verification::text_node(&ui, "Watched project")?;
     Ok(())
 }
 

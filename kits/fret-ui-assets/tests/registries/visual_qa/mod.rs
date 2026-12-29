@@ -284,10 +284,12 @@ fn set_text_ink(ui: &mut FretTester, node: NodeId, color: Color) {
         .unwrap();
 }
 
-#[track_caller]
-pub(super) fn quad(ui: &FretTester, rect: Rect) -> (Color, BorderWidths, Option<&QuadPaint>) {
+fn quads(
+    ui: &FretTester,
+    rect: Rect,
+) -> impl Iterator<Item = (Color, BorderWidths, Option<&QuadPaint>)> {
     let list = ui.draw_list();
-    let quad = paint_commands(ui).find_map(|(cmd, world)| match cmd {
+    paint_commands(ui).filter_map(move |(cmd, world)| match cmd {
         DrawCmd::SdfQuad {
             bounds,
             fill,
@@ -300,8 +302,12 @@ pub(super) fn quad(ui: &FretTester, rect: Rect) -> (Color, BorderWidths, Option<
             paint.and_then(|id| list.quad_paint(id)),
         )),
         _ => None,
-    });
-    let Some(quad) = quad else {
+    })
+}
+
+#[track_caller]
+pub(super) fn quad(ui: &FretTester, rect: Rect) -> (Color, BorderWidths, Option<&QuadPaint>) {
+    let Some(quad) = quads(ui, rect).next() else {
         panic!("missing DrawList quad at {rect:?}");
     };
     quad

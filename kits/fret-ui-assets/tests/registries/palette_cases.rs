@@ -459,27 +459,23 @@ export component Fixture() {
         let scrub = keyed(&tester, key);
         let input = controller_part(&tester, scrub, "input");
         let fill = controller_part(&tester, scrub, "fill");
-        let [body, endpoint] = *tester.tree.children(fill) else {
-            panic!("range body and endpoint")
+        let [edge] = *tester.tree.children(fill) else {
+            panic!("expected a single progress edge")
         };
-        let fill_bounds = tester.tree.visual_bounds(body).unwrap();
-        let marker = tester.tree.visual_bounds(endpoint).unwrap();
-        assert_eq!(marker.width, 2.);
-        assert_eq!(marker.x + marker.width, fill_bounds.x + fill_bounds.width);
+        crate::craft_harness::assert_scrub_paint_order(&tester, fill, input);
+        let fill_bounds = tester.tree.visual_bounds(edge).unwrap();
         let input_bounds = tester.tree.visual_bounds(input).unwrap();
         assert!(
             fill_bounds.width >= input_bounds.width,
             "{label} is not fully filled"
         );
         assert_eq!(fill_bounds.height, 2.0);
-        assert_eq!(
-            fill_bounds.y + fill_bounds.height,
-            input_bounds.y + input_bounds.height
-        );
+        let inset = input_bounds.y + input_bounds.height - fill_bounds.y - fill_bounds.height;
+        assert_eq!(inset, 1.0, "resting edge must meet the inside of the border");
         for (dragging, surface) in [(false, "$surface.input"), (true, "$scrub.fill")] {
             tester
                 .tree
-                .set_pseudo_state(input, fret_core::PseudoState::DRAGGING, dragging);
+                .set_pseudo_state(scrub, fret_core::PseudoState::DRAGGING, dragging);
             tester.pump(Duration::ZERO).unwrap();
             let background = visual_qa::quad(&tester, input_bounds).0;
             let range = visual_qa::quad(&tester, fill_bounds).0;

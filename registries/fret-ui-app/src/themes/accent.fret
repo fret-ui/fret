@@ -1,11 +1,13 @@
 @fret(1)
 import { AppTokens } from "./light.fret"
 
-// Brands supply solid paints only. Marks and tracks use scheme-specific ink.
+// Brand buttons pair with white ink. Thin fills adapt to the scheme of their rail.
 export tokens AppAccentTokens {
     enabled: Bool = false
     accent {
         primary: Color = #171717
+        selected: Color = #101010
+        on_dark: Color = #E5E5E5
         hover: Color = #262626
         active: Color = #404040
     }
@@ -25,22 +27,31 @@ export fn solid_selection_hover() -> Color = use_brand() ? $AppAccentTokens.acce
 
 export fn solid_selection_active() -> Color = use_brand() ? $AppAccentTokens.accent.active : $AppTokens.accent.selection_active
 
+// Thin marks need a lighter brand shade against dark rails.
+export fn slider_fill() -> Color = use_brand() ? (
+    $AppTokens.surface.dark ? $AppAccentTokens.accent.on_dark : $AppAccentTokens.accent.primary
+) : $AppTokens.slider.fill
+
+export fn slider_thumb() -> Color = use_brand() && $AppTokens.surface.dark ? $AppTokens.surface.base : $AppTokens.slider.thumb
+
 export fn brand_fill() -> Color = use_brand() ? $AppAccentTokens.accent.primary : $AppTokens.accent.brand
 
-export fn solid_selected() -> Color = use_brand() ? $AppAccentTokens.accent.primary : $AppTokens.accent.solid_selected
+export fn solid_selected() -> Color = use_brand() ? $AppAccentTokens.accent.selected : $AppTokens.accent.solid_selected
 
-export fn solid_selected_edge() -> Color = use_brand() ? $AppTokens.surface.dark ? #FFFFFF : #000000 : $AppTokens.accent.selection_on_solid
+export fn solid_selected_edge() -> Color = use_brand() ? mix_color($AppAccentTokens.accent.primary, #FFFFFF, 0.54) : $AppTokens.accent.selection_on_solid
 
 export fn solid_ink() -> Color = use_brand() ? #FFFFFF : $AppTokens.text.on_accent
 
 export fn solid_selection_ink() -> Color = use_brand() ? #FFFFFF : $AppTokens.text.on_selection
 
-export fn solid_disabled_mix() -> Ratio = use_brand() ? ($AppTokens.surface.dark ? 0.5 : 0.08) : $AppTokens.control.disabled_fill_mix
+export fn solid_disabled_mix() -> Ratio = use_brand() ? ($AppTokens.surface.dark ? 0.16 : 0.08) : $AppTokens.control.disabled_fill_mix
 
 export theme accent_zinc for AppAccentTokens {
     enabled = true
     accent {
         primary = #6B6B75
+        selected = #5F5F69
+        on_dark = #D4D4D8
         hover = #71717A
         active = #65656F
     }
@@ -50,6 +61,8 @@ export theme accent_blue for AppAccentTokens {
     enabled = true
     accent {
         primary = #2563EB
+        selected = #1D53DF
+        on_dark = #60A5FA
         hover = #2868F2
         active = #245CDA
     }
@@ -59,6 +72,8 @@ export theme accent_rose for AppAccentTokens {
     enabled = true
     accent {
         primary = #D61B45
+        selected = #BF123C
+        on_dark = #FB7185
         hover = #E11D48
         active = #C91741
     }
@@ -68,6 +83,8 @@ export theme accent_amber for AppAccentTokens {
     enabled = true
     accent {
         primary = #AF5008
+        selected = #9D4705
+        on_dark = #F59E0B
         hover = #B95309
         active = #A54C08
     }
@@ -77,6 +94,8 @@ export theme accent_pine for AppAccentTokens {
     enabled = true
     accent {
         primary = #117964
+        selected = #0D6D59
+        on_dark = #34D399
         hover = #12816A
         active = #10725E
     }

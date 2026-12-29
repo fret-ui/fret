@@ -1,4 +1,4 @@
-//! Test-only package cache. The binary is unmodified ABI v1. Its companion
+//! Content-addressed example package cache. The binary is unmodified ABI v1. Its companion
 //! carries the source-only fields consumed by UiBlueprint::from_package_compilation.
 use std::{
     collections::{BTreeMap, HashMap},
@@ -29,7 +29,89 @@ fn field(hash: &mut Blake3Hasher, bytes: &[u8]) {
     hash.update(bytes);
 }
 
-fn identity() -> Option<(Key, PathBuf)> {
+struct Cache {
+    fingerprint: Key,
+    root: PathBuf,
+    // Keep an old executable's cache alive if another build starts concurrently.
+    _lease: fs::File,
+}
+
+fn hex(key: &Key) -> String {
+    use std::fmt::Write;
+    key.iter().fold(String::with_capacity(64), |mut s, byte| {
+        write!(s, "{byte:02x}").expect("writing to String");
+        s
+    })
+}
+
+fn cache_generation(parent: &Path, namespace: &str, fingerprint: Key) -> Option<Cache> {
+    let dir = parent.join(format!("fret-example-blueprints-{namespace}"));
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    if let Err(error) = builder.create(&dir)
+        && error.kind() != io::ErrorKind::AlreadyExists
+    {
+        return None;
+    }
+    let metadata = dir.symlink_metadata().ok()?;
+    if !metadata.is_dir() || dir.canonicalize().ok()? != dir {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o077 != 0 || metadata.uid() != env::home_dir()?.metadata().ok()?.uid()
+        {
+            return None;
+        }
+    }
+    let _guard = lock_entry(&dir.join("generations")).ok()?;
+    let root = dir.join(hex(&fingerprint));
+    fs::create_dir_all(&root).ok()?;
+    if root.canonicalize().ok()? != root {
+        return None;
+    }
+    let lease = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("lease"))
+        .ok()?;
+    lease.lock_shared().ok()?;
+    let probe = root.join(format!("write-{}", std::process::id()));
+    drop(fs::File::create_new(&probe).ok()?);
+    fs::remove_file(probe).ok()?;
+    for entry in fs::read_dir(&dir).ok()?.flatten() {
+        let old = entry.path();
+        let name = entry.file_name();
+        let bytes = name.as_encoded_bytes();
+        if old == root
+            || bytes.len() != 64
+            || !bytes.iter().all(u8::is_ascii_hexdigit)
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+        if let Ok(file) = fs::File::options().write(true).open(old.join("lease"))
+            && file.try_lock().is_ok()
+        {
+            drop(file);
+            let _ = fs::remove_dir_all(old);
+        }
+    }
+    Some(Cache {
+        fingerprint,
+        root,
+        _lease: lease,
+    })
+}
+
+fn identity() -> Option<Cache> {
     let exe = env::current_exe().ok()?.canonicalize().ok()?;
     let metadata = exe.metadata().ok()?;
     let modified = metadata
@@ -42,36 +124,49 @@ fn identity() -> Option<(Key, PathBuf)> {
     field(&mut hash, exe.as_os_str().as_encoded_bytes());
     hash.update(&metadata.len().to_le_bytes());
     hash.update(&modified.as_nanos().to_le_bytes());
-    let target = env::var_os("CARGO_TARGET_DIR")
+    let repository = super::repository().canonicalize().ok()?;
+    let fingerprint = hash.finalize();
+    let mut namespace = Blake3Hasher::new();
+    field(
+        &mut namespace,
+        env::home_dir()?.as_os_str().as_encoded_bytes(),
+    );
+    field(&mut namespace, repository.as_os_str().as_encoded_bytes());
+    // Cargo appends a build hash to test binaries. Keep the family stable on rebuild.
+    let stem = exe.file_stem()?.to_str()?;
+    let family = stem
+        .rsplit_once('-')
+        .filter(|(_, suffix)| suffix.len() == 16 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map_or(stem, |(name, _)| name);
+    field(&mut namespace, family.as_bytes());
+    let namespace = hex(&namespace.finalize());
+    let target = exe
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "target") || p.join("CACHEDIR.TAG").is_file());
+    env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            exe.ancestors()
-                .find(|p| {
-                    matches!(
-                        p.file_name().and_then(|s| s.to_str()),
-                        Some("debug" | "release")
-                    )
-                })
-                .and_then(Path::parent)
-                .map(Path::to_owned)
-        })
-        .or_else(|| {
-            exe.parent()
-                .filter(|p| {
-                    matches!(
-                        p.file_name().and_then(|s| s.to_str()),
-                        Some("examples" | "deps")
-                    )
-                })
-                .and_then(Path::parent)
-                .map(Path::to_owned)
-        })
-        .unwrap_or_else(env::temp_dir);
-    if target.canonicalize().ok()? == super::repository().canonicalize().ok()? {
-        return None;
-    }
-    Some((hash.finalize(), target.join("fret-test-blueprint-cache")))
+        .into_iter()
+        .chain(target.map(Path::to_owned))
+        .chain([env::temp_dir()])
+        .filter_map(|dir| dir.canonicalize().ok())
+        .filter(|dir| !dir.starts_with(&repository))
+        .find_map(|dir| cache_generation(&dir, &namespace, fingerprint))
+}
+
+#[test]
+fn cache_prunes_only_unused_generations_in_its_own_namespace() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let first = cache_generation(&parent, "first", [1; 32]).unwrap();
+    let old = first.root.clone();
+    let other = cache_generation(&parent, "second", [1; 32]).unwrap().root;
+    let current = cache_generation(&parent, "first", [2; 32]).unwrap();
+    assert!(old.exists());
+    drop(first);
+    let next = cache_generation(&parent, "first", [2; 32]).unwrap();
+    assert_eq!(next.root, current.root);
+    assert!(!old.exists());
+    assert!(other.exists());
 }
 
 pub(super) fn digest(files: &[File]) -> Key {
@@ -101,9 +196,9 @@ pub(super) fn compile(
     inputs: &[Key],
     tags: &[CustomTagSpec],
 ) -> Result<UiBlueprint> {
-    static IDENTITY: OnceLock<Option<(Key, PathBuf)>> = OnceLock::new();
+    static IDENTITY: OnceLock<Option<Cache>> = OnceLock::new();
     static RAM: OnceLock<Mutex<HashMap<Key, UiBlueprint>>> = OnceLock::new();
-    let Some((exe, root)) = IDENTITY.get_or_init(identity) else {
+    let Some(cache) = IDENTITY.get_or_init(identity) else {
         return Ok(UiBlueprint::from_package_files_with_tags(
             "host-example",
             files,
@@ -111,7 +206,7 @@ pub(super) fn compile(
         )?);
     };
     let names = host_tag_names(tags);
-    let key = key(exe, inputs, &names);
+    let key = key(&cache.fingerprint, inputs, &names);
     let ram = RAM.get_or_init(Default::default);
     let lookup = || {
         ram.lock()
@@ -122,12 +217,7 @@ pub(super) fn compile(
     if let Some(hit) = lookup() {
         return Ok(hit);
     }
-    use std::fmt::Write;
-    let mut hex = String::with_capacity(64);
-    for byte in key {
-        write!(hex, "{byte:02x}")?;
-    }
-    let path = root.join(hex).with_extension("fretb");
+    let path = cache.root.join(hex(&key)).with_extension("fretb");
     // Only serialize cold builds of this key. Closing the file also releases
     // the OS lock if a nextest process is killed mid-compile.
     let mut hit = load(&path, &key, &files);

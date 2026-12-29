@@ -547,17 +547,21 @@ impl DataStore {
         })
     }
 
+    /// Checks writer ownership before a controller updates individual leaves.
+    /// Retain exclusive store access through the updates.
+    pub fn can_commit_local(&mut self, path: PathId) -> bool {
+        self.reap_dropped_mounts();
+        self.origin(path) == Some(PathOrigin::Local)
+            && self.is_writable(path)
+            && self
+                .active_local_address(self.canonical_local_address(path, None))
+                .is_none()
+    }
+
     /// Commits a controller edit to a UI-local path as a single store operation.
     /// The receipt is also returned for a valid identical-value write.
     pub fn commit_local_value(&mut self, path: PathId, value: UiValue) -> Option<u64> {
-        self.reap_dropped_mounts();
-        if self.origin(path) != Some(PathOrigin::Local)
-            || !self.is_writable(path)
-            || self
-                .active_local_address(self.canonical_local_address(path, None))
-                .is_some()
-            || !self.can_set_value(path, &value)
-        {
+        if !self.can_commit_local(path) || !self.can_set_value(path, &value) {
             return None;
         }
         let changed = self.set(path, value.clone());

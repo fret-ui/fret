@@ -20,6 +20,19 @@
   - Replay `@anchor_to` flip/shift, viewport clamping, local-portal ancestor `scroll_view` clipping (`@portal_host(space: .local)` must never bleed over enclosing chrome/bars), outside press, Escape stacking, and trackpad momentum handoff.
   - **Single-turn live presentation (`T16`)**: Verify triggers (`value_label`, checked state, closed popups) repaint on Frame 1 under real `PlatformEffect::RequestRedraw` with `0ms` artificial timer advance (never masked by multi-step `step_headless` loops).
 
+## Wiring and evidence
+
+Before editing, trace one input through host data, controller capture, skin and brand resolution, final paint order and clipping, then presentation and wake. Include cancellation and the first idle frame. Never use `#[cfg(test)]` to change compile or asset cache behavior.
+
+Capture rest, hover, press and focus at both 0% and 100%, including independent brand overlays. Underline the intrinsic label inside its flexible cell, keep thumbs inside the clip without shrinking hit targets, and paint range feedback beneath digits with a bottom edge.
+
+Run four mandatory adversarial probes.
+
+1. Remove each optional part (including wide gamut) and repeat continuous drags. Count allocations and editor writes during moves and check canonical text on release and cancel.
+2. After finite motion settles, require 60 idle frames with unchanged `value_revision()` and `WakeDemand::Parked`. Check that telemetry leaves paint-only motion alone.
+3. Toggle ten times rapidly. Interrupt gestures with Escape and blur, then reopen and verify capture, modal scope and focus return.
+4. Check hue fidelity alongside contrast against actual adjacent surfaces. Cross brand and scheme independently and retain high-contrast overrides.
+
 ## Geometry, Focus & Visual States
 
 - **Concentric Radii & `@item_group`**: Use paint-domain `radius: .concentric` / `.parent_radius` (with optional mixed per-corner overrides) and logical edge-pair radii wherever rounded children nest inside rounded containers, and pure `@item_group` (`.first_item`/`.last_item`) on joined `ButtonGroup`/`ToggleGroup` strips so all 4 continuous outer rounded corners and first-item `.selected`/`.invalid`/High-Contrast `:focus_visible` indicators remain unclipped.

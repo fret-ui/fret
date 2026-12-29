@@ -1356,8 +1356,10 @@ impl Bindings {
 #[allow(dead_code)] pub const APPRADIUSTOKENS_RADIUS_XS: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(3, 13, "AppRadiusTokens.radius.xs");
 #[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_ACTIVE: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 0, "AppAccentTokens.accent.active");
 #[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_HOVER: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 1, "AppAccentTokens.accent.hover");
-#[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_PRIMARY: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 2, "AppAccentTokens.accent.primary");
-#[allow(dead_code)] pub const APPACCENTTOKENS_ENABLED: ::fret_data::TokenHandle<bool> = ::fret_data::TokenHandle::new(4, 3, "AppAccentTokens.enabled");
+#[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_ON_DARK: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 2, "AppAccentTokens.accent.on_dark");
+#[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_PRIMARY: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 3, "AppAccentTokens.accent.primary");
+#[allow(dead_code)] pub const APPACCENTTOKENS_ACCENT_SELECTED: ::fret_data::TokenHandle<::fret_render::Color> = ::fret_data::TokenHandle::new(4, 4, "AppAccentTokens.accent.selected");
+#[allow(dead_code)] pub const APPACCENTTOKENS_ENABLED: ::fret_data::TokenHandle<bool> = ::fret_data::TokenHandle::new(4, 5, "AppAccentTokens.enabled");
 #[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 0, "AppDensityTokens.control.height");
 #[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_LG: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 1, "AppDensityTokens.control.height_lg");
 #[allow(dead_code)] pub const APPDENSITYTOKENS_CONTROL_HEIGHT_MD: ::fret_data::TokenHandle<::fret_core::layout::Length> = ::fret_data::TokenHandle::new(5, 2, "AppDensityTokens.control.height_md");

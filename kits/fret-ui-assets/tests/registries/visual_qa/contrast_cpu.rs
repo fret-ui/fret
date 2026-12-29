@@ -270,7 +270,13 @@ export component Scene() {{
     }
 }
 
-const BRANDS: [&str; 5] = ["zinc", "blue", "rose", "amber", "pine"];
+// Compare the full horizontal profile. CPU antialiasing can round opposing
+// samples one channel step apart even on a pixel-aligned straight edge.
+fn symmetric_samples(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.into_iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1)
+}
+
+const BRANDS: [&str; 5] = ["blue", "zinc", "rose", "amber", "pine"];
 
 #[test]
 fn app_brand_slider_and_solid_button_contrast_on_both_schemes() {
@@ -281,11 +287,19 @@ fn app_brand_slider_and_solid_button_contrast_on_both_schemes() {
             let mut ui = mount(
                 "app",
                 &stack,
-                &["Slider", "Button", "ButtonGroup"],
+                &["Slider", "ProgressBar", "Button", "ButtonGroup"],
                 r#"
                 Slider(value: 50.0, w: 216dp)
+                ProgressBar(key: "meter", value: 50.0, label: "", show_value: false, w: 216dp)
                 Button(label: "Unavailable", disabled: true)
-                Button(label: "Selected", selected: true)
+                row(gap: 12dp) {
+                    Button(label: "Selected", selected: true)
+                    ButtonGroup {
+                        Button(label: "Cut")
+                        Button(label: "Copy")
+                        Button(label: "Paste")
+                    }
+                }
                 ButtonGroup {
                     Button(label: "Back")
                     Button(label: "Joined", selected: true)
@@ -305,12 +319,49 @@ fn app_brand_slider_and_solid_button_contrast_on_both_schemes() {
                 |x: f32, y: f32| image.pixel((x * SCALE) as u32, (y * SCALE) as u32).unwrap();
             let track = visual(&ui, crate::craft_harness::keyed(&ui, "slider_track"));
             let y = track.y + track.height / 2.;
-            let ratio = contrast_ratio(
-                sample(track.x + track.width * 0.25, y),
-                sample(track.x + track.width * 0.75, y),
+            let fill = sample(track.x + track.width * 0.25, y);
+            let rail = sample(track.x + track.width * 0.75, y);
+            let light = crate::craft_harness::pixel_luminance;
+            assert!(
+                contrast_ratio(fill, rail) >= 3.,
+                "{stack} slider {fill:?}/{rail:?}"
             );
-            assert!(ratio >= 3., "{stack} slider {ratio}");
-            for label in ["Unavailable", "Selected", "Joined"] {
+            assert_eq!(light(fill) > light(rail), theme == "dark", "{stack}");
+            let meter = visual(&ui, crate::craft_harness::keyed(&ui, "meter"));
+            let y = center(meter)[1];
+            let progress = sample(meter.x + meter.width * 0.25, y);
+            let unfilled = sample(meter.x + meter.width * 0.75, y);
+            assert!(symmetric_samples(progress, fill), "{stack} progress fill");
+            assert!(contrast_ratio(progress, unfilled) >= 3., "{stack} progress");
+            assert_eq!(
+                light(progress) > light(unfilled),
+                theme == "dark",
+                "{stack}"
+            );
+            for label in ["Copy", "Paste"] {
+                let button = only(
+                    &ui,
+                    Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
+                );
+                let b = visual(&ui, button);
+                let y = center(b)[1];
+                let seam = sample(b.x + 0.25, y);
+                let ground = sample(b.x + 2., y);
+                assert!(
+                    light(seam) > light(ground),
+                    "{stack} missing {label} divider"
+                );
+                assert!(
+                    symmetric_samples(sample(b.x + 1.25, y), ground),
+                    "{stack} wide {label} divider"
+                );
+            }
+            let thumb = visual(&ui, crate::craft_harness::keyed(&ui, "slider_thumb"));
+            let [tx, ty] = center(thumb);
+            assert!(contrast_ratio(sample(tx, ty), fill) >= 3., "{stack} thumb");
+            let mut primary = None;
+            let mut selected = None;
+            for label in ["Back", "Next", "Unavailable", "Selected", "Joined"] {
                 let button = only(
                     &ui,
                     Finder::Label(label).and(Finder::Role(SemanticsRole::Button)),
@@ -326,17 +377,39 @@ fn app_brand_slider_and_solid_button_contrast_on_both_schemes() {
                     "{stack} {label}: {ink:?} on {fill:?}"
                 );
                 let x = b.x + b.width / 2.;
-                if label != "Unavailable" {
-                    let edge = sample(x, b.y + 0.25);
-                    let outside = sample(x, b.y - 3.);
+                let page = sample(x, b.y - 3.);
+                assert!(
+                    contrast_ratio(fill, page) >= 3.,
+                    "{stack} {label} fill {fill:?} on {page:?}"
+                );
+                if matches!(label, "Back" | "Next") {
+                    assert_eq!(*primary.get_or_insert(fill), fill);
+                } else if label != "Unavailable" {
+                    assert_eq!(*selected.get_or_insert(fill), fill);
                     assert!(
-                        contrast_ratio(edge, outside) >= 3.,
-                        "{stack} {label} edge on surface"
+                        contrast_ratio(primary.unwrap(), fill) >= 1.12,
+                        "{stack} selected fill"
                     );
+                    let y = b.y + b.height * 0.5;
+                    let left = sample(b.x + 0.25, y);
+                    let right = sample(b.x + b.width - 0.25, y);
                     assert!(
-                        contrast_ratio(edge, fill) >= 3.,
-                        "{stack} {label}: {edge:?} on {fill:?}"
+                        symmetric_samples(left, right),
+                        "{stack} {label} asymmetric edges {left:?} {right:?}"
                     );
+                    assert_ne!(left, [0, 0, 0, 255]);
+                    assert!(
+                        contrast_ratio(left, fill) >= 3.,
+                        "{stack} {label} {left:?} on {fill:?}"
+                    );
+                    for inset in [0.75, 1.25, 1.75, 2.25, 2.75, 3.25] {
+                        let a = sample(b.x + inset, y);
+                        let b = sample(b.x + b.width - inset, y);
+                        assert!(
+                            symmetric_samples(a, b),
+                            "{stack} {label} inset {inset}: {a:?} {b:?}"
+                        );
+                    }
                 } else {
                     let mut best = 1.0_f32;
                     for py in ((b.y + 6.) * SCALE) as u32..((b.y + b.height - 6.) * SCALE) as u32 {

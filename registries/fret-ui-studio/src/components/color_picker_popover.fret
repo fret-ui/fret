@@ -17,7 +17,21 @@ export enum ColorReadout { Linear, Srgb, Hex }
 
 export enum ColorChannel { Hue, Saturation, Tone, Red, Green, Blue, Alpha, Exposure }
 
+// Native numeric editors synchronize on commit or cancellation of a plane or rail drag.
+export struct ColorChannelReadouts {
+    hue: Number
+    saturation: Number
+    chroma: Number
+    tone: Number
+    red: Number
+    green: Number
+    blue: Number
+    alpha: Number
+    ev: Number
+}
+
 export struct ColorPickerView {
+    editors: ColorChannelReadouts? = null
     open: Bool = false
     linear: Color? = null
     linear_rgba: (Number, Number, Number, Number) = (0.0, 0.0, 0.0, 1.0)
@@ -575,8 +589,8 @@ export component ColorPickerPopover(
                             w: 12dp,
                             h: 12dp,
                             anchor: .top_start,
-                            offset_x: view.plane_x - 6dp,
-                            offset_y: view.plane_y - 6dp,
+                            offset_x: clamp(0dp, view.plane_x - 6dp, 100% - 12dp),
+                            offset_y: clamp(0dp, view.plane_y - 6dp, 100% - 12dp),
                             skin: ColorMarkerSkin,
                             hit: .none,
                             a11y: .decorative,
@@ -621,7 +635,7 @@ export component ColorPickerPopover(
                             frame(
                                 w: 12dp,
                                 h: 12dp,
-                                offset_x: view.hue_x - 6dp,
+                                offset_x: clamp(0dp, view.hue_x - 6dp, 100% - 12dp),
                                 anchor: .top_start,
                                 skin: ColorMarkerSkin,
                                 hit: .none,
@@ -660,7 +674,7 @@ export component ColorPickerPopover(
                             frame(
                                 w: 12dp,
                                 h: 12dp,
-                                offset_x: view.alpha_x - 6dp,
+                                offset_x: clamp(0dp, view.alpha_x - 6dp, 100% - 12dp),
                                 anchor: .top_start,
                                 skin: ColorMarkerSkin,
                                 hit: .none,
@@ -698,7 +712,7 @@ export component ColorPickerPopover(
                             frame(
                                 w: 12dp,
                                 h: 12dp,
-                                offset_x: view.ev_x - 6dp,
+                                offset_x: clamp(0dp, view.ev_x - 6dp, 100% - 12dp),
                                 anchor: .top_start,
                                 skin: ColorMarkerSkin,
                                 hit: .none,
@@ -771,7 +785,7 @@ export component ColorPickerPopover(
                                 label: "H",
                                 accessible_name: t("fret-ui-studio-hue-degrees"),
                                 channel: .Hue,
-                                value: view.hue,
+                                value: view.editors?.hue ?? view.hue,
                                 maximum: 360.0,
                                 step: 1.0,
                                 disabled: disabled,
@@ -786,7 +800,7 @@ export component ColorPickerPopover(
                                 label: "S",
                                 accessible_name: t("fret-ui-studio-saturation"),
                                 channel: .Saturation,
-                                value: view.saturation,
+                                value: view.editors?.saturation ?? view.saturation,
                                 disabled: disabled,
                                 read_only: read_only,
                             ) {
@@ -801,7 +815,7 @@ export component ColorPickerPopover(
                                     "fret-ui-studio-lightness",
                                 ) : t("fret-ui-studio-value"),
                                 channel: .Tone,
-                                value: view.tone,
+                                value: view.editors?.tone ?? view.tone,
                                 disabled: disabled,
                                 read_only: read_only,
                             ) {
@@ -814,7 +828,7 @@ export component ColorPickerPopover(
                                 label: "R",
                                 accessible_name: t("fret-ui-studio-red"),
                                 channel: .Red,
-                                value: view.red,
+                                value: view.editors?.red ?? view.red,
                                 maximum: hdr ? null : 1.0,
                                 soft_min: 0.0,
                                 soft_max: 1.0,
@@ -830,7 +844,7 @@ export component ColorPickerPopover(
                                 label: "G",
                                 accessible_name: t("fret-ui-studio-green"),
                                 channel: .Green,
-                                value: view.green,
+                                value: view.editors?.green ?? view.green,
                                 maximum: hdr ? null : 1.0,
                                 soft_min: 0.0,
                                 soft_max: 1.0,
@@ -846,7 +860,7 @@ export component ColorPickerPopover(
                                 label: "B",
                                 accessible_name: t("fret-ui-studio-blue"),
                                 channel: .Blue,
-                                value: view.blue,
+                                value: view.editors?.blue ?? view.blue,
                                 maximum: hdr ? null : 1.0,
                                 soft_min: 0.0,
                                 soft_max: 1.0,
@@ -864,7 +878,7 @@ export component ColorPickerPopover(
                                 label: "A",
                                 accessible_name: opacity_label,
                                 channel: .Alpha,
-                                value: view.alpha,
+                                value: view.editors?.alpha ?? view.alpha,
                                 disabled: disabled,
                                 read_only: read_only,
                             ) {
@@ -879,7 +893,7 @@ export component ColorPickerPopover(
                                 label: "EV",
                                 accessible_name: t("fret-ui-studio-exposure-stops"),
                                 channel: .Exposure,
-                                value: view.ev,
+                                value: view.editors?.ev ?? view.ev,
                                 minimum: null,
                                 maximum: null,
                                 soft_min: view.ev_min,

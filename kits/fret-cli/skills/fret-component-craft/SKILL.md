@@ -16,6 +16,12 @@ Load only the reference sheets that apply to the component family you are touchi
 - **[app-nova-polish.md](references/app-nova-polish.md)**: `@fret_ui/app` visual and interaction constitution aligned with **`shadcn/ui` Nova** (density scale, horizontal padding restraint, banned mechanical pressed/selected chrome, modern `Command` anatomy, translucent scrims, `ring-1` elevation, `.concentric` radii, `@item_group` strips, and High Contrast fallbacks).
 - **[studio-game-polish.md](references/studio-game-polish.md)**: `@fret_ui/studio` DCC workbench craft (tabular numerals, unbroken 1px gutter dividers, `fill viewport` explicit `@wire`, scrub/gizmo precision, resting resize handles, OKLCH/HDR color seam) and `@fret_ui/game` 120/240 Hz AAA HUD craft (`0 B` retained projection, multi-seat gamepad/touch isolation, noisy-3D legibility, zero-trust Mod masks).
 
+## Before authoring or polishing
+
+Record the five-layer wiring ledger for each interaction. Trace Host/DataStore → headless controller → .fret topology, skin and `brand::*` → core layout, paint, clip and stacking order → host runtime, wake demand and hot path. Name the owner and observable result at every handoff.
+
+Use the [craft checklist](references/craft-checklist.md) for the four mandatory probes and interactive endpoint captures. Reject visual shortcuts that only work at rest. Keep compile and asset caches on identical live and test paths.
+
 ## 6-Step Component Polish & Rewrite Loop
 
 1. **Identify the Aesthetic Tier & Sibling Scope.** Classify the target into `@fret_ui/app` (Nova), `@fret_ui/studio` (Precision Workbench), or `@fret_ui/game` (120/240 Hz HUD). Never mix aesthetic idioms across tiers (for example, do not stamp DCC heavy borders onto App Nova controls, or slow popups onto 120 Hz HUD readouts). List every sibling component that shares the same skin, token, or interaction pattern so defects are swept horizontally in one pass.

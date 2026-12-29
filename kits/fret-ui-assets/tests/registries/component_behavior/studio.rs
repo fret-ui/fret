@@ -904,30 +904,30 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
         ui.pump_until_settled().unwrap();
         let fill = crate::package_fixtures::endpoint(&ui, "fill");
         let stack = ui.tree.parent(fill).unwrap();
-        assert_eq!(ui.tree.children(stack).last(), Some(&fill));
         let bar = ui.tree.bounds(fill).unwrap();
         let track = ui.tree.bounds(stack).unwrap();
         let palette = registry_palette("studio", theme);
-        let [body, endpoint] = *ui.tree.children(fill) else {
-            panic!("range body and endpoint")
-        };
-        let marker = ui.tree.bounds(endpoint).unwrap();
-        assert_eq!(marker.width, 2.);
-        assert_eq!(marker.x + marker.width, bar.x + bar.width);
-        assert_eq!(marker.height, track.height);
+        let (&edge, body) = ui.tree.children(fill).split_last().unwrap();
+        let marker = ui.tree.bounds(edge).unwrap();
+        assert_eq!(marker.height, 2.);
+        assert_eq!(marker.width, bar.width);
+        let clearance = track.y + track.height - marker.y - marker.height;
+        assert_eq!(clearance, 0., "the joined edge must meet its inner frame");
         assert_eq!(
-            ui.tree.style(endpoint).unwrap().background,
+            ui.tree.style(edge).unwrap().background,
             palette("$scrub.range")
         );
-        let opacity = ui.tree.style(body).unwrap().opacity;
         if theme == "high-contrast" {
-            assert_eq!(ui.tree.bounds(body).unwrap().height, 2.);
-            assert_eq!(opacity, 1.);
+            assert!(body.is_empty());
         } else {
-            assert_eq!(ui.tree.bounds(body).unwrap().height, track.height);
+            assert_eq!(body.len(), 1);
+            let opacity = ui.tree.style(body[0]).unwrap().opacity;
+            assert_eq!(ui.tree.bounds(body[0]).unwrap().height, track.height);
             assert!(opacity > 0. && opacity < 0.1);
         }
         let input = only(&ui, Finder::Role(SemanticsRole::SpinButton));
+        crate::craft_harness::assert_scrub_paint_order(&ui, fill, input);
+        assert_eq!(ui.tree.style(input).unwrap().background.a, 0.);
         for editing in [false, true] {
             if editing {
                 ui.click(&Finder::Id(input), true).unwrap();
@@ -939,14 +939,22 @@ WorkbenchInspector(model: {groups: [{id: 1u64, label: "Display", fields: [
                 .capture(&ui)
                 .unwrap()
                 .image;
+            crate::craft_harness::save_fixture_capture(
+                &image,
+                &format!("scrub-{theme}-{editing}.png"),
+            );
+            let marker = ui.tree.visual_bounds(edge).unwrap();
             let sample = |dx: f32| {
                 pixel_luminance(
                     image
-                        .pixel((marker.x + dx) as u32, (marker.y + 6.) as u32)
+                        .pixel(
+                            (marker.x + marker.width + dx) as u32,
+                            (marker.y + 1.) as u32,
+                        )
                         .unwrap(),
                 )
             };
-            for dx in [0., 1.] {
+            for dx in [-5., -4.] {
                 assert!(
                     contrast_ratio(sample(dx), sample(4.)) >= 3.,
                     "{theme} editing={editing} {marker:?}"

@@ -582,7 +582,10 @@ pub(super) fn secret_editor_text_changed(
     previous_hash: Option<u64>,
 ) -> (u64, bool) {
     let hash = fret_loader::blake3_64(text.as_bytes());
-    if previous_hash == Some(hash) {
+    // Selectable labels share editor storage. A staged readback can replace the
+    // draft after publication without advancing the last accepted hash. Compare
+    // the live display bytes so an A -> B -> A sequence also restores A.
+    if previous_hash == Some(hash) && !tree.is_text_selectable(node) {
         return (hash, false);
     }
     let current = tree

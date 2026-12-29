@@ -596,14 +596,30 @@ export(package) component PressButton(
         when joined {
             radius: 0dp
             box_shadow: null
-            border_bottom_width: 0px
-            border_end_width: 0px
-            border_top_width: joined_orientation == .Vertical ? 1px : 0px
-            border_start_width: joined_orientation == .Horizontal ? 1px : 0px
+            // Inset strokes start inside the border. Reserve the same inset on
+            // every side so the shared seam cannot widen a selected edge.
+            border_bottom_width: variant == .Solid ? 1px : 0px
+            border_end_width: variant == .Solid ? 1px : 0px
+            border_top_width: variant == .Solid || joined_orientation == .Vertical ? 1px : 0px
+            border_start_width: variant == .Solid || joined_orientation == .Horizontal ? 1px : 0px
             when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
             when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
+            when variant == .Solid && !.selected && !.high_contrast {
+                when joined_orientation == .Horizontal {
+                    border_start_color: with_alpha(brand::solid_ink(), 0.24)
+                }
+                when joined_orientation == .Vertical {
+                    border_top_color: with_alpha(brand::solid_ink(), 0.24)
+                }
+            }
+            when .hover { z_index: 1 }
             when .selected {
-                box_shadow: { inset: true, spread: 2px, color: joined_selected_stroke(variant) }
+                z_index: 2
+                box_shadow: {
+                    inset: true,
+                    spread: variant == .Solid ? 1px : 2px,
+                    color: joined_selected_stroke(variant),
+                }
             }
             when .invalid {
                 box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger }
@@ -618,7 +634,7 @@ export(package) component PressButton(
                 box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
             }
             when .focus_visible {
-                z_index: 2
+                z_index: 3
                 when filled_variant {
                     outline: null
                     when .invalid {
@@ -720,14 +736,30 @@ export component HoldButton(
         when joined {
             radius: 0dp
             box_shadow: null
-            border_bottom_width: 0px
-            border_end_width: 0px
-            border_top_width: joined_orientation == .Vertical ? 1px : 0px
-            border_start_width: joined_orientation == .Horizontal ? 1px : 0px
+            // Inset strokes start inside the border. Reserve the same inset on
+            // every side so the shared seam cannot widen a selected edge.
+            border_bottom_width: variant == .Solid ? 1px : 0px
+            border_end_width: variant == .Solid ? 1px : 0px
+            border_top_width: variant == .Solid || joined_orientation == .Vertical ? 1px : 0px
+            border_start_width: variant == .Solid || joined_orientation == .Horizontal ? 1px : 0px
             when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
             when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
+            when variant == .Solid && !.selected && !.high_contrast {
+                when joined_orientation == .Horizontal {
+                    border_start_color: with_alpha(brand::solid_ink(), 0.24)
+                }
+                when joined_orientation == .Vertical {
+                    border_top_color: with_alpha(brand::solid_ink(), 0.24)
+                }
+            }
+            when .hover { z_index: 1 }
             when .selected {
-                box_shadow: { inset: true, spread: 2px, color: joined_selected_stroke(variant) }
+                z_index: 2
+                box_shadow: {
+                    inset: true,
+                    spread: variant == .Solid ? 1px : 2px,
+                    color: joined_selected_stroke(variant),
+                }
             }
             when .invalid {
                 box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger }
@@ -742,7 +774,7 @@ export component HoldButton(
                 box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
             }
             when .focus_visible {
-                z_index: 2
+                z_index: 3
                 when filled_variant {
                     outline: null
                     when .invalid {
@@ -859,6 +891,11 @@ export component Button(
         ...root,
     ) as export part surface: Skin<Layout, Paint, Typography> {
         provide inside_button_wrapper: true
+        when joined_orientation != null {
+            when .hover { z_index: 1 }
+            when selected { z_index: 2 }
+            when .focus_visible_within { z_index: 3 }
+        }
         when joined_orientation == .Horizontal { margin_start: -1px }
         when joined_orientation == .Vertical { margin_top: -1px }
         if hold_ms == null {

@@ -951,3 +951,203 @@ fn mounted_hdr_picker_routes_per_target_channels_and_retires_stale_gestures() {
         expected
     );
 }
+
+#[test]
+fn studio_drag_keeps_markers_inside_tracks_and_editors_stable() {
+    for wide in [false, true] {
+        drag_picker(wide);
+    }
+}
+
+fn drag_picker(wide: bool) {
+    use crate::craft_harness::{capture_fixture, required_bounds};
+    let mut ui = mount(
+        COLOR_PICKER_IMPORTS,
+        if wide {
+            r#"
+studio::ColorPickerPopoverRoot(open <=> open, picker_view <=> picker_view, hdr: true,
+    swatches <=> swatches, hex <=> hex)
+"#
+        } else {
+            r#"
+studio::ColorPickerPopover(open <=> open, picker_view <=> picker_view, hdr: true,
+    swatches <=> swatches, hex <=> hex)
+"#
+        },
+        DataStore::new(),
+        (380., if wide { 920. } else { 540. }),
+    );
+    let surface = ui.root();
+    let root = node(&ui, "color-picker-controls");
+    let mut picker = ui
+        .with_mount(|tree, store, _, mount| {
+            let mut color = ColorPicker::new(Color::from_srgb8(126, 48, 204, 255)).unwrap();
+            color.set_oklch(wide);
+            color.set_reference_background(Some(Color::from_srgb8(255, 255, 255, 255)));
+            let mut picker =
+                ColorPickerController::attach(tree, store, mount, root, color).unwrap();
+            picker.open(tree, store).unwrap();
+            picker
+        })
+        .unwrap();
+    let trigger = labelled(&ui, "Color");
+    click(&mut ui, trigger);
+    pump(&mut ui);
+    if !wide {
+        capture_fixture(&mut ui, "studio-picker-opaque.png");
+    }
+    let mount = ui.mounted().unwrap();
+    let editors: Vec<_> = mount
+        .live_nodes()
+        .filter(|&id| {
+            ui.tree.text_edit(id).is_some()
+                && matches!(mount.part(id), Some("input" | "hex"))
+                && ui.tree.is_available(id)
+        })
+        .collect();
+    assert!(
+        editors.len() >= 7,
+        "expected hex and numeric editors: {editors:?}"
+    );
+    let drafts = |ui: &FretTester| {
+        editors
+            .iter()
+            .map(|&id| ui.tree.text_edit(id).unwrap().draft().to_owned())
+            .collect::<Vec<_>>()
+    };
+    for part in ["plane", "hue_track", "alpha_track", "exposure_track"] {
+        let mount = ui.mounted().unwrap();
+        let track = mount
+            .live_nodes()
+            .find(|&id| mount.part(id) == Some(part))
+            .unwrap();
+        let bounds = required_bounds(&ui, track);
+        let container = if wide && part == "plane" {
+            ui.tree.children(track)[0]
+        } else if part == "hue_track" {
+            ui.tree.parent(track).unwrap()
+        } else {
+            track
+        };
+        let marker = *ui
+            .tree
+            .children(container)
+            .iter()
+            .find(|&&id| {
+                ui.tree
+                    .visual_bounds(id)
+                    .is_some_and(|b| b.width == 12. && b.height == 12.)
+            })
+            .unwrap_or_else(|| panic!("missing {part} marker"));
+        let point = |fraction: f32| {
+            [
+                bounds.x + bounds.width * fraction,
+                bounds.y + bounds.height * if part == "plane" { fraction } else { 0.5 },
+            ]
+        };
+        let before = drafts(&ui);
+        let mut last = point(0.4);
+        for index in 0..=21 {
+            let fraction = (index as f32 - 1.) / 19.;
+            let pos = point(if index == 0 { 0.4 } else { fraction.min(1.) });
+            let phase = match index {
+                0 => PointerPhase::Down(PointerButton::Primary),
+                21 => PointerPhase::Up(PointerButton::Primary),
+                _ => PointerPhase::Move([pos[0] - last[0], pos[1] - last[1]]),
+            };
+            last = pos;
+            let event = phase.at(PointerId::Mouse, pos);
+            let mut response = ui.dispatch(event.clone());
+            picker
+                .handle_input(&mut ui.tree, &mut ui.store, surface, &event, &mut response)
+                .unwrap();
+            ui.pump(std::time::Duration::from_millis(16)).unwrap();
+            if index < 21 {
+                assert_eq!(drafts(&ui), before, "{part}/{index}");
+                assert!(ui.tree.pointer_capture(PointerId::Mouse).is_some());
+            }
+            if wide {
+                let plane = node(&ui, "color-picker-sv");
+                assert_eq!(
+                    ui.tree.semantic_node(plane).unwrap().label.as_deref(),
+                    Some("OKLCH"),
+                    "{part}/{index}"
+                );
+                let report = picker.picker().wide_view().contrast().unwrap();
+                let mount = ui.mounted().unwrap();
+                let port = |name: &str| {
+                    let path = mount
+                        .write_binding(root, name)
+                        .map(|b| b.path)
+                        .or_else(|| mount.binding_path(root, name))
+                        .unwrap();
+                    ui.store.public_value(path).unwrap().as_object().unwrap()
+                };
+                let view = port("picker-view");
+                let projection = port("wide-view");
+                for key in ["linear", "linear_rgba", "ev"] {
+                    assert_eq!(view[key], projection[key], "{part}/{index}: {key}");
+                }
+                assert_eq!(projection["active"].as_bool(), Some(true));
+                assert_eq!(
+                    projection["wcag"].as_f64(),
+                    Some(report.wcag_ratio),
+                    "{part}/{index}"
+                );
+                assert_eq!(
+                    projection["apca"].as_f64(),
+                    Some(report.apca_lc),
+                    "{part}/{index}"
+                );
+                assert_eq!(
+                    ui.store.evaluation_faults(),
+                    Default::default(),
+                    "{part}/{index}"
+                );
+                for metric in [
+                    format!("WCAG {:.2}:1", report.wcag_ratio),
+                    format!(
+                        "APCA {}{:.1} Lc",
+                        if report.apca_lc > 0. { "+" } else { "" },
+                        report.apca_lc
+                    ),
+                ] {
+                    assert!(
+                        ui.mounted().unwrap().live_nodes().any(|n| ui
+                            .tree
+                            .eligibility(n)
+                            .is_painted()
+                            && ui
+                                .tree
+                                .text_content(n)
+                                .is_some_and(|t| t.as_str() == metric)),
+                        "{part}/{index}: {metric} got {:?}",
+                        ui.mounted()
+                            .unwrap()
+                            .live_nodes()
+                            .filter_map(|n| ui.tree.text_content(n).map(|t| t.as_str().to_owned()))
+                            .filter(|s| s.starts_with("WCAG") || s.starts_with("APCA"))
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+            // The gamut warnings above the tracks can wrap during HDR preview.
+            let bounds = required_bounds(&ui, track);
+            let m = required_bounds(&ui, marker);
+            assert!(
+                m.x >= bounds.x
+                    && m.y >= bounds.y
+                    && m.x + m.width <= bounds.x + bounds.width
+                    && m.y + m.height <= bounds.y + bounds.height,
+                "{part}/{index}: {m:?} outside {bounds:?}"
+            );
+            if index == 1 || index == 20 {
+                assert!(
+                    (m.x - bounds.x - fraction * (bounds.width - m.width)).abs() <= 1.,
+                    "{part}/{index}: {m:?} vs {bounds:?}"
+                );
+            }
+        }
+        assert!(ui.tree.pointer_capture(PointerId::Mouse).is_none());
+    }
+}

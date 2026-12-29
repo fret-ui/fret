@@ -79,6 +79,10 @@ impl Skin {
     }
 
     fn with_source(source: &str) -> Self {
+        Self::with_tags(source, TAGS)
+    }
+
+    fn with_tags(source: &str, tags: &[fret_data::patch::CustomTagSpec]) -> Self {
         let mut tree = UiTree::new();
         let mut store = DataStore::new();
         let material = store.path("ink_material");
@@ -94,9 +98,9 @@ impl Skin {
         );
         let blocked = store.path("blocked");
         assert!(store.set(blocked, false.into()));
-        let mount = parse_blueprint_with_tags(source, TAGS)
+        let mount = parse_blueprint_with_tags(source, tags)
             .unwrap()
-            .compile(TAGS)
+            .compile(tags)
             .unwrap()
             .mount_with_admission(
                 &mut tree,

@@ -14,8 +14,7 @@ export theme pine_light for AppTokens {
         pressed = #DBE5DD
     }
     slider {
-        track = #758478
-        fill = #063328
+        track = #D3DDD3
     }
     text {
         primary = #111914

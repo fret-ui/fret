@@ -105,7 +105,9 @@ export component StudioShowcase() {
         col(w: .fill, h: 1fr, pad: 8dp) {
             StudioGallery()
         }
-        GalleryCommandPalette()
+        col(key: "gallery_command_palette", display: .contents) {
+            GalleryCommandPalette()
+        }
     }
 }
 
@@ -248,6 +250,8 @@ export component DualShowcase() {
                 }
             }
         }
-        GalleryCommandPalette()
+        col(key: "gallery_command_palette", display: .contents) {
+            GalleryCommandPalette()
+        }
     }
 }

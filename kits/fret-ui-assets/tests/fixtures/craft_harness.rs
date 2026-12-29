@@ -446,6 +446,43 @@ pub fn paint_commands(ui: &FretTester) -> impl Iterator<Item = (&DrawCmd, Affine
     })
 }
 
+/// Compare the resolved progress edge with the first visible digit in the same field.
+#[track_caller]
+pub fn assert_scrub_paint_order(ui: &FretTester, fill: NodeId, input: NodeId) {
+    let track = ui.tree.parent(fill).unwrap();
+    assert_eq!(ui.tree.children(track), &[fill, input]);
+    let edge = required_bounds(ui, *ui.tree.children(fill).last().unwrap());
+    let editor = required_bounds(ui, input);
+    assert_eq!(edge.height, 2.);
+    let mut painted = false;
+    for (cmd, world) in paint_commands(ui) {
+        match cmd {
+            DrawCmd::SdfQuad { bounds, fill, .. }
+                if world.bounds(*bounds) == edge && fill.a > 0. =>
+            {
+                painted = true
+            }
+            DrawCmd::GlyphRun {
+                source: GlyphRunSource::Text { start, count },
+                ..
+            } => {
+                for glyph in &ui.draw_list().glyphs()[*start as usize..(*start + *count) as usize] {
+                    let [x, y] = world.point([glyph.x, glyph.y]);
+                    if editor.contains(x, y) {
+                        assert!(
+                            painted && y < edge.y,
+                            "edge {edge:?} must precede digits in {editor:?}"
+                        );
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("no numeric glyphs in {editor:?}");
+}
+
 pub fn text_glyphs(ui: &FretTester) -> impl Iterator<Item = (Color, PositionedGlyph)> {
     text_glyphs_with_clip(ui).map(|(color, glyph, _)| (color, glyph))
 }
