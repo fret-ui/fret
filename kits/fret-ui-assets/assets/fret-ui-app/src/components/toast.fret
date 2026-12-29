@@ -188,8 +188,13 @@ component ToastPanel(
             }
         }
         col(w: 1fr, gap: $AppTokens.space.xs) as export part content: Skin<Paint, Typography> {
-            text &title(title, color: toast_ink(tone), font_weight: 600, selectable: false)
-                as export part title: Skin<Paint, Typography>
+            text &title(
+                title,
+                color: toast_ink(tone),
+                font_weight: 600,
+                overflow_wrap: .anywhere,
+                selectable: false,
+            ) as export part title: Skin<Paint, Typography>
             col &message(w: 100%, gap: $AppTokens.space.xs) {
                 slot body
             }

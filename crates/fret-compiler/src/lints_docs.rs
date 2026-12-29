@@ -219,6 +219,18 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo() {\n    row(w: .fit) { frame(w: 32dp) }\n}",
                 fix: "Give the child an intrinsic minimum or bound the parent.",
             },
+            "unbounded_fr_in_intrinsic_flex" => LintExplanation {
+                rationale: "A fractional or .fill child on an intrinsic flex main axis projects to flex-basis: 0px and min-size: 0px, causing the child to collapse or under-measure its content.",
+                bad: "@fret(1)\nexport component Demo() {\n    col { row { col(w: 1fr) { text(\"$84,120\") } } }\n}",
+                good: "@fret(1)\nexport component Demo() {\n    col { row(w: 100%) { col(w: 1fr, overflow: .clip) { text(\"$84,120\") } } }\n}",
+                fix: "Give the parent flex container a definite or stretched main-axis size (for example w: 100%, w: .fill, or align_x: .stretch on the enclosing col), or use flex_fit(1) to keep the child's intrinsic minimum size.",
+            },
+            "unclipped_fr_text_overflow" => LintExplanation {
+                rationale: "A main-axis fractional flex item without a positive clamp minimum can shrink below unbreakable text width, allowing unclipped text to paint past its column bounds.",
+                bad: "@fret(1)\nexport component Demo() {\n    row(w: 100%) { col(w: 1fr) { text(\"$84,120\") } }\n}",
+                good: "@fret(1)\nexport component Demo() {\n    row(w: 100%) { col(w: 1fr) { text(\"$84,120\", truncate: true) } }\n}",
+                fix: "Enable truncate: true or overflow_wrap: .anywhere on the text, add overflow: .clip (or overflow_x: .clip) on the fractional container, add a positive min bound with clamp(min, 1fr, .unbounded), or use w: flex_fit(1).",
+            },
             "truncate_with_inline_margin" => LintExplanation {
                 rationale: "Inline margins can consume the space required for ellipsis.",
                 bad: "@fret(1)\nexport component Demo() {\n    text(title, truncate: true, margin_x: 8dp)\n}",

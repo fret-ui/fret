@@ -279,7 +279,7 @@ export component RenderingPrimitives() {
             col(skin: StudyPanel) {
                 text("Foreground effects", font_weight: 600, selectable: false)
                 row(w: .fill, gap: 12px) {
-                    col(w: 1fr, align_x: .center, gap: 3px) {
+                    col(w: 1fr, align_x: .center, gap: 3px, overflow_wrap: .anywhere) {
                         stack(
                             w: .fill,
                             h: 64px,
@@ -301,7 +301,7 @@ export component RenderingPrimitives() {
                             selectable: false,
                         )
                     }
-                    col(w: 1fr, align_x: .center, gap: 3px) {
+                    col(w: 1fr, align_x: .center, gap: 3px, overflow_wrap: .anywhere) {
                         stack(
                             w: .fill,
                             h: 64px,

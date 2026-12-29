@@ -169,7 +169,7 @@ export component DockTabBar(
                                 }
                                 text(
                                     tab.label,
-                                    w: clamp(0dp, 1fr, .unbounded),
+                                    w: flex_fit(1),
                                     overflow: .clip,
                                     font_weight: 500,
                                     max_lines: 1,

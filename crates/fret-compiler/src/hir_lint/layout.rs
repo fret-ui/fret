@@ -1,6 +1,7 @@
 //! Parent sizing and accessibility facts propagated through control-flow blocks.
 use super::*;
 use crate::{LintLevel, lint_facts::builtin_role};
+use fr_layout::{Axis, CallSiteFr, ContextEnv, EvalEnvs, FrContext, ParamEnv};
 use fret_loader::schema::AuthoringSchema;
 
 #[derive(Default, Clone, Copy)]
@@ -18,6 +19,8 @@ pub(super) struct Context {
     parent: bool,
     pub(super) inline: bool,
     stretch: bool,
+    fr: FrContext,
+    caller_parent_fr: FrContext,
     pub(super) caller: Option<NodeId>,
     pub(super) ink: Option<usize>,
     pub(super) fill: Option<Block>,
@@ -94,6 +97,10 @@ impl Walk<'_> {
         let auto_row =
             tag == "row" && sizes[0].is_none() && !parent.stretch && parent.parent && !spread;
         let implicit = !spread;
+        let original = sema::nominal_name(b, node.tag).unwrap_or_default();
+        let callee = u
+            .resolve(self.owner.file, &original)
+            .and_then(|s| u.component_contract(s.owner));
         if implicit
             && parent.scroll_ancestor
             && sema::nominal_name(b, node.tag).as_deref() == Some("scroll_view")
@@ -199,16 +206,53 @@ impl Walk<'_> {
                 "this control repeats the interactive accessibility role of its wrapper",
             );
         }
-        let original = sema::nominal_name(b, node.tag).unwrap_or_default();
-        let callee = u
-            .resolve(self.owner.file, &original)
-            .and_then(|s| u.component_contract(s.owner));
         if tag == "scroll_view"
             && let Some(c) = u.resolve(self.owner.file, &original)
-            && let Some(pos) = slot_placement(u, c.owner, "", None, 0)
+            && let Some(pos) = slot_placement(u, c.owner, "", None, None, self.lut, resolver, 0)
         {
             scroll = pos.scroll;
         }
+        let empty_env = ParamEnv::new();
+        let parent_contexts = parent
+            .fr
+            .context_scope
+            .and_then(|idx| self.contexts.get(idx))
+            .cloned()
+            .unwrap_or_default();
+        let empty_owner_envs = EvalEnvs {
+            params: BTreeMap::new(),
+            contexts: parent_contexts.clone(),
+        };
+        let resolved =
+            fr_layout::resolve_effective_root(u, self.owner, b, node, &empty_env, &parent_contexts);
+        let parent_resolved = parent
+            .fr
+            .layout_parent_node
+            .and_then(|pid| b.nodes().get(pid))
+            .map(|pnode| {
+                fr_layout::resolve_effective_root(
+                    u,
+                    self.owner,
+                    b,
+                    pnode,
+                    &empty_env,
+                    &parent_contexts,
+                )
+            });
+        let summary = fr_layout::analyze_node_layout(
+            resolved.root_owner,
+            resolved.root_b,
+            resolved.root_node,
+            &resolved.tag,
+            &resolved.styles,
+            resolved.spread_axis,
+            &resolved.env,
+            &parent.fr,
+            parent_resolved.as_ref().map(|r| &r.styles),
+            scroll,
+            self.lut,
+            resolver,
+        );
         let control = callee
             .and_then(|c| c.wraps.as_ref())
             .and_then(|w| Controller::for_tag(&w.path))
@@ -389,7 +433,7 @@ impl Walk<'_> {
                 "center the label or icon vertically with align_y: .center",
             );
         }
-        if implicit
+        let empty_stretch_base = implicit
             && matches!(tag, "row" | "col" | "box" | "frame" | "spacer")
             && callee.is_none()
             && !sema::component::node_body_block(b, node)
@@ -406,24 +450,196 @@ impl Walk<'_> {
                                 )
                         )
                     })
-                })
-            && parent
-                .fits
-                .into_iter()
-                .zip(sizes)
-                .enumerate()
-                .any(|(i, (fit, size))| {
-                    (fit || i == 0 && tag == "spacer" && parent.auto_row)
-                        && size.is_some_and(|x| x.variants().any(stretch))
-                        && (tag == "spacer" || !sibling_support(b, parent))
-                })
+                });
+        let mut empty_stretch_axes = [false; 2];
+        for (i, slot) in empty_stretch_axes.iter_mut().enumerate() {
+            let (fit, size) = if i == 0 {
+                (parent.fits[0], sizes[0])
+            } else {
+                (parent.fits[1], sizes[1])
+            };
+            *slot = empty_stretch_base
+                && (fit || i == 0 && tag == "spacer" && parent.auto_row)
+                && size.is_some_and(|x| x.variants().any(stretch))
+                && (tag == "spacer" || !sibling_support(b, parent));
+        }
+        let eff_parent_flex_main = if summary.is_portal {
+            [0; 2]
+        } else {
+            parent.fr.flex_main_masks
+        };
+        let eff_parent_nowrap = if summary.is_portal {
+            0
+        } else {
+            parent.fr.nowrap_mask
+        };
+        let root_get =
+            |k: &str| sema::component::node_prop_expr(resolved.root_b, resolved.root_node, k);
+        let child_fr = [Axis::X, Axis::Y].map(|axis| {
+            fr_layout::child_fr_mask_on_axis(
+                &resolved.tag,
+                resolved.root_b,
+                resolved.root_node,
+                &root_get,
+                resolved.root_owner,
+                &resolved.styles,
+                &resolved.env,
+                axis,
+                eff_parent_flex_main,
+                self.lut,
+                resolver,
+            )
+        });
+        let mut unbounded_hits = [None; 2];
+        if !summary.hidden
+            && !parent.fr.hidden
+            && !summary.is_contents
+            && !summary.is_portal
+            && parent.fr.has_parent
         {
+            for (idx, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
+                let p_flex_intr = axis.pick(parent.fr.flex_intrinsic_masks);
+                if p_flex_intr == 0 {
+                    continue;
+                }
+                let (child_fr_mask, fr_values) = match axis {
+                    Axis::X => &child_fr[0],
+                    Axis::Y => &child_fr[1],
+                };
+                if *child_fr_mask == 0 {
+                    continue;
+                }
+                if let Some(pr) = &parent_resolved
+                    && !fr_layout::masks_jointly_satisfiable(
+                        &pr.styles,
+                        p_flex_intr,
+                        &resolved.styles,
+                        *child_fr_mask,
+                    )
+                {
+                    continue;
+                }
+                if let Some(pe) = axis.pick(parent.fr.size_exprs)
+                    && !fr_values.is_empty()
+                    && !fr_values.iter().any(|&(_, c_val)| {
+                        fr_layout::correlated_intrinsic_fr(
+                            self.owner,
+                            b,
+                            pe,
+                            axis.pick(parent.fr.size_expr_parent_intrinsic),
+                            &empty_owner_envs,
+                            c_val,
+                            &resolved.env,
+                            self.lut,
+                            resolver,
+                            0,
+                        )
+                    })
+                {
+                    continue;
+                }
+                let cause = axis.pick(parent.fr.intrinsic_causes);
+                if idx == 0 {
+                    unbounded_hits[0] = Some((parent.fr.flex_kind, cause));
+                } else {
+                    unbounded_hits[1] = Some((parent.fr.flex_kind, cause));
+                }
+            }
+        }
+        // P1-4: Severity-aware deduplication with `empty_stretch_in_fit` so `deny`/`forbid`
+        // on `unbounded_fr_in_intrinsic_flex` is never downgraded by `warn` on `empty_stretch_in_fit`.
+        let empty_rank =
+            fr_layout::lint_severity_rank(self.levels.effective_level("empty_stretch_in_fit"));
+        let unbounded_rank = fr_layout::lint_severity_rank(
+            self.levels
+                .effective_level("unbounded_fr_in_intrinsic_flex"),
+        );
+        for axis in [Axis::X, Axis::Y] {
+            let (es, uh) = match axis {
+                Axis::X => (&mut empty_stretch_axes[0], &mut unbounded_hits[0]),
+                Axis::Y => (&mut empty_stretch_axes[1], &mut unbounded_hits[1]),
+            };
+            if *es && uh.is_some() {
+                if unbounded_rank > empty_rank {
+                    *es = false;
+                } else if empty_rank > 0 {
+                    *uh = None;
+                }
+            }
+        }
+        if empty_stretch_axes[0] || empty_stretch_axes[1] {
             self.lint(
                 id,
                 "empty_stretch_in_fit",
                 "a stretch child has no minimum or intrinsic sibling size inside this .fit parent",
             );
         }
+        for (axis, hit) in [(Axis::X, unbounded_hits[0]), (Axis::Y, unbounded_hits[1])] {
+            if let Some((flex_kind, cause)) = hit {
+                let (msg, suggestion) =
+                    fr_layout::unbounded_fr_diagnostic_text(flex_kind, axis, cause);
+                if let Some(d) = Diagnostic::from_lint(
+                    self.levels,
+                    "unbounded_fr_in_intrinsic_flex",
+                    self.path,
+                    sema::checked_span(self.snapshot, self.owner, id),
+                    msg,
+                ) {
+                    self.report.diagnostics.push(d.with_suggestion(&suggestion));
+                }
+            }
+        }
+        let eff_unclipped_fr_w =
+            !summary.is_portal && !summary.hidden && !parent.fr.hidden && parent.fr.unclipped_fr_w;
+        let child_fr_x_mask = child_fr[0].0;
+        let flexible_row_text = eff_parent_flex_main[0] != 0 && child_fr_x_mask == u64::MAX;
+        if tag == "text"
+            && callee.is_none()
+            && eff_unclipped_fr_w
+            && !flexible_row_text
+            && !fr_layout::text_has_safe_overflow_policy(
+                self.owner,
+                &resolved.styles,
+                summary.clipped_x_mask,
+                summary.overflow_wrap_anywhere_mask,
+                &resolved.env,
+                self.lut,
+                resolver,
+            )
+            && !is_empty_text_literal(b, node, get("text"))
+            && let Some(d) = Diagnostic::from_lint(
+                self.levels,
+                "unclipped_fr_text_overflow",
+                self.path,
+                sema::checked_span(self.snapshot, self.owner, id),
+                "text inside an unclipped fractional-width flex item can overflow when the item shrinks below unbreakable word width",
+            )
+        {
+            self.report.diagnostics.push(d.with_suggestion(
+                "add truncate: true or overflow_wrap: .anywhere on the text, set overflow: .clip on the fractional container, add a positive min bound with clamp(min, 1fr, .unbounded), or use w: flex_fit(1)",
+            ));
+        }
+        let is_text_leaf = matches!(resolved.tag.as_str(), "text" | "rich_text");
+        let next_unclipped_fr_w = if summary.hidden || parent.fr.hidden {
+            false
+        } else if summary.is_contents {
+            parent.fr.unclipped_fr_w
+        } else if summary.is_portal || is_text_leaf || summary.clipped_x_mask == u64::MAX {
+            false
+        } else {
+            let p_row_nowrap = eff_parent_flex_main[0] & eff_parent_nowrap;
+            let unclipped_mask = child_fr_x_mask & !summary.clipped_x_mask;
+            p_row_nowrap != 0
+                && unclipped_mask != 0
+                && parent_resolved.as_ref().is_none_or(|pr| {
+                    fr_layout::masks_jointly_satisfiable(
+                        &pr.styles,
+                        p_row_nowrap,
+                        &resolved.styles,
+                        unclipped_mask,
+                    )
+                })
+        };
         for (i, (k, fit)) in ["w", "h"].into_iter().zip(&mut fits).enumerate() {
             if *fit
                 && (i == 0 && tag == "col" || i == 1 && tag == "row")
@@ -463,11 +679,95 @@ impl Walk<'_> {
                 }
             }
         }
+        let mut next_contexts = parent_contexts.clone();
+        if callee.is_none() {
+            fr_layout::collect_block_provides(
+                u,
+                self.owner,
+                b,
+                node.children,
+                &empty_env,
+                &parent_contexts,
+                &mut next_contexts,
+            );
+        }
+        let mut next_context_scope = parent.fr.context_scope;
+        if next_contexts != parent_contexts {
+            let idx = self.contexts.len();
+            self.contexts.push(next_contexts);
+            next_context_scope = Some(idx);
+        }
+        let mut next_fr = if summary.is_contents {
+            let mut f = parent.fr;
+            f.hidden |= summary.hidden;
+            f.overflow_wrap_anywhere = summary.overflow_wrap_anywhere_mask == u64::MAX;
+            f.context_scope = next_context_scope;
+            f
+        } else {
+            FrContext {
+                hidden: summary.hidden,
+                has_parent: true,
+                layout_parent_node: Some(id),
+                flex_kind: summary.flex_kind,
+                flex_main_masks: summary.flex_main_masks,
+                nowrap_mask: summary.nowrap_mask,
+                stretch_masks: summary.stretch_masks,
+                intrinsic_masks: summary.intrinsic_masks,
+                flex_intrinsic_masks: summary.flex_intrinsic_masks,
+                intrinsic_causes: summary.intrinsic_causes,
+                size_exprs: summary.size_exprs,
+                size_expr_parent_intrinsic: summary.size_expr_parent_intrinsic,
+                unclipped_fr_w: next_unclipped_fr_w,
+                overflow_wrap_anywhere: summary.overflow_wrap_anywhere_mask == u64::MAX,
+                context_scope: next_context_scope,
+            }
+        };
+        if callee.is_some() {
+            // Component calls do not leak lexical unclipped_fr_w into caller slot fills.
+            next_fr.unclipped_fr_w = false;
+            next_fr.size_exprs = [None; 2];
+            if let Some(sym) = u.resolve(self.owner.file, &original)
+                && let Some(call_site) = fr_layout::build_call_site_fr(
+                    u,
+                    self.owner,
+                    b,
+                    node,
+                    &empty_env,
+                    &parent_contexts,
+                    None,
+                    sym.owner,
+                    parent.fr,
+                    Some(id),
+                    true,
+                )
+                && let Some(pos) = slot_placement(
+                    u,
+                    sym.owner,
+                    "",
+                    None,
+                    Some(&call_site),
+                    self.lut,
+                    resolver,
+                    0,
+                )
+            {
+                next_fr = pos.fr;
+                if pos.contexts != parent_contexts {
+                    let idx = self.contexts.len();
+                    self.contexts.push(pos.contexts);
+                    next_fr.context_scope = Some(idx);
+                } else {
+                    next_fr.context_scope = parent.fr.context_scope;
+                }
+            }
+        }
         Context {
             controller: parent.controller,
             blocked: parent.blocked || dot("hit") == Some("none"),
             ltr,
             stretch: real("align_x") == Some("stretch"),
+            fr: next_fr,
+            caller_parent_fr: parent.fr,
             caller: Some(id),
             ink: parent.ink,
             fill: None,
@@ -729,7 +1029,21 @@ fn definite(v: Value<'_>) -> bool {
         .is_some_and(|(_, u)| matches!(u, "dp" | "px" | "rem" | "vw" | "vh"))
 }
 fn stretch(v: Value<'_>) -> bool {
-    v.dot() == Some("fill") || v.number().is_some_and(|(_, u)| u == "fr")
+    v.dot() == Some("fill")
+        || v.number().is_some_and(|(_, u)| u == "fr")
+        || fr_layout::is_fr_call(v)
+}
+fn is_empty_text_literal(b: &BodyHir, node: &HirNode, text_prop: Option<ExprId>) -> bool {
+    let Some(e) = first_arg(b, node).or(text_prop) else {
+        return false;
+    };
+    match b.exprs().get(sema::unwrap_group(b, e)) {
+        Some(HirExpr::Literal(Literal::Str(k) | Literal::RawStr(k))) => b
+            .text(*k)
+            .and_then(sema::decode_literal_string)
+            .is_some_and(|s| s.trim().is_empty()),
+        _ => false,
+    }
 }
 fn shrinkable(v: Value<'_>) -> bool {
     v.variants().any(|v| {
@@ -862,38 +1176,124 @@ fn component_action(u: &sema::SemaUniverse<'_>, owner: OwnerId, fallback: bool, 
     }
     false
 }
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Placement {
     scroll: [bool; 2],
     interactive: bool,
     trigger: bool,
+    fr: FrContext,
+    contexts: ContextEnv,
 }
-fn slot_placement(
-    u: &sema::SemaUniverse<'_>,
+#[allow(clippy::too_many_arguments)]
+fn slot_placement<'a>(
+    u: &sema::SemaUniverse<'a>,
     owner: OwnerId,
     name: &str,
     delegated: Option<&str>,
+    call_site: Option<&CallSiteFr<'a>>,
+    lut: &ThemeSkinLut<u32>,
+    resolver: &mut HirResolver<'_>,
     depth: u8,
 ) -> Option<Placement> {
     if depth >= 12 {
         return None;
     }
     let (_, _, b) = u.body(owner)?;
-    let mut stack = vec![(b.root().fields, Placement::default(), None)];
-    while let Some((a, pos, call)) = stack.pop() {
+    let empty_env = ParamEnv::new();
+    let cur_env = call_site.map_or(&empty_env, |c| &c.env);
+    let init_contexts = call_site.map(|c| c.contexts.clone()).unwrap_or_default();
+    type SlotCall<'b> = (OwnerId, Option<&'b str>, Option<CallSiteFr<'b>>);
+    let mut stack: Vec<(Block, Placement, Option<SlotCall<'a>>, bool)> = vec![(
+        b.root().fields,
+        Placement {
+            contexts: init_contexts,
+            ..Placement::default()
+        },
+        None,
+        true,
+    )];
+    while let Some((a, pos, call, at_root)) = stack.pop() {
+        let mut block_contexts = pos.contexts.clone();
+        fr_layout::collect_block_provides(
+            u,
+            owner,
+            b,
+            a,
+            cur_env,
+            &pos.contexts,
+            &mut block_contexts,
+        );
         for s in b.block(a)? {
             match *s {
                 HirStmt::Node(id) => {
                     let n = b.nodes().get(id)?;
-                    let tag = sema::nominal_name(b, n.tag)?;
-                    let mut next = pos;
-                    let dot = |k: &str| {
-                        sema::dot_member_name(b, sema::component::node_prop_expr(b, n, k)?)
-                    };
+                    let orig_tag = sema::nominal_name(b, n.tag)?;
+                    let eff = effective_node(u, owner, b, n);
+                    let tag = eff.tag.as_str();
+                    let styles = &eff.styles;
+                    let mut next = pos.clone();
+                    next.contexts = block_contexts.clone();
+                    let dot = |k: &str| styles.get(k).and_then(Value::dot);
+                    let is_contents = dot("display") == Some("contents");
                     if tag == "scroll_view" {
                         next.scroll = axes(dot("axis"))
-                    } else if dot("display") != Some("contents") {
+                    } else if !is_contents {
                         next.scroll = [false; 2]
+                    }
+                    let parent_fr_for_n = if at_root && let Some(cs) = call_site {
+                        cs.parent_fr
+                    } else {
+                        pos.fr
+                    };
+                    let inner_sym = u
+                        .resolve(owner.file, &orig_tag)
+                        .filter(|s| s.kind == ItemKind::Component);
+                    let inner_call_site = inner_sym.as_ref().and_then(|sym| {
+                        fr_layout::build_call_site_fr(
+                            u,
+                            owner,
+                            b,
+                            n,
+                            cur_env,
+                            &next.contexts,
+                            call_site,
+                            sym.owner,
+                            parent_fr_for_n,
+                            None,
+                            false,
+                        )
+                    });
+                    if let Some(sym) = inner_sym
+                        && let Some(inner_pos) = slot_placement(
+                            u,
+                            sym.owner,
+                            "",
+                            None,
+                            inner_call_site.as_ref(),
+                            lut,
+                            resolver,
+                            depth + 1,
+                        )
+                    {
+                        next.fr = inner_pos.fr;
+                        next.contexts = inner_pos.contexts;
+                        if tag == "scroll_view" {
+                            next.scroll = inner_pos.scroll;
+                        }
+                    } else {
+                        next.fr = fr_layout::step_slot_node_fr(
+                            u,
+                            owner,
+                            b,
+                            n,
+                            call_site,
+                            &next.contexts,
+                            at_root,
+                            pos.fr,
+                            next.scroll,
+                            lut,
+                            resolver,
+                        );
                     }
                     let part = b.block(n.children)?.iter().find_map(|s| {
                         if let HirStmt::Part(h) = *s {
@@ -912,13 +1312,15 @@ fn slot_placement(
                     ) || delegated.is_some() && label == delegated;
                     next.interactive |= action && inner.is_none()
                         || action_role(dot("role"))
-                        || action_role(Some(&tag));
+                        || action_role(Some(&orig_tag));
                     // A part alias forwards ownership only when it is the action target.
                     let target = inner.filter(|_| action);
                     stack.push((
                         n.children,
                         next,
-                        u.resolve(owner.file, &tag).map(|s| (s.owner, target)),
+                        u.resolve(owner.file, &orig_tag)
+                            .map(|s| (s.owner, target, inner_call_site)),
+                        false,
                     ));
                 }
                 HirStmt::Forward(h) => {
@@ -929,29 +1331,46 @@ fn slot_placement(
                             .and_then(|k| b.text(k))
                             .unwrap_or_default()
                             == name
-                        && let Some((callee, part)) = call
+                        && let Some((callee, part, ref inner_cs)) = call
                     {
                         let slot = forward.inner.and_then(|k| b.text(k)).unwrap_or_default();
-                        return slot_placement(u, callee, slot, part, depth + 1);
+                        return slot_placement(
+                            u,
+                            callee,
+                            slot,
+                            part,
+                            inner_cs.as_ref(),
+                            lut,
+                            resolver,
+                            depth + 1,
+                        );
                     }
                 }
                 HirStmt::Control(Control::Fill(_), a) => {
-                    let mut next = pos;
-                    if let Some((callee, inner)) = call
+                    let mut next = pos.clone();
+                    next.contexts = block_contexts.clone();
+                    if let Some((callee, inner, ref inner_cs)) = call
                         && let Some(p) = slot_placement(
                             u,
                             callee,
                             block_name(b, a).unwrap_or_default(),
                             inner,
+                            inner_cs.as_ref(),
+                            lut,
+                            resolver,
                             depth + 1,
                         )
                     {
                         next = p;
                         next.interactive |= pos.interactive;
                     }
-                    stack.push((a, next, None));
+                    stack.push((a, next, None, false));
                 }
-                HirStmt::Control(_, a) => stack.push((a, pos, call)),
+                HirStmt::Control(_, a) => {
+                    let mut next = pos.clone();
+                    next.contexts = block_contexts.clone();
+                    stack.push((a, next, call.clone(), at_root));
+                }
                 HirStmt::Slot(h)
                     if b.slots()
                         .get(h)?
@@ -960,7 +1379,8 @@ fn slot_placement(
                         .unwrap_or_default()
                         == name =>
                 {
-                    let mut next = pos;
+                    let mut next = pos.clone();
+                    next.contexts = block_contexts;
                     next.trigger |= u
                         .component_contract(owner)
                         .and_then(|c| c.slots.get(name))
@@ -975,10 +1395,10 @@ fn slot_placement(
 }
 impl Walk<'_> {
     pub(super) fn fill_context(
-        &self,
+        &mut self,
         mut parent: Context,
         a: Block,
-        r: &HirResolver<'_>,
+        r: &mut HirResolver<'_>,
     ) -> Context {
         let b = self.b;
         let Some(node) = parent.caller.and_then(|h| b.nodes().get(h)) else {
@@ -992,8 +1412,37 @@ impl Walk<'_> {
                 tag.as_str(),
                 "Overlay" | "Dialog" | "Popover" | "Menu" | "Popup"
             );
+        let empty_env = ParamEnv::new();
+        let caller_contexts = parent
+            .caller_parent_fr
+            .context_scope
+            .and_then(|idx| self.contexts.get(idx))
+            .cloned()
+            .unwrap_or_default();
         if let Some(sym) = r.universe.resolve(self.owner.file, &tag)
-            && let Some(p) = slot_placement(r.universe, sym.owner, name, None, 0)
+            && let Some(call_site) = fr_layout::build_call_site_fr(
+                r.universe,
+                self.owner,
+                b,
+                node,
+                &empty_env,
+                &caller_contexts,
+                None,
+                sym.owner,
+                parent.caller_parent_fr,
+                parent.caller,
+                true,
+            )
+            && let Some(p) = slot_placement(
+                r.universe,
+                sym.owner,
+                name,
+                None,
+                Some(&call_site),
+                self.lut,
+                r,
+                0,
+            )
         {
             parent.interactive = p.interactive || parent.role.is_some() && parent.interactive;
             if parent.interactive {
@@ -1001,6 +1450,14 @@ impl Walk<'_> {
             }
             parent.trigger = p.trigger;
             parent.scroll = p.scroll;
+            parent.fr = p.fr;
+            if p.contexts != caller_contexts {
+                let idx = self.contexts.len();
+                self.contexts.push(p.contexts);
+                parent.fr.context_scope = Some(idx);
+            } else {
+                parent.fr.context_scope = parent.caller_parent_fr.context_scope;
+            }
         }
         parent
     }

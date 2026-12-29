@@ -213,7 +213,7 @@ export component RegistryStudio() {
                     }
                 }
             }
-            DockTabBarRoot(default_active: 1u64) {
+            DockTabBarRoot(default_active: 1u64, h: 120dp) {
                 DockTabBarStrip() {
                     DockTabBarTab(value: 1u64, label: "Scene") {
                         DockTabBarClose(value: 1u64, label: "Scene")

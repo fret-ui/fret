@@ -255,7 +255,12 @@ export component Demo() {
         }
         row(w: .fill, gap: 16dp) {
             col(w: 1fr, h: 288dp, pad: 20dp, gap: 18dp, skin: Card) {
-                text("App Nova", font_size: $ui.section_size, font_weight: 650)
+                text(
+                    "App Nova",
+                    font_size: $ui.section_size,
+                    font_weight: 650,
+                    overflow_wrap: .anywhere,
+                )
                 col(w: .fill, gap: 7dp) {
                     text("Project name", font_size: $ui.label_size, color: $ui.muted)
                     ProjectInput &project_name(value <=> project)

@@ -2,7 +2,7 @@
 use super::*;
 use fret_syntax::BuiltinDirective as D;
 const ALL: u64 = u64::MAX;
-type Bindings = BTreeMap<String, String>;
+pub(super) type Bindings = BTreeMap<String, String>;
 #[derive(Clone, Copy)]
 pub(super) struct Value<'a> {
     pub b: &'a BodyHir,
@@ -89,7 +89,7 @@ pub(super) struct Prop<'a> {
     pub order: usize,
     tier: u8,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct Styles<'a> {
     pub props: Vec<Prop<'a>>,
     pub guards: Vec<u64>,
@@ -182,6 +182,32 @@ impl<'a> Styles<'a> {
                     discrete(b, rhs, env)
                 )
             }
+            Some(&HirExpr::Binary {
+                op:
+                    op @ (BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual),
+                lhs,
+                rhs,
+            }) => {
+                let side = |x| {
+                    discrete(b, x, env)
+                        .or_else(|| sema::body_path_string(b, x))
+                        .or_else(|| match *b.exprs().get(sema::unwrap_group(b, x))? {
+                            HirExpr::Literal(
+                                Literal::Color(k)
+                                | Literal::Length(k)
+                                | Literal::Int(k)
+                                | Literal::Float(k)
+                                | Literal::Str(k),
+                            ) => b.text(k).map(str::to_owned),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| format!("?{}", x.index()))
+                };
+                format!("{op:?}({},{})", side(lhs), side(rhs))
+            }
             Some(&HirExpr::TokenRef(s, _))
                 if s.get(b.names())
                     .and_then(|s| s.last())
@@ -221,24 +247,84 @@ impl<'a> Styles<'a> {
         block: Block,
         skin: Option<ExprId>,
     ) -> Self {
+        Self::collect_with_env(u, owner, b, block, skin, &Bindings::new())
+    }
+    pub fn collect_with_env(
+        u: &sema::SemaUniverse<'a>,
+        owner: OwnerId,
+        b: &'a BodyHir,
+        block: Block,
+        skin: Option<ExprId>,
+        env: &Bindings,
+    ) -> Self {
         let mut s = Self {
             budget: 512,
             skinned: skin.is_some(),
             ..Self::default()
         };
         if let Some(e) = skin {
-            s.selector(u, Value { owner, b, e }, ALL, 0)
+            s.selector(u, Value { owner, b, e }, ALL, env, 0)
         }
-        s.read(u, owner, b, block, ALL, &Bindings::new(), 0);
+        s.read(u, owner, b, block, ALL, env, 0);
         s.props.sort_by_key(|p| p.tier);
         s
     }
-    fn selector(&mut self, u: &sema::SemaUniverse<'a>, v: Value<'a>, mask: u64, depth: u8) {
+    /// Splices `other`'s props at index `at`, remapping `other`'s guard masks into `self.axes`.
+    pub fn splice_props(&mut self, at: usize, mut other: Self) {
+        self.uncertain |= other.uncertain;
+        if other.axes.is_empty() {
+            self.props.splice(at..at, other.props);
+            return;
+        }
+        if self.axes.is_empty() {
+            self.axes = other.axes;
+            self.props.splice(at..at, other.props);
+            return;
+        }
+        let mut axis_map = Vec::with_capacity(other.axes.len());
+        for (key, other_mask) in &other.axes {
+            let self_mask = self.axis_mask(key.clone(), false);
+            axis_map.push((*other_mask, self_mask));
+        }
+        for p in &mut other.props {
+            if p.mask == ALL || p.mask == 0 {
+                continue;
+            }
+            if self.uncertain {
+                p.mask = ALL;
+                continue;
+            }
+            let mut remapped = 0u64;
+            for bit in 0..64u32 {
+                if (p.mask >> bit) & 1 == 0 {
+                    continue;
+                }
+                let mut state_mask = ALL;
+                for &(om, sm) in &axis_map {
+                    if (om >> bit) & 1 != 0 {
+                        state_mask &= sm;
+                    } else {
+                        state_mask &= !sm;
+                    }
+                }
+                remapped |= state_mask;
+            }
+            p.mask = remapped;
+        }
+        self.props.splice(at..at, other.props);
+    }
+    fn selector(
+        &mut self,
+        u: &sema::SemaUniverse<'a>,
+        v: Value<'a>,
+        mask: u64,
+        env: &Bindings,
+        depth: u8,
+    ) {
         if depth > 32 || mask == 0 {
             return;
         }
         let Value { owner, b, e } = v;
-        let env = Bindings::new();
         match b.exprs().get(sema::unwrap_group(b, e)) {
             Some(&HirExpr::List(args)) => {
                 for e in args
@@ -247,7 +333,7 @@ impl<'a> Styles<'a> {
                     .iter()
                     .filter_map(arg_value)
                 {
-                    self.selector(u, Value { e, ..v }, mask, depth + 1)
+                    self.selector(u, Value { e, ..v }, mask, env, depth + 1)
                 }
             }
             Some(&HirExpr::Ternary {
@@ -255,21 +341,21 @@ impl<'a> Styles<'a> {
                 then_expr,
                 else_expr,
             }) => {
-                let g = self.guard(b, cond, &env);
-                self.selector(u, Value { e: then_expr, ..v }, mask & g, depth + 1);
-                self.selector(u, Value { e: else_expr, ..v }, mask & !g, depth + 1)
+                let g = self.guard(b, cond, env);
+                self.selector(u, Value { e: then_expr, ..v }, mask & g, env, depth + 1);
+                self.selector(u, Value { e: else_expr, ..v }, mask & !g, env, depth + 1)
             }
             Some(&HirExpr::Binary {
                 op: BinaryOp::Coalesce,
                 lhs,
                 rhs,
             }) => {
-                self.selector(u, Value { e: lhs, ..v }, mask, depth + 1);
+                self.selector(u, Value { e: lhs, ..v }, mask, env, depth + 1);
                 if branches(b, lhs)
                     .iter()
                     .any(|&i| matches!(b.exprs().get(i), Some(HirExpr::Literal(Literal::Null))))
                 {
-                    self.selector(u, Value { e: rhs, ..v }, mask, depth + 1)
+                    self.selector(u, Value { e: rhs, ..v }, mask, env, depth + 1)
                 }
             }
             Some(&HirExpr::Match { input, arms }) => {
@@ -281,7 +367,7 @@ impl<'a> Styles<'a> {
                             let HirStmt::Pattern(p)=*s else{return false};
                             matches!(b.patterns().get(p),Some(HirPattern::Literal(Literal::Bool(c),_)) if c!=cond)
                         }){continue;}
-                        self.selector(u, Value { e, ..v }, mask, depth + 1)
+                        self.selector(u, Value { e, ..v }, mask, env, depth + 1)
                     }
                 }
             }
@@ -295,7 +381,7 @@ impl<'a> Styles<'a> {
                 if let Some(n) = sema::body_path_string(b, name)
                     && let Some(s) = u.resolve(owner.file, &n)
                 {
-                    self.skin(u, s.owner, bindings(b, args.iter(), &env), mask, depth + 1)
+                    self.skin(u, s.owner, bindings(b, args.iter(), env), mask, depth + 1)
                 }
             }
         }

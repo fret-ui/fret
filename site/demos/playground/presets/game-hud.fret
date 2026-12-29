@@ -195,6 +195,7 @@ component Meter(
                     font_size: $hud.micro_size,
                     font_weight: 600,
                     letter_spacing: 0.8px,
+                    truncate: true,
                     selectable: false,
                 )
             }
@@ -289,7 +290,7 @@ export component Demo() {
             apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : FlightTokens,
         ) {
         row(w: .fill, align_y: .center, gap: 12dp) {
-            col(w: 1fr, gap: 3dp) {
+            col(w: 1fr, gap: 3dp, overflow_wrap: .anywhere) {
                 row(gap: 7dp, align_y: .center) {
                     frame(
                         w: 7dp,

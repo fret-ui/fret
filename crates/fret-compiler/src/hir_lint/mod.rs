@@ -22,6 +22,7 @@ mod projection;
 mod surfaces;
 use cascade::{Prop, Styles, Value};
 mod craft;
+mod fr_layout;
 mod layout;
 mod rtl;
 mod security;
@@ -142,6 +143,7 @@ struct Walk<'a> {
     blocked: Vec<bool>,
     lut: &'a ThemeSkinLut<u32>,
     inks: Vec<Vec<surfaces::Ink>>,
+    contexts: Vec<fr_layout::ContextEnv>,
     themed_tokens: bool,
 }
 impl Walk<'_> {
@@ -952,6 +954,7 @@ pub(crate) fn check(root: PackageId, i: &Inputs, lut: &ThemeSkinLut<u32>) -> Lin
             });
             Walk {
                 inks: Vec::new(),
+                contexts: Vec::new(),
                 order: &mut order,
                 host: sema::owner_span(snapshot, owner),
                 inputs: i,

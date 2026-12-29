@@ -119,6 +119,7 @@ component InventoryShowcase() {
                     fill face(item: cell) {
                         col(
                             w: .fill,
+                            h: .fill,
                             align_y: .center,
                             font_size: $CombatStoryTokens.inventory_caption,
                             hit: .none,

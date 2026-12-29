@@ -103,7 +103,7 @@ export component Demo() {
             apply: $env.prefers_high_contrast ? high_contrast : $env.color_scheme == "light" ? light : TraceTokens,
         ) {
         row(w: .fill, align_y: .center, gap: 10dp) {
-            col(w: 1fr, gap: 2dp) {
+            col(w: 1fr, gap: 2dp, overflow_wrap: .anywhere) {
                 row(gap: 7dp, align_y: .center) {
                     frame(
                         w: 7dp,

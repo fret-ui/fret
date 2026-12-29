@@ -85,10 +85,10 @@ export component ScrubNumber(inout value: Number, ...root: Props<Layout>) {
 
 export component SplitPanel(inout ratio: Ratio, ...root: Props<Layout>) {
     row(...root) {
-        col(w: fr(ratio)) {
+        col(w: fr(ratio), h: 1fr) {
             slot first
         }
-        col(w: 1fr) {
+        col(w: 1fr, h: 1fr) {
             slot second
         }
     }

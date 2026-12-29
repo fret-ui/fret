@@ -119,7 +119,7 @@ export component Story() {
                 }
             }
         }
-        studio::PropertyInspector()
+        studio::PropertyInspector(h: 156dp)
         studio::WorkbenchInspector(
             h: 156dp,
             model: {

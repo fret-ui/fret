@@ -45,6 +45,7 @@ tokens HudChrome as chrome {
 skin HudSkill {
     w: 1fr
     h: clamp(52px, .fit, 72px)
+    overflow: .clip
     align_x: .center
     align_y: .center
     border: { width: 2px, color: $chrome.border.control }
@@ -112,7 +113,7 @@ export component PlayerHud() {
                     font_weight: 700,
                 )
             }
-            row(h: 128px, gap: 20px, align_y: .center) {
+            row(w: .fill, h: 128px, gap: 20px, align_y: .center) {
                 frame &cooldown(key: "cooldown", w: 128px, h: 128px, hit: .none)
                     @material("hud_glow.wgsl")
                 col(w: 1fr, gap: 6px) {
@@ -128,7 +129,7 @@ export component PlayerHud() {
                     }
                 }
             }
-            row &upper(key: "upper", gap: 12px) {
+            row &upper(key: "upper", w: .fill, gap: 12px) {
                 button &shield(key: "shield", skin: HudSkill, a11y_label: "Shield") {
                     on click => emit hud_shield()
                     text("Shield", selectable: false)
@@ -138,7 +139,7 @@ export component PlayerHud() {
                     text("Pulse", selectable: false)
                 }
             }
-            row &lower(key: "lower", gap: 12px) {
+            row &lower(key: "lower", w: .fill, gap: 12px) {
                 button &repair(key: "repair", skin: HudSkill, a11y_label: "Repair") {
                     on click => emit hud_repair()
                     text("Repair", selectable: false)
@@ -148,7 +149,7 @@ export component PlayerHud() {
                     text("Scan", selectable: false)
                 }
             }
-            row &log_and_note(key: "log-and-note", gap: 12px) {
+            row &log_and_note(key: "log-and-note", w: .fill, gap: 12px) {
                 scroll_view &log(
                     key: "log",
                     w: 220px,

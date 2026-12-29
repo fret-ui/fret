@@ -499,7 +499,7 @@ component SubMenuRow(
         @wire(headless::Button::Trigger) {
         on press => emit self::pick()
         image(icon, size: 40px, hit: .none)
-        col(w: 1fr, gap: 3px) {
+        col(w: 1fr, gap: 3px, overflow: .clip) {
             text(
                 label,
                 font_size: $tk.font.row,
@@ -1018,7 +1018,7 @@ export component ThreeKingdomsMenu() {
                             }
                             // HP & SP Bars
                             row(w: .fill, gap: 16px) {
-                                col(gap: 6px, w: 1fr) {
+                                col(gap: 6px, w: 1fr, overflow: .clip) {
                                     text(
                                         hero_hp_text,
                                         font_size: $tk.font.body,
@@ -1029,7 +1029,7 @@ export component ThreeKingdomsMenu() {
                                         frame(w: hero_hp_bar, h: 100%, bg: $tk.hp_fill)
                                     }
                                 }
-                                col(gap: 6px, w: 1fr) {
+                                col(gap: 6px, w: 1fr, overflow: .clip) {
                                     text(
                                         hero_sp_text,
                                         font_size: $tk.font.body,
@@ -1136,7 +1136,7 @@ export component ThreeKingdomsMenu() {
                                 align_y: .center,
                                 align_x: .space_between,
                             ) {
-                                col(w: 1fr, gap: 2px, pad_end: 8px) {
+                                col(w: 1fr, gap: 2px, pad_end: 8px, overflow: .clip) {
                                     text(
                                         stat_delta_hint,
                                         font_size: $tk.font.body,

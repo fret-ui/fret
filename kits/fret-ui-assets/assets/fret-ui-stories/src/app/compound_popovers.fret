@@ -103,7 +103,7 @@ export component Story() {
                         }
                         row(w: 100%, gap: 12dp, align_y: .start) {
                             app::Avatar(label: "Fret UI", initials: "FU")
-                            col(w: 1fr, gap: 6dp) {
+                            col(w: 1fr, gap: 6dp, overflow_wrap: .anywhere) {
                                 app::HoverCardHeader() {
                                     app::HoverCardTitle(title: "@fret_ui")
                                     app::HoverCardDescription(

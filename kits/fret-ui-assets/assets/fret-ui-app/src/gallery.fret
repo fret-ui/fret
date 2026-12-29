@@ -206,7 +206,7 @@ component RecentExport(name: String, detail: String, label: String, tone: Status
         border_bottom: { width: 1px, color: $AppTokens.border.subtle },
     ) {
         Icon(glyph: $Icons.file, size: 20dp, color: $AppTokens.text.muted, a11y: .decorative)
-        col(w: 1fr, gap: $AppTokens.space.xs) {
+        col(w: 1fr, gap: $AppTokens.space.xs, overflow_wrap: .anywhere) {
             text(name, selectable: true)
             text(
                 detail,

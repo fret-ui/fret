@@ -208,7 +208,7 @@ export component Demo() {
         ) {
         col &optics(w: .fill, h: .fit, pad: 22dp, gap: 14dp) {
             row(w: .fill, align_y: .center, gap: 10dp) {
-                col(w: 1fr, gap: 2dp) {
+                col(w: 1fr, gap: 2dp, overflow_wrap: .anywhere) {
                     text(
                         "PERCEPTUAL COLOR & OPTICS",
                         font_size: $optics.micro_size,

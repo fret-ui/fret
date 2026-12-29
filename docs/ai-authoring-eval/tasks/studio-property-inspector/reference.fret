@@ -32,10 +32,10 @@ export component SelectionInspector() {
     col(w: 320dp, pad: 8dp, gap: 8dp, split_scope: { ratio: 0.46, min: 96dp, max: 160dp })
         as part sections {
         for property in selection.rows key property.id {
-            col(gap: 4dp) {
+            col(w: 100%, gap: 4dp) {
                 text(property.label, selectable: false)
                 for channel in property.channels key channel.id @bounded(max: 4) {
-                    row(gap: 12dp) {
+                    row(w: 100%, gap: 12dp) {
                         text(channel.label, w: .split_lead, truncate: true, selectable: false)
                         text(
                             reading(channel.value),

@@ -34,6 +34,7 @@ export skin GalleryMonoSkin {
     font_size: $AppTokens.font.size_xs
     font_numeric: .tabular
     color: $AppTokens.text.secondary
+    overflow_wrap: .anywhere
 }
 
 export component GalleryHeading(title: String, description: String) {

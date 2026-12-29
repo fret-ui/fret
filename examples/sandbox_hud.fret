@@ -47,6 +47,7 @@ export theme amber for SandboxTokens {
 skin SandboxControl {
     w: 1fr
     h: clamp(36px, .fit, 56px)
+    overflow: .clip
     align_x: .center
     align_y: .center
     radius: $hud.radius_control
@@ -89,7 +90,7 @@ export component SandboxHud() {
                 row(h: 32px, align_y: .center) {
                     text &title(t("hud-title"), key: "title", font_size: $hud.font_title)
                 }
-                row(h: 76px, gap: 12px, align_y: .center) {
+                row(w: .fill, h: 76px, gap: 12px, align_y: .center) {
                     stack(w: 96px, h: 76px, hit: .none) {
                         frame &cooldown(key: "cooldown", w: 80px, h: .fill, anchor: .center)
                             @material("hud_glow.wgsl")
@@ -103,7 +104,7 @@ export component SandboxHud() {
                         font_size: $hud.font_status,
                     )
                 }
-                row(gap: 8px) {
+                row(w: .fill, gap: 8px) {
                     button &pulse(key: "pulse", skin: SandboxControl, a11y_label: pulse_label) {
                         on click => emit sandbox_pulse()
                         text(pulse_label, selectable: false)
@@ -113,7 +114,7 @@ export component SandboxHud() {
                         text(theme_label, selectable: false)
                     }
                 }
-                row(gap: 8px) {
+                row(w: .fill, gap: 8px) {
                     button &locale(key: "locale", skin: SandboxControl, a11y_label: locale_label) {
                         on click => emit sandbox_locale()
                         text(locale_label, selectable: false)

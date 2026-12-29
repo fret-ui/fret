@@ -136,11 +136,16 @@ export component CanvasEditors(
         ...root,
     ) as export part editors: Skin<Paint> {
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
-            row(h: clamp($StudioDensityTokens.density.section, .fit, 48dp), align_y: .center) {
+            row(
+                w: 100%,
+                h: clamp($StudioDensityTokens.density.section, .fit, 48dp),
+                align_y: .center,
+            ) {
                 text(
                     curve_label,
                     w: 1fr,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                    truncate: true,
                     selectable: false,
                 )
                 if show_controls && zoom != 1.0 {
@@ -242,11 +247,16 @@ export component CanvasEditors(
             }
         }
         col(w: clamp(132dp, 1fr, 720dp), gap: $StudioTokens.space.xs) {
-            row(h: clamp($StudioDensityTokens.density.section, .fit, 48dp), align_y: .center) {
+            row(
+                w: 100%,
+                h: clamp($StudioDensityTokens.density.section, .fit, 48dp),
+                align_y: .center,
+            ) {
                 text(
                     gradient_label,
                     w: 1fr,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
+                    truncate: true,
                     selectable: false,
                 )
             }

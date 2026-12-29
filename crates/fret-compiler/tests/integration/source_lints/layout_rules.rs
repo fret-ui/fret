@@ -972,3 +972,615 @@ export component App() {
         valid.diagnostics
     );
 }
+
+#[test]
+fn unbounded_fr_in_intrinsic_flex_and_unclipped_fr_text_overflow_catch_kpi_traps() {
+    // 1. Classic "$84,120" trap: `row { col(w: 1fr) { text("$84,120") } }` inside default `col`
+    // (whose default `align_x` is `.start`, not `.stretch`) triggers `unbounded_fr_in_intrinsic_flex`.
+    let implicit_src =
+        r#"export component App() { col { row { col(w: 1fr) { text("$84,120") } } } }"#;
+    let implicit_row = check(implicit_src, "");
+    assert!(
+        implicit_row.fretb.is_some(),
+        "{:#?}",
+        implicit_row.diagnostics
+    );
+    let implicit_hits: Vec<_> = implicit_row
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "unbounded_fr_in_intrinsic_flex")
+        .collect();
+    assert_eq!(implicit_hits.len(), 1, "{:#?}", implicit_row.diagnostics);
+    assert_eq!(implicit_hits[0].severity, Severity::Warning);
+    let (start, end) = implicit_hits[0].span.expect("diagnostic span");
+    let full = format!("@fret(1)\n{implicit_src}");
+    assert!(
+        full[start as usize..end as usize].starts_with("col(w: 1fr)"),
+        "span should target offending child: {:?}",
+        &full[start as usize..end as usize]
+    );
+    assert!(
+        implicit_hits[0]
+            .suggestion
+            .as_deref()
+            .is_some_and(|s| s.contains("flex_fit(1)") && s.contains("align_x: .stretch")),
+        "{:#?}",
+        implicit_row.diagnostics
+    );
+
+    // Explicit `.fit` flex parents trigger on both horizontal (`row`) and vertical (`col`) main axes,
+    // even when the child has descendants, with source/axis-accurate suggestions (P2-10).
+    for (source, expected_snippet, forbidden_snippet) in [
+        (
+            r#"export component App() { row(w: .fit) { col(w: 1fr, overflow: .clip) { text("$84,120") } } }"#,
+            "replace the parent row's intrinsic width",
+            "align_x: .stretch",
+        ),
+        (
+            r#"export component App() { col(h: .fit) { row(h: .fill) { text("Body") } } }"#,
+            "replace the parent col's intrinsic height",
+            "align_y: .stretch",
+        ),
+        (
+            r#"export component App() { row { col { row(h: 1fr) { text("Body") } } } }"#,
+            "align_y: .stretch on the enclosing row",
+            "align_x: .stretch",
+        ),
+        (
+            r#"export component App() { flow(dir: .col, h: .fit) { row(h: 1fr) { text("Body") } } }"#,
+            "replace the parent flow's intrinsic height",
+            "parent col",
+        ),
+    ] {
+        let out = check(source, "");
+        assert!(out.fretb.is_some(), "{source}: {:#?}", out.diagnostics);
+        let hits: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "unbounded_fr_in_intrinsic_flex")
+            .collect();
+        assert_eq!(hits.len(), 1, "{source}: {:#?}", out.diagnostics);
+        assert_eq!(hits[0].severity, Severity::Warning);
+        let suggestion = hits[0].suggestion.as_deref().unwrap_or_default();
+        assert!(
+            suggestion.contains(expected_snippet) && !suggestion.contains(forbidden_snippet),
+            "{source}: suggestion `{suggestion}` expected `{expected_snippet}` without `{forbidden_snippet}`"
+        );
+    }
+
+    // 2. Bounded row (`w: 100%`) clears `unbounded_fr_in_intrinsic_flex`,
+    //    but unclipped `col(w: 1fr) { text("$84,120") }` still triggers `unclipped_fr_text_overflow`.
+    let bounded_src =
+        r#"export component App() { row(w: 100%) { col(w: 1fr) { text("$84,120") } } }"#;
+    let bounded_unclipped = check(bounded_src, "");
+    assert!(
+        bounded_unclipped.fretb.is_some(),
+        "{:#?}",
+        bounded_unclipped.diagnostics
+    );
+    assert_eq!(bounded_unclipped.diagnostics.len(), 1);
+    assert_eq!(
+        bounded_unclipped.diagnostics[0].code,
+        "unclipped_fr_text_overflow"
+    );
+    assert_eq!(bounded_unclipped.diagnostics[0].severity, Severity::Warning);
+    let (ts, te) = bounded_unclipped.diagnostics[0].span.expect("text span");
+    let full_bounded = format!("@fret(1)\n{bounded_src}");
+    assert!(
+        full_bounded[ts as usize..te as usize].starts_with(r#"text("$84,120")"#),
+        "span should target text leaf: {:?}",
+        &full_bounded[ts as usize..te as usize]
+    );
+
+    // Zero-min `clamp(0dp, 1fr, 200dp)` also triggers `unclipped_fr_text_overflow`.
+    let zero_min_clamp = check(
+        r#"export component App() { row(w: 100%) { col(w: clamp(0dp, 1fr, 200dp)) { text("$84,120") } } }"#,
+        "",
+    );
+    assert!(zero_min_clamp.fretb.is_some());
+    assert_eq!(
+        lint(&zero_min_clamp, "unclipped_fr_text_overflow"),
+        Some(Severity::Warning),
+        "{:#?}",
+        zero_min_clamp.diagnostics
+    );
+
+    // 3. Valid remediation patterns and non-traps compile cleanly to `.fretb` with zero errors & warnings.
+    for (label, source) in [
+        (
+            "truncate_true",
+            r#"export component App() { row(w: 100%) { col(w: 1fr) { text("$84,120", truncate: true) } } }"#,
+        ),
+        (
+            "overflow_wrap_anywhere",
+            r#"export component App() { row(w: 100%) { col(w: 1fr) { text("$84,120", overflow_wrap: .anywhere) } } }"#,
+        ),
+        (
+            "inherited_overflow_wrap_anywhere",
+            r#"export component App() { row(w: 100%) { col(w: 1fr, overflow_wrap: .anywhere) { text("$84,120") } } }"#,
+        ),
+        (
+            "overflow_clip_on_fr_container",
+            r#"export component App() { row(w: 100%) { col(w: 1fr, overflow: .clip) { text("$84,120") } } }"#,
+        ),
+        (
+            "positive_min_clamp",
+            r#"export component App() { row(w: 100%) { col(w: clamp(80dp, 1fr, .unbounded)) { text("$84,120") } } }"#,
+        ),
+        (
+            "stretched_enclosing_col",
+            r#"export component App() { col(align_x: .stretch) { row { col(w: 1fr, overflow: .clip) { text("$84,120") } } } }"#,
+        ),
+        (
+            "flex_fit_in_intrinsic_row",
+            r#"export component App() { col { row { col(w: flex_fit(1)) { text("$84,120") } } } }"#,
+        ),
+        (
+            "component_root_layout_spread",
+            r#"export component Card(...root: Props<Layout>) { row(...root) { col(w: 1fr, overflow: .clip) { text("x") } } }"#,
+        ),
+        (
+            "cross_axis_fr_on_col_child",
+            r#"export component App() { col(w: .fit) { row(w: 1fr) { text("ok") } } }"#,
+        ),
+        (
+            "grid_tracks_not_flex",
+            r#"export component App() { grid(w: 100%, cols: [1fr, 1fr]) { col(w: 1fr) { text("$84,120") } } }"#,
+        ),
+        (
+            "correlated_ternary_fit_and_fr",
+            r#"export component App(fit: Bool) { row(w: fit ? .fit : 1fr) { col(w: fit ? .fit : 1fr, overflow: .clip) { text("ok") } } }"#,
+        ),
+        (
+            "skin_truth_table_coverage",
+            r#"skin SafeText(compact: Bool = false) {
+    when !compact { overflow_wrap: .anywhere }
+    when compact { truncate: true }
+}
+export component App(compact: Bool) { row(w: 100%) { col(w: 1fr) { text("$84,120", skin: SafeText(compact: compact)) } } }"#,
+        ),
+    ] {
+        let out = check(source, "");
+        assert!(
+            out.fretb.is_some(),
+            "{label}: negative case must compile cleanly: {:#?}",
+            out.diagnostics
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "{label}: expected 0 diagnostics, got: {:#?}",
+            out.diagnostics
+        );
+    }
+
+    // 4. Manifest lint-level overrides work (`deny` upgrades to Error, `allow` silences).
+    let denied = check(
+        r#"export component App() { col { row { col(w: 1fr) { text("$84,120") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex = 'deny'\nunclipped_fr_text_overflow = 'deny'\n",
+    );
+    assert_eq!(
+        lint(&denied, "unbounded_fr_in_intrinsic_flex"),
+        Some(Severity::Error)
+    );
+    assert_eq!(
+        lint(&denied, "unclipped_fr_text_overflow"),
+        Some(Severity::Error)
+    );
+    let allowed = check(
+        r#"export component App() { col { row { col(w: 1fr) { text("$84,120") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex = 'allow'\nunclipped_fr_text_overflow = 'allow'\n",
+    );
+    assert!(allowed.fretb.is_some());
+    assert!(allowed.diagnostics.is_empty(), "{:#?}", allowed.diagnostics);
+}
+
+#[test]
+fn unbounded_fr_and_unclipped_text_p1_p2_matrix_contracts() {
+    let assert_clean = |label: &str, source: &str| {
+        let out = check(source, "");
+        assert!(
+            out.fretb.is_some(),
+            "{label}: must compile cleanly to .fretb: {:#?}",
+            out.diagnostics
+        );
+        let hits: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                matches!(
+                    d.code.as_str(),
+                    "unbounded_fr_in_intrinsic_flex" | "unclipped_fr_text_overflow"
+                ) || d.severity == Severity::Error
+            })
+            .collect();
+        assert!(
+            hits.is_empty(),
+            "{label}: expected zero errors and zero fr/overflow warnings, got: {:#?}",
+            out.diagnostics
+        );
+    };
+    let assert_hit = |label: &str, source: &str, rule: &str, count: usize| {
+        let out = check(source, "");
+        assert!(
+            out.fretb.is_some(),
+            "{label}: must compile cleanly to .fretb: {:#?}",
+            out.diagnostics
+        );
+        let hits: Vec<_> = out.diagnostics.iter().filter(|d| d.code == rule).collect();
+        assert_eq!(
+            hits.len(),
+            count,
+            "{label}: expected {count} `{rule}` diagnostics, got: {:#?}",
+            out.diagnostics
+        );
+        for d in hits {
+            assert_eq!(d.severity, Severity::Warning, "{label}: {d:#?}");
+        }
+    };
+
+    // --- P1-1: Conditional when/skin sizing, flow dir, align_x, wrap ---
+    assert_hit(
+        "p1_1_when_parent_fit",
+        r#"export component App(compact: Bool) { row(w: 240dp) { when compact { w: .fit }; col(w: 1fr, overflow: .clip) { text("KPI") } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_1_when_child_fr",
+        r#"export component App(compact: Bool) { row(w: .fit) { col(w: 120dp, overflow: .clip) { when compact { w: 1fr }; text("KPI") } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p1_1_mutually_exclusive_when_parent_child",
+        r#"export component App(compact: Bool) { row(w: 240dp) { when compact { w: .fit }; col(w: 120dp, overflow: .clip) { when !compact { w: 1fr }; text("KPI") } } }"#,
+    );
+    assert_clean(
+        "p1_1_complementary_definite_skin_branches",
+        r#"skin S(compact: Bool = false) {
+    when compact { w: 120dp }
+    when !compact { w: 240dp }
+}
+export component App(compact: Bool) { col { row(skin: S(compact: compact)) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+    );
+    assert_hit(
+        "p1_1_conditional_flow_dir",
+        r#"export component App(compact: Bool) { flow(dir: .row, w: 1fr, h: .fit) { when compact { dir: .col }; col(h: 1fr) { text("KPI") } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_1_conditional_align_x_drop",
+        r#"export component App(compact: Bool) { col(w: 320dp, align_x: .stretch) { when compact { align_x: .start }; row { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+
+    // --- P1-2: Component call sites resolve effective root sizing (defaults + post-spread locks) ---
+    assert_clean(
+        "p1_2_post_spread_lock_prevents_fp",
+        r#"component Fixed(...root: Props<Layout>) { col(...root, w: 120dp) { text("ok") } }
+export component App() { row(w: .fit) { Fixed(w: 1fr) } }"#,
+    );
+    assert_hit(
+        "p1_2_default_fr_root_fires",
+        r#"component Flexible() { col(w: 1fr, overflow: .clip) { text("KPI") } }
+export component App() { row(w: .fit) { Flexible() } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p1_2_default_param_fit_root_quiet",
+        r#"component HudLabel(heading: Bool = false) { row(w: heading ? .fill : .fit) { text("ok") } }
+export component App() { row(w: .fit) { HudLabel() } }"#,
+    );
+    assert_hit(
+        "p1_2_explicit_param_fill_root_fires",
+        r#"component HudLabel(heading: Bool = false) { row(w: heading ? .fill : .fit) { text("ok") } }
+export component App() { row(w: .fit) { HudLabel(heading: true) } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+
+    // --- P1-3: Slot host with ...root spread substitutes call-site args & preserves post-spread locks ---
+    assert_hit(
+        "p1_3_slot_spread_fit_call_site",
+        r#"component Strip(...root: Props<Layout>) { row(...root) { slot body } }
+export component App() { Strip(w: .fit) { fill body { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p1_3_slot_spread_definite_call_site",
+        r#"component Strip(...root: Props<Layout>) { row(...root) { slot body } }
+export component App() { Strip(w: 320dp) { fill body { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+    );
+    assert_hit(
+        "p1_3_slot_post_spread_fit_lock",
+        r#"component LockedStrip(...root: Props<Layout>) { row(...root, w: .fit) { slot body } }
+export component App() { LockedStrip(w: 320dp) { fill body { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_3_default_slot_spread_fit_call_site",
+        r#"component Strip(...root: Props<Layout>) { row(...root) { slot } }
+export component App() { Strip(w: .fit) { col(w: 1fr, overflow: .clip) { text("KPI") } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_3_nested_pct_slot_inherits_call_site_fit",
+        r#"component Card(...root: Props<Layout>) { col(...root) { row(w: 100%) { slot body } } }
+export component App() { Card(w: .fit) { fill body { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p1_3_nested_pct_slot_inherits_call_site_definite",
+        r#"component Card(...root: Props<Layout>) { col(...root) { row(w: 100%) { slot body } } }
+export component App() { Card(w: 320dp) { fill body { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+    );
+
+    // --- P1-4: Severity-aware dedup with empty_stretch_in_fit never downgrades deny/forbid ---
+    let empty_fr_src = r#"export component App() { row(w: .fit) { frame(w: 1fr) } }"#;
+    let warn_tie = check(empty_fr_src, "");
+    assert!(warn_tie.fretb.is_some());
+    assert_eq!(
+        lint(&warn_tie, "empty_stretch_in_fit"),
+        Some(Severity::Warning)
+    );
+    assert_eq!(lint(&warn_tie, "unbounded_fr_in_intrinsic_flex"), None);
+
+    for level in ["deny", "forbid"] {
+        let out = check(
+            empty_fr_src,
+            &format!("empty_stretch_in_fit = 'warn'\nunbounded_fr_in_intrinsic_flex = '{level}'\n"),
+        );
+        assert!(out.fretb.is_none(), "{level}: must fail compilation");
+        assert_eq!(
+            lint(&out, "unbounded_fr_in_intrinsic_flex"),
+            Some(Severity::Error),
+            "{level}: {:#?}",
+            out.diagnostics
+        );
+        assert_eq!(
+            lint(&out, "empty_stretch_in_fit"),
+            None,
+            "{level}: should not duplicate lower-severity warning: {:#?}",
+            out.diagnostics
+        );
+    }
+    let allow_empty = check(empty_fr_src, "empty_stretch_in_fit = 'allow'\n");
+    assert_eq!(
+        lint(&allow_empty, "unbounded_fr_in_intrinsic_flex"),
+        Some(Severity::Warning)
+    );
+
+    // --- P1-5: AxisSupply::DependsOnParent for `%` and cross-axis `Fr`/`.fill` ---
+    assert_hit(
+        "p1_5_percent_under_fit_ancestor",
+        r#"export component App() { col(w: .fit) { row(w: 100%) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_5_ternary_percent_under_fit_ancestor",
+        r#"export component App(compact: Bool) { col(w: .fit) { row(w: compact ? 100% : 240dp) { col(w: compact ? 1fr : 120dp, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_5_cross_axis_fr_under_fit_ancestor",
+        r#"export component App() { col(w: .fit) { row(w: 1fr) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p1_5_percent_under_definite_ancestor",
+        r#"export component App() { col(w: 320dp) { row(w: 100%) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+    );
+    assert_hit(
+        "p1_5_zero_min_bounded_fit_ancestor_propagates",
+        r#"export component App() { col(w: clamp(0dp, .fit, 320dp)) { row(w: 100%) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_hit(
+        "p1_5_positive_min_bounded_fit_direct_flex_main_still_fires",
+        r#"export component App() { row(w: clamp(176dp, .fit, 320dp)) { frame(w: 200dp); col(w: 1fr, overflow: .clip) { text("KPI") } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p1_5_positive_min_bounded_fit_cross_axis_popup_quiet",
+        r#"export component App() { scroll_view(w: clamp(176dp, .fit, 320dp), h: 200dp, axis: .y) { row(w: 1fr) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+    );
+
+    // --- P2-1: Explicit non-stretch self_align overrides parent stretch; token aspect_ratio ---
+    assert_hit(
+        "p2_1_self_align_overrides_parent_stretch",
+        r#"export component App() { col(w: 320dp, align_x: .stretch) { row(self_align_x: .start) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+    assert_clean(
+        "p2_1_aspect_ratio_with_token_length",
+        r#"tokens Metrics { h: Length = 80dp }
+export component App() { col(w: 320dp) { row(h: $Metrics.h, aspect_ratio: 2.0) { col(w: 1fr, overflow: .clip) { text("KPI") } } } }"#,
+    );
+
+    // --- P2-2: Zero-arg function call in clamp min is NOT treated as zero ---
+    assert_clean(
+        "p2_2_zero_arg_fn_min_in_clamp",
+        r#"fn minimum() -> Length = 120dp
+export component App() { row(w: 100%) { col(w: clamp(minimum(), 1fr, .unbounded)) { text("$84,120") } } }"#,
+    );
+
+    // --- P2-3: same_simple_expr length/token comparisons + deep non-conflicting ternary ---
+    assert_clean(
+        "p2_3_correlated_viewport_length_comparison",
+        r#"export component App() { row(w: 100vw < 600dp ? .fit : 1fr) { col(w: 100vw < 600dp ? 120dp : 1fr, overflow: .clip) { text("ok") } } }"#,
+    );
+    assert_clean(
+        "p2_3_correlated_view_field_comparison",
+        r#"export component App() { row(w: $view.w < 600dp ? .fit : 1fr) { col(w: $view.w < 600dp ? 120dp : 1fr, overflow: .clip) { text("ok") } } }"#,
+    );
+
+    // --- P2-4: overflow_wrap reset by text_style, token, typography_boundary, and @portal ---
+    assert_hit(
+        "p2_4_text_style_normal_resets_inherited_anywhere",
+        r#"export component App() { row(w: 100%) { col(w: 1fr, overflow_wrap: .anywhere) { text("KPI", text_style: { overflow_wrap: .normal }) } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+    assert_hit(
+        "p2_4_text_style_token_normal_resets_inherited_anywhere",
+        r#"tokens Typography { norm: TextStyle = { overflow_wrap: .normal } }
+export component App() { row(w: 100%) { col(w: 1fr, overflow_wrap: .anywhere) { text("KPI", text_style: $Typography.norm) } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+    assert_hit(
+        "p2_4_typography_boundary_reset",
+        r#"export component App() { row(w: 100%) { col(w: 1fr, overflow_wrap: .anywhere) { text("KPI", typography_boundary: .reset) } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+    assert_hit(
+        "p2_4_portal_resets_inherited_overflow_wrap",
+        r#"export component App() { stack &host @portal_host(space: .surface, clip: .surface, modal: .surface) { col(w: 100%, overflow_wrap: .anywhere) { row(w: 100%) @portal(to: &host) { col(w: 1fr) { text("KPI") } } } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+
+    // --- P2-5: Higher-priority `when { truncate: false }` punches a hole in complementary guard ---
+    assert_hit(
+        "p2_5_when_truncate_false_override",
+        r#"export component App(v: Bool, force: Bool) { row(w: 100%) { col(w: 1fr) { text("KPI", truncate: !v, overflow_wrap: v ? .anywhere : .normal) { when force { truncate: false } } } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+    assert_clean(
+        "p2_5_complementary_guard_without_hole",
+        r#"export component App(v: Bool) { row(w: 100%) { col(w: 1fr) { text("KPI", truncate: !v, overflow_wrap: v ? .anywhere : .normal) } } }"#,
+    );
+
+    // --- P2-6: Dynamic wrap with reachable .nowrap still triggers ---
+    assert_hit(
+        "p2_6_dynamic_wrap_reachable_nowrap",
+        r#"export component App(wide: Bool) { row(w: 100dp, wrap: wide ? .wrap : .nowrap) { col(w: 1fr) { text("$84,120") } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+    assert_clean(
+        "p2_6_static_wrap_quiet",
+        r#"export component App() { row(w: 100dp, wrap: .wrap) { col(w: 1fr) { text("$84,120") } } }"#,
+    );
+
+    // --- P2-7: Effective max_lines >= 1 provides horizontal clip protection ---
+    assert_clean(
+        "p2_7_max_lines_1_protects",
+        r#"export component App() { row(w: 100%) { col(w: 1fr) { text("$84,120", max_lines: 1) } } }"#,
+    );
+    assert_clean(
+        "p2_7_max_lines_2_protects",
+        r#"export component App() { row(w: 100%) { col(w: 1fr) { text("$84,120", max_lines: 2) } } }"#,
+    );
+    assert_hit(
+        "p2_7_max_lines_null_does_not_protect",
+        r#"export component App() { row(w: 100%) { col(w: 1fr) { text("$84,120", max_lines: null) } } }"#,
+        "unclipped_fr_text_overflow",
+        1,
+    );
+
+    // --- P2-8: spacer() default 1fr and spacer(len: ...) across display: .contents and flow ---
+    for (label, source) in [
+        (
+            "p2_8_bare_spacer_in_fit_row",
+            r#"export component App() { row(w: .fit) { spacer() } }"#,
+        ),
+        (
+            "p2_8_spacer_len_through_contents",
+            r#"export component App() { row(w: .fit) { frame(display: .contents) { spacer(len: 1fr) } } }"#,
+        ),
+        (
+            "p2_8_bare_spacer_in_flow_row",
+            r#"export component App() { flow(dir: .row, w: .fit) { spacer() } }"#,
+        ),
+        (
+            "p2_8_bare_spacer_in_fit_col",
+            r#"export component App() { col(h: .fit) { spacer() } }"#,
+        ),
+    ] {
+        assert_hit(label, source, "unbounded_fr_in_intrinsic_flex", 1);
+    }
+    assert_clean(
+        "p2_8_fixed_spacer_len_quiet",
+        r#"export component App() { row(w: .fit) { spacer(len: 12dp) } }"#,
+    );
+
+    // --- P2-9: Unconditionally display: .none nodes and their descendants are skipped ---
+    assert_clean(
+        "p2_9_display_none_skips_unbounded_and_overflow",
+        r#"export component App() { row(w: .fit) { col(w: 1fr, display: .none) { text("$84,120") } } }"#,
+    );
+    assert_clean(
+        "p2_9_display_none_in_bounded_row_skips_overflow",
+        r#"export component App() { row(w: 100%) { col(w: 1fr, display: .none) { text("$84,120") } } }"#,
+    );
+
+    // --- Context provide/consume orientation propagation (e.g. SortableRoot / SortableList) ---
+    assert_clean(
+        "context_provide_vertical_resolves_definite",
+        r#"enum Dir { Vertical, Horizontal }
+context list_dir: Dir = .Vertical
+component ListRoot(dir: Dir = .Vertical) {
+    col(w: 320dp) {
+        provide list_dir: dir
+        slot
+    }
+}
+component ListBucket() {
+    consume list_dir as cur_dir
+    let vertical = cur_dir == .Vertical
+    flow(dir: vertical ? .col : .row, wrap: false, w: vertical ? 100% : .fit) {
+        slot
+    }
+}
+export component App() {
+    ListRoot(dir: .Vertical) {
+        ListBucket() {
+            row(w: 100%) { text("Task", w: 1fr, truncate: true) }
+        }
+    }
+}"#,
+    );
+    assert_hit(
+        "context_provide_horizontal_catches_intrinsic_fit",
+        r#"enum Dir { Vertical, Horizontal }
+context list_dir: Dir = .Vertical
+component ListRoot(dir: Dir = .Vertical) {
+    col(w: 320dp) {
+        provide list_dir: dir
+        slot
+    }
+}
+component ListBucket() {
+    consume list_dir as cur_dir
+    let vertical = cur_dir == .Vertical
+    flow(dir: vertical ? .col : .row, wrap: false, w: vertical ? 100% : .fit) {
+        slot
+    }
+}
+export component App() {
+    ListRoot(dir: .Horizontal) {
+        ListBucket() {
+            row(w: 100%) { col(w: 1fr, overflow: .clip) { text("Task") } }
+        }
+    }
+}"#,
+        "unbounded_fr_in_intrinsic_flex",
+        1,
+    );
+}

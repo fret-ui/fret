@@ -296,6 +296,18 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
         summary: "fill/fr child placed directly inside a .fit container without a minimum size",
     },
     LintRuleSpec {
+        name: "unbounded_fr_in_intrinsic_flex",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "fractional or .fill child on an intrinsic flex main axis collapses or overflows its content",
+    },
+    LintRuleSpec {
+        name: "unclipped_fr_text_overflow",
+        group: LintGroup::Layout,
+        default_level: LintLevel::Warn,
+        summary: "unclipped text inside a zero-minimum fractional flex item can overflow when the track shrinks",
+    },
+    LintRuleSpec {
         name: "truncate_with_inline_margin",
         group: LintGroup::Layout,
         default_level: LintLevel::Warn,

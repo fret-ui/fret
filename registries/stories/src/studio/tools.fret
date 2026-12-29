@@ -118,7 +118,7 @@ export component Story() {
                 text("Preview", font_size: $studio::StudioTokens.font.size_sm, selectable: false)
             }
         }
-        studio::DevTools()
+        studio::DevTools(h: 160dp)
         studio::DevToolsElement()
         studio::StudioScrollArea(label: "Activity", h: 48dp, visibility: .Always) {
             fill {
