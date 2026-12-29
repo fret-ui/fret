@@ -1,8 +1,6 @@
 //! Screen-space snapping, transform bounds, and glyph raster coordinates.
 
-#[cfg(test)]
-use fret_render::Rect;
-use fret_render::{Affine2d, Homography2d, PixelSnap};
+use fret_render::{Affine2d, Homography2d, PixelSnap, Rect};
 
 use crate::atlas::{GlyphDistance, GlyphRaster};
 
@@ -50,6 +48,90 @@ fn translation_xy(matrix: Matrix) -> Option<[f32; 2]> {
         && translation[3] == 1.0
         && translation.into_iter().all(f32::is_finite))
     .then_some([translation[0], translation[1]])
+}
+
+pub(super) fn pure_translation_xy(matrix: Matrix) -> Option<[f32; 2]> {
+    let [x, y, z, translation] = matrix;
+    (x == IDENTITY[0]
+        && y == IDENTITY[1]
+        && z == IDENTITY[2]
+        && translation[2] == 0.0
+        && translation[3] == 1.0
+        && translation[0].is_finite()
+        && translation[1].is_finite())
+    .then_some([translation[0], translation[1]])
+}
+
+#[inline]
+pub(super) fn shift_rect(rect: Rect, offset: [f32; 2]) -> Rect {
+    if offset == [0.0, 0.0] {
+        return rect;
+    }
+    Rect {
+        x: (f64::from(rect.x) + f64::from(offset[0])) as f32,
+        y: (f64::from(rect.y) + f64::from(offset[1])) as f32,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// Folds a pure 2D translation and snaps to physical pixel edges in `f64` surface coordinates.
+/// Avoids round-tripping through large local `f32` coordinates where 1px extents lose precision.
+#[inline]
+pub(super) fn snap_translated_rect(
+    bounds: Rect,
+    offset: [f32; 2],
+    scale: f32,
+    pixel_origin: [f32; 2],
+) -> Rect {
+    let scale_f64 = f64::from(scale);
+    if !scale_f64.is_finite()
+        || scale_f64 <= 0.0
+        || offset
+            .into_iter()
+            .chain(pixel_origin)
+            .any(|v| !v.is_finite())
+    {
+        return shift_rect(bounds, offset);
+    }
+    let axis = |origin: f32, length: f32, shift: f32, px_origin: f32| {
+        if !origin.is_finite() || !length.is_finite() || length <= 0.0 {
+            return ((f64::from(origin) + f64::from(shift)) as f32, length);
+        }
+        let (surface_start, surface_end) = if shift == 0.0 {
+            let end = origin + length;
+            if !end.is_finite() {
+                return (origin, length);
+            }
+            (f64::from(origin), f64::from(end))
+        } else {
+            let start = f64::from(origin) + f64::from(shift);
+            (start, start + f64::from(length))
+        };
+        let px_origin = f64::from(px_origin);
+        let start_px = (surface_start * scale_f64 + px_origin + 0.5).floor();
+        let end_px = (surface_end * scale_f64 + px_origin + 0.5).floor();
+        let span_px = (end_px - start_px).max(1.0);
+        let surface_left = ((start_px - px_origin) / scale_f64) as f32;
+        let surface_right = ((start_px + span_px - px_origin) / scale_f64) as f32;
+        (surface_left, (surface_right - surface_left).max(0.0))
+    };
+    let (x, width) = axis(bounds.x, bounds.width, offset[0], pixel_origin[0]);
+    let (y, height) = axis(bounds.y, bounds.height, offset[1], pixel_origin[1]);
+    Rect::new(x, y, width, height)
+}
+
+#[inline]
+pub(super) fn rect_has_fractional_physical_edges(rect: Rect, scale: f32, origin: [f32; 2]) -> bool {
+    let scale = f64::from(scale);
+    let is_fractional = |coord: f32, px_origin: f32| {
+        let px = f64::from(coord) * scale + f64::from(px_origin);
+        px.is_finite() && (px - px.round()).abs() > 1e-4
+    };
+    is_fractional(rect.x, origin[0])
+        || is_fractional(rect.y, origin[1])
+        || is_fractional(rect.x + rect.width, origin[0])
+        || is_fractional(rect.y + rect.height, origin[1])
 }
 
 pub(super) fn affine_xy(transform: Matrix) -> bool {
@@ -212,6 +294,31 @@ pub(super) fn material_scissor(
     };
     let [x, y, right, bottom] = [edge(left, 0), edge(top, 1), edge(right, 0), edge(bottom, 1)];
     (x < right && y < bottom).then(|| [x, y, right.saturating_sub(x), bottom.saturating_sub(y)])
+}
+
+pub(super) fn project_material_scissor(
+    clip: Bounds,
+    view_proj: Matrix,
+    viewport: [f32; 6],
+    attachment: [u32; 2],
+) -> Option<[u32; 4]> {
+    if clip.is_empty()
+        || !viewport[..4].iter().all(|value| value.is_finite())
+        || viewport[2] <= 0.0
+        || viewport[3] <= 0.0
+    {
+        return None;
+    }
+    let projected = Homography2d::from_mat4_z0(view_proj).bounds(clip.as_rect())?;
+    let [x, y, width, height, ..] = viewport.map(f64::from);
+    let [left, top, right, bottom] = Bounds::from_rect(projected).as_array().map(f64::from);
+    // Match RenderSlotEntry::scissor's half-open pixel-center rounding and clamp to attachment.
+    let edge = |value: f64, limit: u32| (value - 0.5).ceil().clamp(0.0, f64::from(limit)) as u32;
+    let left = edge(x + (1.0 + left) * width * 0.5, attachment[0]);
+    let right = edge(x + (1.0 + right) * width * 0.5, attachment[0]);
+    let top_px = edge(y + (1.0 - bottom) * height * 0.5, attachment[1]);
+    let bottom_px = edge(y + (1.0 - top) * height * 0.5, attachment[1]);
+    (left < right && top_px < bottom_px).then(|| [left, top_px, right - left, bottom_px - top_px])
 }
 
 pub(super) fn mul(a: Matrix, b: Matrix) -> Matrix {
@@ -437,4 +544,151 @@ fn glyph_scale_animation_reuses_one_distance_field_per_glyph() {
         assert_eq!(prepare_frame(&mut atlas, frame, None), 0, "frame {frame}");
         assert_eq!(atlas.rasterizations, 0, "frame {frame}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pure_translation_xy_rejects_nonzero_z_and_non_translations() {
+    assert_eq!(pure_translation_xy(IDENTITY), Some([0.0, 0.0]));
+
+    let mut xy = IDENTITY;
+    xy[3][0] = -120.5;
+    xy[3][1] = 24_000_000.0;
+    assert_eq!(pure_translation_xy(xy), Some([-120.5, 24_000_000.0]));
+
+    let mut with_z = xy;
+    with_z[3][2] = 0.25;
+    assert_eq!(pure_translation_xy(with_z), None);
+
+    let mut scaled = xy;
+    scaled[0][0] = 2.0;
+    assert_eq!(pure_translation_xy(scaled), None);
+
+    let mut projective = xy;
+    projective[3][3] = 2.0;
+    assert_eq!(pure_translation_xy(projective), None);
+
+    let mut non_finite = xy;
+    non_finite[3][1] = f32::NAN;
+    assert_eq!(pure_translation_xy(non_finite), None);
+
+    // 1M-row f64 scroll shift precision.
+    let shifted = shift_rect(
+        Rect::new(0.0, 24_000_024.0, 320.0, 24.0),
+        [0.0, -24_000_000.0],
+    );
+    assert_eq!(shifted, Rect::new(0.0, 24.0, 320.0, 24.0));
+}
+
+#[cfg(test)]
+#[test]
+fn snap_translated_rect_preserves_1px_extents_at_large_coordinates() {
+    for scale in [1.0_f32, 1.25, 1.5, 1.75] {
+        let local = Rect::new(0.0, 24_000_000.0, 100.0, 1.0);
+        let snapped = snap_translated_rect(local, [0.0, -24_000_000.0], scale, [0.0; 2]);
+        let expected_px = (f64::from(scale) + 0.5).floor().max(1.0);
+        assert_eq!(snapped.y, 0.0, "scale={scale}");
+        assert!(
+            (f64::from(snapped.height) * f64::from(scale) - expected_px).abs() < 1e-4,
+            "scale={scale}: got height={} ({}px), expected {expected_px}px",
+            snapped.height,
+            f64::from(snapped.height) * f64::from(scale)
+        );
+        // Unshifted coordinates match PixelSnap::rect exactly.
+        let normal = Rect::new(12.3, 45.7, 33.4, 19.1);
+        let snap = screen_snap(scale, IDENTITY, [0.25, 0.5]).unwrap();
+        assert_eq!(
+            snap_translated_rect(normal, [0.0, 0.0], scale, [0.25, 0.5]),
+            snap.rect(normal),
+            "scale={scale}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn project_material_scissor_handles_scaling_origin_negative_and_empty_clips() {
+    let attachment = [128, 128];
+    let proj_64 = ortho_projection(64.0, 64.0);
+    let clip = Bounds::from_rect(Rect::new(8.0, 12.0, 24.0, 20.0));
+
+    // 1x shifted sub-viewport: [8..32, 12..32] + (32, 48) -> [40..64, 60..80].
+    assert_eq!(
+        project_material_scissor(
+            clip,
+            proj_64,
+            [32.0, 48.0, 64.0, 64.0, 0.0, 1.0],
+            attachment
+        ),
+        Some([40, 60, 24, 20])
+    );
+    // Non-uniform downscale sub-viewport near edge: [8..32, 12..32] in 64x64 mapped to
+    // [104, 108, 24, 20] -> [107..116, 112..118].
+    assert_eq!(
+        project_material_scissor(
+            clip,
+            proj_64,
+            [104.0, 108.0, 24.0, 20.0, 0.0, 1.0],
+            attachment
+        ),
+        Some([107, 112, 9, 6])
+    );
+    // 2x upscale viewport: [8..32, 12..32] -> [16..64, 24..64].
+    assert_eq!(
+        project_material_scissor(
+            clip,
+            proj_64,
+            [0.0, 0.0, 128.0, 128.0, 0.0, 1.0],
+            attachment
+        ),
+        Some([16, 24, 48, 40])
+    );
+    // Non-uniform upscale/downscale viewport (1.5x X, 0.5x Y): [28..64, 14..24].
+    assert_eq!(
+        project_material_scissor(clip, proj_64, [16.0, 8.0, 96.0, 32.0, 0.0, 1.0], attachment),
+        Some([28, 14, 36, 10])
+    );
+    // Negative projected bounds clamp cleanly to 0 on left/top.
+    let mut shifted_left = IDENTITY;
+    shifted_left[3][0] = -16.0;
+    shifted_left[3][1] = -20.0;
+    assert_eq!(
+        project_material_scissor(
+            clip,
+            mul(proj_64, shifted_left),
+            [0.0, 0.0, 64.0, 64.0, 0.0, 1.0],
+            attachment
+        ),
+        Some([0, 0, 16, 12])
+    );
+    // Fractional sub-viewport origin uses exact half-open pixel-center rounding:
+    // x: [18.4, 42.4) -> [18, 42), y: [32.6, 52.6) -> [33, 53).
+    assert_eq!(
+        project_material_scissor(
+            clip,
+            proj_64,
+            [10.4, 20.6, 64.0, 64.0, 0.0, 1.0],
+            attachment
+        ),
+        Some([18, 33, 24, 20])
+    );
+    // Zero-area and offscreen clips return None.
+    assert_eq!(
+        project_material_scissor(
+            Bounds::from_rect(Rect::new(8.0, 12.0, 0.0, 20.0)),
+            proj_64,
+            [0.0, 0.0, 64.0, 64.0, 0.0, 1.0],
+            attachment
+        ),
+        None
+    );
+    assert_eq!(
+        project_material_scissor(
+            clip,
+            proj_64,
+            [130.0, 0.0, 64.0, 64.0, 0.0, 1.0],
+            attachment
+        ),
+        None
+    );
 }

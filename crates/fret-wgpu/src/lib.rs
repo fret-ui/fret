@@ -33,9 +33,9 @@ pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
     GammaParams, GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc,
     PassTargetKey, PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError,
-    RenderSlotCall, RendererCapabilities, SandboxRenderQuota, SdrPresentationAlpha,
-    StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc, TextureTransaction,
-    UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
+    RenderSlotCall, RendererCapabilities, RendererPipelineCache, SandboxRenderQuota,
+    SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc,
+    TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
 };
 pub use sprite::{SpriteUploadError, upload_srgb_sprite};
 pub use staging::{

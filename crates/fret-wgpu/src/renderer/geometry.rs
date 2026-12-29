@@ -12,13 +12,15 @@ use super::instances::{
 };
 use super::layers::PixelRegion;
 use super::snap::{
-    glyph_distance, glyph_raster, material_scissor, screen_snap, visible_projected_bounds,
+    glyph_distance, glyph_raster, material_scissor, pure_translation_xy,
+    rect_has_fractional_physical_edges, screen_snap, shift_rect, snap_translated_rect,
+    visible_projected_bounds,
 };
 use super::{
     BackdropDraw, BatchKey, Bounds, ClipState, FrameStats, Geometry, GpuAdmissionResource,
-    IDENTITY, LayerState, Matrix, Pipeline, PreparedPass, PreparedTexture, RenderError,
-    RenderSlotEntry, ResourceRevisions, WgpuUiRenderer, affine_xy, mul, pixel_area, quad_style,
-    transformed_bounds,
+    HardwareScissor, IDENTITY, LayerState, Matrix, Pipeline, PreparedPass, PreparedTexture,
+    RenderError, RenderSlotEntry, ResourceRevisions, WgpuUiRenderer, affine_xy, mul, pixel_area,
+    quad_style, transformed_bounds,
 };
 
 pub(super) type GlyphCollection<'a> = (
@@ -171,7 +173,9 @@ impl WgpuUiRenderer {
         let surface_bounds = Bounds::from_rect(Rect::new(0.0, 0.0, width, height));
         geometry.world_bounds = pass.signature.world_space.then_some(surface_bounds);
         let font_scope = list.font_scope();
-        let mut transform = 0;
+        let mut world = IDENTITY;
+        let mut interned_transform: Option<usize> = Some(0);
+        let mut pure_translation: Option<[f32; 2]> = Some([0.0; 2]);
         let surface_clip = ClipState::new(surface_bounds);
         let mut clip = surface_clip;
         let world_space = pass.signature.world_space;
@@ -223,13 +227,36 @@ impl WgpuUiRenderer {
                     opacity,
                 } => {
                     if let Some(snap) = snap {
-                        bounds = snap.rect(bounds);
                         border_width = snap.border(border_width);
                     }
-                    let projected = transform != 0 || pass.signature.world_space;
-                    if !projected && paint.is_none() && border_width == Default::default() {
+                    let (effective_transform, effective_matrix) = if let Some(t) = pure_translation
+                    {
+                        bounds = if snap.is_some() {
+                            snap_translated_rect(bounds, t, scale, list.pixel_origin())
+                        } else {
+                            shift_rect(bounds, t)
+                        };
+                        (0, IDENTITY)
+                    } else {
+                        if let Some(snap) = snap {
+                            bounds = snap.rect(bounds);
+                        }
+                        (
+                            interned_transform.expect("non-translation transform is interned"),
+                            world,
+                        )
+                    };
+                    let projected = effective_transform != 0 || pass.signature.world_space;
+                    let subpixel_edges = !projected
+                        && snap.is_none()
+                        && rect_has_fractional_physical_edges(bounds, scale, list.pixel_origin());
+                    if !projected
+                        && !subpixel_edges
+                        && paint.is_none()
+                        && border_width == Default::default()
+                    {
                         let effects = quad_style::plain_quad_style(opacity);
-                        let mut key = BatchKey::quad(Pipeline::SimpleQuad, transform);
+                        let mut key = BatchKey::quad(Pipeline::SimpleQuad, effective_transform);
                         key.opaque_cover =
                             opaque_quad_cover(key, fill, effects[2], clip, depthless);
                         stats.quad_instances +=
@@ -250,7 +277,11 @@ impl WgpuUiRenderer {
                         let ring_visible = data.ring_width > 0.0
                             && data.ring_color.a > 0.0
                             && geometry
-                                .clipped_bounds(Bounds::from_rect(bounds), clip, transform)
+                                .clipped_bounds(
+                                    Bounds::from_rect(bounds),
+                                    clip,
+                                    effective_transform,
+                                )
                                 .is_some();
                         Some((data, ring_visible))
                     } else {
@@ -265,16 +296,18 @@ impl WgpuUiRenderer {
                         quad_style::QuadRasterStyle {
                             snap,
                             projected,
+                            subpixel_edges,
                             indexed_gradient: gradient.is_some(),
                             corner_smoothing: paint.corner_smoothing,
                             pattern: resolved.pattern,
                         },
                     );
-                    let mut key = BatchKey::quad(quad_pipeline(style.effects, gradient), transform);
+                    let mut key =
+                        BatchKey::quad(quad_pipeline(style.effects, gradient), effective_transform);
                     key.opaque_cover =
                         opaque_quad_cover(key, fill, style.effects[2], clip, depthless);
                     let cull_clip = if style.has_ring() { host_clip } else { clip };
-                    let matrix = geometry.transforms[transform];
+                    let matrix = effective_matrix;
                     let projective_pad = if affine_xy(matrix) { 0.0 } else { 1.5 / scale };
                     if let Some(visible) =
                         style
@@ -283,14 +316,14 @@ impl WgpuUiRenderer {
                                 geometry.clipped_bounds_with_pad(
                                     visual,
                                     cull_clip,
-                                    transform,
+                                    effective_transform,
                                     projective_pad,
                                 )
                             })
                     {
                         let ordering = projected.then(|| {
-                            // The camera can widen the AA fringe. Bound the full expansion
-                            // allowed by pad_projected_vertex in sdf_quad.wgsl.
+                            // The camera or a shrunk viewport can widen the AA fringe. Bound
+                            // the full expansion allowed by pad_projected_vertex in sdf_quad.wgsl.
                             let [pad_x, pad_y] = [bounds.width, bounds.height]
                                 .map(|size| style.effects[3] + (size * 0.25).clamp(1.0, 32.0));
                             let padded = Bounds {
@@ -301,7 +334,7 @@ impl WgpuUiRenderer {
                                 ],
                             };
                             geometry
-                                .clipped_bounds(padded, cull_clip, transform)
+                                .clipped_bounds(padded, cull_clip, effective_transform)
                                 .unwrap_or(cull_clip.rect)
                         });
                         geometry.push_visible(key, clip, visible, ordering, |geometry, clip| {
@@ -335,19 +368,37 @@ impl WgpuUiRenderer {
                     saturation,
                 } => {
                     if !world_space && radius.is_finite() && radius > 0.0 && opacity > 0.0 {
-                        if let Some(snap) = snap {
-                            bounds = snap.rect(bounds);
-                        }
+                        let (effective_transform, effective_matrix) = if let Some(t) =
+                            pure_translation
+                        {
+                            bounds = if snap.is_some() {
+                                snap_translated_rect(bounds, t, scale, list.pixel_origin())
+                            } else {
+                                shift_rect(bounds, t)
+                            };
+                            (0, IDENTITY)
+                        } else {
+                            if let Some(snap) = snap {
+                                bounds = snap.rect(bounds);
+                            }
+                            (
+                                interned_transform.expect("non-translation transform is interned"),
+                                world,
+                            )
+                        };
                         let clip = geometry.texture_clip(
                             clip,
                             fret_render::ClipBox::new(bounds, corners),
-                            transform,
+                            effective_matrix,
+                            Some(effective_transform),
                             screen_scale,
                             limits.max_clip_paths,
                         )?;
-                        if let Some(visible) =
-                            geometry.clipped_bounds(Bounds::from_rect(bounds), clip, transform)
-                        {
+                        if let Some(visible) = geometry.clipped_bounds(
+                            Bounds::from_rect(bounds),
+                            clip,
+                            effective_transform,
+                        ) {
                             let physical_radius = f64::from(radius) * f64::from(scale);
                             GpuAdmissionResource::BlurRadius
                                 .check(physical_radius.ceil() as u64, limits.max_blur_radius)?;
@@ -355,7 +406,7 @@ impl WgpuUiRenderer {
                             draw.scope = geometry.layers.scope();
                             let key = BatchKey::quad(
                                 Pipeline::Backdrop(geometry.backdrops.len() as u32),
-                                transform,
+                                effective_transform,
                             );
                             if let Some(labels) = &mut geometry.labels
                                 && let Some(label) = list.debug_label(cmd_index as u32)
@@ -392,9 +443,23 @@ impl WgpuUiRenderer {
                     tint,
                     paint: _,
                 } => {
-                    if let Some(snap) = snap {
-                        bounds = snap.rect(bounds);
-                    }
+                    let (effective_transform, effective_matrix) = if let Some(t) = pure_translation
+                    {
+                        bounds = if snap.is_some() {
+                            snap_translated_rect(bounds, t, scale, list.pixel_origin())
+                        } else {
+                            shift_rect(bounds, t)
+                        };
+                        (0, IDENTITY)
+                    } else {
+                        if let Some(snap) = snap {
+                            bounds = snap.rect(bounds);
+                        }
+                        (
+                            interned_transform.expect("non-translation transform is interned"),
+                            world,
+                        )
+                    };
                     let sprite = matches!(cmd, DrawCmd::Sprite { .. });
                     let resolved = list
                         .resolve_cmd(cmd)
@@ -411,7 +476,8 @@ impl WgpuUiRenderer {
                         clip,
                         fret_render::ClipBox::new(bounds, paint.corners)
                             .with_corner_smoothing(paint.corner_smoothing),
-                        transform,
+                        effective_matrix,
+                        Some(effective_transform),
                         screen_scale,
                         limits.max_clip_paths,
                     )?;
@@ -422,12 +488,13 @@ impl WgpuUiRenderer {
                     } else {
                         Pipeline::External(texture.0)
                     };
-                    let pad = geometry.texture_aa_padding(paint.corners, transform, screen_scale);
+                    let pad =
+                        geometry.texture_aa_padding(paint.corners, effective_matrix, screen_scale);
                     if pad != 0.0 {
                         flags |= ImageInstance::EXPAND_AFFINE_EDGE;
                     }
                     let pushed = geometry.push_with_pad(
-                        BatchKey::quad(pipeline, transform),
+                        BatchKey::quad(pipeline, effective_transform),
                         (bounds, pad),
                         clip,
                         |geometry, clip| {
@@ -486,22 +553,37 @@ impl WgpuUiRenderer {
                     pass.consulted_atlas = true;
                     let private = matches!(source, GlyphSource::Text(_, true));
                     let base_color = color.to_array();
-                    let gradient = gradient.filter(|(gradient, bounds)| {
-                        !gradient.stops().is_empty()
-                            && bounds.width > 0.0
-                            && bounds.height > 0.0
-                            && [bounds.x, bounds.y, bounds.width, bounds.height]
-                                .into_iter()
-                                .all(f32::is_finite)
-                    });
-                    let mut gradient_handles = [None; 2];
-                    let clipped_bounds = |geometry: &Geometry, bounds| {
-                        geometry.clipped_bounds(Bounds::from_rect(bounds), clip, transform)
+                    let (effective_transform, fold_offset) = if let Some(t) = pure_translation {
+                        (0, Some(t))
+                    } else {
+                        (
+                            interned_transform.expect("non-translation transform is interned"),
+                            None,
+                        )
                     };
-                    let mut emit = |geometry: &mut Geometry,
-                                    tile: Option<crate::atlas::Tile>,
-                                    clipped: Option<Bounds>,
-                                    glyph_color: [f32; 4]| {
+                    let gradient = gradient
+                        .map(|(gradient, bounds)| {
+                            (
+                                gradient,
+                                fold_offset.map_or(bounds, |t| shift_rect(bounds, t)),
+                            )
+                        })
+                        .filter(|(gradient, bounds)| {
+                            !gradient.stops().is_empty()
+                                && bounds.width > 0.0
+                                && bounds.height > 0.0
+                                && [bounds.x, bounds.y, bounds.width, bounds.height]
+                                    .into_iter()
+                                    .all(f32::is_finite)
+                        });
+                    let mut gradient_handles = [None; 2];
+                    let emit = |geometry: &mut Geometry,
+                                tile: Option<crate::atlas::Tile>,
+                                clipped: Option<Bounds>,
+                                glyph_color: [f32; 4],
+                                shift: Option<[f32; 2]>,
+                                gradient_handles: &mut [Option<u32>; 2],
+                                stats: &mut FrameStats| {
                         if let (Some(tile), Some(clipped)) = (tile, clipped) {
                             use fret_render::glyph::{GlyphMaskKind, GlyphMaskMeta};
                             let mask = if tint_color_glyphs
@@ -516,8 +598,9 @@ impl WgpuUiRenderer {
                             } else {
                                 Pipeline::Glyph(tile.page)
                             };
+                            let bounds = shift.map_or(tile.bounds, |t| shift_rect(tile.bounds, t));
                             geometry.push_visible(
-                                BatchKey::quad(pipeline, transform),
+                                BatchKey::quad(pipeline, effective_transform),
                                 clip,
                                 clipped,
                                 None,
@@ -542,7 +625,7 @@ impl WgpuUiRenderer {
                                         flags |= GlyphInstance::GRADIENT_FLAG;
                                     }
                                     GlyphInstance {
-                                        bounds: tile.bounds,
+                                        bounds,
                                         color: glyph_color,
                                         meta: [handle, tile.texels[0], tile.texels[1], flags],
                                     }
@@ -625,15 +708,41 @@ impl WgpuUiRenderer {
                                     fonts,
                                     (pins, ink),
                                     |bounds| {
-                                        clipped = clipped_bounds(geometry, bounds);
+                                        let bounds =
+                                            fold_offset.map_or(bounds, |t| shift_rect(bounds, t));
+                                        clipped = geometry.clipped_bounds(
+                                            Bounds::from_rect(bounds),
+                                            clip,
+                                            effective_transform,
+                                        );
                                         clipped.is_some()
                                     },
                                 )?;
-                                emit(geometry, tile, clipped, glyph_color.to_array());
+                                emit(
+                                    geometry,
+                                    tile,
+                                    clipped,
+                                    glyph_color.to_array(),
+                                    fold_offset,
+                                    &mut gradient_handles,
+                                    &mut stats,
+                                );
                             }
                         }
                         GlyphSource::Icon(icon, bounds) => {
-                            let icon_bounds = raster.icon_bounds(icon.fit_rect(bounds), snap);
+                            let fitted = icon.fit_rect(bounds);
+                            let icon_bounds = if let Some(t) = fold_offset {
+                                if snap.is_some() {
+                                    let placed =
+                                        snap_translated_rect(fitted, t, scale, list.pixel_origin());
+                                    (placed, placed, [scale; 2])
+                                } else {
+                                    let placed = shift_rect(fitted, t);
+                                    (placed, placed, [raster.scale * raster.zoom; 2])
+                                }
+                            } else {
+                                raster.icon_bounds(fitted, snap)
+                            };
                             let mut clipped = None;
                             let eviction_limit = pass
                                 .signature
@@ -650,11 +759,24 @@ impl WgpuUiRenderer {
                                 icon_bounds,
                                 (pins, &mut ink.icons),
                                 |bounds| {
-                                    clipped = clipped_bounds(geometry, bounds);
+                                    clipped = geometry.clipped_bounds(
+                                        Bounds::from_rect(bounds),
+                                        clip,
+                                        effective_transform,
+                                    );
                                     clipped.is_some()
                                 },
                             )?;
-                            emit(geometry, tile, clipped, base_color);
+                            // Folded icons were placed directly in surface coordinates above.
+                            emit(
+                                geometry,
+                                tile,
+                                clipped,
+                                base_color,
+                                None,
+                                &mut gradient_handles,
+                                &mut stats,
+                            );
                         }
                     }
                 }
@@ -698,15 +820,20 @@ impl WgpuUiRenderer {
                     if vertex_count == 0 {
                         continue;
                     }
-                    let root_extent = (geometry.layers.scope() == 0).then_some(pass.pixel_extent);
+                    let make_scissor = |clip_rect: Bounds| {
+                        if geometry.layers.scope() == 0 {
+                            HardwareScissor::logical(clip_rect)
+                        } else {
+                            material_scissor(clip_rect, scale, None).map(HardwareScissor::Pixels)
+                        }
+                    };
                     let scissor = if registered.shader_clipped {
                         if registered.enforce_rect_scissor
                             && geometry.world_bounds.is_none()
                             && clip.shaped_chain == 0
                             && clip.chain != 0
                         {
-                            let Some(scissor) = material_scissor(clip.rect, scale, root_extent)
-                            else {
+                            let Some(scissor) = make_scissor(clip.rect) else {
                                 continue;
                             };
                             Some(scissor)
@@ -717,7 +844,7 @@ impl WgpuUiRenderer {
                         if clip.shaped_chain != 0 {
                             return Err(RenderError::ShapedMaterialRequiresShaderClip(material));
                         }
-                        let Some(scissor) = material_scissor(clip.rect, scale, root_extent) else {
+                        let Some(scissor) = make_scissor(clip.rect) else {
                             continue;
                         };
                         Some(scissor)
@@ -727,6 +854,8 @@ impl WgpuUiRenderer {
                         .ok_or(RenderError::InvalidDrawPayload)?;
                     let mut bytes = [0; 64];
                     bytes[..data.len()].copy_from_slice(data);
+                    let transform =
+                        *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
                     let key = BatchKey {
                         scissor,
                         vertex_count,
@@ -754,7 +883,8 @@ impl WgpuUiRenderer {
                         clip = geometry.clip_shape(
                             clip,
                             contour,
-                            transform,
+                            world,
+                            interned_transform,
                             screen_scale,
                             limits.max_clip_paths,
                         )?;
@@ -762,7 +892,8 @@ impl WgpuUiRenderer {
                             host_clip = geometry.clip_shape(
                                 host_clip,
                                 contour,
-                                transform,
+                                world,
+                                interned_transform,
                                 screen_scale,
                                 limits.max_clip_paths,
                             )?;
@@ -789,15 +920,21 @@ impl WgpuUiRenderer {
                     let mode = list
                         .transform_snap(id)
                         .ok_or(RenderError::InvalidDrawPayload)?;
-                    geometry.transform_stack.push((transform, snap_mode));
+                    geometry
+                        .transform_stack
+                        .push((world, interned_transform, snap_mode));
                     if !hidden {
-                        let world = if *local == IDENTITY {
-                            geometry.transforms[transform]
-                        } else {
-                            let world = mul(geometry.transforms[transform], *local);
-                            transform = geometry.intern_transform(world);
-                            world
-                        };
+                        if *local != IDENTITY {
+                            world = mul(world, *local);
+                            pure_translation = pure_translation_xy(world);
+                            interned_transform = if world == IDENTITY {
+                                Some(0)
+                            } else if pure_translation.is_some() {
+                                None
+                            } else {
+                                Some(geometry.intern_transform(world))
+                            };
+                        }
                         snap_mode = snap_mode.inherit(mode);
                         raster = scope_raster(world);
                         distance = glyph_distance(world, world_space);
@@ -812,12 +949,12 @@ impl WgpuUiRenderer {
                     {
                         return Err(RenderError::UnbalancedDrawList);
                     }
-                    (transform, snap_mode) = geometry
+                    (world, interned_transform, snap_mode) = geometry
                         .transform_stack
                         .pop()
                         .ok_or(RenderError::UnbalancedDrawList)?;
                     if !hidden {
-                        let world = geometry.transforms[transform];
+                        pure_translation = pure_translation_xy(world);
                         raster = scope_raster(world);
                         distance = glyph_distance(world, world_space);
                         snap = scope_snap(world, snap_mode);
@@ -836,6 +973,11 @@ impl WgpuUiRenderer {
                                 .ok_or(RenderError::InvalidDrawPayload)
                         })
                         .transpose()?;
+                    let transform = if geometry.layers.is_hidden() {
+                        0
+                    } else {
+                        *interned_transform.get_or_insert_with(|| geometry.intern_transform(world))
+                    };
                     geometry.push_layer(
                         opacity,
                         blend_mode,
@@ -869,6 +1011,8 @@ impl WgpuUiRenderer {
                     if pass.signature.sandbox.is_some() {
                         return Err(RenderError::SandboxHostDraw);
                     }
+                    let transform =
+                        *interned_transform.get_or_insert_with(|| geometry.intern_transform(world));
                     geometry.push_render_slot(id, bounds, clip, transform)?;
                 }
                 _ => return Err(RenderError::UnsupportedDrawCommand),
@@ -1128,7 +1272,7 @@ impl Geometry {
                         | Pipeline::BgImage(_)
                 );
             if self.world_bounds.is_none() && !exact_rect {
-                key.scissor = Some([x, y, width, height]);
+                key.scissor = Some(HardwareScissor::Pixels([x, y, width, height]));
             }
             *flux = flux.saturating_add(
                 (width as u64 * height as u64).saturating_mul(u64::from(self.sandbox_samples)),
@@ -1178,7 +1322,7 @@ mod tests {
         let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
         renderer
             .pipelines
-            .insert(target, renderer.shaders.pipelines(&device, target));
+            .insert(target, super::super::PipelineSet::default());
         renderer.atlas.max_page_extent = 32;
         renderer.set_glyph_atlas_budget(GlyphAtlasBudget {
             max_pages: 2,
@@ -1253,7 +1397,7 @@ mod tests {
         let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
         renderer
             .pipelines
-            .insert(target, renderer.shaders.pipelines(&device, target));
+            .insert(target, super::super::PipelineSet::default());
         let surface = UiSurface::Offscreen {
             width: 128.0,
             height: 128.0,
@@ -1316,7 +1460,7 @@ mod tests {
         for clip in clips {
             let clip = ClipState::new(Bounds::from_rect(clip));
             let key = BatchKey {
-                scissor: material_scissor(clip.rect, 1.0, Some([64; 2])),
+                scissor: HardwareScissor::logical(clip.rect),
                 ..BatchKey::quad(Pipeline::Custom(0), 0)
             };
             let bounds = Rect::new(0.0, 0.0, 48.0, 8.0);
@@ -1349,7 +1493,7 @@ mod tests {
         let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
         renderer
             .pipelines
-            .insert(target, renderer.shaders.pipelines(&device, target));
+            .insert(target, super::super::PipelineSet::default());
         let mut state = renderer.create_pass_state();
         let surface = UiSurface::WorldSpace3D {
             width: 128.0,
@@ -1378,17 +1522,31 @@ mod tests {
             list
         };
 
+        // Pure XY translation on z=0 folds into identity transform 0 -> single draw call.
+        let stats = renderer
+            .prepare(&mut state, &queue, &commands(shift), target, surface)
+            .unwrap();
+        assert_eq!((stats.quad_instances, stats.draw_calls), (4, 1));
+        assert_eq!(state.geometry.transforms.len(), 1);
+        assert_eq!(state.geometry.batcher.permutation, [0, 1, 2, 3]);
+
+        // Coplanar non-translation transform stays distinct and reorders across identity draws.
+        shift[0][0] = 2.0;
         let stats = renderer
             .prepare(&mut state, &queue, &commands(shift), target, surface)
             .unwrap();
         assert_eq!((stats.quad_instances, stats.draw_calls), (4, 2));
         assert_eq!(state.geometry.batcher.permutation, [0, 2, 1, 3]);
 
-        shift[3][2] = 1.0;
+        // Non-zero Z translation never folds and acts as a non-planar barrier.
+        let mut depth_shift = IDENTITY;
+        depth_shift[3][0] = 64.0;
+        depth_shift[3][2] = 1.0;
         let stats = renderer
-            .prepare(&mut state, &queue, &commands(shift), target, surface)
+            .prepare(&mut state, &queue, &commands(depth_shift), target, surface)
             .unwrap();
         assert_eq!((stats.quad_instances, stats.draw_calls), (4, 4));
+        assert_eq!(state.geometry.transforms.len(), 2);
         assert_eq!(state.geometry.batcher.permutation, [0, 1, 2, 3]);
     }
 
@@ -1460,5 +1618,542 @@ mod tests {
         assert!(mapped.min[0] > front.min[0] && mapped.max[0] > front.max[0]);
         let behind = Bounds::from_rect(Rect::new(101.0, 5.0, 20.0, 16.0));
         assert_eq!(geometry.clipped_bounds(behind, surface, 1), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn scrolled_40_rows_fold_into_two_draw_calls_with_zero_overlap_or_transform_breaks() {
+        use fret_render::{BatchBreakReason, ClipShape, GlyphKey, UiSurface, font_resolver};
+        use skrifa::MetadataProvider;
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        renderer
+            .pipelines
+            .insert(target, super::super::PipelineSet::default());
+        let mut state = renderer.create_pass_state();
+        let surface = UiSurface::Offscreen {
+            width: 400.0,
+            height: 960.0,
+            scale_factor: 1.0,
+        };
+        let font = ttf_noto_sans::REGULAR;
+        let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
+        let source = FontSource {
+            data: font,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        };
+        let glyph_a = charmap.map('A').unwrap().to_u32() as u16;
+        let mut list = DrawList::new();
+        list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+            0.0, 0.0, 400.0, 960.0,
+        ))));
+        let mut scroll = IDENTITY;
+        scroll[3][1] = -24_000_000.0;
+        list.push_transform(scroll);
+        for row in 0..40 {
+            let y = 24_000_000.0 + row as f32 * 24.0;
+            list.push_quad(
+                Rect::new(0.0, y, 400.0, 24.0),
+                Color::from_linear(0.1, 0.2, 0.3, 1.0),
+                Default::default(),
+                1.0,
+                Default::default(),
+            );
+            let glyphs = [0, 1, 2, 3].map(|col| PositionedGlyph {
+                key: GlyphKey {
+                    font_id: 0,
+                    glyph_id: glyph_a,
+                    size_px_q4: 14 * 16,
+                },
+                x: 12.0 + col as f32 * 10.0,
+                y: y + 17.0,
+            });
+            list.push_glyph_run(&glyphs, Color::WHITE);
+        }
+        list.push(DrawCmd::PopTransform);
+        list.push(DrawCmd::PopClip);
+
+        let stats = renderer
+            .prepare_with_resolver(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                surface,
+                &font_resolver(|_| Some(source)),
+            )
+            .unwrap();
+        assert_eq!(stats.quad_instances, 40);
+        assert_eq!(stats.glyph_instances, 160);
+        assert!(stats.draw_calls <= 2, "draw_calls={}", stats.draw_calls);
+        assert_eq!(stats.draw_calls, 2);
+        assert_eq!(stats.batch_breaks.count(BatchBreakReason::OverlapOrder), 0);
+        assert_eq!(
+            stats.batch_breaks.count(BatchBreakReason::TransformChange),
+            0
+        );
+        assert_eq!(state.geometry.transforms.len(), 1);
+        assert_eq!(
+            state
+                .geometry
+                .batcher
+                .batches
+                .iter()
+                .map(|b| b.key.pipeline)
+                .collect::<Vec<_>>(),
+            [Pipeline::SimpleQuad, Pipeline::Glyph(0)]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn translated_128_glyph_runs_fold_into_one_draw_call_and_preserve_snap_mode() {
+        use fret_render::{
+            BatchBreakReason, ClipShape, GlyphKey, SnapMode, UiSurface, font_resolver,
+        };
+        use skrifa::MetadataProvider;
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        renderer
+            .pipelines
+            .insert(target, super::super::PipelineSet::default());
+        let mut state = renderer.create_pass_state();
+        let surface = UiSurface::Offscreen {
+            width: 1280.0,
+            height: 720.0,
+            scale_factor: 1.0,
+        };
+        let font = ttf_noto_sans::REGULAR;
+        let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
+        let source = FontSource {
+            data: font,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        };
+        let glyph_id = charmap.map('9').unwrap().to_u32() as u16;
+        let glyph = PositionedGlyph {
+            key: GlyphKey {
+                font_id: 0,
+                glyph_id,
+                size_px_q4: 16 * 16,
+            },
+            x: 4.0,
+            y: 18.0,
+        };
+
+        // Prime the resting glyph mask at identity, then reuse the same DrawList/FontScope.
+        let mut list = DrawList::new();
+        list.push_glyph_run(&[glyph], Color::WHITE);
+        let seeded = renderer
+            .prepare_with_resolver(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                surface,
+                &font_resolver(|_| Some(source)),
+            )
+            .unwrap();
+        assert_eq!(seeded.atlas_rasterizations, 1);
+
+        // Emit 128 fractional SnapMode::Preserve translated + clipped glyph runs (Hud120Hz shape).
+        list.clear();
+        for i in 0..128 {
+            let mut tx = IDENTITY;
+            tx[3][0] = (i % 16) as f32 * 75.0 + 0.37;
+            tx[3][1] = (i / 16) as f32 * 40.0 + 0.61;
+            list.push_transform_with_snap(tx, SnapMode::Preserve);
+            list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+                0.0, 0.0, 70.0, 24.0,
+            ))));
+            list.push_glyph_run(&[glyph], Color::WHITE);
+            list.push(DrawCmd::PopClip);
+            list.push(DrawCmd::PopTransform);
+        }
+        let stats = renderer
+            .prepare_with_resolver(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                surface,
+                &font_resolver(|_| Some(source)),
+            )
+            .unwrap();
+        assert_eq!(stats.glyph_instances, 128);
+        assert_eq!(stats.draw_calls, 1);
+        assert_eq!(
+            stats.batch_breaks.count(BatchBreakReason::TransformChange),
+            0
+        );
+        assert_eq!(state.geometry.transforms.len(), 1);
+        // Preserved translation reuses the resting local subpixel bin with zero new rasters.
+        assert_eq!(stats.atlas_rasterizations, 0);
+        assert_eq!(
+            state.geometry.batcher.batches[0].key.pipeline,
+            Pipeline::Glyph(0)
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pure_quad_and_text_compiles_only_used_pipelines_and_record_creates_zero() {
+        use fret_render::{GlyphKey, UiSurface, font_resolver};
+        use skrifa::MetadataProvider;
+
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        assert!(renderer.shaders.shaders.iter().all(|s| s.get().is_none()));
+
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = super::super::PassTargetKey::new(format);
+        let mut state = renderer.create_pass_state();
+        let surface = UiSurface::Offscreen {
+            width: 128.0,
+            height: 64.0,
+            scale_factor: 1.0,
+        };
+        let font = ttf_noto_sans::REGULAR;
+        let charmap = skrifa::FontRef::from_index(font, 0).unwrap().charmap();
+        let source = FontSource {
+            data: font,
+            index: 0,
+            normalized_coords: &[],
+            embolden: false,
+            skew_degrees: None,
+        };
+        let glyph = PositionedGlyph {
+            key: GlyphKey {
+                font_id: 0,
+                glyph_id: charmap.map('F').unwrap().to_u32() as u16,
+                size_px_q4: 16 * 16,
+            },
+            x: 8.0,
+            y: 24.0,
+        };
+        let mut list = DrawList::new();
+        // Overlapping Glyph -> SimpleQuad -> Glyph also verifies glyph bind-group dedup.
+        list.push_glyph_run(&[glyph], Color::WHITE);
+        list.push_quad(
+            Rect::new(4.0, 4.0, 40.0, 32.0),
+            Color::from_linear(0.2, 0.3, 0.4, 0.5),
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push_glyph_run(&[glyph], Color::WHITE);
+
+        let before_prepare = device.get_internal_counters().hal.render_pipelines.read();
+        renderer
+            .prepare_with_resolver(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                surface,
+                &font_resolver(|_| Some(source)),
+            )
+            .unwrap();
+        let after_prepare = device.get_internal_counters().hal.render_pipelines.read();
+        assert_eq!(after_prepare - before_prepare, 2);
+
+        let set = &renderer.pipelines[&target];
+        assert!(set.simple_quad.get().is_some());
+        assert!(set.glyph.get().is_some());
+        assert!(set.quad.get().is_none());
+        assert!(set.sprite.get().is_none());
+        assert!(set.external.get().is_none());
+        assert!(set.distance_glyph.get().is_none());
+        assert!(set.paint.iter().all(|slot| slot.get().is_none()));
+        assert!(renderer.shaders.shaders[0].get().is_some());
+        assert!(renderer.shaders.shaders[2].get().is_some());
+        assert!(renderer.shaders.shaders[1].get().is_none());
+        assert!(renderer.shaders.shaders[3].get().is_none());
+
+        let output = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 128,
+                    height: 64,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let record_stats = {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &output,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            let mut ui = super::super::UiRenderPass::new(&mut pass, [128, 64]);
+            renderer.render_screen(&state, &mut ui).unwrap();
+            ui.stats()
+        };
+        let after_record = device.get_internal_counters().hal.render_pipelines.read();
+        assert_eq!(
+            after_record, after_prepare,
+            "record must create 0 pipelines"
+        );
+        // Two glyph draws separated by a SimpleQuad reuse group 1 via set_texture dedup.
+        assert_eq!(record_stats.draw_calls, 3);
+        assert_eq!(record_stats.bind_group_updates[1], 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn custom_material_and_render_slot_never_fold_pure_translations() {
+        use fret_render::UiSurface;
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        renderer
+            .pipelines
+            .insert(target, super::super::PipelineSet::default());
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "{}\n@vertex fn vs_main(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> FretVertex {{ return fret_quad_vertex(v, i, 0.0); }}\n@fragment fn fs_main(input: FretVertex) -> @location(0) vec4<f32> {{ return vec4<f32>(1.0); }}",
+                    fret_render::QUAD_SHADER_PRELUDE
+                )
+                .into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(renderer.material_layout())],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(target.color_format().into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let material = renderer.register_material(
+            "@test/no-fold",
+            super::super::MaterialDesc::new(target, pipeline)
+                .with_shader_clipping(true)
+                .with_batching(true),
+        );
+        let mut state = renderer.create_pass_state();
+        let surface = UiSurface::Offscreen {
+            width: 128.0,
+            height: 128.0,
+            scale_factor: 1.0,
+        };
+        let mut tx = IDENTITY;
+        tx[3][0] = 16.0;
+        tx[3][1] = 8.0;
+        let mut list = DrawList::new();
+        list.push_transform(tx);
+        list.push_material(Rect::new(4.0, 4.0, 20.0, 20.0), material, &[], 1.0, 4);
+        list.push(DrawCmd::RenderSlot {
+            id: 42,
+            bounds: Rect::new(40.0, 4.0, 20.0, 20.0),
+        });
+        list.push(DrawCmd::PopTransform);
+
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        assert_eq!(stats.custom_materials, 1);
+        assert_eq!(state.geometry.transforms.len(), 2);
+        assert_eq!(state.geometry.transforms[1], tx);
+        assert_eq!(state.geometry.batcher.batches[0].key.transform, 1);
+        assert_eq!(state.geometry.batcher.batches[1].key.transform, 1);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn non_translation_and_scroll_ordering_keep_conservative_pad_for_shrunk_viewports() {
+        use fret_render::{BatchBreakReason, ClipShape, Corners, QuadPaint, UiSurface};
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        renderer
+            .pipelines
+            .insert(target, super::super::PipelineSet::default());
+        let mut state = renderer.create_pass_state();
+        let surface = UiSurface::Offscreen {
+            width: 512.0,
+            height: 512.0,
+            scale_factor: 1.0,
+        };
+        // Non-translation 2D affine quad (24px tall -> WGSL projected_max_pad = 6px) separated
+        // by 4px from an identity sibling: conservative ordering bounds MUST overlap so replaying
+        // into a shrunk 64x64 viewport cannot mis-order overlap or elide clips prematurely.
+        let mut scaled = IDENTITY;
+        scaled[0][0] = 1.25;
+        let rounded = QuadPaint::default().with(|p| p.corners = Corners::all(4.0));
+        let mut list = DrawList::new();
+        list.push_transform(scaled);
+        list.push_quad(
+            Rect::new(0.0, 10.0, 100.0, 24.0),
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            rounded,
+        );
+        list.push(DrawCmd::PopTransform);
+        list.push_quad(
+            Rect::new(0.0, 38.0, 125.0, 24.0),
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        list.push_transform(scaled);
+        list.push_quad(
+            Rect::new(0.0, 66.0, 100.0, 24.0),
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            rounded,
+        );
+        list.push(DrawCmd::PopTransform);
+
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        assert_eq!(stats.quad_instances, 3);
+        assert!(
+            stats.batch_breaks.count(BatchBreakReason::OverlapOrder) >= 1,
+            "conservative ordering must preserve overlap order for shrunk-viewport replay"
+        );
+        assert_eq!(state.geometry.batcher.permutation, [0, 1, 2]);
+
+        // Scroll-aware moving quad path must apply the same conservative projected_max_pad.
+        let mut scroll_list = DrawList::new();
+        scroll_list.push(DrawCmd::PushClip(ClipShape::rect(Rect::new(
+            0.0, 0.0, 512.0, 512.0,
+        ))));
+        // Moving scroll quad (command 1 = PushTransform) with 48px height -> projected_max_pad = 12px.
+        scroll_list.push_transform(IDENTITY);
+        scroll_list.push_quad(
+            Rect::new(0.0, 20.0, 100.0, 48.0),
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        scroll_list.push(DrawCmd::PopTransform);
+        // Static quad 4px beyond the overscan region (y = 68 + 258 + 4 = 330) — still within the
+        // 12px conservative pad, so paint order [moving, static] is preserved.
+        scroll_list.push_quad(
+            Rect::new(0.0, 330.0, 100.0, 24.0),
+            Color::WHITE,
+            Default::default(),
+            1.0,
+            Default::default(),
+        );
+        scroll_list.push(DrawCmd::PopClip);
+        let scroll_stats = renderer
+            .prepare_with_scroll_offsets(
+                &mut state,
+                &queue,
+                (&scroll_list, &[(1, [0.0, 0.0])]),
+                target,
+                surface,
+            )
+            .unwrap();
+        assert_eq!(scroll_stats.quad_instances, 2);
+        assert_eq!(state.geometry.batcher.permutation, [0, 1]);
+        assert_eq!(
+            scroll_stats
+                .batch_breaks
+                .count(BatchBreakReason::OverlapOrder),
+            1
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn large_coordinate_1px_pure_translation_survives_snapping_across_fractional_dpi() {
+        use fret_render::UiSurface;
+
+        let (adapter, device, queue) = super::super::noop_device();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let target = super::super::PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        renderer
+            .pipelines
+            .insert(target, super::super::PipelineSet::default());
+        let mut state = renderer.create_pass_state();
+
+        for scale in [1.25_f32, 1.5, 1.75] {
+            let surface = UiSurface::Offscreen {
+                width: 128.0,
+                height: 128.0,
+                scale_factor: scale,
+            };
+            let mut list = DrawList::new();
+            let mut scroll = IDENTITY;
+            scroll[3][1] = -24_000_000.0;
+            list.push_transform(scroll);
+            list.push_quad(
+                Rect::new(4.0, 24_000_000.0, 100.0, 1.0),
+                Color::WHITE,
+                Default::default(),
+                1.0,
+                Default::default(),
+            );
+            list.push(DrawCmd::PopTransform);
+
+            let stats = renderer
+                .prepare(&mut state, &queue, &list, target, surface)
+                .unwrap();
+            assert_eq!(stats.quad_instances, 1, "1px quad dropped at scale={scale}");
+            assert_eq!(stats.draw_calls, 1, "scale={scale}");
+            assert_eq!(state.geometry.transforms.len(), 1, "scale={scale}");
+        }
     }
 }

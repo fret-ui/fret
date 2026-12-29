@@ -98,6 +98,7 @@ pub(super) fn plain_quad_style(opacity: f32) -> [f32; 4] {
 pub(super) struct QuadRasterStyle {
     pub snap: Option<PixelSnap>,
     pub projected: bool,
+    pub subpixel_edges: bool,
     pub indexed_gradient: bool,
     pub corner_smoothing: f32,
     pub pattern: QuadPattern,
@@ -113,6 +114,7 @@ pub(super) fn pack_quad_style(
     QuadRasterStyle {
         snap,
         projected,
+        subpixel_edges,
         indexed_gradient,
         corner_smoothing,
         pattern,
@@ -179,7 +181,8 @@ pub(super) fn pack_quad_style(
     }
     let has_contour = widths != [0.0; 4] || radii != [0.0; 4];
     let has_pattern = !pattern.is_solid();
-    let analytic = has_contour || extra.is_some() || indexed_gradient || has_pattern;
+    let analytic =
+        has_contour || extra.is_some() || indexed_gradient || has_pattern || subpixel_edges;
     // An unsnapped contour or procedural pattern can cover a pixel whose center lies outside the quad.
     if !projected
         && (pad > 0.0 || flags & RING_FLAG != 0 || has_pattern || snap.is_none() && analytic)
@@ -706,6 +709,7 @@ mod tests {
                 QuadRasterStyle {
                     snap: PixelSnap::new(1.5, Affine2d::IDENTITY),
                     projected: false,
+                    subpixel_edges: false,
                     indexed_gradient: false,
                     corner_smoothing: 0.6,
                     pattern,

@@ -6,7 +6,8 @@ use std::sync::{
 use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_render::{ColorTransfer, DamageRegion};
 use fret_wgpu::{
-    BackdropSource, BatchBreakReason, PassTargetKey, UiPassState, UiRenderPass, WgpuUiRenderer,
+    BackdropSource, BatchBreakReason, PassTargetKey, SdrPresentationAlpha, UiPassState,
+    UiRenderPass, WgpuUiRenderer,
 };
 use wasm_bindgen::{Clamped, JsCast, prelude::*};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
@@ -166,28 +167,47 @@ impl GpuPresenter {
         config.alpha_mode = transparent_alpha_mode(&capabilities.alpha_modes);
         let premultiplied = config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
         let srgb = config.format.add_srgb_suffix();
-        if !premultiplied
+        let srgb_view = !premultiplied
             && srgb != config.format
             && adapter
                 .get_texture_format_features(srgb)
                 .allowed_usages
-                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
-        {
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        if srgb_view {
             config.view_formats.push(srgb);
         }
-        let format = config
-            .view_formats
-            .first()
-            .copied()
-            .unwrap_or(config.format);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
-        let mut pass = renderer.create_pass_state();
-        if premultiplied {
-            // The browser composites premultiplied sRGB canvas values. Encode straight
-            // RGB in the shaders before multiplying by alpha on the unorm view.
-            pass.set_target_encoding(ColorTransfer::Srgb);
-        }
+        let alpha = presentation_alpha(config.alpha_mode);
+        let can_linear_sdr =
+            supports_linear_sdr_presentation(srgb_view, renderer.capabilities().rgba16float);
+        let (pass, target) = if let Some(pass) = can_linear_sdr
+            .then(|| {
+                renderer.create_sdr_surface_pass_state_with_alpha(
+                    config.format,
+                    [config.width, config.height],
+                    srgb_view,
+                    alpha,
+                )
+            })
+            .flatten()
+        {
+            (pass, PassTargetKey::new(config.format))
+        } else {
+            let format = config
+                .view_formats
+                .first()
+                .copied()
+                .unwrap_or(config.format);
+            let mut pass = renderer.create_pass_state();
+            if premultiplied && !format.is_srgb() {
+                // Fallback when linear SDR presentation is unsupported: the browser
+                // composites premultiplied sRGB canvas values, so encode straight RGB
+                // in the shaders before multiplying by alpha on the unorm view.
+                pass.set_target_encoding(ColorTransfer::Srgb);
+            }
+            (pass, PassTargetKey::new(format))
+        };
         if let Some(failure) = validation.pop().await {
             return Err(error(failure));
         }
@@ -196,7 +216,7 @@ impl GpuPresenter {
             device,
             queue,
             config,
-            target: PassTargetKey::new(format),
+            target,
             renderer,
             pass,
             lost,
@@ -237,6 +257,7 @@ impl GpuPresenter {
             self.surface.configure(&self.device, &self.config);
             self.configured = true;
         }
+        self.pass.set_sdr_surface_extent([width, height]);
         let (frame, suboptimal) = match self.surface.get_current_texture() {
             Success(frame) => (frame, false),
             Suboptimal(frame) => (frame, true),
@@ -248,10 +269,6 @@ impl GpuPresenter {
             Validation => return Err(error("WebGPU canvas configuration rejected")),
             _ => return Ok(None),
         };
-        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.target.color_format()),
-            ..Default::default()
-        });
         let stats = self
             .renderer
             .prepare_with_resolver(
@@ -272,7 +289,21 @@ impl GpuPresenter {
                 BackdropSource::Clear(wgpu::Color::TRANSPARENT),
             )
             .map_err(error)?;
-        {
+        if self.pass.sdr_surface_format().is_some() {
+            self.renderer
+                .render_screen_to_texture_with_slots(
+                    &self.pass,
+                    &mut encoder,
+                    &frame.texture,
+                    wgpu::Color::TRANSPARENT,
+                    |_, _| {},
+                )
+                .map_err(error)?;
+        } else {
+            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(self.target.color_format()),
+                ..Default::default()
+            });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -314,6 +345,18 @@ fn transparent_alpha_mode(supported: &[wgpu::CompositeAlphaMode]) -> wgpu::Compo
         .unwrap_or(Alpha::Auto)
 }
 
+fn presentation_alpha(mode: wgpu::CompositeAlphaMode) -> SdrPresentationAlpha {
+    if mode == wgpu::CompositeAlphaMode::PreMultiplied {
+        SdrPresentationAlpha::Premultiplied
+    } else {
+        SdrPresentationAlpha::Opaque
+    }
+}
+
+fn supports_linear_sdr_presentation(srgb_view: bool, rgba16float: bool) -> bool {
+    srgb_view || rgba16float
+}
+
 fn gpu_needs_frame(paint: u64, unchanged: bool, deferred: bool) -> bool {
     paint != 0 && (!unchanged || deferred)
 }
@@ -321,6 +364,21 @@ fn gpu_needs_frame(paint: u64, unchanged: bool, deferred: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparent_canvas_prefers_linear_sdr_presentation_when_supported() {
+        assert_eq!(
+            presentation_alpha(wgpu::CompositeAlphaMode::PreMultiplied),
+            SdrPresentationAlpha::Premultiplied
+        );
+        assert_eq!(
+            presentation_alpha(wgpu::CompositeAlphaMode::Opaque),
+            SdrPresentationAlpha::Opaque
+        );
+        assert!(supports_linear_sdr_presentation(false, true));
+        assert!(supports_linear_sdr_presentation(true, false));
+        assert!(!supports_linear_sdr_presentation(false, false));
+    }
 
     #[test]
     fn webgpu_prefers_canvas_alpha_over_the_default_opaque_mode() {

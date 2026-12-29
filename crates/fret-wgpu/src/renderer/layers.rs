@@ -117,9 +117,14 @@ impl RecordTarget {
     ) -> Self {
         Self {
             key: frame.signature.target,
-            view_proj: frame
-                .world_from_pixels()
-                .map_or_else(|| screen_plane(projection), |world| mul(projection, world)),
+            view_proj: if frame.signature.world_space {
+                frame
+                    .surface
+                    .world_clip_matrix(projection)
+                    .unwrap_or([[0.0; 4]; 4])
+            } else {
+                screen_plane(projection)
+            },
             pixels: PixelRegion::attachment(size),
             scissor: full_scissor(size),
             hdr_white_scale: state.hdr_white_scale,

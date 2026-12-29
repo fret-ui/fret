@@ -132,10 +132,24 @@ fn transform_boundary_matches_the_trace_and_dynamic_offsets() {
             Default::default(),
         )
     };
-    list.push_transform(glam::Mat4::from_translation(glam::vec3(1.0, 1.0, 0.0)).to_cols_array_2d());
+    list.push_transform(
+        glam::Mat4::from_scale_rotation_translation(
+            glam::vec3(1.0, 1.25, 1.0),
+            glam::Quat::IDENTITY,
+            glam::vec3(1.0, 1.0, 0.0),
+        )
+        .to_cols_array_2d(),
+    );
     quad(&mut list);
     list.push(DrawCmd::PopTransform);
-    list.push_transform(glam::Mat4::from_translation(glam::vec3(8.0, 8.0, 0.0)).to_cols_array_2d());
+    list.push_transform(
+        glam::Mat4::from_scale_rotation_translation(
+            glam::vec3(1.25, 1.0, 1.0),
+            glam::Quat::IDENTITY,
+            glam::vec3(8.0, 8.0, 0.0),
+        )
+        .to_cols_array_2d(),
+    );
     quad(&mut list);
     list.push(DrawCmd::PopTransform);
     let surface = UiSurface::Offscreen {

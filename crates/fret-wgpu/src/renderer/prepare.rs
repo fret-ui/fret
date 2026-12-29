@@ -20,7 +20,7 @@ use super::{
     BackdropSource, BatchKey, BatchResources, Bounds, ClipState, FrameStats, Geometry, IDENTITY,
     LayerPrepass, Matrix, PassTargetKey, Pipeline, PrepareFallbackReason, PrepareReuseOutcome,
     PrepareSignature, PreparedPass, RenderError, RenderSlotCall, ResourceRevisions, UiPassState,
-    WgpuUiRenderer,
+    UsedPipelines, WgpuUiRenderer,
     geometry::{quad_gradient, quad_pipeline},
     indexed_paint::{IndexedPaint, PaintUploads},
     instances::{
@@ -29,7 +29,7 @@ use super::{
     layers::PixelRegion,
     pixel_area, quad_style,
     resources::{FrameBuffers, ScrollCoverageQuad},
-    snap::screen_snap,
+    snap::{pure_translation_xy, screen_snap, snap_translated_rect},
 };
 
 type ScrollOffsets<'a> = &'a [(usize, [f32; 2])];
@@ -861,7 +861,11 @@ impl WgpuUiRenderer {
             state.clear_glyph_pins();
             return Err(RenderError::InvalidSurface);
         }
-        if (signature.world_space || signature.sandbox.is_some()) && !offsets.is_empty() {
+        if (signature.world_space
+            || signature.sandbox.is_some()
+            || list.pixel_origin() != [0.0, 0.0])
+            && !offsets.is_empty()
+        {
             return Err(RenderError::UnsupportedDrawCommand);
         }
         let pixel_extent = extent
@@ -1177,35 +1181,37 @@ impl WgpuUiRenderer {
                 .inspect_err(|_| pins.clear())?;
             pass.glyph_pressure = pass.glyph_pressure.max(private.pressure);
         }
-        self.pipelines
-            .entry(target)
-            .or_insert_with(|| self.shaders.pipelines(&self.device, target));
-        if let Some(target) = layer_target {
-            self.pipelines
-                .entry(target)
-                .or_insert_with(|| self.shaders.pipelines(&self.device, target));
-        }
         let mut backdrop_ct = 0;
         let mut captures_in_layer = false;
         let mut scene_layers = [false; 2];
         let mut scene_masks = [false; 6];
         let mut filtered_scene_coverage = false;
         let mut indexed_paint = [false; 2];
+        let mut used_root = UsedPipelines::default();
+        let mut used_layer = UsedPipelines::default();
         for (index, batch) in geometry.batcher.batches.iter().enumerate() {
-            let batch_target = if let Some(scope) = batch.key.scope.checked_sub(1) {
+            let (batch_target, used) = if let Some(scope) = batch.key.scope.checked_sub(1) {
                 if geometry.layers.draws[scope as usize].pixels.is_none() {
                     stats.draw_calls -= 1;
                     state.resources.push(BatchResources::Inactive);
                     continue;
                 }
-                layer_target.expect("active layer target")
+                (layer_target.expect("active layer target"), &mut used_layer)
             } else {
-                target
+                (target, &mut used_root)
             };
             let resources = match batch.key.pipeline {
-                Pipeline::SimpleQuad | Pipeline::Quad => BatchResources::Quad,
+                Pipeline::SimpleQuad => {
+                    used.mark(UsedPipelines::SIMPLE_QUAD);
+                    BatchResources::Quad
+                }
+                Pipeline::Quad => {
+                    used.mark(UsedPipelines::QUAD);
+                    BatchResources::Quad
+                }
                 Pipeline::GradientQuad => {
                     indexed_paint[IndexedPaint::Gradient as usize] = true;
+                    used.mark(UsedPipelines::GRADIENT_QUAD);
                     BatchResources::Quad
                 }
                 Pipeline::Glyph(page) | Pipeline::PrivateGlyph(page) => {
@@ -1222,6 +1228,11 @@ impl WgpuUiRenderer {
                     };
                     let (binding, distance) =
                         atlas.binding(page).ok_or(RenderError::GlyphAtlasFull)?;
+                    used.mark(if distance {
+                        UsedPipelines::DISTANCE_GLYPH
+                    } else {
+                        UsedPipelines::GLYPH
+                    });
                     BatchResources::Glyph {
                         binding: binding.clone(),
                         distance,
@@ -1245,10 +1256,17 @@ impl WgpuUiRenderer {
                     match batch.key.pipeline {
                         Pipeline::BgImage(_) => {
                             indexed_paint[IndexedPaint::BgImage as usize] = true;
+                            used.mark(UsedPipelines::BG_IMAGE);
                             BatchResources::Sprite(id)
                         }
-                        Pipeline::Sprite(_) => BatchResources::Sprite(id),
-                        _ => BatchResources::External(id),
+                        Pipeline::Sprite(_) => {
+                            used.mark(UsedPipelines::SPRITE);
+                            BatchResources::Sprite(id)
+                        }
+                        _ => {
+                            used.mark(UsedPipelines::EXTERNAL);
+                            BatchResources::External(id)
+                        }
                     }
                 }
                 Pipeline::Backdrop(id) => {
@@ -1271,32 +1289,41 @@ impl WgpuUiRenderer {
                     let filtered = layer.is_filtered();
                     if pixels.is_none() {
                         stats.draw_calls -= 1;
-                    } else if composites_scene {
-                        scene_layers[usize::from(filtered)] = true;
-                        filtered_scene_coverage |= filtered
-                            && parent.checked_sub(1).is_some_and(|parent| {
-                                geometry.layers.draws[parent as usize].uses_parent_scene()
-                            });
-                        stats.draw_calls += 1;
-                    } else if mode != BlendMode::SrcOver || filtered {
-                        self.ensure_layer_blend(batch_target, mode, filtered);
+                    } else {
                         let parent_uses_scene = parent.checked_sub(1).is_some_and(|parent| {
                             geometry.layers.draws[parent as usize].uses_parent_scene()
                         });
-                        let scene_mask = parent_uses_scene && mode.is_destination_mask();
-                        if scene_mask {
-                            scene_masks
-                                [super::BackdropPipelines::scene_mask_index(mode, filtered)] = true;
-                        } else if parent_uses_scene && mode == BlendMode::SrcIn {
-                            scene_masks
-                                [super::BackdropPipelines::scene_mask_index(mode, filtered)] = true;
-                            self.ensure_layer_blend(batch_target, BlendMode::DstIn, filtered);
-                        } else if parent_uses_scene && filtered && mode != BlendMode::SrcOver {
-                            self.ensure_layer_blend(batch_target, BlendMode::SrcOver, true);
+                        if composites_scene {
+                            scene_layers[usize::from(filtered)] = true;
+                            filtered_scene_coverage |= filtered && parent_uses_scene;
+                            if parent_uses_scene && !filtered {
+                                used.mark(UsedPipelines::EXTERNAL);
+                            }
+                            stats.draw_calls += 1;
+                        } else if mode != BlendMode::SrcOver || filtered {
+                            self.ensure_layer_blend(batch_target, mode, filtered);
+                            let scene_mask = parent_uses_scene && mode.is_destination_mask();
+                            if scene_mask {
+                                scene_masks
+                                    [super::BackdropPipelines::scene_mask_index(mode, filtered)] =
+                                    true;
+                            } else if parent_uses_scene && mode == BlendMode::SrcIn {
+                                scene_masks
+                                    [super::BackdropPipelines::scene_mask_index(mode, filtered)] =
+                                    true;
+                                self.ensure_layer_blend(batch_target, BlendMode::DstIn, filtered);
+                            } else if parent_uses_scene && filtered && mode != BlendMode::SrcOver {
+                                self.ensure_layer_blend(batch_target, BlendMode::SrcOver, true);
+                            } else if parent_uses_scene && !filtered {
+                                used.mark(UsedPipelines::EXTERNAL);
+                            }
+                            stats.draw_calls += u32::from(
+                                matches!(mode, BlendMode::Screen | BlendMode::Multiply)
+                                    || scene_mask,
+                            );
+                        } else {
+                            used.mark(UsedPipelines::EXTERNAL);
                         }
-                        stats.draw_calls += u32::from(
-                            matches!(mode, BlendMode::Screen | BlendMode::Multiply) || scene_mask,
-                        );
                     }
                     BatchResources::Layer(id as usize)
                 }
@@ -1312,8 +1339,9 @@ impl WgpuUiRenderer {
             };
             state.resources.push(resources);
         }
-        if backdrop_ct == 0 && !destination_reads {
+        let prefix_pipelines = if backdrop_ct == 0 && !destination_reads {
             state.backdrop = None;
+            None
         } else {
             self.ensure_backdrop_pipelines(
                 target,
@@ -1325,14 +1353,20 @@ impl WgpuUiRenderer {
             let backdrop = state.backdrop.get_or_insert_with(Box::default);
             backdrop.resize(geometry.backdrops.len(), backdrop_ct);
             backdrop
-                .prepare_prefix(self, geometry, &mut state.revisions, target)
+                .prepare_prefix(
+                    self,
+                    geometry,
+                    &state.resources,
+                    &mut state.revisions,
+                    target,
+                )
                 .inspect_err(|_| {
                     pins.clear();
                     state.resources.clear();
                     state.revisions.textures.clear();
                     state.backdrop = None;
-                })?;
-        }
+                })?
+        };
         if geometry.layers.active_count == 0 {
             state.layers = None;
         } else {
@@ -1362,6 +1396,13 @@ impl WgpuUiRenderer {
                 state.resources.clear();
                 state.revisions.textures.clear();
             })?;
+        self.ensure_used_pipelines(target, used_root);
+        if let Some(layer_target) = layer_target {
+            self.ensure_used_pipelines(layer_target, used_layer);
+        }
+        if let Some((prefix_key, prefix_used)) = prefix_pipelines {
+            self.ensure_used_pipelines(prefix_key, prefix_used);
+        }
         stats.instance_upload_bytes += paint_uploads.bytes;
         if let Some(presentation) = &mut state.sdr_surface {
             presentation.prepare(self, pixel_extent);
@@ -1710,6 +1751,9 @@ impl Geometry {
         let groups = &mut buffers.scroll_groups;
         let coverage_quads = &mut buffers.scroll_coverage_quads;
         let static_shaded_pixels = &mut buffers.scroll_static_shaded_pixels;
+        if list.pixel_origin() != [0.0, 0.0] {
+            return Err(RenderError::UnsupportedDrawCommand);
+        }
         self.batcher.begin();
         self.instances.clear();
         self.instances.reserve_scroll_offsets(offsets.len());
@@ -1729,7 +1773,7 @@ impl Geometry {
         let (width, height) = pass.signature.logical_size;
         let scale = pass.signature.scale;
         let mut clip = ClipState::new(Bounds::from_rect(Rect::new(0.0, 0.0, width, height)));
-        let mut transform = 0;
+        let mut matrix = IDENTITY;
         let mut group_depth = None;
         let mut stats = FrameStats::default();
         for (index, cmd) in list.commands().iter().enumerate() {
@@ -1737,16 +1781,16 @@ impl Geometry {
             if next.is_some() && !matches!(cmd, DrawCmd::PushTransform(_)) {
                 return Err(RenderError::InvalidDrawPayload);
             }
-            let matrix = self.transforms[transform];
             let snap = screen_snap(scale, matrix, list.pixel_origin());
             match *cmd {
                 DrawCmd::PushTransform(id) if group_depth.is_none() => {
                     if list.transform_snap(id) != Some(fret_render::SnapMode::Pixel) {
                         return Err(RenderError::UnsupportedDrawCommand);
                     }
-                    let anchor =
-                        translation(*list.transform(id).ok_or(RenderError::InvalidDrawPayload)?)
-                            .ok_or(RenderError::UnsupportedDrawCommand)?;
+                    let anchor = pure_translation_xy(
+                        *list.transform(id).ok_or(RenderError::InvalidDrawPayload)?,
+                    )
+                    .ok_or(RenderError::UnsupportedDrawCommand)?;
                     let parent = [matrix[3][0], matrix[3][1]];
                     if let Some(&(_, offset)) = next {
                         let group = ScrollGroup {
@@ -1768,23 +1812,14 @@ impl Geometry {
                         return Err(RenderError::InvalidDrawPayload);
                     }
                     self.transform_stack
-                        .push((transform, fret_render::SnapMode::Pixel));
-                    transform = if world == IDENTITY {
-                        0
-                    } else {
-                        let key = bytemuck::cast::<Matrix, [u32; 16]>(world);
-                        *self.transform_ids.entry(key).or_insert_with(|| {
-                            let id = self.transforms.len();
-                            self.transforms.push(world);
-                            id
-                        })
-                    };
+                        .push((matrix, None, fret_render::SnapMode::Pixel));
+                    matrix = world;
                 }
                 DrawCmd::PopTransform => {
                     if group_depth == Some(self.transform_stack.len()) {
                         group_depth = None;
                     }
-                    transform = self
+                    matrix = self
                         .transform_stack
                         .pop()
                         .ok_or(RenderError::UnbalancedDrawList)?
@@ -1796,7 +1831,8 @@ impl Geometry {
                         clip,
                         list.resolve_clip(clip_shape, snap)
                             .ok_or(RenderError::InvalidDrawPayload)?,
-                        transform,
+                        matrix,
+                        None,
                         Some(scale),
                         pass.signature.admission.max_clip_paths,
                     )?;
@@ -1830,6 +1866,21 @@ impl Geometry {
                         return Err(RenderError::UnsupportedDrawCommand);
                     }
                     let moving = group_depth.is_some();
+                    let folded_static = if !moving {
+                        let offset = [matrix[3][0], matrix[3][1]];
+                        if snap.is_some() {
+                            Some(snap_translated_rect(
+                                bounds,
+                                offset,
+                                scale,
+                                list.pixel_origin(),
+                            ))
+                        } else {
+                            Some(super::snap::shift_rect(bounds, offset))
+                        }
+                    } else {
+                        None
+                    };
                     let snapped = snap.map_or(bounds, |snap| snap.rect(bounds));
                     let border_width = snap.map_or(border_width, |snap| snap.border(border_width));
                     let style = quad_style::pack_quad_style(
@@ -1840,7 +1891,8 @@ impl Geometry {
                         None,
                         quad_style::QuadRasterStyle {
                             snap,
-                            projected: moving || transform != 0,
+                            projected: moving,
+                            subpixel_edges: false,
                             indexed_gradient: gradient.is_some(),
                             corner_smoothing: paint.corner_smoothing,
                             pattern,
@@ -1857,24 +1909,30 @@ impl Geometry {
                         }
                         .intersection(clip.rect)
                     };
-                    let Some(local) = style.padded_bounds(snapped, scale, &matrix) else {
-                        continue;
-                    };
-                    let overscan = if moving {
-                        (SCROLL_OVERSCAN + 2.0) / scale
+                    let (local, visible) = if let Some(surface_bounds) = folded_static {
+                        let Some(surface_padded) =
+                            style.padded_bounds(surface_bounds, scale, &IDENTITY)
+                        else {
+                            continue;
+                        };
+                        (surface_padded, surface_padded.intersection(clip.rect))
                     } else {
-                        0.0
+                        let Some(local) = style.padded_bounds(snapped, scale, &matrix) else {
+                            continue;
+                        };
+                        let overscan = (SCROLL_OVERSCAN + 2.0) / scale;
+                        (local, swept(local, [overscan; 2]))
                     };
-                    let visible = swept(local, [overscan; 2]);
                     if visible.is_empty() {
                         continue;
                     }
-                    let ordering = if moving || transform != 0 {
-                        swept(
-                            Bounds::from_rect(snapped),
-                            [snapped.width, snapped.height]
-                                .map(|size| overscan + (size * 0.25).clamp(1.0, 32.0)),
-                        )
+                    let ordering = if moving {
+                        // Bound the full expansion allowed by pad_projected_vertex in sdf_quad.wgsl
+                        // so replaying into a shrunk viewport never mis-orders overlap or elides clips.
+                        let overscan = (SCROLL_OVERSCAN + 2.0) / scale;
+                        let [pad_x, pad_y] = [snapped.width, snapped.height]
+                            .map(|size| overscan + (size * 0.25).clamp(1.0, 32.0));
+                        swept(Bounds::from_rect(snapped), [pad_x, pad_y])
                     } else {
                         visible
                     };
@@ -1899,13 +1957,17 @@ impl Geometry {
                             self.materialize_clip(clip.chain),
                         )
                     } else {
-                        (snapped, 0, self.materialize_clip_for_bounds(clip, ordering))
+                        (
+                            folded_static.expect("static scroll quad bounds"),
+                            0,
+                            self.materialize_clip_for_bounds(clip, ordering),
+                        )
                     };
                     let contour = style
                         .contour
                         .as_ref()
                         .map_or(0, |record| self.instances.extra(record));
-                    let key = BatchKey::quad(pipeline, if moving { 0 } else { transform });
+                    let key = BatchKey::quad(pipeline, 0);
                     self.batcher
                         .push_with_visible_bounds(key, ordering, visible);
                     self.instances.push(&QuadInstance {
@@ -1948,13 +2010,6 @@ impl Geometry {
         stats.set_draw_coverage(pass.pixel_extent, self.shaded_pixels);
         Ok(stats)
     }
-}
-
-fn translation(matrix: Matrix) -> Option<[f32; 2]> {
-    (matrix[..3] == IDENTITY[..3]
-        && matrix[3][2..] == IDENTITY[3][2..]
-        && matrix[3].into_iter().all(f32::is_finite))
-    .then_some([matrix[3][0], matrix[3][1]])
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -2060,7 +2115,7 @@ fn clipped_layer_with_an_icon_collects_once_when_admission_fits() {
     renderer.capabilities.isolated_layer_format = Some(format);
     renderer
         .pipelines
-        .insert(target, renderer.shaders.pipelines(&device, target));
+        .insert(target, super::PipelineSet::default());
     let mut state = renderer.create_pass_state();
     let surface = UiSurface::Offscreen {
         width: 128.0,

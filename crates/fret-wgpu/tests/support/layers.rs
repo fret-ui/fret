@@ -1423,7 +1423,9 @@ fn texture_batches_preserve_overlap_while_identity_and_equal_transforms_coalesce
     list.push(DrawCmd::PopTransform);
     list.push(quad(cell(66.0), RED));
     let mut wx = IDENTITY;
+    wx[1][1] = 1.5;
     wx[3][0] = 1.0;
+    wx[3][1] = -8.0;
     for x in [84.0, 104.0] {
         list.push_transform(wx);
         list.push(quad(cell(x), GREEN));

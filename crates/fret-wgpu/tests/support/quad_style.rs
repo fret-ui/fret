@@ -114,6 +114,126 @@ fn preserved_styled_quad_edges_match_cpu_at_quarter_pixel_offsets() {
 }
 
 #[test]
+fn preserved_pure_translation_plain_quads_keep_smooth_subpixel_aa_and_batch() {
+    use fret_render::{BatchBreakReason, SnapMode};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let target = TARGET.with_color_format(wgpu::TextureFormat::Rgba8UnormSrgb);
+    for dpi in [1.0_f32, 1.5] {
+        let logical = SIDE as f32 / dpi;
+        let surface = UiSurface::Offscreen {
+            width: logical,
+            height: logical,
+            scale_factor: dpi,
+        };
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0.0, 0.0, logical, logical),
+            Color::BLACK,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        for (row, offset) in [0.25_f32, 0.5, 0.75].into_iter().enumerate() {
+            let mut tx = super::IDENTITY;
+            tx[3][0] = offset / dpi;
+            tx[3][1] = (row as f32 * 32.0 + offset) / dpi;
+            list.push_transform_with_snap(tx, SnapMode::Preserve);
+            list.push_quad(
+                Rect::new(16.0 / dpi, 16.0 / dpi, 24.0 / dpi, 24.0 / dpi),
+                RED,
+                BorderWidths::default(),
+                1.0,
+                QuadPaint::default(),
+            );
+            list.push(DrawCmd::PopTransform);
+        }
+        let stats = renderer
+            .prepare(&mut state, &queue, &list, target, surface)
+            .unwrap();
+        assert_eq!(stats.quad_instances, 4);
+        assert_eq!(
+            stats.batch_breaks.count(BatchBreakReason::TransformChange),
+            0,
+            "pure translations must fold without TransformChange at {dpi}×"
+        );
+        assert_eq!(
+            stats.draw_calls, 2,
+            "expected 1 SimpleQuad background + 1 batched analytic Quad at {dpi}×"
+        );
+
+        let gpu = render_pixels(
+            &device,
+            &queue,
+            &renderer,
+            &state,
+            [ortho_projection(logical, logical)],
+            (target, None),
+        );
+        // Smooth subpixel AA on all four edges: 0.75/0.50/0.25 linear coverage -> ~225/188/137 sRGB.
+        for (row, start, end) in [(0, 225, 137), (1, 188, 188), (2, 137, 225)] {
+            let y_mid = 28 + row * 32;
+            let y_top = 16 + row * 32;
+            let y_bottom = 40 + row * 32;
+            assert!(
+                at(&gpu, 16, y_mid)[0].abs_diff(start) <= 2,
+                "{dpi}× row {row} left edge got {}, expected ~{start}",
+                at(&gpu, 16, y_mid)[0]
+            );
+            assert!(
+                at(&gpu, 40, y_mid)[0].abs_diff(end) <= 2,
+                "{dpi}× row {row} right edge got {}, expected ~{end}",
+                at(&gpu, 40, y_mid)[0]
+            );
+            assert!(
+                at(&gpu, 28, y_top)[0].abs_diff(start) <= 2,
+                "{dpi}× row {row} top edge got {}, expected ~{start}",
+                at(&gpu, 28, y_top)[0]
+            );
+            assert!(
+                at(&gpu, 28, y_bottom)[0].abs_diff(end) <= 2,
+                "{dpi}× row {row} bottom edge got {}, expected ~{end}",
+                at(&gpu, 28, y_bottom)[0]
+            );
+            assert_eq!(at(&gpu, 28, y_mid), [255, 0, 0, 255]);
+            assert_eq!(at(&gpu, 15, y_mid), [0, 0, 0, 255]);
+            assert_eq!(at(&gpu, 41, y_mid), [0, 0, 0, 255]);
+        }
+
+        // Integer-aligned physical edges under SnapMode::Preserve still stay on SimpleQuad.
+        let mut aligned = DrawList::new();
+        let mut tx = super::IDENTITY;
+        tx[3][0] = 8.0 / dpi;
+        tx[3][1] = 8.0 / dpi;
+        aligned.push_transform_with_snap(tx, SnapMode::Preserve);
+        aligned.push_quad(
+            Rect::new(8.0 / dpi, 8.0 / dpi, 24.0 / dpi, 24.0 / dpi),
+            RED,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        aligned.push(DrawCmd::PopTransform);
+        aligned.push_quad(
+            Rect::new(48.0 / dpi, 8.0 / dpi, 24.0 / dpi, 24.0 / dpi),
+            GREEN,
+            BorderWidths::default(),
+            1.0,
+            QuadPaint::default(),
+        );
+        let aligned_stats = renderer
+            .prepare(&mut state, &queue, &aligned, target, surface)
+            .unwrap();
+        assert_eq!(
+            aligned_stats.draw_calls, 1,
+            "integer aligned stays SimpleQuad at {dpi}×"
+        );
+    }
+}
+
+#[test]
 fn subpixel_gradient_and_inner_shadow_outsets_match_cpu() {
     use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
     use fret_render::{

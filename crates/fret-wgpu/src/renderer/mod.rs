@@ -32,7 +32,7 @@ use thiserror::Error;
 
 use crate::DistanceFieldMode;
 use crate::atlas::{ClippedInk, GlyphAtlas, GlyphAtlasBudget, GlyphInkCache, GlyphPins};
-use crate::batch::{BatchKey, Batcher, Bounds, Pipeline};
+use crate::batch::{BatchKey, Batcher, Bounds, HardwareScissor, Pipeline};
 
 use admission::SandboxPass;
 pub use admission::{GpuAdmissionLimits, GpuAdmissionResource, SandboxRenderQuota};
@@ -44,7 +44,7 @@ use indexed_paint::PaintBuffers;
 pub use layers::LayerPrepass;
 pub(crate) use layers::bucket_extent;
 use layers::{LayerGeometry, LayerState};
-use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet};
+use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet, UsedPipelines};
 #[cfg(feature = "vello")]
 pub use prepare::VelloRingRecording;
 pub use prepare::{InstanceUpload, StagedRecording, StagingUploadToken};
@@ -289,6 +289,9 @@ pub enum RenderError {
     /// The pass state was created by another renderer.
     #[error("pass state belongs to a different renderer")]
     ForeignPassState,
+    /// The pipeline cache was created by another renderer.
+    #[error("pipeline cache belongs to a different renderer")]
+    ForeignPipelineCache,
     /// The target format or device cannot support backdrop capture and filtering.
     #[error(
         "screen backdrop blur requires a filterable scene color format and a supported blur target"
@@ -532,7 +535,7 @@ struct Geometry {
     clips: Vec<(ClipState, ClipState)>,
     clip_records: Vec<clip::ClipRecord>,
     polygon_planes: Vec<clip::GpuClip>,
-    transform_stack: Vec<(usize, fret_render::SnapMode)>,
+    transform_stack: Vec<(Matrix, Option<usize>, fret_render::SnapMode)>,
     transforms: Vec<Matrix>,
     transform_ids: FxHashMap<[u32; 16], usize>,
     layers: LayerGeometry,
@@ -616,29 +619,6 @@ struct PreparedPass {
     pixel_extent: [u32; 2],
     max_texture_dimension: u32,
     presentation_blit: bool,
-}
-
-impl PreparedPass {
-    fn world_from_pixels(&self) -> Option<Matrix> {
-        let UiSurface::WorldSpace3D {
-            width,
-            height,
-            pixels_per_unit,
-            model_matrix,
-            ..
-        } = self.surface
-        else {
-            return None;
-        };
-        let unit = pixels_per_unit.recip();
-        let pixels_to_model = [
-            [unit, 0.0, 0.0, 0.0],
-            [0.0, -unit, 0.0, 0.0],
-            [0.0, 0.0, unit, 0.0],
-            [-width * unit * 0.5, height * unit * 0.5, 0.0, 1.0],
-        ];
-        Some(mul(model_matrix, pixels_to_model))
-    }
 }
 
 /// Reusable instance storage, batching, and uniforms for one surface.
@@ -802,6 +782,28 @@ impl UiPassState {
 
 pub(super) const MAX_GLYPH_PIN_SCRATCH_CAP: usize = 64;
 
+/// A [`wgpu::PipelineCache`] bound to the [`WgpuUiRenderer`] that created it.
+///
+/// Created via [`WgpuUiRenderer::create_pipeline_cache`] so cross-device caches cannot
+/// be attached to another renderer.
+#[derive(Debug, Clone)]
+pub struct RendererPipelineCache {
+    renderer_id: Arc<()>,
+    cache: wgpu::PipelineCache,
+}
+
+impl RendererPipelineCache {
+    /// Returns the underlying `wgpu` pipeline cache, for example to read serialized data.
+    pub fn as_wgpu(&self) -> &wgpu::PipelineCache {
+        &self.cache
+    }
+
+    /// Consumes this wrapper and returns the underlying `wgpu` pipeline cache.
+    pub fn into_wgpu(self) -> wgpu::PipelineCache {
+        self.cache
+    }
+}
+
 /// Device-shared pipelines, glyph atlas, textures, and custom materials.
 #[derive(Debug)]
 pub struct WgpuUiRenderer {
@@ -814,6 +816,7 @@ pub struct WgpuUiRenderer {
     sdf_layout: wgpu::BindGroupLayout,
     samplers: FxHashMap<TextureSamplerDesc, ImageSampler>,
     shaders: BuiltinShaders,
+    pipeline_cache: Option<RendererPipelineCache>,
     pipelines: FxHashMap<PassTargetKey, PipelineSet>,
     layer_pipelines: FxHashMap<(PassTargetKey, BlendMode, bool), LayerBlendPipelines>,
     backdrop_pipelines: Option<Box<BackdropPipelines>>,
@@ -854,13 +857,7 @@ impl WgpuUiRenderer {
         let sdf_layout =
             resources::sampled_texture_layout(device, wgpu::TextureViewDimension::D2Array);
         let linear = ImageSampler::new(device, TextureSamplerDesc::LINEAR);
-        let shaders = BuiltinShaders::new(
-            device,
-            &frame_layout,
-            &images_layout,
-            &textures_layout,
-            &sdf_layout,
-        );
+        let shaders = BuiltinShaders::default();
         let atlas = GlyphAtlas::new(&textures_layout, &sdf_layout, &linear.sampler);
         let mut samplers = FxHashMap::default();
         samplers.insert(TextureSamplerDesc::LINEAR, linear);
@@ -874,6 +871,7 @@ impl WgpuUiRenderer {
             sdf_layout,
             samplers,
             shaders,
+            pipeline_cache: None,
             pipelines: FxHashMap::default(),
             layer_pipelines: FxHashMap::default(),
             backdrop_pipelines: None,
@@ -900,6 +898,64 @@ impl WgpuUiRenderer {
     /// A rejected preparation leaves the last admitted pass available for recording.
     pub fn set_gpu_admission_limits(&mut self, limits: GpuAdmissionLimits) {
         self.admission_limits = limits;
+    }
+
+    /// Creates a pipeline cache bound to this renderer's device.
+    ///
+    /// Returns `None` without calling `create` unless this renderer's device enabled
+    /// [`wgpu::Features::PIPELINE_CACHE`]. Callers construct the underlying cache from the
+    /// yielded device reference (for example via `unsafe { device.create_pipeline_cache(&desc) }`).
+    pub fn create_pipeline_cache(
+        &self,
+        create: impl FnOnce(&wgpu::Device) -> wgpu::PipelineCache,
+    ) -> Option<RendererPipelineCache> {
+        if !self
+            .device
+            .features()
+            .contains(wgpu::Features::PIPELINE_CACHE)
+        {
+            return None;
+        }
+        Some(RendererPipelineCache {
+            renderer_id: Arc::clone(&self.id),
+            cache: create(&self.device),
+        })
+    }
+
+    /// Attaches a pipeline cache created by [`Self::create_pipeline_cache`] for subsequent
+    /// built-in pipeline compilations, or detaches the active cache when `None`.
+    ///
+    /// Returns [`RenderError::ForeignPipelineCache`] if `cache` belongs to another renderer.
+    pub fn set_pipeline_cache(
+        &mut self,
+        cache: Option<RendererPipelineCache>,
+    ) -> Result<(), RenderError> {
+        if let Some(cache) = cache {
+            self.check_pipeline_cache_owner(&cache.renderer_id)?;
+            self.pipeline_cache = Some(cache);
+        } else {
+            self.pipeline_cache = None;
+        }
+        Ok(())
+    }
+
+    /// Returns the attached pipeline cache, if any.
+    pub fn pipeline_cache(&self) -> Option<&RendererPipelineCache> {
+        self.pipeline_cache.as_ref()
+    }
+
+    pub(super) fn raw_pipeline_cache(&self) -> Option<&wgpu::PipelineCache> {
+        self.pipeline_cache
+            .as_ref()
+            .map(RendererPipelineCache::as_wgpu)
+    }
+
+    fn check_pipeline_cache_owner(&self, owner: &Arc<()>) -> Result<(), RenderError> {
+        if Arc::ptr_eq(&self.id, owner) {
+            Ok(())
+        } else {
+            Err(RenderError::ForeignPipelineCache)
+        }
     }
 
     /// Creates a reusable preparation state for one independently rendered surface.
@@ -1116,5 +1172,31 @@ mod tests {
         assert_eq!(std::mem::offset_of!(Globals, flags), 152);
         assert_eq!(std::mem::offset_of!(Globals, gamma_ratios), 160);
         assert_eq!(std::mem::offset_of!(Globals, glyph_contrast), 176);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pipeline_cache_requires_device_feature_and_same_renderer_provenance() {
+        let (adapter, device, _) = noop_device();
+        let mut renderer_a = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let renderer_b = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        assert!(renderer_a.pipeline_cache().is_none());
+        let mut called = false;
+        let cache = renderer_a.create_pipeline_cache(|_| {
+            called = true;
+            unreachable!("create must not run without Features::PIPELINE_CACHE")
+        });
+        assert!(cache.is_none());
+        assert!(!called);
+        assert!(renderer_a.set_pipeline_cache(None).is_ok());
+        assert!(
+            renderer_a
+                .check_pipeline_cache_owner(&renderer_a.id)
+                .is_ok()
+        );
+        assert!(matches!(
+            renderer_a.check_pipeline_cache_owner(&renderer_b.id),
+            Err(RenderError::ForeignPipelineCache)
+        ));
     }
 }

@@ -589,3 +589,65 @@ fn world_damage_and_glyph_content_use_the_visible_stream() {
     assert_eq!(stats.glyph_instances, 1);
     assert_eq!(pixel(&gpu.pixels(&state).unwrap(), 26, 31), [255; 4]);
 }
+
+#[test]
+fn scroll_fast_path_declines_nonzero_pixel_origin_and_standard_prepare_matches() {
+    let mut gpu = Gpu::new();
+    let mut state = gpu.renderer.create_pass_state();
+    let mut list = DrawList::new();
+    list.set_pixel_origin([0.5, 0.25]);
+    list.push_quad(
+        Rect::new(8.25, 12.25, 24.0, 24.0),
+        RED,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    let mut tx = glam::Mat4::IDENTITY.to_cols_array_2d();
+    tx[3][0] = 40.0;
+    tx[3][1] = 0.0;
+    list.push_transform(tx);
+    list.push_quad(
+        Rect::new(8.25, 12.25, 24.0, 24.0),
+        BLUE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopTransform);
+
+    let err = gpu
+        .renderer
+        .prepare_with_scroll_offsets(
+            &mut state,
+            &gpu.queue,
+            (&list, &[(1, [0.0, 0.0])]),
+            TARGET,
+            SURFACE,
+        )
+        .unwrap_err();
+    assert!(matches!(err, RenderError::UnsupportedDrawCommand));
+
+    // Standard prepare honors pixel_origin identically across static and pure-translated quads.
+    let stats = gpu
+        .renderer
+        .prepare(&mut state, &gpu.queue, &list, TARGET, SURFACE)
+        .unwrap();
+    assert_eq!(stats.quad_instances, 2);
+    assert_eq!(stats.draw_calls, 1);
+    let pixels = gpu.pixels(&state).unwrap();
+    // Both quads have identical fractional x/y (shifted by exact integer +40 on X),
+    // so both snap to the exact same row and relative column edges under pixel_origin [0.5, 0.25].
+    for dy in 0..40 {
+        for dx in 0..32 {
+            let left = pixel(&pixels, 4 + dx, 8 + dy);
+            let right = pixel(&pixels, 44 + dx, 8 + dy);
+            assert_eq!(
+                left[3], right[3],
+                "pixel_origin snapping mismatch at offset ({dx}, {dy}): left={left:?} right={right:?}"
+            );
+        }
+    }
+    assert_eq!(pixel(&pixels, 20, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 60, 20), [0, 0, 255, 255]);
+}

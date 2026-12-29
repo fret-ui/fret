@@ -16,7 +16,7 @@ fn renderer_for_layers() -> (WgpuUiRenderer, wgpu::Queue, PassTargetKey) {
     renderer.capabilities.isolated_layer_format = Some(format);
     renderer
         .pipelines
-        .insert(target, renderer.shaders.pipelines(&device, target));
+        .insert(target, super::super::PipelineSet::default());
     (renderer, queue, target)
 }
 

@@ -469,14 +469,41 @@ struct Item {
     bounds: Bounds,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HardwareScissor {
+    /// Surface-space physical pixels (used by isolated layers and sandbox flux bounds).
+    Pixels([i32; 4]),
+    /// Unquantized surface-local logical clip bounds `[left, top, right, bottom]` stored as
+    /// canonical `f32` bits and mapped at record time through `view_proj` and `viewport`.
+    Logical([u32; 4]),
+}
+
+impl HardwareScissor {
+    pub(crate) fn logical(bounds: Bounds) -> Option<Self> {
+        let edges = bounds.as_array();
+        if bounds.is_empty() || !edges.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        Some(Self::Logical(
+            edges.map(|edge| if edge == 0.0 { 0 } else { edge.to_bits() }),
+        ))
+    }
+
+    pub(crate) fn to_bounds(bits: [u32; 4]) -> Bounds {
+        Bounds {
+            min: [f32::from_bits(bits[0]), f32::from_bits(bits[1])],
+            max: [f32::from_bits(bits[2]), f32::from_bits(bits[3])],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BatchKey {
     pub pipeline: Pipeline,
     /// Render target scope. Changes preserve paint order at the boundary.
     pub scope: u32,
     pub transform: usize,
-    // Surface pixel coordinates. Filter inputs can lie outside the root viewport.
-    pub scissor: Option<[i32; 4]>,
+    pub scissor: Option<HardwareScissor>,
     pub vertex_count: u32,
     pub barrier: bool,
     pub non_planar_transform: bool,
@@ -545,7 +572,7 @@ pub(crate) struct Batcher {
     len: usize,
     changed: bool,
     tree: BoundsTree,
-    scissors: FxHashMap<[i32; 4], u32>,
+    scissors: FxHashMap<HardwareScissor, u32>,
     keys: Vec<(Key, u32)>,
     pub permutation: Vec<u32>,
     pub batches: Vec<Batch>,
@@ -860,11 +887,11 @@ mod tests {
         let transformed = BatchKey::quad(Pipeline::Quad, 1);
         let material = BatchKey::quad(Pipeline::Custom(1), 0);
         let left_scissor = BatchKey {
-            scissor: Some([0, 0, 256, 8]),
+            scissor: Some(HardwareScissor::Pixels([0, 0, 256, 8])),
             ..material
         };
         let right_scissor = BatchKey {
-            scissor: Some([0, 8, 256, 8]),
+            scissor: Some(HardwareScissor::Pixels([0, 8, 256, 8])),
             ..material
         };
         let states = [first, transformed, left_scissor, right_scissor];

@@ -50,7 +50,8 @@ fn w2a_empty_root_mask_uses_its_declared_crop_and_keeps_the_ancestor_clip() {
         .clip_shape(
             root,
             ClipBox::rect(Rect::new(20.0, 5.0, 40.0, 20.0)).resolve(None),
-            0,
+            IDENTITY,
+            Some(0),
             Some(1.0),
             u32::MAX,
         )
@@ -117,4 +118,49 @@ fn w2a_nested_mask_does_not_create_a_destination_in_an_empty_layer() {
             .iter()
             .all(|draw| draw.pixels.is_none())
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn large_coordinate_world_target_matches_surface_world_clip_matrix() {
+    use fret_render::UiSurface;
+
+    let (adapter, device, queue) = super::super::noop_device();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+    renderer
+        .pipelines
+        .insert(target, super::super::PipelineSet::default());
+    let mut state = renderer.create_pass_state();
+    let offset = 33_554_432.0_f32;
+    let mut model = IDENTITY;
+    model[3][0] = offset;
+    let mut camera = IDENTITY;
+    camera[3][0] = -offset;
+    let surface = UiSurface::WorldSpace3D {
+        width: 2.0,
+        height: 2.0,
+        pixels_per_unit: 1.0,
+        raster_scale: 1.0,
+        model_matrix: model,
+    };
+    let mut list = fret_render::DrawList::new();
+    list.push_quad(
+        Rect::new(0.0, 0.0, 2.0, 2.0),
+        UiColor::WHITE,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    renderer
+        .prepare(&mut state, &queue, &list, target, surface)
+        .unwrap();
+    let frame = state.prepared.as_ref().expect("prepared world frame");
+    let expected = surface
+        .world_clip_matrix(camera)
+        .expect("world clip matrix");
+    let record_target = RecordTarget::root(&state, frame, [64, 64], camera);
+    assert_eq!(record_target.view_proj, expected);
+    assert_eq!(record_target.view_proj[3][0], -1.0);
+    assert_eq!(record_target.view_proj[3][1], 1.0);
 }

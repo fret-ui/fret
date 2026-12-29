@@ -70,7 +70,7 @@ const _: () = assert!(size_of::<GpuClip>() == 112);
 pub(super) struct ClipRecord {
     gpu: GpuClip,
     packed: u32,
-    transform: usize,
+    transform: Option<usize>,
 }
 
 impl Geometry {
@@ -78,7 +78,8 @@ impl Geometry {
         &mut self,
         parent: ClipState,
         shape: ClipContour<'_>,
-        transform: usize,
+        matrix: Matrix,
+        transform: Option<usize>,
         screen_scale: Option<f32>,
         max_paths: u32,
     ) -> Result<ClipState, RenderError> {
@@ -92,7 +93,6 @@ impl Geometry {
         {
             return Ok(ClipState::EMPTY);
         }
-        let matrix = self.transforms[transform];
         let [_, _, z, _] = matrix;
         let polygon = shape.polygon();
         let planar = screen_scale.is_some();
@@ -169,6 +169,7 @@ impl Geometry {
         if affine_box && let Some(index) = shaped_parent.checked_sub(1) {
             let previous = &self.clip_records[index as usize];
             if previous.gpu.meta[1] & AFFINE_BOX != 0
+                && previous.transform.is_some()
                 && previous.transform == transform
                 && let Some((merged, axes)) = fold_boxes(&previous.gpu, bounds, shape.axes)
             {
@@ -245,10 +246,9 @@ impl Geometry {
     pub(super) fn texture_aa_padding(
         &self,
         corners: Corners,
-        transform: usize,
+        matrix: Matrix,
         screen_scale: Option<f32>,
     ) -> f32 {
-        let matrix = self.transforms[transform];
         if corners == Corners::default() && affine_xy(matrix) && !axis_aligned(matrix) {
             screen_scale.map_or(0.0, f32::recip)
         } else {
@@ -260,16 +260,18 @@ impl Geometry {
         &mut self,
         parent: ClipState,
         shape: ClipBox,
-        transform: usize,
+        matrix: Matrix,
+        transform: Option<usize>,
         screen_scale: Option<f32>,
         max_paths: u32,
     ) -> Result<ClipState, RenderError> {
-        if shape.corners == Corners::default() && axis_aligned(self.transforms[transform]) {
+        if shape.corners == Corners::default() && axis_aligned(matrix) {
             return Ok(parent);
         }
         self.clip_shape(
             parent,
             shape.resolve(None),
+            matrix,
             transform,
             screen_scale,
             max_paths,
@@ -439,10 +441,10 @@ mod tests {
             [false, true],
         );
         let parent = geometry
-            .clip_shape(root, x.resolve(None), 1, Some(1.0), 0)
+            .clip_shape(root, x.resolve(None), tilted, Some(1), Some(1.0), 0)
             .unwrap();
         let child = geometry
-            .clip_shape(parent, y.resolve(None), 1, Some(1.0), 0)
+            .clip_shape(parent, y.resolve(None), tilted, Some(1), Some(1.0), 0)
             .unwrap();
         let handle = geometry.materialize_clip(child.chain);
         assert_eq!(handle, 1);
@@ -463,11 +465,11 @@ mod tests {
         let root = ClipState::new(make(0.0, 0.0, 128.0, 128.0));
         let rounded = ClipBox::new(Rect::new(8.0, 8.0, 64.0, 64.0), Corners::all(12.0));
         let parent = geometry
-            .clip_shape(root, rounded.resolve(None), 0, Some(1.0), 2)
+            .clip_shape(root, rounded.resolve(None), IDENTITY, Some(0), Some(1.0), 2)
             .unwrap();
         let sharp = ClipBox::rect(Rect::new(0.0, 22.0, 40.0, 64.0));
         let clip = geometry
-            .clip_shape(parent, sharp.resolve(None), 0, Some(1.0), 2)
+            .clip_shape(parent, sharp.resolve(None), IDENTITY, Some(0), Some(1.0), 2)
             .unwrap();
         assert_eq!(clip.safe, make(21.0, 22.0, 19.0, 37.0));
         assert_eq!(
@@ -508,10 +510,17 @@ mod tests {
         let box_contour =
             ClipBox::new(Rect::new(0.0, 0.0, 24.0, 24.0), Corners::all(3.0)).resolve(None);
         let parent = geometry
-            .clip_shape(root, box_contour, 0, Some(2.0), u32::MAX)
+            .clip_shape(root, box_contour, IDENTITY, Some(0), Some(2.0), u32::MAX)
             .unwrap();
         let child = geometry
-            .clip_shape(parent, polygon.contour(), 0, Some(2.0), u32::MAX)
+            .clip_shape(
+                parent,
+                polygon.contour(),
+                IDENTITY,
+                Some(0),
+                Some(2.0),
+                u32::MAX,
+            )
             .unwrap();
         assert!(geometry.gpu_clips.is_empty());
         assert_eq!(child.rect.as_array(), [3.5, 3.5, 12.5, 12.5]);
@@ -562,7 +571,7 @@ mod tests {
         let in_world = point(clip_inverse_rows(matrix, false).unwrap());
         for contour in [box_clip, polygon.contour()] {
             let clip = geometry
-                .clip_shape(root, contour, 1, Some(1.0), u32::MAX)
+                .clip_shape(root, contour, matrix, Some(1), Some(1.0), u32::MAX)
                 .unwrap();
             let rows = geometry.clip_records[(clip.chain - 1) as usize].gpu.inverse;
             assert!(rows.iter().all(|row| row[2] == 0.0));

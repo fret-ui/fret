@@ -14,7 +14,7 @@ fn repeated_subtree_mounts_reuse_small_pass_storage_after_a_large_frame() {
     let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
     renderer
         .pipelines
-        .insert(target, renderer.shaders.pipelines(&device, target));
+        .insert(target, super::super::PipelineSet::default());
     let mut pass = renderer.create_pass_state();
     let surface = UiSurface::Offscreen {
         width: 128.0,

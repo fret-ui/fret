@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    borrow::Cow,
     fmt,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -11,11 +12,11 @@ use rustc_hash::FxHashSet;
 
 use super::indexed_paint::IndexedPaint;
 use super::layers::RecordTarget;
-use super::snap::screen_plane;
+use super::snap::{material_scissor, project_material_scissor, screen_plane};
 use super::uniforms::Globals;
 use super::{
-    BatchKey, BatchResources, Bounds, IDENTITY, Matrix, PassTargetKey, Pipeline, PreparedPass,
-    RenderError, UiPassState, WgpuUiRenderer, mul, ortho_projection,
+    BatchKey, BatchResources, Bounds, HardwareScissor, IDENTITY, Matrix, PassTargetKey, Pipeline,
+    PreparedPass, RenderError, UiPassState, WgpuUiRenderer, mul, ortho_projection,
 };
 use crate::debug_labels::{self, RenderPassDebugGroup};
 
@@ -119,7 +120,7 @@ struct DrawCommands<'a, 'encoder> {
     pass: &'a mut wgpu::RenderPass<'encoder>,
     stats: &'a mut RecordStats,
     pipeline: Option<&'a wgpu::RenderPipeline>,
-    texture: Option<wgpu::BindGroup>,
+    texture: Option<Cow<'a, wgpu::BindGroup>>,
     marker: Option<&'static str>,
 }
 
@@ -160,8 +161,8 @@ impl<'a> DrawCommands<'a, '_> {
         self.stats.bind_group_updates[index as usize] += 1;
     }
 
-    fn set_texture(&mut self, group: wgpu::BindGroup) {
-        if self.texture.as_ref() != Some(&group) {
+    fn set_texture(&mut self, group: Cow<'a, wgpu::BindGroup>) {
+        if self.texture.as_deref() != Some(group.as_ref()) {
             self.set_bind_group(1, &group, &[]);
             self.texture = Some(group);
         }
@@ -906,11 +907,25 @@ impl WgpuUiRenderer {
                 vertex_count,
                 ..
             } = batch.key;
-            let scissor = if let Some(rect) = scissor {
-                let Some(rect) = target
-                    .pixels
-                    .scissor(rect)
-                    .and_then(|rect| intersect_scissor(rect, recording.scissor))
+            let scissor = if let Some(scissor) = scissor {
+                let mapped = match scissor {
+                    HardwareScissor::Pixels(rect) => target.pixels.scissor(rect),
+                    HardwareScissor::Logical(bits) => {
+                        let clip = HardwareScissor::to_bounds(bits);
+                        if target.is_layer {
+                            material_scissor(clip, frame.signature.scale, None)
+                                .and_then(|rect| target.pixels.scissor(rect))
+                        } else {
+                            project_material_scissor(
+                                clip,
+                                target.view_proj,
+                                viewport,
+                                target.pixels.size,
+                            )
+                        }
+                    }
+                };
+                let Some(rect) = mapped.and_then(|rect| intersect_scissor(rect, recording.scissor))
                 else {
                     continue;
                 };
@@ -956,11 +971,9 @@ impl WgpuUiRenderer {
                 match resources {
                     BatchResources::Quad => {
                         pass.set_pipeline(match pipeline {
-                            Pipeline::SimpleQuad => &pipelines.simple_quad,
-                            Pipeline::GradientQuad => {
-                                pipelines.paint(self, target.key, IndexedPaint::Gradient)
-                            }
-                            _ => &pipelines.quad,
+                            Pipeline::SimpleQuad => pipelines.simple_quad(),
+                            Pipeline::GradientQuad => pipelines.paint(IndexedPaint::Gradient),
+                            _ => pipelines.quad(),
                         });
                     }
                     BatchResources::Sprite(id) | BatchResources::External(id) => {
@@ -972,27 +985,22 @@ impl WgpuUiRenderer {
                         if let Some(owner) = binding.owner {
                             retained.retain(owner, &self.pass_pin_pool);
                         }
-                        pass.set_texture(binding.group);
+                        pass.set_texture(Cow::Owned(binding.group));
                         pass.set_pipeline(match pipeline {
-                            Pipeline::Sprite(_) => &pipelines.sprite,
-                            Pipeline::BgImage(_) => {
-                                pipelines.paint(self, target.key, IndexedPaint::BgImage)
-                            }
-                            _ => &pipelines.external,
+                            Pipeline::Sprite(_) => pipelines.sprite(),
+                            Pipeline::BgImage(_) => pipelines.paint(IndexedPaint::BgImage),
+                            _ => pipelines.external(),
                         });
                     }
                     BatchResources::Glyph { binding, distance } => {
                         retained.retain(state.glyph_pins.clone(), &self.pass_pin_pool);
                         let pipeline = if *distance {
-                            pipelines.distance_glyph.get_or_init(|| {
-                                self.shaders
-                                    .distance_glyph_pipeline(&self.device, target.key)
-                            })
+                            pipelines.distance_glyph()
                         } else {
-                            &pipelines.glyph
+                            pipelines.glyph()
                         };
                         pass.set_pipeline(pipeline);
-                        pass.set_bind_group(1, binding, &[]);
+                        pass.set_texture(Cow::Borrowed(binding));
                     }
                     BatchResources::Backdrop(index) => {
                         let pipelines = self
@@ -1026,7 +1034,8 @@ impl WgpuUiRenderer {
                             pass.set_bind_group(1, &layer.binding, &[]);
                         } else {
                             pass.set_pipeline(
-                                layer_blend.map_or(&pipelines.external, |blend| &blend.first),
+                                layer_blend
+                                    .map_or_else(|| pipelines.external(), |blend| &blend.first),
                             );
                             let binding = if target.coverage_only {
                                 if draw.composites_scene() {

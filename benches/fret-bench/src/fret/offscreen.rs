@@ -2,14 +2,51 @@ use std::{fs::File, io::BufWriter, path::Path, sync::mpsc, time::Duration};
 
 use fret_render::{DrawList, UiSurface};
 use fret_wgpu::{
-    FrameRingUpload, FrameStats, PassTargetKey, StagingRing, UiPassState, UiRenderPass,
-    WgpuUiRenderer,
+    FrameRingUpload, FrameStats, PassTargetKey, RenderError, StagingError, StagingRing,
+    UiPassState, UiRenderPass, WgpuUiRenderer,
 };
 
 use super::FrameOutput;
 use crate::Gpu;
 use crate::profile::GpuMetrics;
 use std::time::Instant;
+
+#[derive(Debug)]
+enum OffscreenError {
+    Render(RenderError),
+    Staging(StagingError),
+    Poll(wgpu::PollError),
+    MissingSubmission,
+}
+
+impl std::fmt::Display for OffscreenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Render(error) => write!(f, "render error: {error}"),
+            Self::Staging(error) => write!(f, "staging error: {error}"),
+            Self::Poll(error) => write!(f, "device poll error: {error}"),
+            Self::MissingSubmission => write!(f, "offscreen UI submission missing"),
+        }
+    }
+}
+
+impl From<RenderError> for OffscreenError {
+    fn from(error: RenderError) -> Self {
+        Self::Render(error)
+    }
+}
+
+impl From<StagingError> for OffscreenError {
+    fn from(error: StagingError) -> Self {
+        Self::Staging(error)
+    }
+}
+
+impl From<wgpu::PollError> for OffscreenError {
+    fn from(error: wgpu::PollError) -> Self {
+        Self::Poll(error)
+    }
+}
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -102,8 +139,7 @@ impl Offscreen {
     }
 
     pub fn render(&mut self, frame: &FrameOutput) -> Gpu {
-        let stats = self.prepare(frame);
-        self.submit(true);
+        let (stats, _, _) = self.render_frame(frame);
         totals(stats)
     }
 
@@ -117,56 +153,14 @@ impl Offscreen {
         )
     }
 
-    /// Return the upload submission and render completion boundaries on the host clock.
+    /// Return the prepare and render completion boundaries on the host clock.
     pub fn render_stamped(&mut self, frame: &FrameOutput) -> (GpuMetrics, Instant, Instant) {
-        let stats = self.prepare(frame);
-        let prepared = Instant::now();
-        self.submit(true);
-        let completed = Instant::now();
+        let (stats, prepared, completed) = self.render_frame(frame);
         (stats.into(), prepared, completed)
     }
 
     pub fn render_scene(&mut self) {
         assert!(self.depth.is_some());
-        self.submit(false);
-    }
-
-    fn prepare(&mut self, frame: &FrameOutput) -> FrameStats {
-        let surface = UiSurface::Offscreen {
-            width: self.size[0] as f32,
-            height: self.size[1] as f32,
-            scale_factor: 1.0,
-        };
-        let mut pass_target = PassTargetKey::new(FORMAT);
-        if self.depth.is_some() {
-            pass_target = pass_target.with_depth_format(DEPTH);
-        }
-        let mut upload_encoder = self.device.create_command_encoder(&Default::default());
-        self.ring.begin_frame().expect("begin staging ring");
-        let staged = self
-            .renderer
-            .prepare_with_ring(
-                &mut self.state,
-                &frame.list,
-                pass_target,
-                surface,
-                &frame.text,
-                FrameRingUpload {
-                    encoder: &mut upload_encoder,
-                    ring: &mut self.ring,
-                },
-            )
-            .expect("prepare offscreen UI");
-        let stats = staged.stats();
-        self.ring
-            .finish(&mut upload_encoder)
-            .expect("finish staging ring");
-        let upload_submission = self.queue.submit([upload_encoder.finish()]);
-        staged.submitted(&upload_submission);
-        stats
-    }
-
-    fn submit(&mut self, ui: bool) {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -195,11 +189,6 @@ impl Offscreen {
                 pass.set_pipeline(pipeline);
                 pass.draw(0..3, 0..1);
             }
-            if ui {
-                self.renderer
-                    .render_screen(&self.state, &mut UiRenderPass::new(&mut pass, self.size))
-                    .expect("record caller-owned pass");
-            }
         }
         let submission = self.queue.submit([encoder.finish()]);
         self.device
@@ -208,9 +197,103 @@ impl Offscreen {
                 timeout: None,
             })
             .expect("complete offscreen submission");
-        if ui {
-            self.ring.recall().expect("recall staging ring");
+    }
+
+    fn try_render_frame(
+        &mut self,
+        frame: &FrameOutput,
+    ) -> Result<(FrameStats, Instant, Instant), OffscreenError> {
+        let surface = UiSurface::Offscreen {
+            width: self.size[0] as f32,
+            height: self.size[1] as f32,
+            scale_factor: 1.0,
+        };
+        let mut pass_target = PassTargetKey::new(FORMAT);
+        if self.depth.is_some() {
+            pass_target = pass_target.with_depth_format(DEPTH);
         }
+        self.ring.begin_frame()?;
+        let mut prepared = None;
+        let staged_result: Result<(FrameStats, wgpu::SubmissionIndex), OffscreenError> = {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            let staged = self.renderer.prepare_with_ring(
+                &mut self.state,
+                &frame.list,
+                pass_target,
+                surface,
+                &frame.text,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut self.ring,
+                },
+            )?;
+            let stats = staged.stats();
+            let size = self.size;
+            let view = &self.view;
+            let depth = &self.depth;
+            let ring = &mut self.ring;
+            let queue = &self.queue;
+            let submission = staged
+                .submit_with_recording::<OffscreenError>(|renderer, recording| {
+                    ring.finish(&mut encoder)?;
+                    prepared = Some(Instant::now());
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: depth.as_ref().map(|(view, _)| {
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(1.0),
+                                        store: wgpu::StoreOp::Discard,
+                                    }),
+                                    stencil_ops: None,
+                                }
+                            }),
+                            ..Default::default()
+                        });
+                        if let Some((_, pipeline)) = depth {
+                            pass.set_pipeline(pipeline);
+                            pass.draw(0..3, 0..1);
+                        }
+                        renderer.render_screen(
+                            recording.state(),
+                            &mut UiRenderPass::new(&mut pass, size),
+                        )?;
+                    }
+                    Ok(Some(queue.submit([encoder.finish()])))
+                })?
+                .ok_or(OffscreenError::MissingSubmission)?;
+            Ok((stats, submission))
+        };
+        let (stats, submission) = match staged_result {
+            Ok(done) => done,
+            Err(error) => {
+                // Drop uncommitted encoder before aborting so finished chunk remaps cancel cleanly.
+                self.ring.abort_unsubmitted();
+                return Err(error);
+            }
+        };
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: None,
+        })?;
+        self.ring.recall()?;
+        let completed = Instant::now();
+        Ok((stats, prepared.expect("prepared timestamp"), completed))
+    }
+
+    fn render_frame(&mut self, frame: &FrameOutput) -> (FrameStats, Instant, Instant) {
+        self.try_render_frame(frame)
+            .unwrap_or_else(|error| panic!("render offscreen UI: {error}"))
     }
 
     pub fn receipt(&self) -> serde_json::Value {

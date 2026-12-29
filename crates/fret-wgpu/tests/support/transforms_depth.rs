@@ -549,13 +549,31 @@ fn fractional_dpi_scissor_stays_within_the_attachment_and_skips_empty_draws() {
     let stats = renderer
         .prepare(&mut state, &queue, &list, TARGET, surface)
         .unwrap();
-    let matrices = [ortho_projection(logical, logical)];
+    // Under the actual 1.25x attachment projection (102.4 logical units across 128px),
+    // [102.5..103.0] lies outside the attachment and is skipped cleanly without validation errors.
+    let attachment_logical = SIDE as f32 / 1.25;
+    let matrices = [ortho_projection(attachment_logical, attachment_logical)];
     let pixels = render_pixels(&device, &queue, &renderer, &state, matrices, (TARGET, None));
     assert_eq!(at(&pixels, SIDE - 1, SIDE - 1), [0, 255, 0, 255]);
     assert_eq!(at(&pixels, SIDE - 1, 16), [0; 4]);
     assert_eq!(at(&pixels, 16, 16), [255; 4]);
+
+    // When projected with ortho_projection(103.0, 103.0) onto 128px, [102.5..103.0] genuinely
+    // maps to [127.38..128.0) covering pixel 127, matching regular quads and shader-clipped draws.
+    let stretched = render_pixels(
+        &device,
+        &queue,
+        &renderer,
+        &state,
+        [ortho_projection(logical, logical)],
+        (TARGET, None),
+    );
+    assert_eq!(at(&stretched, SIDE - 2, SIDE - 1), [0, 255, 0, 255]);
+    assert_eq!(at(&stretched, SIDE - 1, SIDE - 1), [255; 4]);
+    assert_eq!(at(&stretched, SIDE - 1, 16), [255; 4]);
+    assert_eq!(at(&stretched, 16, 16), [255; 4]);
     // The last material fits the estimated extent, but recording clamps it away when the
-    // actual attachment is one pixel smaller. Prepared statistics count candidate batches.
+    // actual attachment projection falls past x = 128. Prepared statistics count candidate batches.
     assert_eq!(stats.custom_materials, 2);
     assert_eq!(stats.draw_calls, 3);
     assert_eq!(

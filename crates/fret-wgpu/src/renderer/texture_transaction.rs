@@ -385,7 +385,7 @@ mod tests {
         // The NOOP adapter does not advertise color attachment formats.
         renderer
             .pipelines
-            .insert(TARGET, renderer.shaders.pipelines(&device, TARGET));
+            .insert(TARGET, super::super::PipelineSet::default());
         (renderer, device, queue)
     }
 

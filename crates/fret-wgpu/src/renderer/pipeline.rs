@@ -11,19 +11,121 @@ use fret_render::glyph::{GLYPH_MATH_WGSL, glyph_mask_wgsl};
 use fret_render::{BlendMode, FRAME_SHADER_PRELUDE};
 use std::sync::OnceLock;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct UsedPipelines(u8);
+
+impl UsedPipelines {
+    pub(super) const SIMPLE_QUAD: u8 = 1 << 0;
+    pub(super) const QUAD: u8 = 1 << 1;
+    pub(super) const GRADIENT_QUAD: u8 = 1 << 2;
+    pub(super) const SPRITE: u8 = 1 << 3;
+    pub(super) const BG_IMAGE: u8 = 1 << 4;
+    pub(super) const GLYPH: u8 = 1 << 5;
+    pub(super) const DISTANCE_GLYPH: u8 = 1 << 6;
+    pub(super) const EXTERNAL: u8 = 1 << 7;
+    #[cfg(target_os = "windows")]
+    #[cfg(test)]
+    const ALL: Self = Self(u8::MAX);
+
+    pub(super) fn mark(&mut self, bit: u8) {
+        self.0 |= bit;
+    }
+
+    pub(super) fn has(self, bit: u8) -> bool {
+        self.0 & bit != 0
+    }
+
+    pub(super) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+#[derive(Debug, Default)]
 pub(super) struct PipelineSet {
-    pub(super) simple_quad: wgpu::RenderPipeline,
-    pub(super) quad: wgpu::RenderPipeline,
-    pub(super) sprite: wgpu::RenderPipeline,
-    pub(super) glyph: wgpu::RenderPipeline,
+    pub(super) simple_quad: OnceLock<wgpu::RenderPipeline>,
+    pub(super) quad: OnceLock<wgpu::RenderPipeline>,
+    pub(super) sprite: OnceLock<wgpu::RenderPipeline>,
+    pub(super) glyph: OnceLock<wgpu::RenderPipeline>,
     pub(super) distance_glyph: OnceLock<wgpu::RenderPipeline>,
-    pub(super) external: wgpu::RenderPipeline,
-    paint: [OnceLock<wgpu::RenderPipeline>; 2],
+    pub(super) external: OnceLock<wgpu::RenderPipeline>,
+    pub(super) paint: [OnceLock<wgpu::RenderPipeline>; 2],
 }
 
 impl PipelineSet {
-    pub(super) fn paint(
+    pub(super) fn ensure_used(
+        &self,
+        renderer: &WgpuUiRenderer,
+        target: PassTargetKey,
+        used: UsedPipelines,
+    ) {
+        if used.has(UsedPipelines::SIMPLE_QUAD) {
+            self.simple_quad.get_or_init(|| {
+                renderer.shaders.builtin_pipeline(
+                    renderer,
+                    0,
+                    debug_labels::PIPELINE_SIMPLE_QUAD,
+                    "fs_simple",
+                    target,
+                )
+            });
+        }
+        if used.has(UsedPipelines::QUAD) {
+            self.quad.get_or_init(|| {
+                renderer.shaders.builtin_pipeline(
+                    renderer,
+                    0,
+                    BuiltinShaders::SOURCES[0].2,
+                    "fs_main",
+                    target,
+                )
+            });
+        }
+        if used.has(UsedPipelines::SPRITE) {
+            self.sprite.get_or_init(|| {
+                renderer.shaders.builtin_pipeline(
+                    renderer,
+                    1,
+                    BuiltinShaders::SOURCES[1].2,
+                    "fs_main",
+                    target,
+                )
+            });
+        }
+        if used.has(UsedPipelines::GLYPH) {
+            self.glyph.get_or_init(|| {
+                renderer.shaders.builtin_pipeline(
+                    renderer,
+                    2,
+                    BuiltinShaders::SOURCES[2].2,
+                    "fs_main",
+                    target,
+                )
+            });
+        }
+        if used.has(UsedPipelines::DISTANCE_GLYPH) {
+            self.distance_glyph
+                .get_or_init(|| renderer.shaders.distance_glyph_pipeline(renderer, target));
+        }
+        if used.has(UsedPipelines::EXTERNAL) {
+            self.external.get_or_init(|| {
+                renderer.shaders.builtin_pipeline(
+                    renderer,
+                    3,
+                    BuiltinShaders::SOURCES[3].2,
+                    "fs_main",
+                    target,
+                )
+            });
+        }
+        if used.has(UsedPipelines::GRADIENT_QUAD) {
+            self.ensure_paint(renderer, target, IndexedPaint::Gradient);
+        }
+        if used.has(UsedPipelines::BG_IMAGE) {
+            self.ensure_paint(renderer, target, IndexedPaint::BgImage);
+        }
+    }
+
+    fn ensure_paint(
         &self,
         renderer: &WgpuUiRenderer,
         target: PassTargetKey,
@@ -37,20 +139,52 @@ impl PipelineSet {
                 }
                 IndexedPaint::BgImage => (1, debug_labels::PIPELINE_INDEXED_IMAGE, "fs_bg_image"),
             };
-            pipeline(
-                &renderer.device,
-                &layout.pipeline,
-                &renderer.shaders.shaders[module_index].0,
+            RenderPipelineSpec {
                 label,
+                layout: &layout.pipeline,
+                module: &renderer.shaders.shader(renderer, module_index).0,
                 target,
-                "vs_main",
-                (
-                    entry,
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    coverage_constants(target),
-                ),
-            )
+                vertex_entry: "vs_main",
+                fragment_entry: entry,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                constants: coverage_constants(target),
+            }
+            .build(&renderer.device, renderer.raw_pipeline_cache())
         })
+    }
+
+    pub(super) fn simple_quad(&self) -> &wgpu::RenderPipeline {
+        self.simple_quad
+            .get()
+            .expect("simple quad pipeline prepared")
+    }
+
+    pub(super) fn quad(&self) -> &wgpu::RenderPipeline {
+        self.quad.get().expect("quad pipeline prepared")
+    }
+
+    pub(super) fn sprite(&self) -> &wgpu::RenderPipeline {
+        self.sprite.get().expect("sprite pipeline prepared")
+    }
+
+    pub(super) fn glyph(&self) -> &wgpu::RenderPipeline {
+        self.glyph.get().expect("glyph pipeline prepared")
+    }
+
+    pub(super) fn distance_glyph(&self) -> &wgpu::RenderPipeline {
+        self.distance_glyph
+            .get()
+            .expect("distance glyph pipeline prepared")
+    }
+
+    pub(super) fn external(&self) -> &wgpu::RenderPipeline {
+        self.external.get().expect("external pipeline prepared")
+    }
+
+    pub(super) fn paint(&self, kind: IndexedPaint) -> &wgpu::RenderPipeline {
+        self.paint[kind as usize]
+            .get()
+            .expect("indexed paint pipeline prepared")
     }
 }
 
@@ -79,10 +213,10 @@ pub(super) struct LayerBlendPipelines {
     pub(super) second: Option<wgpu::RenderPipeline>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct BuiltinShaders {
-    shaders: [(wgpu::ShaderModule, wgpu::PipelineLayout); 4],
-    distance_layout: wgpu::PipelineLayout,
+    pub(super) shaders: [OnceLock<(wgpu::ShaderModule, wgpu::PipelineLayout)>; 4],
+    distance_layout: OnceLock<wgpu::PipelineLayout>,
     paint_layouts: [OnceLock<PaintLayout>; 2],
     pub(super) srgb_blits: [OnceLock<SrgbBlit>; 4],
 }
@@ -125,68 +259,70 @@ impl BuiltinShaders {
         source
     }
 
-    pub(super) fn new(
-        device: &wgpu::Device,
-        frame: &wgpu::BindGroupLayout,
-        images: &wgpu::BindGroupLayout,
-        glyphs: &wgpu::BindGroupLayout,
-        distance: &wgpu::BindGroupLayout,
-    ) -> Self {
-        let shaders = std::array::from_fn(|index| {
+    fn shader(
+        &self,
+        renderer: &WgpuUiRenderer,
+        index: usize,
+    ) -> &(wgpu::ShaderModule, wgpu::PipelineLayout) {
+        self.shaders[index].get_or_init(|| {
             let (shader_label, layout_label, _, _) = Self::SOURCES[index];
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(shader_label),
-                source: wgpu::ShaderSource::Wgsl(Self::source(index).into()),
-            });
-            let layouts = [Some(frame), Some(if index == 2 { glyphs } else { images })];
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(layout_label),
-                bind_group_layouts: &layouts[..if index == 0 { 1 } else { 2 }],
-                immediate_size: 0,
-            });
+            let module = renderer
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(shader_label),
+                    source: wgpu::ShaderSource::Wgsl(Self::source(index).into()),
+                });
+            let layouts = [
+                Some(&renderer.frame_layout),
+                Some(if index == 2 {
+                    &renderer.textures_layout
+                } else {
+                    &renderer.images_layout
+                }),
+            ];
+            let layout = renderer
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(layout_label),
+                    bind_group_layouts: &layouts[..if index == 0 { 1 } else { 2 }],
+                    immediate_size: 0,
+                });
             (module, layout)
-        });
-        let distance_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(debug_labels::PIPELINE_LAYOUT_DISTANCE_GLYPH),
-            bind_group_layouts: &[Some(frame), Some(distance)],
-            immediate_size: 0,
-        });
-        Self {
-            shaders,
-            distance_layout,
-            paint_layouts: Default::default(),
-            srgb_blits: Default::default(),
-        }
+        })
     }
 
-    pub(super) fn pipelines(&self, device: &wgpu::Device, target: PassTargetKey) -> PipelineSet {
-        let create = |index: usize, label, entry| {
-            let (module, layout) = &self.shaders[index];
-            pipeline(
-                device,
-                layout,
-                module,
-                label,
-                target,
-                "vs_main",
-                (
-                    entry,
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    coverage_constants(target),
-                ),
-            )
-        };
-        let [quad, sprite, glyph, external] =
-            std::array::from_fn(|index| create(index, Self::SOURCES[index].2, "fs_main"));
-        PipelineSet {
-            simple_quad: create(0, debug_labels::PIPELINE_SIMPLE_QUAD, "fs_simple"),
-            quad,
-            sprite,
-            glyph,
-            distance_glyph: OnceLock::new(),
-            external,
-            paint: Default::default(),
+    fn distance_layout(&self, renderer: &WgpuUiRenderer) -> &wgpu::PipelineLayout {
+        self.distance_layout.get_or_init(|| {
+            renderer
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some(debug_labels::PIPELINE_LAYOUT_DISTANCE_GLYPH),
+                    bind_group_layouts: &[Some(&renderer.frame_layout), Some(&renderer.sdf_layout)],
+                    immediate_size: 0,
+                })
+        })
+    }
+
+    fn builtin_pipeline(
+        &self,
+        renderer: &WgpuUiRenderer,
+        index: usize,
+        label: &'static str,
+        entry: &str,
+        target: PassTargetKey,
+    ) -> wgpu::RenderPipeline {
+        let (module, layout) = self.shader(renderer, index);
+        RenderPipelineSpec {
+            label,
+            layout,
+            module,
+            target,
+            vertex_entry: "vs_main",
+            fragment_entry: entry,
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            constants: coverage_constants(target),
         }
+        .build(&renderer.device, renderer.raw_pipeline_cache())
     }
 
     pub(super) fn paint_layout(
@@ -199,58 +335,54 @@ impl BuiltinShaders {
 
     pub(super) fn distance_glyph_pipeline(
         &self,
-        device: &wgpu::Device,
+        renderer: &WgpuUiRenderer,
         target: PassTargetKey,
     ) -> wgpu::RenderPipeline {
-        pipeline(
-            device,
-            &self.distance_layout,
-            &self.shaders[2].0,
-            debug_labels::PIPELINE_DISTANCE_GLYPH,
+        RenderPipelineSpec {
+            label: debug_labels::PIPELINE_DISTANCE_GLYPH,
+            layout: self.distance_layout(renderer),
+            module: &self.shader(renderer, 2).0,
             target,
-            "vs_main",
-            (
-                "fs_distance",
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                coverage_constants(target),
-            ),
-        )
+            vertex_entry: "vs_main",
+            fragment_entry: "fs_distance",
+            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            constants: coverage_constants(target),
+        }
+        .build(&renderer.device, renderer.raw_pipeline_cache())
     }
 
-    pub(super) fn external_shader(&self) -> &wgpu::ShaderModule {
-        &self.shaders[3].0
+    pub(super) fn external_shader(&self, renderer: &WgpuUiRenderer) -> &wgpu::ShaderModule {
+        &self.shader(renderer, 3).0
     }
 
     pub(super) fn scene_layer(
         &self,
-        device: &wgpu::Device,
+        renderer: &WgpuUiRenderer,
         layout: &wgpu::PipelineLayout,
         target: PassTargetKey,
         filtered: bool,
     ) -> LayerBlendPipelines {
-        let (module, _) = &self.shaders[3];
+        let module = self.external_shader(renderer);
         let create = |key, entry, src_factor, dst_factor| {
             let weight = wgpu::BlendComponent {
                 src_factor,
                 dst_factor,
                 operation: wgpu::BlendOperation::Add,
             };
-            pipeline(
-                device,
+            RenderPipelineSpec {
+                label: debug_labels::PIPELINE_LAYER_SCENE,
                 layout,
                 module,
-                debug_labels::PIPELINE_LAYER_SCENE,
-                key,
-                "vs_main",
-                (
-                    entry,
-                    Some(wgpu::BlendState {
-                        color: weight,
-                        alpha: weight,
-                    }),
-                    color_matrix_constants(filtered),
-                ),
-            )
+                target: key,
+                vertex_entry: "vs_main",
+                fragment_entry: entry,
+                blend: Some(wgpu::BlendState {
+                    color: weight,
+                    alpha: weight,
+                }),
+                constants: color_matrix_constants(filtered),
+            }
+            .build(&renderer.device, renderer.raw_pipeline_cache())
         };
         LayerBlendPipelines {
             first: create(
@@ -270,7 +402,7 @@ impl BuiltinShaders {
 
     pub(super) fn layer_blend(
         &self,
-        device: &wgpu::Device,
+        renderer: &WgpuUiRenderer,
         target: PassTargetKey,
         mode: BlendMode,
         filtered: bool,
@@ -282,21 +414,19 @@ impl BuiltinShaders {
             dst_factor,
             operation: BlendOperation::Add,
         };
-        let (module, layout) = &self.shaders[3];
+        let (module, layout) = self.shader(renderer, 3);
         let create = |key, label, entry, color, alpha| {
-            pipeline(
-                device,
+            RenderPipelineSpec {
+                label,
                 layout,
                 module,
-                label,
-                key,
-                "vs_main",
-                (
-                    entry,
-                    Some(BlendState { color, alpha }),
-                    color_matrix_constants(filtered),
-                ),
-            )
+                target: key,
+                vertex_entry: "vs_main",
+                fragment_entry: entry,
+                blend: Some(BlendState { color, alpha }),
+                constants: color_matrix_constants(filtered),
+            }
+            .build(&renderer.device, renderer.raw_pipeline_cache())
         };
         let over_alpha = blend(F::One, F::OneMinusSrcAlpha);
         let (first, second) = match mode {
@@ -355,24 +485,22 @@ impl BuiltinShaders {
                 )),
             ),
             BlendMode::SrcIn | BlendMode::Difference | BlendMode::Exclusion => (
-                pipeline(
-                    device,
-                    destination_layout.expect("destination sampling pipeline layout"),
+                RenderPipelineSpec {
+                    label: debug_labels::PIPELINE_LAYER_BLEND,
+                    layout: destination_layout.expect("destination sampling pipeline layout"),
                     module,
-                    debug_labels::PIPELINE_LAYER_BLEND,
                     target,
-                    "vs_main",
-                    (
-                        match mode {
-                            BlendMode::SrcIn => "fs_src_in",
-                            BlendMode::Difference => "fs_difference",
-                            BlendMode::Exclusion => "fs_exclusion",
-                            _ => unreachable!(),
-                        },
-                        None,
-                        color_matrix_constants(filtered),
-                    ),
-                ),
+                    vertex_entry: "vs_main",
+                    fragment_entry: match mode {
+                        BlendMode::SrcIn => "fs_src_in",
+                        BlendMode::Difference => "fs_difference",
+                        BlendMode::Exclusion => "fs_exclusion",
+                        _ => unreachable!(),
+                    },
+                    blend: None,
+                    constants: color_matrix_constants(filtered),
+                }
+                .build(&renderer.device, renderer.raw_pipeline_cache()),
                 None,
             ),
             BlendMode::Darken
@@ -407,6 +535,13 @@ impl BuiltinShaders {
 }
 
 impl WgpuUiRenderer {
+    pub(super) fn ensure_used_pipelines(&mut self, target: PassTargetKey, used: UsedPipelines) {
+        self.pipelines.entry(target).or_default();
+        if !used.is_empty() {
+            self.pipelines[&target].ensure_used(self, target, used);
+        }
+    }
+
     pub(super) fn ensure_layer_blend(
         &mut self,
         target: PassTargetKey,
@@ -416,16 +551,17 @@ impl WgpuUiRenderer {
         if mode.reads_destination() {
             self.ensure_filter_pipelines();
         }
+        if self.layer_pipelines.contains_key(&(target, mode, filtered)) {
+            return;
+        }
         let layout = self
             .backdrop_pipelines
             .as_ref()
             .map(|pipelines| &pipelines.scene_mask_layout);
-        self.layer_pipelines
-            .entry((target, mode, filtered))
-            .or_insert_with(|| {
-                self.shaders
-                    .layer_blend(&self.device, target, mode, filtered, layout)
-            });
+        let built = self
+            .shaders
+            .layer_blend(self, target, mode, filtered, layout);
+        self.layer_pipelines.insert((target, mode, filtered), built);
     }
 }
 
@@ -649,10 +785,8 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
         .with_depth_write(true);
 
     for target in [color_target, depth_target] {
-        let set = renderer.shaders.pipelines(&device, target);
-        let _ = renderer.shaders.distance_glyph_pipeline(&device, target);
-        let _ = set.paint(&renderer, target, IndexedPaint::Gradient);
-        let _ = set.paint(&renderer, target, IndexedPaint::BgImage);
+        let set = PipelineSet::default();
+        set.ensure_used(&renderer, target, UsedPipelines::ALL);
         for filtered in [false, true] {
             for mode in [
                 BlendMode::SrcOver,
@@ -673,48 +807,67 @@ fn builtin_pipelines_compile_with_dx12_fxc() {
     }
 }
 
-pub(super) fn pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    module: &wgpu::ShaderModule,
-    label: &'static str,
-    target: PassTargetKey,
-    vertex_entry: &str,
-    (fragment_entry, blend, constants): (&str, Option<wgpu::BlendState>, &[(&str, f64)]),
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
+pub(super) struct RenderPipelineSpec<'a> {
+    pub(super) label: &'static str,
+    pub(super) layout: &'a wgpu::PipelineLayout,
+    pub(super) module: &'a wgpu::ShaderModule,
+    pub(super) target: PassTargetKey,
+    pub(super) vertex_entry: &'a str,
+    pub(super) fragment_entry: &'a str,
+    pub(super) blend: Option<wgpu::BlendState>,
+    pub(super) constants: &'a [(&'a str, f64)],
+}
+
+impl RenderPipelineSpec<'_> {
+    pub(super) fn build(
+        self,
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> wgpu::RenderPipeline {
+        let Self {
+            label,
+            layout,
             module,
-            entry_point: Some(vertex_entry),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleStrip,
-            cull_mode: target.cull_mode(),
-            ..Default::default()
-        },
-        depth_stencil: target.depth_stencil(),
-        multisample: wgpu::MultisampleState {
-            count: target.sample_count(),
-            ..Default::default()
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some(fragment_entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
+            target,
+            vertex_entry,
+            fragment_entry,
+            blend,
+            constants,
+        } = self;
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some(vertex_entry),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                cull_mode: target.cull_mode(),
                 ..Default::default()
             },
-            targets: &[Some(wgpu::ColorTargetState {
-                format: target.color_format(),
-                blend,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+            depth_stencil: target.depth_stencil(),
+            multisample: wgpu::MultisampleState {
+                count: target.sample_count(),
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(fragment_entry),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target.color_format(),
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache,
+        })
+    }
 }

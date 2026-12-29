@@ -5,7 +5,7 @@ use wgpu::{TextureFormat as Format, TextureUsages as Usage};
 use super::{
     PassTargetKey, RenderError, RenderSlotCall, UiPassState, UiRenderPass, WgpuUiRenderer,
     layers::{attachment_extent, attachment_texture, texture_bytes},
-    pipeline::pipeline,
+    pipeline::RenderPipelineSpec,
 };
 use crate::debug_labels;
 
@@ -278,19 +278,17 @@ impl WgpuUiRenderer {
                 bind_group_layouts: &[None, Some(&layout)],
                 immediate_size: 0,
             });
-            let pipeline = pipeline(
-                device,
-                &pipeline_layout,
-                self.shaders.external_shader(),
-                debug_labels::PIPELINE_PRESENT,
-                PassTargetKey::new(output),
-                "vs_filter",
-                (
-                    "fs_present_srgb",
-                    None,
-                    &[("FRET_PRESENT_PREMULTIPLIED", f64::from(premultiplied))],
-                ),
-            );
+            let pipeline = RenderPipelineSpec {
+                label: debug_labels::PIPELINE_PRESENT,
+                layout: &pipeline_layout,
+                module: self.shaders.external_shader(self),
+                target: PassTargetKey::new(output),
+                vertex_entry: "vs_filter",
+                fragment_entry: "fs_present_srgb",
+                blend: None,
+                constants: &[("FRET_PRESENT_PREMULTIPLIED", f64::from(premultiplied))],
+            }
+            .build(device, self.raw_pipeline_cache());
             SrgbBlit { layout, pipeline }
         })
     }
