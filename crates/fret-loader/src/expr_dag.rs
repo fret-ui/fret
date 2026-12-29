@@ -160,6 +160,8 @@ crate::fingerprint::abi_constants! { VM_CONSTANTS;
     // Pure-opcode owners reuse the sizing modes as a separate arithmetic range.
     pub const ARITH_SIZE_MODE_BASE: u16 = 32;
     pub const ARITH_SIZE_MODE_END: u16 = ARITH_SIZE_MODE_BASE + SIZE_AUTO_FIT;
+    pub const ARITH_SQRT: u16 = 41;
+    pub const ARITH_HYPOT: u16 = 42;
 }
 
 /// Queries over a verified bundle-local type table.
@@ -289,6 +291,17 @@ fn arithmetic_type(
     b: u16,
     mode: u16,
 ) -> Option<u16> {
+    if let Some(math) = crate::schema::MathIntrinsic::by_mode(mode) {
+        let sig = math.signature;
+        let valid = match inputs {
+            [Some(a), None, None] => b == 0 && sig.arity() == 1 && sig.input_types().contains(&a),
+            [Some(a), Some(arg), None] => {
+                sig.arity() == 2 && [a, arg].iter().all(|ty| sig.input_types().contains(ty))
+            }
+            _ => false,
+        };
+        return valid.then_some(sig.return_type());
+    }
     match (inputs, mode) {
         ([Some(TY_BOOL_ID), None, None], ARITH_NOT) if b == 0 => Some(TY_BOOL_ID),
         ([Some(a), None, None], ARITH_NEG | ARITH_ABS) if b == 0 && (number(a) || dimension(a)) => {
@@ -304,17 +317,11 @@ fn arithmetic_type(
         ([Some(a), None, None], ARITH_RATIO) if b == 0 && number(a) => Some(TY_RATIO_ID),
         ([Some(a), None, None], ARITH_NUMBER) if b == 0 && number(a) => Some(TY_NUMBER_ID),
         ([Some(a), None, None], ARITH_PCT) if b == 0 && number(a) => Some(TY_LENGTH_ID),
-        ([Some(a), None, None], ARITH_SIN | ARITH_COS)
-            if b == 0 && (number(a) || a == TY_ANGLE_ID) =>
-        {
-            Some(TY_NUMBER_ID)
-        }
         ([Some(TY_LENGTH_ID), None, None], ARITH_LENGTH_TO_SIZE) if b == 0 => Some(TY_SIZE_SPEC_ID),
         ([Some(TY_LENGTH_ID | TY_SIZE_SPEC_ID), None, None], ARITH_LENGTH_TO_TRACK) if b == 0 => {
             Some(TY_TRACK_SIZE_ID)
         }
         ([Some(TY_STRING_ID), Some(TY_STRING_ID), None], ARITH_CONCAT) => Some(TY_STRING_ID),
-        ([Some(a), Some(b), None], ARITH_ATAN2) if number(a) && number(b) => Some(TY_ANGLE_ID),
         ([Some(a), Some(b), None], ARITH_LT | ARITH_LE | ARITH_GT | ARITH_GE)
             if (number(a) && number(b)) || (a == b && (dimension(a) || a == TY_U64_ID)) =>
         {

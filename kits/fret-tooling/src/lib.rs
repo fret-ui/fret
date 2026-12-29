@@ -41,7 +41,7 @@ pub use format::{FormatError, format_edits, format_source};
 pub use fret_syntax as syntax;
 pub use overlay::SourceOverlay;
 pub use patch::{plan_patch, plan_patch_checked, validate_patch_compile};
-pub use project_docs::{SEMANTIC_TOKENS, project_symbol_docs};
+pub use project_docs::{SEMANTIC_TOKENS, prelude_functions, project_symbol_docs};
 pub use schema::ProjectSchema;
 pub use semantic::{
     DocumentIndex, complete, hover, hover_projection, plan_rename, plan_rename_with_catalog,

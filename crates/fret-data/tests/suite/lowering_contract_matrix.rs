@@ -680,6 +680,97 @@ fn nullable_bindings_and_reveal_cascade_are_fault_free() {
 }
 
 #[test]
+fn scalar_math_is_lazy_allocation_free_and_reports_domain_faults() {
+    use fret_data::{UiValue, expr::EvalFault, runtime::LowerFaultKind};
+    let (mut tree, mut store, mut mount) = mount(
+        r#"
+        export component Main() {
+            row &meter(opacity: changed ? hypot(sqrt(amount), 4) / 10.0 : 0.5)
+        }
+    "#,
+    );
+    let id = mount.named_node("meter").unwrap();
+    assert_eq!(tree.style(id).unwrap().opacity, 0.5);
+    let changed = store.path("changed");
+    let amount = store.path("amount");
+    assert!(store.set(changed, true.into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mount.lower_fault_count(), 1);
+    let fault = &mount.lower_faults()[0];
+    assert_eq!(fault.node(), id);
+    assert_eq!(fault.property(), "opacity");
+    assert_eq!(
+        fault.kind(),
+        LowerFaultKind::Vm(EvalFault::ArithmeticDomain)
+    );
+    mount.clear_lower_faults();
+    let mut update = |n, expected| {
+        assert!(store.set(amount, UiValue::F64(n)));
+        mount.flush(&mut tree, &mut store).unwrap();
+        assert_clean(&mount);
+        assert_eq!(tree.style(id).unwrap().opacity, expected);
+    };
+    update(9.0, 0.5);
+    update(0.0, 0.4);
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..64 {
+            update(9.0, 0.5);
+            update(0.0, 0.4);
+        }
+    });
+    assert_eq!(stats.bytes_total, 0, "{stats:?}");
+}
+
+#[test]
+fn scalar_math_reports_non_finite_inputs_and_results() {
+    use fret_data::{SurfaceEnvironment, UiValue, expr::EvalFault, runtime::LowerFaultKind};
+    // Store writes reject non-finite numbers. Surface queries supply raw host
+    // floats directly to the VM, including signed zero.
+    for (expr, white) in [
+        ("sqrt($env.sdr_white_scale)", f32::NAN),
+        ("sqrt($env.sdr_white_scale)", f32::INFINITY),
+        ("hypot($env.sdr_white_scale, 1.0)", f32::NAN),
+        ("sqrt($env.sdr_white_scale)", -0.0),
+    ] {
+        let source = format!("@fret(1)\nexport component Main() {{ row &meter(opacity: {expr}) }}");
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let mut tree = UiTree::new();
+        let mut store = DataStore::new();
+        let mut environment = SurfaceEnvironment::new(ViewportMetrics::new([100., 100.]), 1., 1.);
+        environment.sdr_white_scale = white;
+        let mounted = bundle
+            .mount(
+                "Main",
+                &mut tree,
+                &mut store,
+                BundleMountOptions::default().with_environment(environment),
+            )
+            .unwrap();
+        let id = mounted.named_node("meter").unwrap();
+        if white == 0.0 {
+            assert_clean(&mounted);
+            assert_eq!(tree.style(id).unwrap().opacity, 0.0);
+        } else {
+            assert_eq!(mounted.lower_fault_count(), 1, "{expr} at {white}");
+            let fault = &mounted.lower_faults()[0];
+            assert_eq!(fault.node(), id);
+            assert_eq!(fault.property(), "opacity");
+            assert_eq!(fault.kind(), LowerFaultKind::Vm(EvalFault::NonFinite));
+        }
+    }
+    let (mut tree, mut store, mut mounted) =
+        mount("export component Main() { row(opacity: hypot(amount, amount)) }");
+    let amount = store.path("amount");
+    assert!(store.set(amount, UiValue::F64(f64::MAX)));
+    mounted.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(mounted.lower_fault_count(), 1);
+    assert_eq!(
+        mounted.lower_faults()[0].kind(),
+        LowerFaultKind::Vm(EvalFault::NonFinite)
+    );
+}
+
+#[test]
 fn division_by_zero_falls_back_and_records_bounded_style_faults() {
     use fret_data::{expr::EvalFault, runtime::LowerFaultKind};
     let (mut tree, mut store, mut mount) =

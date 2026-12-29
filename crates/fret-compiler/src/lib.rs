@@ -254,7 +254,8 @@ pub mod contract {
     };
     pub use fret_loader::schema::{
         AnchorSizeKeyword, AuthoringSchema, CONTROLLER_KEYWORDS, ContainerAxisKeyword,
-        DirectiveArgument, DirectiveSchema, DirectiveTarget, PRELUDE_ENUMS, QueryField, QueryRoot,
+        DirectiveArgument, DirectiveSchema, DirectiveTarget, MathIntrinsic, MathSignature,
+        PRELUDE_ENUMS, QueryField, QueryRoot,
     };
 }
 

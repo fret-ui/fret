@@ -161,6 +161,24 @@ pub(crate) fn fold_unary(mode: u16, value: &Expr) -> Option<u64> {
     })
 }
 
+/// Shared by source constant proofs and typed DAG folding.
+pub(crate) fn fold_math<T>(
+    mode: u16,
+    args: &[T],
+    number: impl Fn(&T) -> Option<f64>,
+) -> Option<f64> {
+    use crate::emit::dag::*;
+    let value = match (mode, args) {
+        (ARITH_SQRT, [v]) => number(v)?.sqrt(),
+        (ARITH_HYPOT, [x, y]) => number(x)?.hypot(number(y)?),
+        (ARITH_SIN, [v]) => number(v)?.sin(),
+        (ARITH_COS, [v]) => number(v)?.cos(),
+        (ARITH_ATAN2, [y, x]) => number(y)?.atan2(number(x)?),
+        _ => return None,
+    };
+    value.is_finite().then_some(value)
+}
+
 pub(crate) fn fold_apply(ty: Ty, opcode: u8, mode: u16, args: &[Expr]) -> Option<Expr> {
     use crate::emit::dag::*;
 
@@ -207,9 +225,7 @@ pub(crate) fn fold_apply(ty: Ty, opcode: u8, mode: u16, args: &[Expr]) -> Option
         (OP_PURE_ARITH, ARITH_FLOOR, [v]) => number(v)?.floor(),
         (OP_PURE_ARITH, ARITH_CEIL, [v]) => number(v)?.ceil(),
         (OP_PURE_ARITH, ARITH_RATIO, [v]) => number(v)?.clamp(0.0, 1.0),
-        (OP_PURE_ARITH, ARITH_SIN, [v]) => number(v)?.sin(),
-        (OP_PURE_ARITH, ARITH_COS, [v]) => number(v)?.cos(),
-        (OP_PURE_ARITH, ARITH_ATAN2, [y, x]) => number(y)?.atan2(number(x)?),
+        (OP_PURE_ARITH, _, _) => fold_math(mode, args, number)?,
         _ => return None,
     };
     numeric.is_finite().then(|| constant(ty, numeric.to_bits()))
@@ -510,6 +526,28 @@ macro_rules! frozen_token_tag {
     };
 }
 pub(crate) use frozen_token_tag;
+
+#[test]
+fn scalar_math_folds_finite_results_only() {
+    let fold = |mode, args: &[Expr]| {
+        fold_apply(TY_NUMBER_ID, OP_PURE_ARITH, mode, args)
+            .as_ref()
+            .and_then(scalar)
+            .map(f64::from_bits)
+    };
+    let number = |value: f64| constant(TY_NUMBER_ID, value.to_bits());
+    assert_eq!(fold(ARITH_SQRT, &[constant(TY_INT_ID, 9)]), Some(3.0));
+    assert_eq!(fold(ARITH_SQRT, &[number(-1.0)]), None);
+    assert_eq!(fold(ARITH_HYPOT, &[number(-3.0), number(4.0)]), Some(5.0));
+    assert_eq!(
+        fold(ARITH_HYPOT, &[number(f64::MAX), number(0.0)]),
+        Some(f64::MAX)
+    );
+    assert_eq!(
+        fold(ARITH_HYPOT, &[number(f64::MAX), number(f64::MAX)]),
+        None
+    );
+}
 
 #[test]
 fn viewport_length_comparisons_and_division_retain_runtime_units() {

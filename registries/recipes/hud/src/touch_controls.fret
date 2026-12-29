@@ -27,10 +27,9 @@ export component TouchControls(
         0.0,
         zone_radius - 17.0 * $GameViewportTokens.scale - $GameTokens.outline_width / 1px,
     )
-    let mag_sq = stick_x * stick_x + stick_y * stick_y
-    let stick_angle = atan2(stick_y, stick_x)
-    let clamped_x = mag_sq > 1.0 ? cos(stick_angle) : clamp(-1.0, stick_x, 1.0)
-    let clamped_y = mag_sq > 1.0 ? sin(stick_angle) : clamp(-1.0, stick_y, 1.0)
+    let divisor = max(1.0, hypot(stick_x, stick_y))
+    let clamped_x = stick_x / divisor
+    let clamped_y = stick_y / divisor
     row &controls(
         w: .fill,
         wrap: true,

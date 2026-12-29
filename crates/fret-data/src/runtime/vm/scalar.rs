@@ -771,6 +771,12 @@ pub(super) fn arithmetic<'a>(
             binary(x, a, x.arg(1)?, mode)
         }
         ARITH_MIN | ARITH_MAX => clamp(x),
+        ARITH_HYPOT => {
+            x.shape(3, 0)?;
+            let a = finite(number(a)?)?;
+            let b = finite(number(x.arg(1)?)?)?;
+            floating(x, TY_NUMBER_ID, a.hypot(b))
+        }
         ARITH_ATAN2 => {
             x.shape(3, 0)?;
             floating(x, TY_ANGLE_ID, number(a)?.atan2(number(x.arg(1)?)?))
@@ -857,6 +863,13 @@ fn unary<'a>(x: Operands<'_, 'a>, a: ValSlot<'a>, mode: u16) -> VmResult<Payload
         },
         ARITH_RATIO => floating(x, TY_RATIO_ID, number(a)?.clamp(0.0, 1.0)),
         ARITH_NUMBER => floating(x, TY_NUMBER_ID, number(a)?),
+        ARITH_SQRT => {
+            let value = finite(number(a)?)?;
+            if value < 0.0 {
+                return Err(VmFault::Arithmetic);
+            }
+            floating(x, TY_NUMBER_ID, value.sqrt())
+        }
         ARITH_SIN => floating(x, TY_NUMBER_ID, angular_number(a)?.sin()),
         ARITH_COS => floating(x, TY_NUMBER_ID, angular_number(a)?.cos()),
         ARITH_PCT => typed(

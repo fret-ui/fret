@@ -4,6 +4,9 @@
 //! Both `fret-compiler` and `fret-data` derive their property/keyword/motion/mod tables from
 //! this module so compile-time admission and runtime projection can never drift silently.
 
+mod math;
+pub use math::{MathIntrinsic, MathSignature};
+
 use crate::blake3::blake3_64;
 
 /// Style capability bit for layout and box geometry (`Props<Layout>`).

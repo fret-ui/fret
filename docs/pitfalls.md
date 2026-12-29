@@ -22,10 +22,10 @@ A non-zero `@transition(prop: .bg, ...)` on a skin or node whose `when` branch f
 ### 1.4 Inline `color:` vs ancestor `.disabled`
 Writing `color: $Tokens.text.primary` on a child `text` or `Icon` overrides an ancestor skin's `when .disabled { color: ... }`. When an outer control or ancestor (such as a disabled `FieldSet` or pooled row) can disable the subtree, propagate `.disabled` via `@visual_from(&parent, .disabled)` and check `.disabled` in the child skin/block instead of only reading a local `disabled: Bool` parameter.
 
-### 1.5 `if let` is template-only; `%` needs explicit `Length` / `Ratio`; no `sqrt`/`hypot`
+### 1.5 `if let` is template-only; `%` needs explicit `Length` / `Ratio`
 - `if let x = opt { ... }` is a template block, not a value expression (`E101`). Use ternary `opt != null ? ... : ...` or `??` inside value expressions.
 - Percentage literals require an explicit `Length` or `Ratio` type context (`E214`). Bind `let full: Length = 100%` before multiplying by a `Number`.
-- The `@fret(1)` math prelude provides `atan2`, `sin`, and `cos`, not `sqrt` or `hypot`. Use polar reconstruction (`atan2` + `cos`/`sin`) when clamping a 2D vector radially without a square root.
+- To clamp a vector to the unit disk, divide both components by `max(1.0, hypot(x, y))`. This preserves the direction and leaves vectors of length one or less unchanged.
 
 ---
 

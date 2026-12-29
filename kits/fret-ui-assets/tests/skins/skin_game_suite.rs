@@ -199,6 +199,47 @@ fn combat_and_rpg_story_mounts_without_optional_kits_and_passes_a11y() {
 }
 
 #[test]
+fn hud_touch_stick_preserves_inner_motion_and_clamps_radially() {
+    let source = r#"@fret(1)
+import { TouchControls } from "@fret_ui/hud_recipes"
+export component Scene() {
+    row(pad: 12dp, gap: 12dp) {
+        TouchControls(w: 120dp, stick_label: "Origin")
+        TouchControls(w: 120dp, stick_label: "Half", stick_x: 0.5)
+        TouchControls(w: 120dp, stick_label: "Edge", stick_x: 1.0)
+        TouchControls(w: 120dp, stick_label: "Diagonal", stick_x: -3.0, stick_y: 4.0)
+    }
+}"#;
+    let mut ui = SceneBuilder::new(source, [540, 144]).mount();
+    capture_fixture(&mut ui, "hud-touch-stick.png");
+    let offset = |label| {
+        let stick = only(&ui, Finder::Label(label));
+        let &[thumb] = ui.tree.children(stick) else {
+            panic!("expected one thumb")
+        };
+        let outer = required_bounds(&ui, stick);
+        let inner = required_bounds(&ui, thumb);
+        [
+            inner.x - outer.x + (inner.width - outer.width) / 2.0,
+            inner.y - outer.y + (inner.height - outer.height) / 2.0,
+        ]
+    };
+    let [travel, _] = offset("Edge");
+    assert!(travel > 0.0);
+    for (label, x, y) in [
+        ("Origin", 0.0, 0.0),
+        ("Half", 0.5, 0.0),
+        ("Diagonal", -0.6, 0.8),
+    ] {
+        let [dx, dy] = offset(label);
+        assert!(
+            (dx - x * travel).abs() < 0.01 && (dy - y * travel).abs() < 0.01,
+            "{label} moved by ({dx}, {dy}) with travel {travel}"
+        );
+    }
+}
+
+#[test]
 fn hud_kit_suite_mounts_interacts_and_sends_chat_message() {
     let mut ui = mount_game_story("hud_kit_suite", (1024.0, 816.0));
     ui.pump(Duration::from_millis(16)).unwrap();

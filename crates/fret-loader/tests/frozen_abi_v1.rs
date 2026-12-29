@@ -212,6 +212,8 @@ fn operator_modes_preserve_v1_immediates() {
         SIZE_AUTO_FIT = 8,
         ARITH_SIZE_MODE_BASE = 32,
         ARITH_SIZE_MODE_END = 40,
+        ARITH_SQRT = 41,
+        ARITH_HYPOT = 42,
         FMT_PRECISION_FLAG = 0x0100,
         FMT_MAX_PRECISION = 18,
     }

@@ -17,6 +17,7 @@ use fret_tooling::{
         general_descriptor_properties, source_property_key,
     },
     docs::builtin_property_docs,
+    prelude_functions,
     semantic::{
         CompletionKind, DocumentIndex, ReferenceKind, SymbolKind, SymbolSite, deprecation,
         documentation, grouped_forwarding_at,
@@ -1209,9 +1210,35 @@ impl Assist<'_> {
         }
         if ctx(K::NameExpr).is_some() || ctx(K::CallExpr).is_some() {
             let component = ctx(K::Skin).is_none() && ctx(K::ModOverride).is_none();
+            let mut choices =
+                self.choices(byte, |kind| kind.is_value() || kind == SymbolKind::Function);
+            let bare_name = ctx(K::Name).is_some_and(|name| {
+                name.parent()
+                    .is_some_and(|p| matches!(p.kind(), K::NameExpr | K::CallExpr))
+                    && !spelling(name).0.contains("::")
+                    && !text[..replace.start].ends_with('.')
+            });
+            let empty_argument = replace.start == byte
+                && replace.end == byte
+                && ctx(K::CallExpr).is_some_and(|call| argument_gap(call, replace, byte));
+            if bare_name || empty_argument {
+                for (label, signature) in prelude_functions(&text[replace.start..byte]) {
+                    if !component
+                        && matches!(
+                            label,
+                            "t" | "is_provided" | "input_prompt" | "rich" | "span"
+                        )
+                    {
+                        continue;
+                    }
+                    if !choices.iter().any(|item| item.label == label) {
+                        choices.push(Candidate::new(label, Item::FUNCTION, signature));
+                    }
+                }
+            }
             return Some((
                 replace,
-                self.choices(byte, |kind| kind.is_value() || kind == SymbolKind::Function)
+                choices
                     .into_iter()
                     .chain(
                         AuthoringSchema::LOOKUP_INTRINSICS
@@ -1747,6 +1774,16 @@ impl Assist<'_> {
                     action.wire_documentation(self.index, self.linked),
                 );
                 return Some((span, detail));
+            }
+            if site.kind() == K::Name
+                && site.parent().is_some_and(|p| p.kind() == K::CallExpr)
+                && let (name, span) = spelling(site)
+                && hits(span, byte)
+                && let Some((_, signature)) =
+                    prelude_functions(name).find(|(label, _)| *label == name)
+                && self.index.symbol_at(self.uri, byte).is_none()
+            {
+                return Some((span, signature.into_owned()));
             }
             if site.kind() == K::Name
                 && let Some(owner) = site.parent().filter(|node| node.kind() == K::Node)

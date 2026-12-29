@@ -33,6 +33,38 @@ fn int_to_number_precision_loss_checks_the_integer_before_rounding() {
 }
 
 #[test]
+fn precision_follows_prelude_math_operands_only() {
+    let rule = "int_to_number_precision_loss";
+    for call in [
+        "sqrt(big)",
+        "hypot(big, 1)",
+        "hypot(1, big)",
+        "sin(big)",
+        "cos(big)",
+        "atan2(1, big)",
+    ] {
+        let output = check(
+            &format!(
+                "export component Main() {{ let big = 9007199254740993; let x = {call}; frame }}"
+            ),
+            "",
+        );
+        assert_eq!(
+            lint(&output, rule),
+            Some(Severity::Warning),
+            "{call}: {:?}",
+            output.diagnostics
+        );
+    }
+    let output = check(
+        "fn sqrt(n: Int) -> Int = n\nexport component Main() { let x = sqrt(9007199254740993); frame }",
+        "",
+    );
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    assert_eq!(lint(&output, rule), None);
+}
+
+#[test]
 fn precision_traces_static_origins_and_respects_deny() {
     let rule = "int_to_number_precision_loss";
     for statement in [

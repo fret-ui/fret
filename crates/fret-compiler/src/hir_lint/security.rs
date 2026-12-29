@@ -41,7 +41,7 @@ impl Walk<'_> {
                 );
             }
         }
-        self.precision(typed);
+        self.precision(typed, r);
         for (id, &e) in b.exprs().iter() {
             let redundant = match e {
                 HirExpr::Binary {
@@ -221,7 +221,7 @@ fn large(b: &BodyHir, k: Symbol) -> bool {
         .is_some_and(|n| n > 1 << 53)
 }
 impl Walk<'_> {
-    fn precision(&mut self, t: &sema::TypedBody) {
+    fn precision(&mut self, t: &sema::TypedBody, resolver: &HirResolver<'_>) {
         let b = self.b;
         let number = |e: ExprId| {
             t.expr_type_labels
@@ -264,7 +264,12 @@ impl Walk<'_> {
                 HirExpr::Call { callee, args } => {
                     let name = sema::body_path_string(b, callee).unwrap_or_default();
                     let args = args.get(b.args()).unwrap_or_default();
-                    if name == "oklch" {
+                    if name == "oklch"
+                        || resolver
+                            .universe
+                            .math_intrinsic(self.owner.file, &name)
+                            .is_some()
+                    {
                         work.extend(args.iter().filter_map(arg_value));
                     }
                     if name == "clamp"

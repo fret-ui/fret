@@ -2592,36 +2592,11 @@ impl EmitFrame<'_, '_, '_, '_> {
         let (arity, opcode, mode) = match name {
             "key_chord_caption" => (2, OP_KEY_CHORD, KEY_CHORD_CAPTION),
             "key_chord_aria" => (2, OP_KEY_CHORD, KEY_CHORD_ARIA),
-            "fit_content" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_FIT_CONTENT),
-            "minmax" => (2, OP_CONSTRUCT_SIZE, dag::SIZE_MINMAX),
-            "repeat" => (2, OP_CONSTRUCT_SIZE, dag::SIZE_REPEAT),
-            "auto_fill" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_AUTO_FILL),
-            "auto_fit" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_AUTO_FIT),
-            "clamp" => (3, OP_PURE_CLAMP, 0),
-            "min" => (2, OP_PURE_ARITH, dag::ARITH_MIN),
-            "max" => (2, OP_PURE_ARITH, dag::ARITH_MAX),
-            "round" => (1, OP_PURE_ARITH, dag::ARITH_ROUND),
-            "floor" => (1, OP_PURE_ARITH, dag::ARITH_FLOOR),
-            "ceil" => (1, OP_PURE_ARITH, dag::ARITH_CEIL),
-            "abs" => (1, OP_PURE_ARITH, dag::ARITH_ABS),
-            "sin" => (1, OP_PURE_ARITH, dag::ARITH_SIN),
-            "cos" => (1, OP_PURE_ARITH, dag::ARITH_COS),
-            "atan2" => (2, OP_PURE_ARITH, dag::ARITH_ATAN2),
-            "lerp" => (3, OP_PURE_ARITH, dag::ARITH_LERP),
-            "inverse_lerp" => (3, OP_PURE_ARITH, dag::ARITH_INVERSE_LERP),
-            "remap" => (5, OP_PURE_ARITH, dag::ARITH_REMAP),
-            "len" => (1, OP_LIST_LEN, 0),
-            "pct" => (1, OP_PURE_ARITH, dag::ARITH_PCT),
-            "ratio" => (1, OP_PURE_ARITH, dag::ARITH_RATIO),
             "fr" if want == Some(TY_TRACK_SIZE_ID) => (1, OP_CONSTRUCT_SIZE, dag::SIZE_TRACK_FR),
-            "fr" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_FR),
-            "flex_fit" => (1, OP_CONSTRUCT_SIZE, dag::SIZE_FLEX_FIT),
-            "srgba" => (4, OP_PURE_COLOR_OP, dag::COLOR_SRGBA),
-            "linear_rgba" => (4, OP_PURE_COLOR_OP, dag::COLOR_LINEAR_RGBA),
-            "oklch" => (3, OP_PURE_COLOR_OP, dag::COLOR_OKLCH),
-            "with_alpha" => (2, OP_PURE_COLOR_OP, dag::COLOR_WITH_ALPHA),
-            "mix_color" => (3, OP_PURE_COLOR_OP, dag::COLOR_MIX),
-            _ => return Ok(None),
+            _ => match dag::builtin_apply_info(name) {
+                Some(info) => info,
+                None => return Ok(None),
+            },
         };
         if args.len() != arity {
             return Err(INVALID);
@@ -2756,8 +2731,10 @@ impl EmitFrame<'_, '_, '_, '_> {
             "fr" if want == Some(TY_TRACK_SIZE_ID) => TY_TRACK_SIZE_ID,
             "fr" | "flex_fit" => TY_SIZE_SPEC_ID,
             "srgba" | "linear_rgba" | "oklch" | "with_alpha" | "mix_color" => TY_COLOR_ID,
-            "sin" | "cos" | "inverse_lerp" => TY_NUMBER_ID,
-            "atan2" => TY_ANGLE_ID,
+            "inverse_lerp" => TY_NUMBER_ID,
+            _ if let Some(math) = fret_loader::MathIntrinsic::by_name(name) => {
+                math.signature().return_type()
+            }
             "lerp" => interpolation_type(first),
             "remap" => {
                 let out_ty = values.get(3).ok_or(INVALID)?.ty;

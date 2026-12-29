@@ -1192,6 +1192,64 @@ async fn layout_bounds_never_recover_controller_docs() {
 }
 
 #[tokio::test]
+async fn scalar_math_completion_and_hover_respect_call_scope() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("math.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    for (i, (body, label, signature, offered)) in [
+        ("export component App() { row(opacity: sqrt(4)) }", "sqrt", "sqrt(x: Number) -> Number", true),
+        ("export component App() { let n = hypot(3, 4)\n row() }", "hypot", "hypot(x: Number, y: Number) -> Number", true),
+        ("fn sqrt(x: Bool) -> Number = 1.0\nexport component App() { row(opacity: sqrt(true)) }", "sqrt", "sqrt(x: Number) -> Number", false),
+        ("export component App() { row(opacity: lib::sqrt(4)) }", "sqrt", "sqrt(x: Number) -> Number", false),
+        ("export component App() { row(sqrt: 1) }", "sqrt", "sqrt(x: Number) -> Number", false),
+        ("export component App(n: sqrt) { row() }", "sqrt", "sqrt(x: Number) -> Number", false),
+    ].into_iter().enumerate() {
+        let source = format!("@fret(1)\n{body}\n");
+        let cursor = source.rfind(label).unwrap() + 2;
+        lsp.replace_text(&file, i as i32 + 2, &source).await;
+        let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+        let items = result.as_array().unwrap();
+        assert_eq!(items.iter().any(|item| item["label"] == label && item["detail"] == signature), offered, "{source}: {result}");
+        if offered { assert!(items.iter().all(|item| item["label"].as_str().unwrap().starts_with(&label[..2]))); }
+        let hover = lsp.request_at("textDocument/hover", &file, &source, cursor).await;
+        assert_eq!(hover.to_string().contains(signature), offered, "{source}: {hover}");
+    }
+}
+
+#[tokio::test]
+async fn prelude_completion_in_empty_arguments_respects_dag_owner() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("math.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    let mut version = 1;
+    for (body, component) in [
+        ("export component App() { row(opacity: candidate) }", true),
+        ("skin Tone { opacity: candidate }", false),
+        ("@mod override App { part panel { opacity: candidate } }", false),
+    ] {
+        for expression in ["hypot(3, |)", "sqrt(|)", "hypot(3, sq|)", "inp|"] {
+            let marked = format!("@fret(1)\n{body}\n").replace("candidate", expression);
+            let cursor = marked.find('|').unwrap();
+            let source = marked.replace('|', "");
+            version += 1;
+            lsp.replace_text(&file, version, &source).await;
+            let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+            let items = result.as_array().unwrap();
+            let offered = |name: &str| items.iter().any(|item| item["label"] == name);
+            let prefix = marked[..cursor].rsplit(|ch: char| !ch.is_ascii_alphanumeric()).next().unwrap();
+            for name in ["sqrt", "hypot", "sin", "cos", "atan2"] {
+                assert_eq!(offered(name), name.starts_with(prefix), "{name} in {marked}: {result}");
+            }
+            for name in ["t", "is_provided", "input_prompt", "rich", "span"] {
+                assert_eq!(offered(name), component && name.starts_with(prefix), "{name} in {marked}: {result}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn keyed_lookup_completion_respects_dag_owner() {
     let (_directory, root) = temp_workspace();
     let file = uri(&root.join("lookups.fret"));

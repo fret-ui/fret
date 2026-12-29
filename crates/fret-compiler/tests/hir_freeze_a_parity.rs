@@ -2312,6 +2312,158 @@ export component App() {
 }
 
 #[test]
+fn scalar_math_signatures_and_lazy_branches() {
+    let fs = app(
+        r#"export component App(x: Number = sqrt(9), y: Number = hypot(3, 4.0), r: Ratio = ratio(0.5)) {
+    let magnitude: Number = hypot(x, r)
+    let root: Number = sqrt(r)
+    let angle: Angle = atan2(y, magnitude)
+    let safe = 1 < 2 ? root : sqrt(-1.0)
+    let skip = false && sqrt(-1.0) > 0.0
+    row(opacity: skip ? 0.0 : safe + sin(angle) + cos(x))
+}"#,
+    );
+    parity(&fs, "host");
+    parity(
+        &app(r#"fn sqrt(x: Bool) -> Number = x ? 1.0 : 0.0
+export component App(n: Number = sqrt(true)) { row(opacity: sqrt(false) + n) }"#),
+        "host",
+    );
+}
+
+#[test]
+fn scalar_math_proofs_use_clamped_ratios_and_ignore_theme_defaults() {
+    parity(
+        &app("export component App() { row(opacity: sqrt(ratio(-0.5))) }"),
+        "host",
+    );
+    parity(
+        &app("export component App() { row(opacity: sqrt(1.0 - ratio(1.5))) }"),
+        "host",
+    );
+    let tokens = r#"tokens Theme { val: Number = -1.0 }
+tokens Flags { active: Bool = false }
+fn read_val() -> Number = $Theme.val
+fn is_active() -> Bool = $Flags.active"#;
+    for (binding, value) in [
+        ("", "read_val()"),
+        ("computed n: Number { $Theme.val }", "n"),
+        ("computed n: Number { let x = read_val(); x }", "n"),
+    ] {
+        parity(
+            &app(&format!(
+                "{tokens}\nexport component App() {{ {binding}\n row(opacity: sqrt({value})) }}"
+            )),
+            "host",
+        );
+    }
+    for (binding, condition) in [
+        ("", "is_active()"),
+        ("computed flag: Bool { $Flags.active }", "flag"),
+        ("computed flag: Bool { let x = is_active(); x }", "flag"),
+    ] {
+        let source = format!(
+            "{tokens}\nexport component App() {{ {binding}\n row(opacity: {condition} ? sqrt(-1.0) : 0.0) }}"
+        );
+        assert_negative_root(&source);
+    }
+}
+
+fn assert_negative_root(source: &str) {
+    let output = compile_package(&app(source), "host", None, &CompileOptions::default());
+    assert!(
+        output.fretb.is_none()
+            && output
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E205" && d.message.contains("non-negative")),
+        "{source}: {:?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn scalar_math_guard_names_resolve_before_match_bindings() {
+    for (binding, expression) in [
+        (
+            "let flag = true",
+            "flag ? 0.0 : match v { flag => sqrt(-1.0) }",
+        ),
+        (
+            "let flag: Number? = 0.0",
+            "flag ?? match v { flag => sqrt(-1.0) }",
+        ),
+        (
+            "let flag = false",
+            "flag && (match v { flag => sqrt(-1.0) > 0.0 })",
+        ),
+        (
+            "let flag = true",
+            "flag || (match v { flag => sqrt(-1.0) > 0.0 })",
+        ),
+    ] {
+        let source =
+            format!("export component App(v: Bool) {{ {binding}; let y = {expression}; row() }}");
+        parity(&app(&source), "host");
+    }
+    assert_negative_root(
+        "export component App(v: Bool) { let flag = false; let y = flag ? 0.0 : match v { flag => sqrt(-1.0) }; row() }",
+    );
+}
+
+#[test]
+fn non_callable_declarations_do_not_shadow_math_calls() {
+    assert_negative_root(
+        "const hypot: Number = 1.0\nexport component App() { row(opacity: sqrt(-hypot(3, 4))) }",
+    );
+}
+
+#[test]
+fn scalar_math_rejects_invalid_operands_at_the_source() {
+    for call in [
+        "sqrt()",
+        "sqrt(1, 2)",
+        "sqrt(x: 1)",
+        "hypot(1)",
+        "hypot(1, 2, 3)",
+        "hypot(x: 1, y: 2)",
+        "sqrt(1px)",
+        "sqrt(1rad)",
+        "sqrt(1ms)",
+        "sqrt(true)",
+        "sqrt(size)",
+        "sqrt(key)",
+        "sqrt(maybe)",
+        "hypot(1, maybe)",
+        "hypot(1rad, 1)",
+        "hypot(1, 1dp)",
+        r#"hypot("a", 1)"#,
+        "sin(1dp)",
+        "cos(1, 2)",
+        "atan2(1, 1rad)",
+        "sqrt(-1.0)",
+        "sqrt(2 - 3)",
+        "sqrt(-hypot(3, 4))",
+    ] {
+        let body = format!(
+            "export component App(size: Size, key: u64, maybe: Number?) {{ let invalid = {call}\n row() }}"
+        );
+        let output = compile_package(&app(&body), "host", None, &CompileOptions::default());
+        assert!(output.fretb.is_none(), "{call}");
+        let start = "@fret(1)\n".len() + body.find(call).unwrap();
+        assert!(
+            output.diagnostics.iter().any(|d| d.code == "E205"
+                && d.span.is_some_and(|(a, b)| {
+                    start <= a as usize && a < b && b as usize <= start + call.len()
+                })
+                && (call != "sqrt(-1.0)" || d.message.contains("non-negative"))),
+            "{call}: {:?}",
+            output.diagnostics
+        );
+    }
+}
+
+#[test]
 fn p1_5_all_twelve_missing_builtins() {
     let fs = app(
         r#"export component App(t: Number = 0.5, x: Number = 0.25, y: Number = 0.75) {

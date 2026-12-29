@@ -787,6 +787,22 @@ impl<'a> SemaUniverse<'a> {
         self.scope(file)?.resolve(name)
     }
 
+    /// Only callable declarations take precedence over scalar Prelude calls.
+    pub(crate) fn math_intrinsic(
+        &self,
+        file: FileId,
+        name: &str,
+    ) -> Option<fret_loader::MathIntrinsic> {
+        let math = fret_loader::MathIntrinsic::by_name(name)?;
+        if self
+            .resolve(file, name)
+            .is_some_and(|symbol| matches!(symbol.kind, ItemKind::Fn | ItemKind::Skin))
+        {
+            return None;
+        }
+        Some(math)
+    }
+
     /// Returns the pre-computed component contract for `owner`, if present.
     pub fn component_contract(
         &self,
@@ -1582,12 +1598,15 @@ impl<'a> HirResolver<'a> {
         ))
     }
 
-    // Use a fresh cache so a previous evaluation of a themed constant cannot
-    // supply an apparently fixed dimension to the layout firewall.
-    pub(super) fn axis_constant(&self, owner: OwnerId) -> Option<ConstValue> {
+    // Static proofs must never reuse cached values evaluated with a theme.
+    pub(super) fn without_token_defaults(&self) -> Self {
         let mut evaluator = Self::new(self.universe);
         evaluator.reject_token_defaults = true;
-        evaluator.eval_const_item(owner)
+        evaluator
+    }
+
+    pub(super) fn axis_constant(&self, owner: OwnerId) -> Option<ConstValue> {
+        self.without_token_defaults().eval_const_item(owner)
     }
 
     /// Evaluates a top-level `const` or `let` pure-alias declaration with cycle detection (`E216`).
@@ -1821,7 +1840,16 @@ impl<'d, 'a: 'd>
                 }
             }
             HirExpr::Binary { op, lhs, rhs } => {
+                use crate::hir::BinaryOp;
                 let l = self.eval_const_expr(owner, body, lhs, locals, want).await?;
+                if matches!(
+                    (op, &l),
+                    (BinaryOp::And, ConstValue::Bool(false))
+                        | (BinaryOp::Or, ConstValue::Bool(true))
+                ) || (op == BinaryOp::Coalesce && l != ConstValue::Null)
+                {
+                    return Some(l);
+                }
                 let r = self.eval_const_expr(owner, body, rhs, locals, want).await?;
                 eval_binary_const(op, l, r)
             }
@@ -2075,6 +2103,10 @@ impl<'d, 'a: 'd>
         name: &str,
         args: &[ConstValue],
     ) -> Option<ConstValue> {
+        if let Some(math) = self.universe.math_intrinsic(owner.file, name) {
+            return crate::model::tokens::fold_math(math.mode(), args, ConstValue::as_f64)
+                .map(ConstValue::float);
+        }
         // Built-in pure math helpers.
         match (name, args) {
             ("abs", [ConstValue::Int(v)]) => return v.checked_abs().map(ConstValue::Int),
@@ -2097,7 +2129,12 @@ impl<'d, 'a: 'd>
             ("len", [ConstValue::List(items)]) => {
                 return Some(ConstValue::Int(items.len() as i64));
             }
-            ("ratio", [v]) => return v.as_f64().map(ConstValue::float),
+            ("ratio", [v]) => {
+                return v
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .map(|n| ConstValue::float(n.clamp(0.0, 1.0)));
+            }
             ("linear_rgba" | "srgba", [r, g, b, a]) => {
                 let (r, g, b, a) = (r.as_f64()?, g.as_f64()?, b.as_f64()?, a.as_f64()?);
                 let alpha = a.clamp(0.0, 1.0) as f32;

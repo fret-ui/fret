@@ -367,6 +367,8 @@ impl Image {
                             ))
                     {
                         TY_RICH_TEXT_ID
+                    } else if let Some(math) = r.universe.math_intrinsic(origin.file, &name) {
+                        math.signature().return_type()
                     } else if name == "key_chord_spoken" {
                         let pair = self.tuple([TY_STRING_ID; 2])?;
                         let list = self.list(pair)?;

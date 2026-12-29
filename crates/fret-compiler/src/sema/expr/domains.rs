@@ -42,7 +42,6 @@ pub(in crate::sema) fn number(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
     Some((if negative { -v } else { v }, u))
 }
 impl ExprChecker<'_> {
-    // Evaluate only immutable dependencies of the bound, in declaration order.
     // A theme token can change after compilation and is not a static bound.
     pub(super) fn clamp_constant(
         &mut self,
@@ -50,6 +49,21 @@ impl ExprChecker<'_> {
         env: &LocalEnv,
     ) -> Option<(f64, Option<u32>)> {
         use crate::sema::types::ConstValue;
+        match self.immutable_constant(e, env)? {
+            ConstValue::Length {
+                unit_tag,
+                value_bits,
+            } => Some((f64::from(f32::from_bits(value_bits)), Some(unit_tag))),
+            value => value.as_f64().map(|n| (n, None)),
+        }
+    }
+
+    // Evaluate only immutable dependencies, in declaration order.
+    pub(super) fn immutable_constant(
+        &self,
+        e: ExprId,
+        env: &LocalEnv,
+    ) -> Option<crate::sema::types::ConstValue> {
         let b = self.body;
         let mut dependencies = BTreeMap::new();
         if provenance::any(b, e, env, |_, expr| {
@@ -68,25 +82,13 @@ impl ExprChecker<'_> {
         }) {
             return None;
         }
+        let mut evaluator = self.resolver.without_token_defaults();
         let mut locals = BTreeMap::new();
         for (init, name) in dependencies {
-            let value = self
-                .resolver
-                .eval_const_expr(self.owner, b, init, &locals, None)?;
+            let value = evaluator.eval_const_expr(self.owner, b, init, &locals, None)?;
             locals.insert(name.to_owned(), value);
         }
-        match self
-            .resolver
-            .eval_const_expr(self.owner, b, e, &locals, None)?
-        {
-            ConstValue::Length {
-                unit_tag,
-                value_bits,
-            } => Some((f64::from(f32::from_bits(value_bits)), Some(unit_tag))),
-            ConstValue::Int(n) => Some((n as f64, None)),
-            ConstValue::FloatBits(bits) => Some((f64::from_bits(bits), None)),
-            _ => None,
-        }
+        evaluator.eval_const_expr(self.owner, b, e, &locals, None)
     }
 }
 pub(super) fn integer(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Option<i64> {
@@ -891,6 +893,27 @@ impl ExprChecker<'_> {
         }
         ty
     }
+    // Bounce bounds apply to the authored resistance before ratio saturation.
+    fn bounce_constant(
+        &mut self,
+        key: &str,
+        value: ExprId,
+        env: &LocalEnv,
+    ) -> Option<(f64, Option<u32>)> {
+        if key == "resistance"
+            && let Some(&HirExpr::Call { callee, args }) = self.body.exprs().get(value)
+            && body_path_string(self.body, callee).as_deref() == Some("ratio")
+            && !matches!(
+                self.binding_targets.get(&value.index()),
+                Some(BindingTarget::Declaration(_, ItemKind::Fn | ItemKind::Skin))
+            )
+            && let [HirArg::Value(input)] = args.get(self.body.args())?
+        {
+            return self.clamp_constant(*input, env);
+        }
+        self.clamp_constant(value, env)
+    }
+
     fn bounce(&mut self, e: ExprId, env: &LocalEnv) {
         use fret_loader::schema::scroll_bounce_record::*;
         let b = self.body;
@@ -937,8 +960,8 @@ impl ExprChecker<'_> {
                                     || MAX_OVERSCROLL_DOMAIN != D::NonPercentLength
                                     || self.non_percent_length(value, env);
                                 let valid = valid_domain
-                                    && self.clamp_constant(value, env).is_none_or(|(x, unit)| {
-                                        match key {
+                                    && self.bounce_constant(key, value, env).is_none_or(
+                                        |(x, unit)| match key {
                                             "resistance" => RESISTANCE.contains(&if unit
                                                 == Some(crate::sema::types::LENGTH_UNIT_PERCENT)
                                             {
@@ -956,8 +979,8 @@ impl ExprChecker<'_> {
                                                         || MAX_OVERSCROLL.contains(&x))
                                             }
                                             _ => true,
-                                        }
-                                    });
+                                        },
+                                    );
                                 if !valid {
                                     self.push_error(
                                         self.expr_span(value),

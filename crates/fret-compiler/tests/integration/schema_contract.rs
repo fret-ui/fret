@@ -143,6 +143,7 @@ fn scroll_bounce_records_are_typed_and_bounded() {
         ("true", "1"),
         ("ratio(0.4)", "false"),
         ("ratio(0.4)", "ratio(1.1)"),
+        ("ratio(0.4)", "ratio(0.25 - 0.5)"),
         ("48px", "-1px"),
         ("48px", "4097px"),
         ("48px", "10%"),

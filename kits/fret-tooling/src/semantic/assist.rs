@@ -1531,45 +1531,8 @@ fn is_builtin_type_name(name: &str) -> bool {
 }
 
 fn is_builtin_fn_name(name: &str) -> bool {
-    matches!(
-        name,
-        "secret"
-            | "t"
-            | "span"
-            | "rich"
-            | "input_prompt"
-            | "asset"
-            | "is_provided"
-            | "fit_content"
-            | "minmax"
-            | "repeat"
-            | "ratio"
-            | "abs"
-            | "round"
-            | "floor"
-            | "ceil"
-            | "min"
-            | "max"
-            | "sin"
-            | "cos"
-            | "atan2"
-            | "lerp"
-            | "inverse_lerp"
-            | "remap"
-            | "clamp"
-            | "fr"
-            | "flex_fit"
-            | "pct"
-            | "linear_rgba"
-            | "srgba"
-            | "oklch"
-            | "with_alpha"
-            | "mix_color"
-            | "linear_gradient"
-            | "radial_gradient"
-            | "conic_gradient"
-            | "len"
-    )
+    matches!(name, "secret" | "asset")
+        || crate::prelude_functions(name).any(|(candidate, _)| candidate == name)
 }
 
 fn snake_slug(raw: &str) -> String {

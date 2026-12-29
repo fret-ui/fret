@@ -2878,16 +2878,25 @@ impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
                 },
             ));
         }
-        if let Some((arity, mut opcode, mode)) = builtin_apply_info(&name)
+        if let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(&name)
+            && sym.kind == ItemKind::Fn
+        {
+            return self
+                .eval_default_fn_call(sym.owner, owner, body, arg_slice, want, params)
+                .await;
+        }
+        if let Some((arity, mut opcode, mode)) = crate::emit::dag::builtin_apply_info(&name)
             && arg_slice.len() == arity
         {
             let want_base = want.map(base);
+            let math = fret_loader::MathIntrinsic::by_name(&name);
             let mut evaluated = Vec::with_capacity(arity);
             for (idx, &arg) in arg_slice.iter().enumerate() {
                 let (HirArg::Value(e) | HirArg::Named(_, e)) = arg else {
                     return None;
                 };
                 let hint = match name.as_str() {
+                    _ if math.is_some() => None,
                     "len" => None,
                     "fit_content" => Some(TY_LENGTH_ID),
                     "repeat" if idx == 0 => Some(TY_INT_ID),
@@ -2939,8 +2948,8 @@ impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
                 "fr" if want_base == Some(TY_TRACK_SIZE_ID) => TY_TRACK_SIZE_ID,
                 "fr" | "flex_fit" => TY_SIZE_SPEC_ID,
                 "srgba" | "linear_rgba" | "oklch" | "with_alpha" | "mix_color" => TY_COLOR_ID,
-                "sin" | "cos" | "inverse_lerp" => TY_NUMBER_ID,
-                "atan2" => TY_ANGLE_ID,
+                "inverse_lerp" => TY_NUMBER_ID,
+                _ if let Some(math) = math => math.signature().return_type(),
                 _ => want_base
                     .filter(|&w| w != TY_SIZE_SPEC_ID)
                     .or_else(|| evaluated.first().map(|e| e.ty))?,
@@ -2953,13 +2962,6 @@ impl<'d, 'a: 'd> DefaultFrame<'_, '_, 'a, 'd> {
                     args: evaluated,
                 },
             ));
-        }
-        if let Some(sym) = self.inputs.scopes.get(&owner.file)?.resolve(&name)
-            && sym.kind == ItemKind::Fn
-        {
-            return self
-                .eval_default_fn_call(sym.owner, owner, body, arg_slice, want, params)
-                .await;
         }
         if let Some((kind, ty)) = match name.as_str() {
             "icon" => Some((1u8, TY_ASSET_ICON_ID)),
@@ -3971,44 +3973,6 @@ fn binary_op_info(op: BinaryOp, left_ty: Ty) -> Option<(u8, u16, Ty)> {
         BinaryOp::LessEqual => (OP_PURE_ARITH, ARITH_LE, TY_BOOL_ID),
         BinaryOp::Greater => (OP_PURE_ARITH, ARITH_GT, TY_BOOL_ID),
         BinaryOp::GreaterEqual => (OP_PURE_ARITH, ARITH_GE, TY_BOOL_ID),
-        _ => return None,
-    })
-}
-
-fn builtin_apply_info(name: &str) -> Option<(usize, u8, u16)> {
-    use crate::emit::dag::*;
-    use fret_loader::{
-        OP_CONSTRUCT_SIZE, OP_LIST_LEN, OP_PURE_ARITH, OP_PURE_CLAMP, OP_PURE_COLOR_OP,
-    };
-    Some(match name {
-        "clamp" => (3, OP_PURE_CLAMP, 0),
-        "min" => (2, OP_PURE_ARITH, ARITH_MIN),
-        "max" => (2, OP_PURE_ARITH, ARITH_MAX),
-        "round" => (1, OP_PURE_ARITH, ARITH_ROUND),
-        "floor" => (1, OP_PURE_ARITH, ARITH_FLOOR),
-        "ceil" => (1, OP_PURE_ARITH, ARITH_CEIL),
-        "abs" => (1, OP_PURE_ARITH, ARITH_ABS),
-        "sin" => (1, OP_PURE_ARITH, ARITH_SIN),
-        "cos" => (1, OP_PURE_ARITH, ARITH_COS),
-        "atan2" => (2, OP_PURE_ARITH, ARITH_ATAN2),
-        "lerp" => (3, OP_PURE_ARITH, ARITH_LERP),
-        "inverse_lerp" => (3, OP_PURE_ARITH, ARITH_INVERSE_LERP),
-        "remap" => (5, OP_PURE_ARITH, ARITH_REMAP),
-        "len" => (1, OP_LIST_LEN, 0),
-        "pct" => (1, OP_PURE_ARITH, ARITH_PCT),
-        "ratio" => (1, OP_PURE_ARITH, ARITH_RATIO),
-        "fr" => (1, OP_CONSTRUCT_SIZE, SIZE_FR),
-        "flex_fit" => (1, OP_CONSTRUCT_SIZE, SIZE_FLEX_FIT),
-        "fit_content" => (1, OP_CONSTRUCT_SIZE, SIZE_FIT_CONTENT),
-        "minmax" => (2, OP_CONSTRUCT_SIZE, SIZE_MINMAX),
-        "repeat" => (2, OP_CONSTRUCT_SIZE, SIZE_REPEAT),
-        "auto_fill" => (1, OP_CONSTRUCT_SIZE, SIZE_AUTO_FILL),
-        "auto_fit" => (1, OP_CONSTRUCT_SIZE, SIZE_AUTO_FIT),
-        "srgba" => (4, OP_PURE_COLOR_OP, COLOR_SRGBA),
-        "linear_rgba" => (4, OP_PURE_COLOR_OP, COLOR_LINEAR_RGBA),
-        "oklch" => (3, OP_PURE_COLOR_OP, COLOR_OKLCH),
-        "with_alpha" => (2, OP_PURE_COLOR_OP, COLOR_WITH_ALPHA),
-        "mix_color" => (3, OP_PURE_COLOR_OP, COLOR_MIX),
         _ => return None,
     })
 }

@@ -116,6 +116,7 @@ impl Inputs {
                 tags!(RomInkSentinel: Inherit, Transparent),
             ]),
             schema: schema_digest(
+                MathIntrinsic::ALL,
                 BuiltinProp::ALL,
                 GridLanesDirKeyword::NAMES,
                 QueryRoot::token_binding,
@@ -253,6 +254,7 @@ fn names(hash: &mut Blake3Hasher, values: &[&str]) {
 }
 
 fn schema_digest(
+    math: &[MathIntrinsic],
     props: &[BuiltinProp],
     grid_lanes_dir: &[&str],
     token_binding: impl Fn(QueryRoot) -> Option<u16>,
@@ -272,6 +274,23 @@ fn schema_digest(
         CAP_CONTROL,
         MOD_ALLOWED_CAPS,
     ]);
+    hash.update(&(math.len() as u32).to_le_bytes());
+    for &MathIntrinsic {
+        name,
+        mode,
+        signature,
+    } in math
+    {
+        text(&mut hash, name);
+        hash.update(&mode.to_le_bytes());
+        hash.update(&[signature as u8]);
+        hash.update(&(signature.arity() as u32).to_le_bytes());
+        hash.update(&(signature.input_types().len() as u32).to_le_bytes());
+        for ty in signature.input_types() {
+            hash.update(&ty.to_le_bytes());
+        }
+        hash.update(&signature.return_type().to_le_bytes());
+    }
     hash.update(&(props.len() as u32).to_le_bytes());
     for &prop in props {
         text(&mut hash, prop.as_str());
@@ -421,6 +440,7 @@ mod tests {
         assert_ne!(
             Inputs::current().schema,
             schema_digest(
+                MathIntrinsic::ALL,
                 &[BuiltinProp::Color],
                 GridLanesDirKeyword::NAMES,
                 QueryRoot::token_binding
@@ -433,8 +453,59 @@ mod tests {
         let mut inputs = Inputs::current();
         let mut changed = GridLanesDirKeyword::NAMES.to_vec();
         changed.swap(0, 1);
-        inputs.schema = schema_digest(BuiltinProp::ALL, &changed, QueryRoot::token_binding);
+        inputs.schema = schema_digest(
+            MathIntrinsic::ALL,
+            BuiltinProp::ALL,
+            &changed,
+            QueryRoot::token_binding,
+        );
         assert_ne!(inputs.fingerprint(), current_abi_fingerprint());
+    }
+
+    #[test]
+    fn every_math_intrinsic_affects_fingerprint() {
+        let mut inputs = Inputs::current();
+        for (i, &entry) in MathIntrinsic::ALL.iter().enumerate() {
+            assert_eq!(MathIntrinsic::by_name(entry.name), Some(entry));
+            assert_eq!(MathIntrinsic::by_mode(entry.mode), Some(entry));
+            let signature = if entry.signature == MathSignature::NumericToNumber {
+                MathSignature::NumericPairToNumber
+            } else {
+                MathSignature::NumericToNumber
+            };
+            for replacement in [
+                MathIntrinsic {
+                    name: "changed",
+                    ..entry
+                },
+                MathIntrinsic {
+                    mode: u16::MAX,
+                    ..entry
+                },
+                MathIntrinsic { signature, ..entry },
+            ] {
+                let changed: Vec<_> = MathIntrinsic::ALL
+                    .iter()
+                    .enumerate()
+                    .map(
+                        |(index, &original)| {
+                            if index == i { replacement } else { original }
+                        },
+                    )
+                    .collect();
+                inputs.schema = schema_digest(
+                    &changed,
+                    BuiltinProp::ALL,
+                    GridLanesDirKeyword::NAMES,
+                    QueryRoot::token_binding,
+                );
+                assert_ne!(
+                    inputs.fingerprint(),
+                    current_abi_fingerprint(),
+                    "{replacement:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -460,14 +531,19 @@ mod tests {
     fn every_query_token_binding_affects_fingerprint() {
         let mut inputs = Inputs::current();
         for changed in QueryRoot::ALL {
-            inputs.schema = schema_digest(BuiltinProp::ALL, GridLanesDirKeyword::NAMES, |root| {
-                let binding = root.token_binding();
-                if root == changed {
-                    Some(binding.map_or(0, |id| id ^ 1))
-                } else {
-                    binding
-                }
-            });
+            inputs.schema = schema_digest(
+                MathIntrinsic::ALL,
+                BuiltinProp::ALL,
+                GridLanesDirKeyword::NAMES,
+                |root| {
+                    let binding = root.token_binding();
+                    if root == changed {
+                        Some(binding.map_or(0, |id| id ^ 1))
+                    } else {
+                        binding
+                    }
+                },
+            );
             assert_ne!(
                 inputs.fingerprint(),
                 current_abi_fingerprint(),

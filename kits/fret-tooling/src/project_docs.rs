@@ -54,14 +54,17 @@ pub const SEMANTIC_TOKENS: [&str; 36] = [
     "font.size_lg",
 ];
 
-pub(crate) fn expression_docs() -> Vec<Value> {
+/// Prelude call signatures for documentation, completion and hover.
+pub fn prelude_functions(
+    prefix: &str,
+) -> impl Iterator<Item = (&'static str, std::borrow::Cow<'static, str>)> {
+    use fret_compiler::contract::MathIntrinsic;
+    use std::borrow::Cow;
     const PRELUDE: &[(&str, &str)] = &[
         ("abs", "abs(x)"),
-        ("atan2", "atan2(y, x)"),
         ("ceil", "ceil(x)"),
         ("clamp", "clamp(min, val, max)"),
         ("conic_gradient", "conic_gradient(stops, from?, center?)"),
-        ("cos", "cos(angle)"),
         ("fit_content", "fit_content(length)"),
         ("flex_fit", "flex_fit(n)"),
         ("floor", "floor(x)"),
@@ -85,7 +88,6 @@ pub(crate) fn expression_docs() -> Vec<Value> {
         ("repeat", "repeat(count | .auto_fill | .auto_fit, track)"),
         ("rich", "rich(spans)"),
         ("round", "round(x)"),
-        ("sin", "sin(angle)"),
         (
             "span",
             "span(text, font_family?, font_size?, font_weight?, font_style?, font_numeric?, letter_spacing?, lang?, color?)",
@@ -96,8 +98,39 @@ pub(crate) fn expression_docs() -> Vec<Value> {
     ];
     PRELUDE
         .iter()
+        .copied()
+        .filter(move |(name, _)| name.starts_with(prefix))
+        .map(|(name, signature)| (name, Cow::Borrowed(signature)))
+        .chain(
+            MathIntrinsic::ALL
+                .iter()
+                .filter(move |entry| entry.name().starts_with(prefix))
+                .map(|entry| (entry.name(), Cow::Owned(entry.to_string()))),
+        )
+}
+
+pub(crate) fn expression_docs() -> Vec<Value> {
+    let mut functions: Vec<_> = prelude_functions("").collect();
+    functions.sort_unstable_by_key(|&(name, _)| name);
+    functions
+        .into_iter()
         .map(|(name, signature)| json!({"name": name, "signature": signature}))
         .collect()
+}
+
+#[test]
+fn prelude_query_and_schema_agree_on_every_math_signature() {
+    let docs = expression_docs();
+    for entry in fret_compiler::contract::MathIntrinsic::ALL {
+        let (name, signature) = prelude_functions(entry.name())
+            .find(|(name, _)| *name == entry.name())
+            .unwrap();
+        assert_eq!(signature, entry.to_string());
+        assert!(
+            docs.iter()
+                .any(|value| value["name"] == name && value["signature"] == signature.as_ref())
+        );
+    }
 }
 
 /// Resolves a symbol against the same schema emitted by `check --schema-json`.

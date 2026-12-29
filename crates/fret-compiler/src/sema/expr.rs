@@ -355,6 +355,8 @@ struct ExprChecker<'a> {
     snapshot: &'a ModuleSnapshot,
     body: &'a BodyHir,
     resolver: HirResolver<'a>,
+    // Only evaluate guards when a constant would otherwise fault.
+    operand_guards: Vec<(ExprId, Option<bool>, std::rc::Rc<LocalEnv>)>,
     expr_types: Vec<Option<TypeId>>,
     operand_types: Vec<Option<PrimitiveType>>,
     inset_sources: BTreeMap<ExprId, ExprId>,
@@ -422,6 +424,7 @@ impl<'a> ExprChecker<'a> {
             snapshot,
             body,
             resolver: HirResolver::new(universe),
+            operand_guards: Vec::new(),
             expr_types: vec![None; len],
             operand_types: vec![None; len],
             inset_sources: BTreeMap::new(),
@@ -3420,6 +3423,24 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
     ) -> TypeId {
         self.child((id, env.clone(), expected)).await
     }
+    async fn check_guarded_operand(
+        &mut self,
+        guard: (ExprId, Option<bool>),
+        id: ExprId,
+        env: &ExprScope<'e>,
+        expected: Option<TypeId>,
+    ) -> TypeId {
+        // A match pattern in the operand may rebind a name read by the guard.
+        let scope = match env {
+            ExprScope::Root(local) => std::rc::Rc::new((**local).clone()),
+            ExprScope::Nested(local) => local.clone(),
+        };
+        self.operand_guards.push((guard.0, guard.1, scope));
+        let ty = self.check_expr(id, env, expected).await;
+        self.operand_guards.pop();
+        ty
+    }
+
     async fn check_expr_assigned(
         &mut self,
         id: ExprId,
@@ -3691,6 +3712,18 @@ impl<'a> ExprChecker<'a> {
                 }
             }
         }
+    }
+
+    fn operand_reachable(&self) -> bool {
+        use crate::sema::types::ConstValue;
+        for (condition, required, scope) in &self.operand_guards {
+            match (*required, self.immutable_constant(*condition, scope)) {
+                (Some(truth), Some(ConstValue::Bool(actual))) if actual != truth => return false,
+                (None, Some(value)) if value != ConstValue::Null => return false,
+                _ => {}
+            }
+        }
+        true
     }
 
     fn assume(&self, id: ExprId, truth: bool, env: &mut LocalEnv) {
@@ -4191,7 +4224,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             let mut right_env = (**env).clone();
             self.assume(lhs, op == Op::And, &mut right_env);
             let r = self
-                .check_expr(
+                .check_guarded_operand(
+                    (lhs, Some(op == Op::And)),
                     rhs,
                     &ExprScope::Nested(std::rc::Rc::new(right_env)),
                     Some(bool_ty),
@@ -4228,7 +4262,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         } else {
             None
         };
-        let right_ty = self.check_expr(rhs, env, right_hint).await;
+        let right_ty = if op == Op::Coalesce {
+            self.check_guarded_operand((lhs, None), rhs, env, right_hint)
+                .await
+        } else {
+            self.check_expr(rhs, env, right_hint).await
+        };
 
         if [left_ty, right_ty].contains(&TypeId::ERROR) {
             return TypeId::ERROR;
@@ -4451,7 +4490,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let mut branch = (**env).clone();
         self.assume(cond, true, &mut branch);
         let yes = self
-            .check_expr(
+            .check_guarded_operand(
+                (cond, Some(true)),
                 then_expr,
                 &ExprScope::Nested(std::rc::Rc::new(branch)),
                 want,
@@ -4463,7 +4503,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             (self.resolver.types.as_primitive(yes) == Some(PrimitiveType::Size)).then_some(yes)
         });
         let no = self
-            .check_expr(
+            .check_guarded_operand(
+                (cond, Some(false)),
                 else_expr,
                 &ExprScope::Nested(std::rc::Rc::new(branch)),
                 hint,
@@ -5490,6 +5531,50 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 val_tys.push(self.check_expr(e, env, hint).await);
             }
         }
+        let math = fret_loader::MathIntrinsic::by_name(name);
+        if let Some(math) = math {
+            let signature = math.signature();
+            let arity = signature.arity();
+            if args.len() != arity || !args.iter().all(|a| matches!(a, HirArg::Value(_))) {
+                self.expr_error(
+                    expr_id,
+                    "E205",
+                    format!("{name} expects {arity} positional operands"),
+                );
+                return TypeId::ERROR;
+            }
+            for (arg, &ty) in args.iter().zip(&val_tys) {
+                let HirArg::Value(e) = *arg else { continue };
+                let types = &self.resolver.types;
+                let inner = types.secret_inner(ty).unwrap_or(ty);
+                if ty == TypeId::ERROR || types.is_unknown(inner) {
+                    continue;
+                }
+                let wire = types
+                    .as_primitive(inner)
+                    .and_then(|p| crate::model::types::builtin(p.label()));
+                if !wire.is_some_and(|id| signature.input_types().contains(&id)) {
+                    let expected = if signature.input_types().contains(&fret_loader::TY_ANGLE_ID) {
+                        "Int, Number, Ratio or Angle"
+                    } else {
+                        "Int, Number or Ratio"
+                    };
+                    self.expr_error(
+                        e,
+                        "E205",
+                        format!("invalid {name} operand, expected {expected}"),
+                    );
+                } else if math.mode() == fret_loader::ARITH_SQRT
+                    && self
+                        .immutable_constant(e, env)
+                        .and_then(|value| value.as_f64())
+                        .is_some_and(|v| v < 0.0)
+                    && self.operand_reachable()
+                {
+                    self.expr_error(e, "E205", "sqrt requires a non-negative operand");
+                }
+            }
+        }
         let mut result_length = None;
         if let Some((arity, outputs)) = signature {
             if args.len() != arity || !args.iter().all(|a| matches!(a, HirArg::Value(_))) {
@@ -5705,10 +5790,11 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     }
                     inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number))
                 }
-                "round" | "floor" | "ceil" | "sin" | "cos" | "inverse_lerp" => {
-                    self.prim(PrimitiveType::Number)
-                }
-                "atan2" => self.prim(PrimitiveType::Angle),
+                "round" | "floor" | "ceil" | "inverse_lerp" => self.prim(P::Number),
+                _ if let Some(math) = math => self.prim(match math.signature().return_type() {
+                    fret_loader::TY_ANGLE_ID => P::Angle,
+                    _ => P::Number,
+                }),
                 "lerp" => inner_first.unwrap_or_else(|| self.prim(PrimitiveType::Number)),
                 "remap" => val_tys[3],
                 "clamp" => {

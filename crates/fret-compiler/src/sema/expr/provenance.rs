@@ -25,6 +25,21 @@ fn children(b: &BodyHir, e: ExprId, env: &LocalEnv) -> Vec<ExprId> {
             then_expr,
             else_expr,
         }) => out.extend([cond, then_expr, else_expr]),
+        Some(HirExpr::Block(block)) => {
+            for &stmt in b.block(block).unwrap_or_default() {
+                match stmt {
+                    HirStmt::Expr(value) => out.push(value),
+                    HirStmt::Declare(Declaration::Let, binding) => {
+                        for &field in b.block(binding).unwrap_or_default() {
+                            if let HirStmt::Expr(init) = field {
+                                out.push(init);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         Some(HirExpr::Match { input, .. }) => {
             out.push(input);
             out.extend(domains::branches(b, e));
