@@ -70,7 +70,6 @@ component SheetButton(
             label,
             max_lines: 1,
             truncate: true,
-            selectable: false,
             color: disabled ? $StudioTokens.text.disabled : active ? $StudioTokens.accent.text : $StudioTokens.text.primary,
             line_height: channel ? 1.0x : $StudioTokens.font.line_height,
         )
@@ -90,7 +89,6 @@ component SheetToggle(label: String, inout checked: Bool = state(false), disable
         on change(next) => emit self::change(next)
         text(
             label,
-            selectable: false,
             color: disabled ? $StudioTokens.text.disabled : checked ? $StudioTokens.accent.text : $StudioTokens.text.primary,
         )
     }
@@ -123,7 +121,6 @@ component SheetModes(inout mode: String = state("Dope Sheet"), disabled: Bool = 
                 text(
                     caption,
                     color: choice == mode ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-                    selectable: false,
                 ) {
                     when .disabled { color: $StudioTokens.text.disabled }
                 }
@@ -214,7 +211,6 @@ export component DopesheetEditor(
                     font_family: $StudioTokens.font.mono,
                     font_numeric: .tabular,
                     direction: .ltr,
-                    selectable: false,
                     color: $StudioTokens.accent.text,
                 ) as export part playhead: Skin<Paint, Typography> {
                     when container.w < 240dp { pad_x: 0dp; font_size: $StudioTokens.font.size_sm }
@@ -313,7 +309,6 @@ export component DopesheetEditor(
                         truncate: true,
                         max_lines: 1,
                         color: $StudioTokens.text.secondary,
-                        selectable: false,
                     )
                 }
                 scroll_view(
@@ -464,14 +459,12 @@ export component DopesheetEditor(
                 text(
                     t("fret-ui-studio-selection", args: { count: selection_count }),
                     color: $StudioTokens.text.secondary,
-                    selectable: false,
                 )
                 if let item = selected_key {
                     text(
                         t("fret-ui-studio-tick", args: { label: f"{item.tick}" }),
                         direction: .ltr,
                         font_numeric: .tabular,
-                        selectable: false,
                     )
                     if let scalar = item.scalar {
                         IconButton(
@@ -481,12 +474,7 @@ export component DopesheetEditor(
                         ) {
                             on activate => emit self::edit_key_value(scalar - 0.1)
                         }
-                        text(
-                            f"{scalar:.3}",
-                            direction: .ltr,
-                            font_numeric: .tabular,
-                            selectable: false,
-                        )
+                        text(f"{scalar:.3}", direction: .ltr, font_numeric: .tabular)
                         IconButton(
                             key: "ds_increase",
                             label: t("fret-ui-studio-increase-value"),
@@ -506,7 +494,6 @@ export component DopesheetEditor(
                             f"Quat {item.quaternion_x ?? 0.0:.2}  {item.quaternion_y ?? 0.0:.2}  {item.quaternion_z ?? 0.0:.2}  {item.quaternion_w ?? 1.0:.2}",
                             direction: .ltr,
                             font_numeric: .tabular,
-                            selectable: false,
                         )
                     }
                     if let interp = item.interpolation {

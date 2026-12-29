@@ -121,7 +121,7 @@ export component RaidHud(active: List<game::AuraEffect> = effects) {
                 fill badge(effect: aura) {
                     game::AuraStripBadge(effect: aura, key: aura.label) {
                         game::AuraStripIcon()
-                        text(aura.label, selectable: false, hit: .none)
+                        text(aura.label, hit: .none)
                         game::AuraStripStacks()
                         game::AuraStripTimer(duration: 10.0)
                     }

@@ -48,7 +48,6 @@ export component ThreatRing(
                     font_size: $GameTokens.font_size.threat * $GameViewportTokens.scale,
                     anchor: .top,
                     color: $GameTokens.signal.danger,
-                    selectable: false,
                     a11y: .decorative,
                 )
             }

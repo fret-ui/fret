@@ -19,8 +19,8 @@ skin BreadcrumbButtonSkin {
     color: $StudioTokens.text.secondary
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
     when .disabled { color: $StudioTokens.text.disabled }
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled {
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
@@ -49,14 +49,13 @@ component BreadcrumbSegment(label: String, icon_name: String?, disabled: Bool, l
         on press => emit self::activate()
         row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs, hit: .none) {
             if let name = icon_name {
-                NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+                NamedIcon(name: name, a11y: .decorative)
             }
             text(
                 label,
                 direction: .ltr,
                 truncate: true,
                 color: $StudioTokens.text.secondary,
-                selectable: false,
                 hit: .none,
             ) @visual_from(&link, .disabled) {
                 when .disabled { color: $StudioTokens.text.disabled }
@@ -105,7 +104,6 @@ export component Breadcrumb(
                                 color: $StudioTokens.text.muted,
                                 stroke_width: 3dp,
                                 mirror_rtl: true,
-                                hit: .none,
                                 a11y: .decorative,
                             ) as part separator
                         }
@@ -117,7 +115,7 @@ export component Breadcrumb(
                             align_y: .center,
                         ) {
                             if let name = index < len(icon_names) ? icon_names[index] : null {
-                                NamedIcon(name: name, color: null, a11y: .decorative, hit: .none)
+                                NamedIcon(name: name, a11y: .decorative)
                             }
                             text(
                                 item.label,

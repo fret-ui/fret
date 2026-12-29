@@ -58,8 +58,8 @@ component ReferencePicker(label: String, description: String, disabled: Bool, co
         when compact { pad_x: $StudioTokens.space.lg }
         when container.w < 240dp { col_span: 2 }
         @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-        when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-        when .pressed && !.disabled {
+        when .hover { bg: $StudioTokens.surface.hover }
+        when .pressed {
             bg: $StudioTokens.surface.pressed
             @transition(prop: .bg, duration: 0ms, curve: .linear)
         }
@@ -158,7 +158,6 @@ export component AssetReferenceField(
                             invalid ? $Icons.warning : accepting ? $Icons.check : pending ? $Icons.refresh : $Icons.minus,
                             size: $StudioTokens.control.icon_size,
                             color: invalid ? $StudioTokens.status.danger : $StudioTokens.accent.text,
-                            hit: .none,
                             a11y: .decorative,
                         )
                     } else if current == .Empty {
@@ -166,7 +165,6 @@ export component AssetReferenceField(
                             compact ? $Icons.folder : $Icons.plus,
                             size: $StudioTokens.control.icon_size,
                             color: compact ? $StudioTokens.text.secondary : ink,
-                            hit: .none,
                             a11y: .decorative,
                         )
                     } else {
@@ -175,21 +173,14 @@ export component AssetReferenceField(
                                 $Icons.mesh,
                                 size: $StudioTokens.control.icon_size,
                                 color: ink,
-                                hit: .none,
                                 a11y: .decorative,
                             )
                         }
                     }
                 }
                 col(w: 1fr, h: .fit) {
-                    text(
-                        caption,
-                        w: 1fr,
-                        max_lines: 1,
-                        truncate: true,
-                        color: ink,
-                        selectable: false,
-                    ) as export part caption: Skin<Paint, Typography>
+                    text(caption, w: 1fr, max_lines: 1, truncate: true, color: ink)
+                        as export part caption: Skin<Paint, Typography>
                     if detail != "" && !diagnostic {
                         text(
                             detail,
@@ -198,7 +189,6 @@ export component AssetReferenceField(
                             truncate: true,
                             font_size: $StudioTokens.font.size_sm,
                             color: $StudioTokens.text.secondary,
-                            selectable: false,
                         ) as export part detail: Skin<Paint, Typography>
                     }
                 }

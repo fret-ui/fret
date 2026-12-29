@@ -6,10 +6,10 @@ Concise catalog of verified footguns surfaced during the Plan 32 full-registry a
 
 ## 1. `@fret(1)` Authoring & Styling Traps
 
-### 1.1 `Icon(...)` defaults to fixed `#757575`
-`@fret_ui/icons::Icon` defines `color: Color? = $Icons.default_color` (`#757575`). Omitting `color:` on a dark surface yields `< 3:1` contrast (e.g. `2.54:1` on Studio `surface.hover`) and does not adapt to theme or `.disabled` changes.
-- **Fix**: Pass an explicit semantic token `color:` or `color: null` (to inherit / apply a `skin` with `@visual_from`).
-- **Ratchet**: `implicit_icon_color` (`LintGroup::A11y`, default `warn`) is enabled as `"deny"` in all four official registries. Lowercase `icon(...)` primitives are exempt.
+### 1.1 Fixed non-null `color` defaults on custom `Icon(...)` components
+`@fret_ui/icons::Icon` and `NamedIcon` default to `color: Color? = null`, inheriting the surrounding text color (`currentColor`) so icons follow light/dark themes and `.disabled` rules automatically. Custom `Icon(...)` wrappers that give `color` a fixed non-null default (such as `#757575`, the legacy `$Icons.default_color` token) yield `< 3:1` contrast on dark surfaces when callers omit `color:` and fail to track theme or `.disabled` changes.
+- **Fix**: Default wrapper `color` parameters to `Color? = null` (or pass an explicit semantic token `color:` / `color: null` at call sites).
+- **Ratchet**: `implicit_icon_color` (`LintGroup::A11y`, default `warn`) is enabled as `"deny"` in all four official registries and flags any `Icon` component whose `color` parameter has a non-null default. Lowercase `icon(...)` primitives and `color: Color? = null` components are exempt.
 
 ### 1.2 `when color != null` inside `Icon` shadows caller `when` blocks
 When styling an `Icon` via `@visual_from(&trigger, .checked)` + a `skin` (such as `ToggleButton`), pass `color: null` alongside `skin: MyIconSkin`. Passing a non-null `color:` (even a conditional expression) causes `Icon`'s internal `when color != null` rule to shadow caller state rules.

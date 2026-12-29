@@ -33,11 +33,11 @@ export(package) skin StudioButtonSkin {
     text_style: $StudioTokens.font.body
 
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
+    else when .hover { bg: $StudioTokens.surface.hover }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -146,7 +146,6 @@ export(package) component StudioAction(
             color: disabled ? $StudioTokens.text.disabled : (
                 selected ? $StudioTokens.accent.text : $StudioTokens.text.primary
             ),
-            selectable: false,
         )
     }
 }
@@ -159,14 +158,12 @@ export(package) skin StudioSelectionSkin(selected: Bool = false) {
     color: $StudioTokens.text.primary
     border: { width: $StudioTokens.border.control_width, color: #0000 }
 
-    when .hover && !.disabled && !.selected && !.checked && !selected {
-        bg: $StudioTokens.surface.hover
-    }
+    when .hover && !.selected && !.checked && !selected { bg: $StudioTokens.surface.hover }
     when selected || .selected || .checked {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
-    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .pressed { bg: $StudioTokens.surface.pressed }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -179,7 +176,7 @@ export(package) skin StudioSelectionSkin(selected: Bool = false) {
 
 export(package) skin StudioOptionSkin {
     ...StudioSelectionSkin
-    when .active && !.disabled {
+    when .active {
         border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.strong }
     }
 }

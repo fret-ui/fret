@@ -94,22 +94,12 @@ export component KeybindCapture(
                         offset: 2dp,
                     }
                 }
-                text(
-                    binding,
-                    direction: .ltr,
-                    skin: CapturePromptSkin,
-                    selectable: false,
-                    a11y: .decorative,
-                ) @visual_from(&trigger, .active, .disabled) {
+                text(binding, direction: .ltr, skin: CapturePromptSkin, a11y: .decorative)
+                    @visual_from(&trigger, .active, .disabled) {
                     when .active || capturing { display: .none }
                 }
-                text(
-                    instruction,
-                    skin: CapturePromptSkin,
-                    selectable: false,
-                    a11y: .decorative,
-                    display: .none,
-                ) @visual_from(&trigger, .active, .disabled) {
+                text(instruction, skin: CapturePromptSkin, a11y: .decorative, display: .none)
+                    @visual_from(&trigger, .active, .disabled) {
                     when .active || capturing { display: .auto }
                 }
             }
@@ -133,7 +123,6 @@ export component KeybindCapture(
                 overflow_wrap: .anywhere,
                 role: .status,
                 aria_live: .polite,
-                selectable: false,
             ) as export part feedback: Skin<Paint, Typography> @visual_from(&trigger, .active) {
                 when .active || capturing { display: .none }
             }

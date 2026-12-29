@@ -19,7 +19,6 @@ export component MetricTile(
             font_weight: 550,
             text_align: .start,
             overflow_wrap: .anywhere,
-            selectable: false,
         ) as export part label: Skin<Paint, Typography>
         text(
             value,
@@ -39,7 +38,6 @@ export component MetricTile(
                 font_size: $AppTokens.font.size_sm,
                 text_align: .start,
                 overflow_wrap: .anywhere,
-                selectable: false,
             ) as export part detail: Skin<Paint, Typography>
         }
     }
@@ -60,14 +58,8 @@ export component ComparisonRow(
         align_y: .center,
         ...root,
     ) as export part root: Skin<Paint, Typography> {
-        text(
-            label,
-            w: 100%,
-            font_weight: 600,
-            text_align: .start,
-            overflow_wrap: .anywhere,
-            selectable: false,
-        ) as export part label: Skin<Paint, Typography>
+        text(label, w: 100%, font_weight: 600, text_align: .start, overflow_wrap: .anywhere)
+            as export part label: Skin<Paint, Typography>
         text(
             primary,
             w: 100%,

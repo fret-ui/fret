@@ -185,7 +185,7 @@ export(package) component AuraBadgeSurface(
             provide badge_seconds: effect.remaining_seconds
             slot {
                 AuraStripIcon()
-                text(effect.label, truncate: true, selectable: false)
+                text(effect.label, truncate: true)
                 AuraStripStacks()
                 if !compact && effect.remaining_seconds != null {
                     if let unit = short_seconds {
@@ -205,15 +205,8 @@ export(package) component AuraBadgeSurface(
 export component AuraStripIcon(...root: Props<Layout, Paint, Typography>) {
     consume badge_ink as ink
     consume badge_debuff as debuff
-    text(
-        debuff ? "−" : "+",
-        font_weight: 700,
-        color: ink,
-        a11y: .decorative,
-        hit: .none,
-        selectable: false,
-        ...root,
-    ) as export part game_aura_strip_icon: Skin<Paint, Typography>
+    text(debuff ? "−" : "+", font_weight: 700, color: ink, a11y: .decorative, hit: .none, ...root)
+        as export part game_aura_strip_icon: Skin<Paint, Typography>
 }
 
 export component AuraStripStacks(...root: Props<Layout, Paint, Typography>) {
@@ -228,7 +221,6 @@ export component AuraStripStacks(...root: Props<Layout, Paint, Typography>) {
         direction: .ltr,
         color: ink,
         font_numeric: .tabular,
-        selectable: false,
         hit: .none,
         ...root,
     ) as export part game_aura_strip_stacks: Skin<Paint, Typography>
@@ -244,7 +236,6 @@ component CountdownDigit() {
                 anchor: .center,
                 opacity: 0.0,
                 font_numeric: .tabular,
-                selectable: false,
                 hit: .none,
                 a11y: .decorative,
             )
@@ -280,7 +271,6 @@ export component AuraStripTimer(
                 color: warning ? $GameTokens.signal.warning : $GameTokens.muted,
                 direction: .ltr,
                 font_numeric: .tabular,
-                selectable: false,
             )
         } else if retained {
             row(
@@ -294,7 +284,7 @@ export component AuraStripTimer(
                 CountdownDigit()
                 CountdownDigit()
                 CountdownDigit()
-                text(".", selectable: false, a11y: .decorative, hit: .none)
+                text(".", a11y: .decorative, hit: .none)
                 CountdownDigit()
             }
         } else {
@@ -308,7 +298,6 @@ export component AuraStripTimer(
                 direction: .ltr,
                 font_numeric: .tabular,
                 color: ink,
-                selectable: false,
                 hit: .none,
                 a11y: .decorative,
             ) as export part game_aura_strip_countdown: Skin<Paint, Typography>
@@ -341,7 +330,6 @@ export component AuraStripOverflow(count: Int, ...root: Props<Layout, Paint, Typ
         pad_x: $GameTokens.space_sm,
         pad_y: 3dp,
         hit: .none,
-        selectable: false,
         ...root,
     ) as export part game_aura_strip_overflow: Skin<Paint, Typography>
 }

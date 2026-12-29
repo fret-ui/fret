@@ -11,8 +11,8 @@ skin ToggleSkin {
     when .checked {
         bg: $StudioTokens.accent.subtle
         when .high_contrast { border_color: $StudioTokens.border.strong }
-        when .hover && !.disabled { bg: $StudioTokens.surface.selected_secondary }
-        when .pressed && !.disabled {
+        when .hover { bg: $StudioTokens.surface.selected_secondary }
+        when .pressed {
             bg: $StudioTokens.surface.pressed
             @transition(prop: .bg, duration: 0ms, curve: .linear)
         }
@@ -52,10 +52,8 @@ export component ToggleButton(
             Icon(
                 glyph: icon,
                 size: 16dp,
-                color: null,
                 skin: ToggleIconSkin(disabled: disabled),
                 a11y: .decorative,
-                hit: .none,
             )
                 @wire(headless::Toggle::Icon)
                 as export part icon = root: Skin<Paint>

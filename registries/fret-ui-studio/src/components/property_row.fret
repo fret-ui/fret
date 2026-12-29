@@ -60,7 +60,6 @@ export component PropertyGroup(
             font_weight: 600,
             truncate: true,
             color: $StudioTokens.text.primary,
-            selectable: false,
         ) as export part group_label: Skin<Paint, Typography>
         slot
     }
@@ -123,7 +122,6 @@ export(package) component PropertyActionButton(
                 glyph: icon,
                 size: 16dp,
                 color: disabled ? $StudioTokens.text.disabled : icon_color,
-                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -218,7 +216,6 @@ export component PropertyRow(
                             w: 1fr,
                             truncate: true,
                             skin: PropertyLabelSkin(modified: modified, disabled: disabled),
-                            selectable: false,
                         ) as export part label: Skin<Paint, Typography>
                     }
                 }
@@ -323,7 +320,6 @@ export component PropertyRow(
                         t("fret-ui-studio-mixed"),
                         key: "mixed",
                         color: $StudioTokens.status.warning,
-                        selectable: false,
                         a11y_role: .status,
                         a11y_label: f"{label}: {mixed_label}",
                     )
@@ -338,7 +334,6 @@ export component PropertyRow(
                     text(
                         status,
                         color: keyframe_ink(keyframe_state),
-                        selectable: false,
                         a11y_role: .status,
                         a11y_label: f"{label}: {status}",
                     )
@@ -388,7 +383,6 @@ export component ColorField(
             w: 1fr,
             truncate: true,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
         ) as export part caption: Skin<Paint, Typography>
         if hdr {
             text(
@@ -399,7 +393,6 @@ export component ColorField(
                 radius: $StudioTokens.radius.xs,
                 bg: $StudioTokens.status.warning_tint,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.status.warning,
-                selectable: false,
             )
         }
         if let stops = exposure {
@@ -408,7 +401,6 @@ export component ColorField(
                 direction: .ltr,
                 font_numeric: .tabular,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                selectable: false,
             )
         }
     }
@@ -448,7 +440,6 @@ export component AssetReferenceField(
             truncate: true,
             direction: .ltr,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
         ) as export part caption: Skin<Paint, Typography>
     }
 }

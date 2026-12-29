@@ -20,8 +20,8 @@ skin SliderThumbSkin(invalid: Bool = false) {
         { offset_y: 1dp, blur: 3dp, color: $AppTokens.shadow.control_key },
         { offset_y: 1dp, blur: 2dp, spread: -1dp, color: $AppTokens.shadow.control_key },
     ]
-    when .hover && !.disabled { border_color: brand::solid_hover() }
-    when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
+    when .hover { border_color: brand::solid_hover() }
+    when .high_contrast && !invalid && !.invalid && !.focus_visible {
         bg: $AppTokens.surface.raised
         border_color: $AppTokens.border.strong
         box_shadow: null
@@ -32,11 +32,11 @@ skin SliderThumbSkin(invalid: Bool = false) {
     )
     cursor: .default
     ...InteractiveSurfaceMotionSkin
-    when (.pressed || .active) && !.disabled {
+    when .pressed || .active {
         bg: mix_color($AppTokens.slider.thumb, $AppTokens.surface.pressed, 0.35)
         border_color: brand::solid_selection_active()
         @transition(prop: .bg, duration: $AppTokens.motion.instant, curve: .linear)
-        when .high_contrast && !.disabled && !invalid && !.invalid && !.focus_visible {
+        when .high_contrast && !invalid && !.invalid && !.focus_visible {
             bg: $AppTokens.surface.base
             border_color: $AppTokens.border.subtle
         }
@@ -52,13 +52,13 @@ skin SliderThumbSkin(invalid: Bool = false) {
     }
     ...FocusSkin(invalid: invalid)
     when .focus_visible { box_shadow: null }
-    when (.hover || .focus_visible) && !.pressed && !.active && !.disabled && !.high_contrast && !invalid && !.invalid {
+    when (.hover || .focus_visible) && !.pressed && !.active && !.high_contrast && !invalid && !.invalid {
         outline: {
             width: 4px,
             color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
         }
     }
-    when (.pressed || .active) && !.disabled && !.high_contrast && !invalid && !.invalid {
+    when (.pressed || .active) && !.high_contrast && !invalid && !.invalid {
         outline: {
             width: 4px,
             color: with_alpha(
@@ -109,13 +109,8 @@ export component Slider<T>(
         aria_invalid: aria_invalid,
     ) {
         row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
-            text(
-                label,
-                w: flex_fit(1),
-                overflow_wrap: .anywhere,
-                text_align: .start,
-                selectable: false,
-            ) as export part label: Skin<Paint, Typography>
+            text(label, w: flex_fit(1), overflow_wrap: .anywhere, text_align: .start)
+                as export part label: Skin<Paint, Typography>
             slot value {
                 if show_value && value_text != null {
                     text(
@@ -124,7 +119,6 @@ export component Slider<T>(
                         color: $AppTokens.text.secondary,
                         font_size: $AppTokens.font.size_sm,
                         font_numeric: .tabular,
-                        selectable: false,
                     ) as export part value: Skin<Paint, Typography>
                 }
             }

@@ -53,7 +53,7 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
             when .checked || value == true || value == null {
                 bg: $StudioTokens.accent.primary
                 color: $StudioTokens.text.on_accent
-                when .pressed && !.disabled { bg: $StudioTokens.accent.active }
+                when .pressed { bg: $StudioTokens.accent.active }
             }
             when .focus_visible {
                 outline: {
@@ -63,19 +63,11 @@ component InspectorCheckbox(label: String, value: Bool?, disabled: Bool, reason:
                 }
             }
             if value == true {
-                icon(
-                    $Icons.check,
-                    size: $StudioTokens.control.icon_size,
-                    hit: .none,
-                    a11y: .decorative,
-                ) @wire(headless::Checkbox::Glyph)
+                icon($Icons.check, size: $StudioTokens.control.icon_size, a11y: .decorative)
+                    @wire(headless::Checkbox::Glyph)
             } else if value == null {
-                icon(
-                    $Icons.minus,
-                    size: $StudioTokens.control.icon_size,
-                    hit: .none,
-                    a11y: .decorative,
-                ) @wire(headless::Checkbox::Glyph)
+                icon($Icons.minus, size: $StudioTokens.control.icon_size, a11y: .decorative)
+                    @wire(headless::Checkbox::Glyph)
             }
         }
     }
@@ -116,16 +108,10 @@ component InspectorChoiceField(
                 w: 1fr,
                 truncate: true,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                selectable: false,
             ) @wire(headless::Select::ValueLabel) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            icon(
-                $Icons.chevron_down,
-                size: $StudioTokens.control.icon_size,
-                hit: .none,
-                a11y: .decorative,
-            )
+            icon($Icons.chevron_down, size: $StudioTokens.control.icon_size, a11y: .decorative)
         }
         scroll_view(
             w: clamp(0dp, max(176dp, pct(100.0)), 100vw),
@@ -163,13 +149,8 @@ component InspectorChoiceField(
                     item_key: choice.id,
                     a11y_label: choice.label,
                 ) @wire(headless::Select::Option) {
-                    text(
-                        choice.label,
-                        w: 1fr,
-                        truncate: true,
-                        color: $StudioTokens.text.primary,
-                        selectable: false,
-                    ) @wire(headless::Select::OptionLabel) {
+                    text(choice.label, w: 1fr, truncate: true, color: $StudioTokens.text.primary)
+                        @wire(headless::Select::OptionLabel) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }
@@ -386,7 +367,6 @@ export(package) component InspectorFieldEditor(field: InspectorField, disabled: 
                             w: clamp(3rem, 1fr, 100%),
                             overflow_wrap: .anywhere,
                             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                            selectable: false,
                         )
                         if !locked {
                             match field.kind {
@@ -505,11 +485,7 @@ export(package) component InspectorFieldEditor(field: InspectorField, disabled: 
             }
             .Unavailable => {
                 if len(field.channels) == 0 {
-                    text(
-                        t("fret-ui-studio-unavailable"),
-                        color: $StudioTokens.text.secondary,
-                        selectable: false,
-                    )
+                    text(t("fret-ui-studio-unavailable"), color: $StudioTokens.text.secondary)
                 }
             }
         }

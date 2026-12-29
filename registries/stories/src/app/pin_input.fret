@@ -32,7 +32,6 @@ export component Story() {
                     aria_live: .polite,
                     color: $AppTokens.text.secondary,
                     font_size: $AppTokens.font.size_sm,
-                    selectable: false,
                 )
             }
         }

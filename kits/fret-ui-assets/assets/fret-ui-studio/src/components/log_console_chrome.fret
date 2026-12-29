@@ -25,8 +25,8 @@ export(package) component LogFilter(
         value <=>? checked,
     ) @wire(headless::Checkbox::Trigger) {
         on change => emit self::change()
-        when .checked && !.disabled { border_color: $StudioTokens.border.strong }
-        text(label, color: $StudioTokens.text.primary, selectable: false) {
+        when .checked { border_color: $StudioTokens.border.strong }
+        text(label, color: $StudioTokens.text.primary) {
             when .disabled { color: $StudioTokens.text.disabled }
         }
         if let count = counts {
@@ -34,7 +34,6 @@ export(package) component LogFilter(
                 collapse && count.raw != count.groups ? f"{count.groups}/{count.raw}" : f"{count.raw}",
                 skin: LogTimeSkin,
                 color: $StudioTokens.text.secondary,
-                selectable: false,
             ) @visual_from(&filter, .disabled) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
@@ -61,17 +60,19 @@ skin LogFiltersSkin(compact: Bool = false) {
     gap: $StudioTokens.space.sm
     pad_y: $StudioTokens.space.sm
     bg: $StudioTokens.surface.section
-    when !compact {
-        border_top: {
-            width: $StudioTokens.border.divider_width,
-            color: $StudioTokens.border.default,
-        }
-    }
-    when compact {
-        w: clamp(5.5rem, 1fr, 100%)
-        gap: $StudioTokens.space.xs
-        pad_y: 0dp
-        font_size: $StudioTokens.font.size_sm
+    match compact {
+        false => {
+            border_top: {
+                width: $StudioTokens.border.divider_width,
+                color: $StudioTokens.border.default,
+            }
+        },
+        true => {
+            w: clamp(5.5rem, 1fr, 100%)
+            gap: $StudioTokens.space.xs
+            pad_y: 0dp
+            font_size: $StudioTokens.font.size_sm
+        },
     }
 }
 

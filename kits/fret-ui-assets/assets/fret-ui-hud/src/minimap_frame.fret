@@ -50,10 +50,9 @@ export component MinimapFrame(
                     font_size: $GameTokens.font_size.compass * $GameViewportTokens.scale,
                     color: $GameTokens.accent,
                     transform: { rotate: north_bearing },
-                    selectable: false,
                     a11y: .decorative,
                 )
-                text(north_label, color: $GameTokens.accent, font_weight: 700, selectable: false)
+                text(north_label, color: $GameTokens.accent, font_weight: 700)
             }
         }
         row(w: .fill, align_x: .space_between, align_y: .center, gap: $GameTokens.space_xs) {

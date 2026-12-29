@@ -27,7 +27,7 @@ export(package) component TimelineHitTarget(
         @wire(headless::Button::Trigger)
         as export part trigger: Skin<Paint> {
         on press => emit self::activate()
-        when .pressed && !.disabled && !.focus_visible {
+        when .pressed && !.focus_visible {
             outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }
         }
     }
@@ -69,7 +69,6 @@ export(package) component TimelineRuler(
             font_weight: 600,
             truncate: true,
             color: $StudioTokens.text.primary,
-            selectable: false,
         )
         stack(
             key: "timeline_ruler",
@@ -153,7 +152,6 @@ export(package) component TimelineRuler(
                         direction: .ltr,
                         color: $StudioTokens.text.muted,
                         truncate: true,
-                        selectable: false,
                         hit: .none,
                     )
                 }
@@ -248,14 +246,13 @@ component TrackDisclosure(label: String, collapsed: Bool, ...root: Props<Layout,
             }
         }
         on press => emit self::activate()
-        when .pressed && !.disabled && !.focus_visible {
+        when .pressed && !.focus_visible {
             outline: { width: 1px, offset: -1px, color: $StudioTokens.accent.text }
         }
         icon(
             collapsed ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size_small,
             mirror_rtl: collapsed,
-            hit: .none,
             a11y: .decorative,
         )
     }
@@ -378,7 +375,6 @@ export component DopeSheet(
                             font_weight: track.group ? 600 : 400,
                             max_lines: 1,
                             truncate: true,
-                            selectable: false,
                             a11y_label: f"{track.label}{muted_suffix}{locked_suffix}{collapsed_suffix}",
                         )
                         row(
@@ -474,11 +470,7 @@ export component CurveEditor(
                 border_end_color: $StudioTokens.border.separator,
             ) as export part channels: Skin<Paint> {
                 slot channels {
-                    text(
-                        t("fret-ui-studio-value"),
-                        color: $StudioTokens.text.secondary,
-                        selectable: false,
-                    )
+                    text(t("fret-ui-studio-value"), color: $StudioTokens.text.secondary)
                 }
             }
             StudioCanvas(label: t("fret-ui-studio-value-curves"), cursor: .crosshair)

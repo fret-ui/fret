@@ -58,13 +58,12 @@ export component ProgressBar(
     ) as export part root: Skin<Paint, Typography> {
         if label != "" || show_value {
             row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
-                text(label, w: 1fr, selectable: false) as export part label: Skin<Paint, Typography>
+                text(label, w: 1fr) as export part label: Skin<Paint, Typography>
                 if show_value {
                     text(
                         value == null ? busy_label : f"{fraction * 100.0:.0}%",
                         color: $AppTokens.text.secondary,
                         font_numeric: .tabular,
-                        selectable: false,
                     ) as export part value: Skin<Paint, Typography>
                 }
             }
@@ -138,7 +137,7 @@ export component Spinner(
         role: .status,
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
-        icon($Icons.refresh, w: size, h: size, color: color, hit: .none, a11y: .decorative) {
+        icon($Icons.refresh, w: size, h: size, color: color, a11y: .decorative) {
             when !.reduced_motion && !.high_contrast {
                 @animation(
                     frames: spin_icon,
@@ -150,7 +149,7 @@ export component Spinner(
             }
         }
         if show_label {
-            text(label, color: $AppTokens.text.secondary, selectable: false)
+            text(label, color: $AppTokens.text.secondary)
                 as export part label: Skin<Paint, Typography>
         }
     }
@@ -199,13 +198,12 @@ export component Meter(
         a11y_label: label,
     ) as export part root: Skin<Paint, Typography> {
         row(w: 100%, gap: $AppTokens.space.sm, align_y: .center) {
-            text(label, w: 1fr, selectable: false)
+            text(label, w: 1fr)
             if show_value {
                 text(
                     value_text ?? f"{value:.0}",
                     color: $AppTokens.text.secondary,
                     font_numeric: .tabular,
-                    selectable: false,
                 ) @wire(headless::Meter::Value) as export part value: Skin<Paint, Typography>
             }
         }
@@ -273,12 +271,8 @@ export component SparkBar(
             }
         }
         if show_value {
-            text(
-                reading,
-                font_size: $AppTokens.font.size_xs,
-                font_numeric: .tabular,
-                selectable: false,
-            ) as export part value: Skin<Paint, Typography>
+            text(reading, font_size: $AppTokens.font.size_xs, font_numeric: .tabular)
+                as export part value: Skin<Paint, Typography>
         }
     }
 }
@@ -309,10 +303,9 @@ export component CapacityMeter(
         aria_valuetext: reading,
     ) as export part root: Skin<Paint, Typography> {
         row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
-            text(label, w: 1fr, selectable: false)
+            text(label, w: 1fr)
             if show_value {
-                text(reading, font_numeric: .tabular, selectable: false)
-                    as export part value: Skin<Paint, Typography>
+                text(reading, font_numeric: .tabular) as export part value: Skin<Paint, Typography>
             }
         }
         row(

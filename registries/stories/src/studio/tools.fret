@@ -101,7 +101,7 @@ export component Story() {
         studio::ContextMenu(label: "View submenu") {
             on select(key) => set selection = action_label(key)
             fill target {
-                text("View", font_size: $studio::StudioTokens.font.size_sm, selectable: false)
+                text("View", font_size: $studio::StudioTokens.font.size_sm)
             }
             fill items {
                 studio::Submenu(item: view_menu, h: .fit) {
@@ -115,7 +115,7 @@ export component Story() {
                 studio::CanvasEditors()
             }
             fill second {
-                text("Preview", font_size: $studio::StudioTokens.font.size_sm, selectable: false)
+                text("Preview", font_size: $studio::StudioTokens.font.size_sm)
             }
         }
         studio::DevTools(h: 160dp)

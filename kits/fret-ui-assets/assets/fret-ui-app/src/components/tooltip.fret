@@ -113,7 +113,7 @@ component TooltipTriggerFace(
         slot {
             if !attached {
                 if size == .Icon {
-                    Icon(glyph: $Icons.info, size: 16dp, color: null, a11y: .decorative)
+                    Icon(glyph: $Icons.info, size: 16dp, a11y: .decorative)
                 } else {
                     TooltipCaption(label: label)
                 }
@@ -153,7 +153,6 @@ export(package) component TooltipTextContent(message: String) wraps headless::To
         pad_x: $AppTokens.space.md,
         pad_y: 6dp,
         overflow_wrap: .anywhere,
-        selectable: false,
         hit: .none,
     ) as export part content: Skin<Paint, Typography> {
         on dismiss => emit self::dismiss()
@@ -177,10 +176,10 @@ export(package) component TooltipMessageContent(message: String, show_arrow: Boo
         on dismiss => emit self::dismiss()
         if interactive {
             scroll_view(w: 100%, h: clamp(0dp, .fit, 1fr), axis: .y, overscroll: .contain) {
-                text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
+                text(message, w: 100%, overflow_wrap: .anywhere, hit: .none)
             }
         } else {
-            text(message, w: 100%, overflow_wrap: .anywhere, selectable: false, hit: .none)
+            text(message, w: 100%, overflow_wrap: .anywhere, hit: .none)
         }
         if show_arrow {
             TooltipArrow() as export part arrow = arrow
@@ -217,13 +216,7 @@ export component TooltipContent(
                     align_y: .center,
                 ) {
                     if message != "" {
-                        text(
-                            message,
-                            w: flex_fit(1),
-                            overflow_wrap: .anywhere,
-                            selectable: false,
-                            hit: .none,
-                        )
+                        text(message, w: flex_fit(1), overflow_wrap: .anywhere, hit: .none)
                     }
                     slot
                 }
@@ -231,13 +224,7 @@ export component TooltipContent(
         } else {
             row(w: clamp(0dp, .fit, 100%), h: .fit, gap: $AppTokens.space.sm, align_y: .center) {
                 if message != "" {
-                    text(
-                        message,
-                        w: flex_fit(1),
-                        overflow_wrap: .anywhere,
-                        selectable: false,
-                        hit: .none,
-                    )
+                    text(message, w: flex_fit(1), overflow_wrap: .anywhere, hit: .none)
                 }
                 slot
             }
@@ -258,7 +245,7 @@ export component TooltipArrow() {
 
 component TooltipCaption(label: String) {
     Icon(glyph: $Icons.info, size: 14dp, color: $AppTokens.text.muted, a11y: .decorative)
-    text(label, selectable: false)
+    text(label)
 }
 
 export component Tooltip(
@@ -388,7 +375,7 @@ export component HoverCardTrigger(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -435,7 +422,6 @@ export component HoverCardTitle(title: String = "", ...root: Props<Layout, Paint
         h: .fit,
         skin: OverlayTitleSkin,
         overflow_wrap: .anywhere,
-        selectable: false,
         ...root,
     ) as export part overlay_title: Skin<Paint, Typography>
 }

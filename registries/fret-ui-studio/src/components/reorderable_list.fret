@@ -60,11 +60,10 @@ export(package) component ReorderRow() wraps headless::TreeView::Item {
                 stroke_width: 3dp,
                 size: 18dp,
                 color: $StudioTokens.text.secondary,
-                hit: .none,
                 a11y: .decorative,
             )
         }
-        text(label, key: "label", w: 1fr, truncate: true, selectable: false, hit: .none)
+        text(label, key: "label", w: 1fr, truncate: true, hit: .none)
             as export part label: Skin<Paint, Typography>
     }
 }
@@ -102,13 +101,12 @@ export component ReorderableList(
                 if let name = icon_name {
                     NamedIcon(name: name, color: $StudioTokens.text.secondary, a11y: .decorative)
                 }
-                text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false)
+                text(label, w: 1fr, truncate: true, font_weight: 600)
                 text(
                     "Alt+↑ / ↓",
                     direction: .ltr,
                     font_size: $StudioTokens.font.size_sm,
                     color: $StudioTokens.text.secondary,
-                    selectable: false,
                 )
             }
         }

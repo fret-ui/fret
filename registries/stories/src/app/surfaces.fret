@@ -130,13 +130,7 @@ component WaterInk(ink: Color) {
         hit: .none,
         a11y: .decorative,
     ) {
-        text(
-            "1.50 L",
-            color: ink,
-            font_size: $study.readout_size,
-            font_weight: 700,
-            selectable: false,
-        )
+        text("1.50 L", color: ink, font_size: $study.readout_size, font_weight: 700)
         col(gap: 9px, align_x: .end) {
             frame(w: 24px, h: 2px, bg: ink)
             frame(w: 14px, h: 2px, bg: ink)
@@ -155,7 +149,7 @@ component CornerSample(smoothing: Ratio, label: String) {
             corner_smoothing: smoothing,
             bg: $study.corners,
         )
-        text(label, font_size: $study.caption_size, color: $study.secondary, selectable: false)
+        text(label, font_size: $study.caption_size, color: $study.secondary)
     }
 }
 
@@ -185,13 +179,7 @@ component ContrastSample(exclusion: Bool, label: String) {
                 blend_mode: exclusion ? .exclusion : .difference,
             )
         }
-        text(
-            label,
-            color: $study.canvas,
-            font_size: $study.sample_size,
-            font_weight: 700,
-            selectable: false,
-        )
+        text(label, color: $study.canvas, font_size: $study.sample_size, font_weight: 700)
     }
 }
 
@@ -201,7 +189,7 @@ component ScrollSample() {
             col(w: .fill, h: .fit, bg: $study.water) {
                 for label in ["Surface", "Shallows", "Kelp forest", "Open water", "Seafloor"] key label {
                     row(w: .fill, h: 29px, pad_x: 16px, align_y: .center) {
-                        text(label, font_size: $study.sample_size, selectable: false)
+                        text(label, font_size: $study.sample_size)
                     }
                 }
             }
@@ -237,15 +225,10 @@ export component RenderingPrimitives() {
         color: $study.ink,
         font_size: $study.body_size,
     ) {
-        text(
-            "Rendering primitives",
-            font_size: $study.heading_size,
-            font_weight: 700,
-            selectable: false,
-        )
+        text("Rendering primitives", font_size: $study.heading_size, font_weight: 700)
         grid(w: .fill, cols: [1fr, 1fr], gap: 12px) {
             col(skin: StudyPanel) {
-                text("Waterline mask", font_weight: 600, selectable: false)
+                text("Waterline mask", font_weight: 600)
                 stack(
                     w: .fill,
                     h: 90px,
@@ -270,14 +253,14 @@ export component RenderingPrimitives() {
                 }
             }
             col(skin: StudyPanel) {
-                text("Contrast blending", font_weight: 600, selectable: false)
+                text("Contrast blending", font_weight: 600)
                 row(w: .fill, gap: 10px) {
                     ContrastSample(exclusion: false, label: "Difference")
                     ContrastSample(exclusion: true, label: "Exclusion")
                 }
             }
             col(skin: StudyPanel) {
-                text("Foreground effects", font_weight: 600, selectable: false)
+                text("Foreground effects", font_weight: 600)
                 row(w: .fill, gap: 12px) {
                     col(w: 1fr, align_x: .center, gap: 3px, overflow_wrap: .anywhere) {
                         stack(
@@ -294,12 +277,7 @@ export component RenderingPrimitives() {
                                 bg: $study.blur_shape,
                             )
                         }
-                        text(
-                            "Blur",
-                            color: $study.secondary,
-                            font_size: $study.caption_size,
-                            selectable: false,
-                        )
+                        text("Blur", color: $study.secondary, font_size: $study.caption_size)
                     }
                     col(w: 1fr, align_x: .center, gap: 3px, overflow_wrap: .anywhere) {
                         stack(
@@ -320,13 +298,12 @@ export component RenderingPrimitives() {
                             "Contour shadow",
                             color: $study.secondary,
                             font_size: $study.caption_size,
-                            selectable: false,
                         )
                     }
                 }
             }
             col(skin: StudyPanel) {
-                text("Corner smoothing", font_weight: 600, selectable: false)
+                text("Corner smoothing", font_weight: 600)
                 row(w: .fill, h: 88px, align_y: .center) {
                     CornerSample(smoothing: 0.0, label: "0.0")
                     CornerSample(smoothing: 0.6, label: "0.6")
@@ -334,7 +311,7 @@ export component RenderingPrimitives() {
                 }
             }
             col(skin: StudyPanel) {
-                text("Gradient ink & border", font_weight: 600, selectable: false)
+                text("Gradient ink & border", font_weight: 600)
                 stack(
                     w: .fill,
                     h: 88px,
@@ -352,7 +329,6 @@ export component RenderingPrimitives() {
                         "Spectrum",
                         font_size: $study.spectrum_size,
                         font_weight: 700,
-                        selectable: false,
                         text_gradient: linear_gradient(
                             12deg,
                             [($study.cyan, 0%), ($study.lilac, 54%), ($study.peach, 100%)],
@@ -361,7 +337,7 @@ export component RenderingPrimitives() {
                 }
             }
             col(skin: StudyPanel) {
-                text("Scroll-edge fade", font_weight: 600, selectable: false)
+                text("Scroll-edge fade", font_weight: 600)
                 ScrollSample()
             }
         }
@@ -369,7 +345,6 @@ export component RenderingPrimitives() {
             "Waterline study inspired by Aadi Chowdhury",
             color: $study.secondary,
             font_size: $study.caption_size,
-            selectable: false,
         )
     }
 }

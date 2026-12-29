@@ -66,7 +66,6 @@ component CompassTape(labels: List<String>, marks: List<CompassMark>, bearing: A
                         w: .fill,
                         text_align: .center,
                         truncate: true,
-                        selectable: false,
                     )
                 }
             }

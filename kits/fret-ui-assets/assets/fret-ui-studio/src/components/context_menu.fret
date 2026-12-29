@@ -92,25 +92,27 @@ export(package) skin MenuTriggerSkin(nested: Bool = false) {
         .fit,
         .unbounded,
     )
-    when !nested {
-        radius: $StudioTokens.radius.md
-        border_color: #0000
-        when !.hover && !.pressed && !.open { bg: #0000 }
-        when .high_contrast { border_color: $StudioTokens.border.strong }
+    match nested {
+        false => {
+            radius: $StudioTokens.radius.md
+            border_color: #0000
+            when !.hover && !.pressed && !.open { bg: #0000 }
+            when .high_contrast { border_color: $StudioTokens.border.strong }
+        },
+        true => {
+            pad_start: $StudioTokens.space.sm
+            pad_end: $StudioTokens.space.sm
+            h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
+        },
     }
-    when nested {
-        pad_start: $StudioTokens.space.sm
-        pad_end: $StudioTokens.space.sm
-        h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
-    }
-    when .open && !.disabled && !.pressed { bg: $StudioTokens.surface.hover }
+    when .open && !.pressed { bg: $StudioTokens.surface.hover }
 }
 
 export(package) skin MenuRowSkin(destructive: Bool = false) {
     ...StudioSelectionSkin
     h: clamp($StudioDensityTokens.density.row, .fit, .unbounded)
     when destructive && !.disabled { color: $StudioTokens.status.danger }
-    when destructive && .hover && !.selected && !.checked && !.pressed && !.disabled {
+    when destructive && .hover && !.selected && !.checked && !.pressed {
         bg: $StudioTokens.status.danger_tint
     }
 }
@@ -151,20 +153,13 @@ component MenuCaption(
         }
         if disabled && disabled_reason != null {
             col(w: fit ? .fit : 1fr, h: .fit, gap: 4dp, pad_y: 3dp, line_height: 1.4x) {
-                text(
-                    label,
-                    w: 1fr,
-                    truncate: true,
-                    color: $StudioTokens.text.disabled,
-                    selectable: false,
-                )
+                text(label, w: 1fr, truncate: true, color: $StudioTokens.text.disabled)
                 text(
                     disabled_reason ?? "",
                     w: fit ? .fit : clamp(0dp, 250dp, max(0dp, 100vw - 56dp)),
                     color: $StudioTokens.text.secondary,
                     font_size: $StudioTokens.font.size_sm,
                     overflow_wrap: .anywhere,
-                    selectable: false,
                 )
             }
         } else {
@@ -173,7 +168,6 @@ component MenuCaption(
                 w: fit ? .fit : 1fr,
                 truncate: !fit,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                selectable: false,
             ) as export part label: Skin<Paint, Typography> {
                 when destructive && !disabled { color: $StudioTokens.status.danger }
             }
@@ -191,7 +185,6 @@ component MenuCaption(
                 font_size: $StudioTokens.font.size_sm,
                 font_family: $StudioTokens.font.mono,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                selectable: false,
             ) as export part shortcut: Skin<Paint, Typography>
         }
         if !nested && !fit {
@@ -202,7 +195,6 @@ component MenuCaption(
                 $Icons.chevron_right,
                 size: $StudioTokens.control.icon_size,
                 mirror_rtl: true,
-                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -274,7 +266,6 @@ component CheckMenuOption(
             $Icons.check,
             size: $StudioTokens.control.icon_size,
             skin: MenuCheckSkin,
-            hit: .none,
             a11y: .decorative,
         ) @wire(headless::MenuItemCheckbox::Indicator) as export part indicator: Skin<Paint>
         MenuOptionCaption(item: item, presentation: presentation)
@@ -414,7 +405,6 @@ export(package) component MenuLeaf(
             pad: $StudioTokens.space.sm,
             font_weight: 600,
             color: $StudioTokens.text.secondary,
-            selectable: false,
         )
     } else if item.kind == .Checkbox || item.kind == .Radio {
         if let checked = item.checked {
@@ -726,7 +716,7 @@ export component ContextMenu(
                     }
                 }
                 slot target {
-                    text(label, color: $StudioTokens.text.primary, selectable: false) {
+                    text(label, color: $StudioTokens.text.primary) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
                 }

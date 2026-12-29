@@ -36,12 +36,11 @@ export component Avatar(
             color: $AppTokens.text.muted,
             font_size: min($AppTokens.font.size_md, size * 0.44),
             font_weight: 400,
-            selectable: false,
             a11y: .decorative,
         ) as export part initials: Skin<Paint, Typography>
         let source = image_error ? null : texture
         if let picture = source {
-            image(picture, w: 100%, h: 100%, fit: .cover, a11y: .decorative, hit: .none)
+            image(picture, w: 100%, h: 100%, fit: .cover, a11y: .decorative)
                 as export part image: Skin<Paint>
         }
     }
@@ -107,7 +106,7 @@ export component AvatarImage(
         ...root,
     ) as export part image: Skin<Paint> {
         if let picture = source {
-            image(picture, w: 100%, h: 100%, fit: .cover, a11y: .decorative, hit: .none)
+            image(picture, w: 100%, h: 100%, fit: .cover, a11y: .decorative)
         }
     }
 }
@@ -136,7 +135,6 @@ export component AvatarFallback(
                     color: $AppTokens.text.muted,
                     font_size: min($AppTokens.font.size_md, size * 0.44),
                     font_weight: 500,
-                    selectable: false,
                     a11y: .decorative,
                 ) as export part initials: Skin<Paint, Typography>
             }
@@ -197,7 +195,6 @@ export component AvatarBadge(
                     color: badge_ink,
                     font_size: $AppTokens.font.size_2xs,
                     font_weight: 600,
-                    selectable: false,
                     a11y: .decorative,
                 )
             }

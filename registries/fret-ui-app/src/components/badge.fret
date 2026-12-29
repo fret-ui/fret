@@ -57,7 +57,6 @@ export component StatusIcon(
         margin_top: margin_top,
         ...root,
         a11y: .decorative,
-        hit: .none,
     ) as export part icon: Skin<Paint>
 }
 
@@ -99,6 +98,6 @@ export component Badge(
                 StatusIcon(tone: tone, size: 12dp) as export part icon = icon
             }
         }
-        text(label, selectable: false) as export part label: Skin<Paint, Typography>
+        text(label) as export part label: Skin<Paint, Typography>
     }
 }

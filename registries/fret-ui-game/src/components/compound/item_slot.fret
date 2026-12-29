@@ -294,7 +294,6 @@ export component ItemSlotArt(
                     h: .fill,
                     fit: .contain,
                     a11y: .decorative,
-                    hit: .none,
                 ) as export part game_item_slot_picture: Skin<Paint>
             } else {
                 text(
@@ -306,7 +305,6 @@ export component ItemSlotArt(
                     text_align: lines == 1 ? .center : .start,
                     truncate: true,
                     font_weight: lines == 1 ? 700 : 600,
-                    selectable: false,
                     a11y: .decorative,
                     hit: .none,
                 ) as export part game_item_slot_label: Skin<Paint, Typography>
@@ -339,7 +337,6 @@ export component ItemSlotRarity(
             font_family: $HudSymbols.font,
             color: ink,
             hit: .none,
-            selectable: false,
             a11y: .decorative,
         )
     }
@@ -364,7 +361,6 @@ component ItemSlotCaption(
                 truncate: true,
                 color: enabled ? ink : $GameTokens.muted,
                 font_weight: 700,
-                selectable: false,
             ) as export part rarity_badge: Skin<Paint, Typography>
         }
     }
@@ -376,7 +372,6 @@ component ItemSlotCaption(
                 truncate: true,
                 max_lines: 1,
                 color: $GameTokens.muted,
-                selectable: false,
             ) as export part details: Skin<Paint, Typography>
         }
     }
@@ -388,7 +383,6 @@ component ItemSlotQuantityText(count: Int, ...root: Props<Layout, Paint, Typogra
         display: count > 1 ? .auto : .none,
         font_numeric: .tabular,
         direction: .ltr,
-        selectable: false,
         hit: .none,
         a11y: .decorative,
         ...root,
@@ -432,7 +426,7 @@ export component ItemSlotOverlay(...root: Props<Layout, Paint, Typography>) {
     ) as export part game_item_slot_overlay: Skin<Paint, Motion> {
         slot {
             if badge != "" {
-                text(badge, selectable: false, truncate: true, hit: .none, a11y: .decorative)
+                text(badge, truncate: true, hit: .none, a11y: .decorative)
             }
         }
     }
@@ -460,15 +454,14 @@ component ItemSlotStatus(activation: SlotActivation, quantity: Int) {
                 0.55,
             ),
             font_numeric: .tabular,
-            selectable: false,
         ) as export part status: Skin<Paint, Typography>
     }
 }
 
 skin CellSurface {
     ...HudActionSurfaceSkin
-    when .dragging && !.disabled { border_color: $GameTokens.accent }
-    when .drop_target && !.disabled {
+    when .dragging { border_color: $GameTokens.accent }
+    when .drop_target {
         border_color: $GameTokens.accent
         when .invalid {
             border_color: $GameTokens.signal.danger

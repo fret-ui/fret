@@ -102,9 +102,8 @@ export component ActionPromptChip(
             radius: face_button ? $GameTokens.round_radius : $GameTokens.radius / 2,
             color: ink,
             font_weight: 700,
-            selectable: false,
             a11y: .decorative,
         ) as export part glyph: Skin<Paint, Typography>
-        text(action_label, truncate: true, selectable: false, a11y: .decorative)
+        text(action_label, truncate: true, a11y: .decorative)
     }
 }

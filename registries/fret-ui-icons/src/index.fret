@@ -79,11 +79,11 @@ export tokens Icons {
 }
 
 /// Keep a 24-unit outline glyph's stroke at 1.5dp for dp sizes and 1.5 pixels for px sizes.
-/// Pass `color: null` to inherit the surrounding text color.
+/// Inherits the surrounding text color by default; pass an explicit `color` to override.
 export component Icon(
     glyph: AssetRef<Icon>,
     size: Length = 16dp,
-    color: Color? = $Icons.default_color,
+    color: Color? = null,
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
@@ -93,7 +93,6 @@ export component Icon(
         glyph,
         w: size,
         h: size,
-        hit: .none,
         mirror_rtl: mirror_rtl,
         stroke_width: (1.5 * 1px) * (24.0 / max(1.0, size_dp ?? (size / 1px))),
         ...root,
@@ -103,15 +102,15 @@ export component Icon(
 }
 
 /// Resolve a host-published vector by logical name, preserving the SVG's paint styles.
-/// Pass `color: null` to inherit the surrounding text color.
+/// Inherits the surrounding text color by default; pass an explicit `color` to override.
 export component NamedIcon(
     name: String,
     size: Length = 16dp,
-    color: Color? = $Icons.default_color,
+    color: Color? = null,
     mirror_rtl: Bool = false,
     ...root: Props<Layout, Paint, Typography, Hit, A11y>,
 ) {
-    icon(path: f"icon://{name}", w: size, h: size, hit: .none, mirror_rtl: mirror_rtl, ...root)
+    icon(path: f"icon://{name}", w: size, h: size, mirror_rtl: mirror_rtl, ...root)
         as export part root: Skin<Paint> {
         when color != null { color: color ?? $Icons.default_color }
     }

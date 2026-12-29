@@ -58,7 +58,7 @@ export component CheckboxGroup(
                     CheckboxGlyph() @visual_from(&all, .checked)
                     CheckboxGlyph(mixed: true) @visual_from(&all, .indeterminate)
                 }
-                text(select_all_label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
+                text(select_all_label, w: 1fr, overflow_wrap: .anywhere)
             }
         }
         for item in items key item.id {
@@ -74,7 +74,7 @@ export component CheckboxGroup(
                     @visual_from(&option, .checked, .invalid, .hover, .pressed, .disabled) {
                     CheckboxGlyph() @visual_from(&option, .checked)
                 }
-                text(item.label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
+                text(item.label, w: 1fr, overflow_wrap: .anywhere)
             }
         }
     }
@@ -135,7 +135,7 @@ export component CheckboxGroupSelectAll(
         }
         slot {
             if label != "" {
-                text(label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
+                text(label, w: 1fr, overflow_wrap: .anywhere)
                     as export part label: Skin<Paint, Typography>
             }
         }
@@ -167,7 +167,7 @@ export component CheckboxGroupItem<K>(
         }
         slot {
             if label != "" {
-                text(label, w: 1fr, overflow_wrap: .anywhere, selectable: false)
+                text(label, w: 1fr, overflow_wrap: .anywhere)
                     as export part label: Skin<Paint, Typography>
             }
         }

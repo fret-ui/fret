@@ -143,7 +143,6 @@ export component LogConsole(
                     color: $StudioTokens.text.primary,
                     font_weight: 600,
                     truncate: true,
-                    selectable: false,
                 ) as export part title: Skin<Paint, Typography> {
                     when container.w < 6rem { w: 1fr }
                 }
@@ -218,11 +217,7 @@ export component LogConsole(
                             emit self::filters_change()
                         }
                         fill {
-                            text(
-                                collapse_caption,
-                                color: $StudioTokens.text.primary,
-                                selectable: false,
-                            )
+                            text(collapse_caption, color: $StudioTokens.text.primary)
                         }
                     }
                 }
@@ -301,7 +296,7 @@ export component LogConsole(
                 StudioScrollArea(w: 1fr, h: view_size, label: label) {
                     fill empty {
                         col(w: 100%, h: .fit) @wire(headless::ScrollArea::Empty) {
-                            text(empty_label, role: .status, a11y_live: .polite, selectable: false)
+                            text(empty_label, role: .status, a11y_live: .polite)
                         }
                     }
                     fill viewport(bounce: bounce) {
@@ -368,12 +363,7 @@ export component LogConsole(
                                     }
                                 } else {
                                     slot empty {
-                                        text(
-                                            empty_label,
-                                            role: .status,
-                                            a11y_live: .polite,
-                                            selectable: false,
-                                        )
+                                        text(empty_label, role: .status, a11y_live: .polite)
                                     }
                                 }
                             } else if let window = adapter {
@@ -423,12 +413,7 @@ export component LogConsole(
                                     }
                                 } else {
                                     slot empty {
-                                        text(
-                                            empty_label,
-                                            role: .status,
-                                            a11y_live: .polite,
-                                            selectable: false,
-                                        )
+                                        text(empty_label, role: .status, a11y_live: .polite)
                                     }
                                 }
                             } else {
@@ -538,7 +523,6 @@ export component LogConsole(
                                                                 a11y_role: .status,
                                                                 a11y_live: .polite,
                                                                 aria_valuetext: empty_label,
-                                                                selectable: false,
                                                             )
                                                         }
                                                     }

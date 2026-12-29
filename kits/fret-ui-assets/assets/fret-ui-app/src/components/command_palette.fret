@@ -83,12 +83,12 @@ skin CommandOptionSkin(coarse: Bool, modal: Bool = false) {
     gap: $AppTokens.space.sm
     radius: modal ? command_inset_radius() : radii::radius_sm()
     color: $AppTokens.text.primary
-    when (.hover || .active) && !.disabled { bg: $AppTokens.surface.elevated }
+    when .hover || .active { bg: $AppTokens.surface.elevated }
     when .high_contrast {
         border: { width: 1px, color: #00000000 }
-        when .active && !.disabled { border_color: $AppTokens.border.strong }
+        when .active { border_color: $AppTokens.border.strong }
     }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .pressed { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
@@ -112,7 +112,7 @@ skin CommandSearchSkin(coarse: Bool) {
     pad_x: 0dp
     pad_y: $AppTokens.space.xs
     bg: #00000000
-    when .focused && !.disabled {
+    when .focused {
         when .high_contrast {
             outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
         }
@@ -124,7 +124,7 @@ export component CommandGroup(
     show_separator: Bool = false,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::CommandPalette::Group {
-    col(w: 100%, h: .fit, gap: 0dp, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, pad_top: 4dp, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
             CommandSeparator() as export part group_separator = group_separator
@@ -140,7 +140,6 @@ export component CommandGroup(
                 font_size: $AppTokens.font.size_xs,
                 font_weight: 500,
                 truncate: true,
-                selectable: false,
             )
                 @wire(headless::CommandPalette::GroupLabel)
                 as export part group_label: Skin<Paint, Typography>
@@ -320,12 +319,11 @@ export component CommandTrigger(
                     size: 16dp,
                     color: button_ink(variant),
                     a11y: .decorative,
-                    hit: .none,
                 ) @visual_from(&command_trigger, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }
                 }
                 if size != .Icon {
-                    text(label, selectable: false)
+                    text(label)
                 }
             }
         }
@@ -368,17 +366,10 @@ export component CommandInput(
                     font_size: $AppTokens.font.size_xs,
                     font_weight: 540,
                     truncate: true,
-                    selectable: false,
                 )
             }
         } else {
-            Icon(
-                glyph: $Icons.search,
-                size: 16dp,
-                color: $AppTokens.text.muted,
-                a11y: .decorative,
-                hit: .none,
-            )
+            Icon(glyph: $Icons.search, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
         }
         text_input(
             key: "command_input",
@@ -396,7 +387,7 @@ export component CommandInput(
                 skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                 a11y_label: close_label,
             ) @wire(headless::CommandPalette::Close) as export part close: Skin<Paint> {
-                Icon(glyph: $Icons.close, size: 14dp, color: null, a11y: .decorative, hit: .none)
+                Icon(glyph: $Icons.close, size: 14dp, a11y: .decorative)
             }
         }
     }
@@ -449,7 +440,6 @@ export component CommandEmpty(
                 text_align: .center,
                 color: $AppTokens.text.muted,
                 font_size: $AppTokens.font.size_sm,
-                selectable: false,
             )
         }
     }
@@ -487,13 +477,8 @@ export component CommandItem<K>(
             }
         }
         if let glyph = icon {
-            Icon(
-                glyph: glyph,
-                size: 16dp,
-                color: $AppTokens.text.muted,
-                a11y: .decorative,
-                hit: .none,
-            ) @visual_from(&option, .active, .selected, .disabled) {
+            Icon(glyph: glyph, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
+                @visual_from(&option, .active, .selected, .disabled) {
                 when .active || .selected { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
@@ -505,7 +490,6 @@ export component CommandItem<K>(
                 font_size: $AppTokens.font.size_md,
                 line_height: 1.4x,
                 truncate: true,
-                selectable: false,
             )
                 @wire(headless::CommandPalette::OptionLabel)
                 as export part option_label: Skin<Paint, Typography>
@@ -518,7 +502,6 @@ export component CommandItem<K>(
                         line_height: 1.4x,
                         max_lines: 2,
                         truncate: true,
-                        selectable: false,
                     ) @visual_from(&option, .disabled) {
                         when .disabled { color: $AppTokens.text.disabled }
                     }
@@ -534,7 +517,6 @@ export component CommandItem<K>(
                             line_height: 1.4x,
                             max_lines: 2,
                             truncate: true,
-                            selectable: false,
                         )
                             @wire(headless::CommandPalette::DisabledReason)
                             as export part disabled_reason: Skin<Paint, Typography>
@@ -562,9 +544,8 @@ export component CommandItem<K>(
                 mirror_rtl: true,
                 color: $AppTokens.text.muted,
                 a11y: .decorative,
-                hit: .none,
             ) @visual_from(&option, .active, .disabled) {
-                when .active && !.disabled { color: $AppTokens.text.primary }
+                when .active { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -611,12 +592,7 @@ export component CommandLoading(
         ...root,
     ) as export part loading: Skin<Paint, Typography> {
         slot {
-            text(
-                label,
-                color: $AppTokens.text.muted,
-                font_size: $AppTokens.font.size_sm,
-                selectable: false,
-            )
+            text(label, color: $AppTokens.text.muted, font_size: $AppTokens.font.size_sm)
         }
     }
 }
@@ -657,12 +633,7 @@ export component CommandFooter(
     ) as export part command_footer: Skin<Paint, Typography> {
         slot {
             if hint != "" {
-                text(
-                    hint,
-                    color: $AppTokens.text.muted,
-                    font_size: $AppTokens.font.size_xs,
-                    selectable: false,
-                )
+                text(hint, color: $AppTokens.text.muted, font_size: $AppTokens.font.size_xs)
             }
         }
     }
@@ -676,13 +647,7 @@ component CommandBackButton(label: String) wraps headless::Button {
         a11y_label: label,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint> {
         on click => emit self::activate()
-        Icon(
-            glyph: $Icons.chevron_left,
-            size: 14dp,
-            mirror_rtl: true,
-            color: null,
-            a11y: .decorative,
-        )
+        Icon(glyph: $Icons.chevron_left, size: 14dp, mirror_rtl: true, a11y: .decorative)
     }
 }
 
@@ -724,7 +689,6 @@ export component CommandOption(
                 font_size: $AppTokens.font.size_md,
                 line_height: 1.4x,
                 truncate: true,
-                selectable: false,
             )
                 @wire(headless::CommandPalette::OptionLabel)
                 as export part option_label: Skin<Paint, Typography>
@@ -737,7 +701,6 @@ export component CommandOption(
                         line_height: 1.4x,
                         max_lines: 2,
                         truncate: true,
-                        selectable: false,
                     ) @visual_from(&option, .disabled) {
                         when .disabled { color: $AppTokens.text.disabled }
                     }
@@ -752,7 +715,6 @@ export component CommandOption(
                         line_height: 1.4x,
                         max_lines: 2,
                         truncate: true,
-                        selectable: false,
                     )
                         @wire(headless::CommandPalette::DisabledReason)
                         as export part disabled_reason: Skin<Paint, Typography>
@@ -769,7 +731,6 @@ export component CommandOption(
                     color: $AppTokens.text.muted,
                     direction: .ltr,
                     font_size: $AppTokens.font.size_xs,
-                    selectable: false,
                 )
                     @wire(headless::CommandPalette::Shortcut)
                     as export part shortcut: Skin<Paint, Typography>
@@ -788,7 +749,7 @@ export component CommandOption(
                 color: $AppTokens.text.muted,
                 a11y: .decorative,
             ) @visual_from(&option, .active, .disabled) {
-                when .active && !.disabled { color: $AppTokens.text.primary }
+                when .active { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -802,18 +763,12 @@ export(package) component RegisteredCommandRow(modal: Bool) wraps headless::Comm
         align_y: .center,
         gap: $AppTokens.space.sm,
     ) as export part option: Skin<Paint, Typography> @container(axis: .inline) {
-        text("", w: 1fr, truncate: true, selectable: false)
+        text("", w: 1fr, truncate: true)
             @wire(headless::CommandPalette::OptionLabel)
             as export part option_label: Skin<Paint, Typography> {
             when .disabled { color: $AppTokens.text.disabled }
         }
-        text(
-            "",
-            color: $AppTokens.text.muted,
-            direction: .ltr,
-            font_size: $AppTokens.font.size_xs,
-            selectable: false,
-        )
+        text("", color: $AppTokens.text.muted, direction: .ltr, font_size: $AppTokens.font.size_xs)
             @wire(headless::CommandPalette::Shortcut)
             as export part shortcut: Skin<Paint, Typography> {
             when container.w < 360dp { display: .none }
@@ -825,7 +780,6 @@ export(package) component RegisteredCommandRow(modal: Bool) wraps headless::Comm
 skin CommandPalettePanelSkin {
     ...ElevatedSurfaceSkin(elevation: .Modal)
     pad: 0dp
-    gap: 0dp
     radius: radii::radius_xl()
     border: { width: command_border, color: $AppTokens.border.default }
     overflow: .clip
@@ -924,7 +878,7 @@ export component CommandPalette(
                 ) @visual_from(&palette_trigger, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }
                 }
-                text(trigger_label, selectable: false)
+                text(trigger_label)
             }
         }
         col(
@@ -954,7 +908,6 @@ export component CommandPalette(
                             font_size: $AppTokens.font.size_xs,
                             font_weight: 540,
                             truncate: true,
-                            selectable: false,
                         )
                     }
                 } else {
@@ -982,7 +935,7 @@ export component CommandPalette(
                         skin: CloseButtonSkin(coarse: $env.pointer_coarse),
                         a11y_label: close_label,
                     ) @wire(headless::CommandPalette::Close) as export part close: Skin<Paint> {
-                        Icon(glyph: $Icons.close, size: 14dp, color: null, a11y: .decorative)
+                        Icon(glyph: $Icons.close, size: 14dp, a11y: .decorative)
                     }
                 }
             }
@@ -990,7 +943,6 @@ export component CommandPalette(
                 w: 100%,
                 h: clamp(0dp, .fit, 480dp),
                 pad: command_padding(),
-                gap: 0dp,
                 axis: .y,
                 overscroll: .contain,
                 focusable: false,
@@ -1007,7 +959,6 @@ export component CommandPalette(
                     pad_y: $AppTokens.space.sm,
                     role: .status,
                     a11y_live: .polite,
-                    selectable: false,
                 )
                     @wire(headless::CommandPalette::Loading)
                     as export part loading: Skin<Paint, Typography>
@@ -1028,7 +979,6 @@ export component CommandPalette(
                     pad_y: $AppTokens.space.lg,
                     role: .status,
                     color: $AppTokens.text.muted,
-                    selectable: false,
                 )
                     @wire(headless::CommandPalette::Empty)
                     as export part empty: Skin<Paint, Typography>
@@ -1107,7 +1057,6 @@ export component CommandPalette(
                             footer_hint,
                             color: $AppTokens.text.muted,
                             font_size: $AppTokens.font.size_xs,
-                            selectable: false,
                         )
                     }
                 }

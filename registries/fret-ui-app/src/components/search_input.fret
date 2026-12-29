@@ -47,7 +47,7 @@ export component SearchInput(
         // First focus after a clear must not replay the host value over the live draft.
         @item_group
         @visual_from(&editor, .focused, .invalid, .readonly, .disabled) {
-        Icon(glyph: $Icons.search, color: $AppTokens.text.muted, hit: .none, a11y: .decorative)
+        Icon(glyph: $Icons.search, color: $AppTokens.text.muted, a11y: .decorative)
             @visual_from(&editor, .disabled) {
             when .disabled { color: $AppTokens.text.disabled }
         }
@@ -75,7 +75,6 @@ export component SearchInput(
                 role: .status,
                 a11y_live: .polite,
                 a11y_label: match_label ?? t("fret-ui-app-search-matches", args: { count: count }),
-                selectable: false,
             ) as export part count: Skin<Paint, Typography> @visual_from(&editor, .disabled) {
                 when .disabled { color: $AppTokens.text.disabled }
             }
@@ -97,11 +96,11 @@ export component SearchInput(
                 as export part clear: Skin<Paint>
                 @visual_from(&editor, .active, .readonly, .disabled) {
                 when !.active || .readonly { display: .none }
-                when .hover && !.disabled { bg: $AppTokens.surface.hover }
-                when (.hover || .pressed) && !.disabled {
+                when .hover { bg: $AppTokens.surface.hover }
+                when .hover || .pressed {
                     when .high_contrast { border_color: $AppTokens.text.primary }
                 }
-                when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+                when .pressed { bg: $AppTokens.surface.pressed }
                 Icon(
                     glyph: $Icons.close,
                     size: 14dp,

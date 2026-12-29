@@ -57,11 +57,11 @@ export skin HudActionSurfaceSkin {
     cursor: .default
     @transition(prop: .bg, duration: $GameTokens.motion.fast, curve: .ease_out)
     @transition(prop: .border_color, duration: $GameTokens.motion.fast, curve: .ease_out)
-    when .hover && !.selected && !.disabled {
+    when .hover && !.selected {
         border_color: $GameTokens.hover_outline
         when !.pressed { bg: $GameTokens.local_row }
     }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $GameTokens.pressed_fill
         @transition(prop: .bg, duration: $GameTokens.motion.instant, curve: .linear)
     }
@@ -107,7 +107,7 @@ export component HudButton(
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on press => emit self::press()
         slot {
-            text(label, truncate: true, selectable: false, a11y: .decorative)
+            text(label, truncate: true, a11y: .decorative)
         }
     }
 }
@@ -137,7 +137,6 @@ export component HudLabel(
         font_weight: heading ? 700 : 500,
         truncate: !heading,
         overflow_wrap: .anywhere,
-        selectable: false,
         ...root,
     )
 }
@@ -349,7 +348,6 @@ export component ObjectiveBannerHeading(...root: Props<Layout, Paint, Typography
                 overflow_wrap: .anywhere,
                 max_lines: 2,
                 truncate: true,
-                selectable: false,
             )
         } else {
             HudLabel(label: title, color: $GameTokens.ink, heading: true, role: .heading, w: 1fr)
@@ -514,7 +512,6 @@ export component CombatVitalsReadout(...root: Props<Layout, Paint, Typography>) 
             truncate: true,
             font_weight: 600,
             color: critical ? $GameTokens.signal.danger : $GameTokens.ink,
-            selectable: false,
         )
         if value != "" {
             text(
@@ -523,7 +520,6 @@ export component CombatVitalsReadout(...root: Props<Layout, Paint, Typography>) 
                 font_numeric: .tabular,
                 font_weight: 600,
                 color: $GameTokens.ink,
-                selectable: false,
             ) as export part game_combat_vitals_value: Skin<Paint, Typography>
         }
     }

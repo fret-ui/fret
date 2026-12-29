@@ -39,7 +39,7 @@ export skin GalleryMonoSkin {
 
 export component GalleryHeading(title: String, description: String) {
     col(gap: $AppTokens.space.xs) {
-        text(title, skin: GalleryTitleSkin, role: .heading, selectable: false)
+        text(title, skin: GalleryTitleSkin, role: .heading)
         text(description, skin: GalleryCopySkin, selectable: true)
     }
 }

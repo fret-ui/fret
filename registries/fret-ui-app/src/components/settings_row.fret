@@ -36,7 +36,7 @@ export component SettingsRow(
         ) {
             slot leading
             col(w: clamp(0dp, 1fr, .unbounded), gap: $AppTokens.space.xs) {
-                text(label, w: 100%, font_weight: 550, overflow_wrap: .anywhere, selectable: false)
+                text(label, w: 100%, font_weight: 550, overflow_wrap: .anywhere)
                     as export part caption: Skin<Paint, Typography>
                 if description != "" {
                     text(
@@ -56,7 +56,6 @@ export component SettingsRow(
                     font_size: $AppTokens.font.size_sm,
                     color: $AppTokens.text.secondary,
                     overflow_wrap: .anywhere,
-                    selectable: false,
                 ) as export part unit: Skin<Paint, Typography>
             }
         }

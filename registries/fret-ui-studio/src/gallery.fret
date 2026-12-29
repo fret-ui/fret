@@ -233,7 +233,7 @@ export component GalleryTint() {
         on recent_swatch(color) => set tint = color
         fill trigger {
             ColorChip(color: live_tint ?? tint)
-            text(t("fret-ui-studio-gallery-edit-tint"), truncate: true, selectable: false)
+            text(t("fret-ui-studio-gallery-edit-tint"), truncate: true)
         }
     }
 }

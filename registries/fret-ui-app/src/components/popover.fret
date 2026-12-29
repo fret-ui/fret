@@ -113,7 +113,7 @@ export component PopoverTrigger(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -175,7 +175,6 @@ export component PopoverTitle(title: String = "", ...root: Props<Layout, Paint, 
         w: 100%,
         skin: OverlayTitleSkin,
         overflow_wrap: .anywhere,
-        selectable: false,
         ...root,
     ) as export part overlay_title: Skin<Paint, Typography>
 }
@@ -243,7 +242,7 @@ export component PopoverClose(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }

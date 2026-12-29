@@ -29,7 +29,6 @@ export component Story() {
                         "Card, Command & Table Primitives",
                         font_size: $app::AppTokens.font.size_xl,
                         font_weight: 600,
-                        selectable: false,
                     )
                     text(
                         f"Last command: {last_command}",
@@ -37,7 +36,6 @@ export component Story() {
                         role: .status,
                         color: $app::AppTokens.text.secondary,
                         font_size: $app::AppTokens.font.size_sm,
-                        selectable: false,
                     )
                 }
                 QuickActions() {
@@ -63,20 +61,12 @@ export component Story() {
                         }
                         app::CardContent() {
                             row(w: 100%, distribute: .space_between, align_y: .center) {
-                                text(
-                                    "Target channel",
-                                    color: $app::AppTokens.text.secondary,
-                                    selectable: false,
-                                )
-                                text("v0.1.0-rc1", font_weight: 500, selectable: false)
+                                text("Target channel", color: $app::AppTokens.text.secondary)
+                                text("v0.1.0-rc1", font_weight: 500)
                             }
                             row(w: 100%, distribute: .space_between, align_y: .center) {
-                                text(
-                                    "GPU parity",
-                                    color: $app::AppTokens.text.secondary,
-                                    selectable: false,
-                                )
-                                text("RTX 4090 Verified", font_weight: 500, selectable: false)
+                                text("GPU parity", color: $app::AppTokens.text.secondary)
+                                text("RTX 4090 Verified", font_weight: 500)
                             }
                         }
                         app::CardFooter(bordered: true) {

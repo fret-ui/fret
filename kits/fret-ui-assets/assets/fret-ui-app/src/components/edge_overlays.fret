@@ -52,178 +52,120 @@ keyframes bottom_enter { from { transform: { y: 420dp } } to { transform: { y: 0
 keyframes bottom_exit { from { transform: { y: 0dp } } to { transform: { y: 420dp } } }
 
 skin EdgeMotion(edge: OverlayEdge, drawer: Bool) {
+    let enter_duration = drawer ? $AppTokens.motion.drawer_enter : $AppTokens.motion.sheet_enter
+    let exit_duration = drawer ? $AppTokens.motion.edge_exit : $AppTokens.motion.sheet_exit
     radius: drawer ? radii::radius_lg() : 0dp
-    when edge != .Left && edge != .Right {
-        border: { width: 0px, color: $AppTokens.border.default }
-    }
-    when edge == .Left || edge == .Right {
-        border_color: with_alpha($AppTokens.border.default, 0.0)
-    }
-    when edge == .Start {
-        radius_top_start: 0dp
-        radius_bottom_start: 0dp
-        border_end_width: 1px
-        border_end_color: $AppTokens.border.default
-    }
-    when edge == .End {
-        radius_top_end: 0dp
-        radius_bottom_end: 0dp
-        border_start_width: 1px
-        border_start_color: $AppTokens.border.default
-    }
-    when (edge == .Left && !.rtl) || (edge == .Right && .rtl) {
-        radius_top_start: 0dp
-        radius_bottom_start: 0dp
-        border_end_color: $AppTokens.border.default
-    }
-    when (edge == .Right && !.rtl) || (edge == .Left && .rtl) {
-        radius_top_end: 0dp
-        radius_bottom_end: 0dp
-        border_start_color: $AppTokens.border.default
+    match edge {
+        .Start => {
+            border: { width: 0px, color: $AppTokens.border.default }
+            radius_start: 0dp
+            border_end_width: 1px
+            border_end_color: $AppTokens.border.default
+        },
+        .End => {
+            border: { width: 0px, color: $AppTokens.border.default }
+            radius_end: 0dp
+            border_start_width: 1px
+            border_start_color: $AppTokens.border.default
+        },
+        .Left => {
+            border_color: with_alpha($AppTokens.border.default, 0.0)
+            when .rtl {
+                radius_end: 0dp
+                border_start_color: $AppTokens.border.default
+            }
+            else {
+                radius_start: 0dp
+                border_end_color: $AppTokens.border.default
+            }
+        },
+        .Right => {
+            border_color: with_alpha($AppTokens.border.default, 0.0)
+            when .rtl {
+                radius_start: 0dp
+                border_end_color: $AppTokens.border.default
+            }
+            else {
+                radius_end: 0dp
+                border_start_color: $AppTokens.border.default
+            }
+        },
+        .Top => {
+            border: { width: 0px, color: $AppTokens.border.default }
+            radius_top: 0dp
+            border_bottom_width: 1px
+            border_bottom_color: $AppTokens.border.default
+        },
+        .Bottom => {
+            border: { width: 0px, color: $AppTokens.border.default }
+            radius_bottom: 0dp
+            border_top_width: 1px
+            border_top_color: $AppTokens.border.default
+        },
     }
     when edge == .Left || (edge == .Start && !.rtl) || (edge == .End && .rtl) {
-        when drawer {
-            @animation(
-                frames: left_enter,
-                duration: $AppTokens.motion.drawer_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: left_exit,
-                duration: $AppTokens.motion.edge_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
-        when !drawer {
-            @animation(
-                frames: left_enter,
-                duration: $AppTokens.motion.sheet_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: left_exit,
-                duration: $AppTokens.motion.sheet_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
+        @animation(
+            frames: left_enter,
+            duration: enter_duration,
+            track: "edge.enter",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .enter,
+        )
+        @animation(
+            frames: left_exit,
+            duration: exit_duration,
+            track: "edge.exit",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .exit,
+        )
     }
-    when edge == .Right || (edge == .End && !.rtl) || (edge == .Start && .rtl) {
-        when drawer {
-            @animation(
-                frames: right_enter,
-                duration: $AppTokens.motion.drawer_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: right_exit,
-                duration: $AppTokens.motion.edge_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
-        when !drawer {
-            @animation(
-                frames: right_enter,
-                duration: $AppTokens.motion.sheet_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: right_exit,
-                duration: $AppTokens.motion.sheet_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
+    else when edge == .Right || (edge == .End && !.rtl) || (edge == .Start && .rtl) {
+        @animation(
+            frames: right_enter,
+            duration: enter_duration,
+            track: "edge.enter",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .enter,
+        )
+        @animation(
+            frames: right_exit,
+            duration: exit_duration,
+            track: "edge.exit",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .exit,
+        )
     }
-    when edge == .Top {
-        radius_top_start: 0dp
-        radius_top_end: 0dp
-        border_bottom_width: 1px
-        border_bottom_color: $AppTokens.border.default
-        when drawer {
-            @animation(
-                frames: top_enter,
-                duration: $AppTokens.motion.drawer_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: top_exit,
-                duration: $AppTokens.motion.edge_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
-        when !drawer {
-            @animation(
-                frames: top_enter,
-                duration: $AppTokens.motion.sheet_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: top_exit,
-                duration: $AppTokens.motion.sheet_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
+    else when edge == .Top {
+        @animation(
+            frames: top_enter,
+            duration: enter_duration,
+            track: "edge.enter",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .enter,
+        )
+        @animation(
+            frames: top_exit,
+            duration: exit_duration,
+            track: "edge.exit",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .exit,
+        )
     }
-    when edge == .Bottom {
-        radius_bottom_start: 0dp
-        radius_bottom_end: 0dp
-        border_top_width: 1px
-        border_top_color: $AppTokens.border.default
-        when drawer {
-            @animation(
-                frames: bottom_enter,
-                duration: $AppTokens.motion.drawer_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: bottom_exit,
-                duration: $AppTokens.motion.edge_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
-        when !drawer {
-            @animation(
-                frames: bottom_enter,
-                duration: $AppTokens.motion.sheet_enter,
-                track: "edge.enter",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .enter,
-            )
-            @animation(
-                frames: bottom_exit,
-                duration: $AppTokens.motion.sheet_exit,
-                track: "edge.exit",
-                curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
-                phase: .exit,
-            )
-        }
+    else {
+        @animation(
+            frames: bottom_enter,
+            duration: enter_duration,
+            track: "edge.enter",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .enter,
+        )
+        @animation(
+            frames: bottom_exit,
+            duration: exit_duration,
+            track: "edge.exit",
+            curve: .cubic_bezier(0.32, 0.72, 0.0, 1.0),
+            phase: .exit,
+        )
     }
 }
 
@@ -287,7 +229,7 @@ component EdgeTrigger(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -327,7 +269,7 @@ component EdgeClose(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -555,7 +497,7 @@ component EdgeHeader(...root: Props<Layout, Paint, Typography, A11y>) {
 }
 
 component EdgeTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) {
-    text(title, key: "edge_title", w: 100%, skin: EdgeTitleSkin, selectable: false, ...root)
+    text(title, key: "edge_title", w: 100%, skin: EdgeTitleSkin, ...root)
         as export part overlay_title: Skin<Paint, Typography>
 }
 

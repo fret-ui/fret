@@ -11,16 +11,16 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
     radius: $StudioTokens.radius.lg
     corner_smoothing: $StudioTokens.radius.smoothing
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !.selected && !.disabled && !.drop_target { bg: $StudioTokens.surface.hover }
+    when .hover && !.selected && !.drop_target { bg: $StudioTokens.surface.hover }
     when .selected && !.drop_target {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.text
     }
-    when .pressed && !.disabled && !.drop_target {
+    when .pressed && !.drop_target {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .active && !.disabled && !.drop_target {
+    when .active && !.drop_target {
         box_shadow: {
             inset: true,
             spread: $StudioTokens.border.hairline_width,
@@ -54,10 +54,14 @@ skin AssetTileSkin(lifting: Bool = false, drop_rejected: Bool = false) {
 }
 
 skin AssetCaptionSkin(truncate_caption: Bool = false) {
-    when !truncate_caption { overflow_wrap: .anywhere }
-    when truncate_caption {
-        truncate: true
-        max_lines: 1
+    match truncate_caption {
+        false => {
+            overflow_wrap: .anywhere
+        },
+        true => {
+            truncate: true
+            max_lines: 1
+        },
     }
 }
 
@@ -112,7 +116,6 @@ export component AssetTileRoot(
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                     bg: $StudioTokens.surface.panel,
                     pad: $StudioTokens.space.sm,
-                    selectable: false,
                     hit: .none,
                     a11y: .decorative,
                 )
@@ -204,7 +207,6 @@ component TileButton(
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                 bg: $StudioTokens.surface.panel,
                 pad: $StudioTokens.space.sm,
-                selectable: false,
                 hit: .none,
                 a11y: .decorative,
             )
@@ -244,13 +246,11 @@ export component AssetTilePreview(
                 size: 18dp,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                 a11y: .decorative,
-                hit: .none,
             )
             text(
                 kind_label,
                 truncate: true,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                selectable: false,
             )
         }
     }
@@ -277,7 +277,6 @@ export component AssetTileCaption(
             w: caption_suffix == "" ? 1fr : flex_fit(0),
             skin: AssetCaptionSkin(truncate_caption: truncate_caption || caption_suffix != ""),
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
         ) as export part studio_asset_tile_caption: Skin<Paint, Typography>
         text(
             caption_suffix,
@@ -285,7 +284,6 @@ export component AssetTileCaption(
             w: .fit,
             max_lines: 1,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
             a11y: .decorative,
         )
     }

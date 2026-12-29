@@ -89,7 +89,6 @@ export component Stepper(
                                 font_weight: 500,
                                 color: step.id == current ? brand::solid_ink() : step.disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                                 font_numeric: .tabular,
-                                selectable: false,
                             )
                         }
                     }
@@ -99,7 +98,6 @@ export component Stepper(
                         text &completed(
                             t("fret-ui-app-completed"),
                             font_size: $AppTokens.font.size_xs,
-                            selectable: false,
                         )
                     }
                 }
@@ -209,8 +207,8 @@ export component StepperTrigger(
         disabled: is_disabled,
         ...root,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
-        when .hover && !.disabled && !.pressed { bg: $AppTokens.surface.hover }
-        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+        when .hover && !.pressed { bg: $AppTokens.surface.hover }
+        when .pressed { bg: $AppTokens.surface.pressed }
         when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
         on press => emit self::activate()
         slot
@@ -261,7 +259,6 @@ export component StepperIndicator(
                     font_size: $AppTokens.font.size_xs,
                     font_weight: 500,
                     font_numeric: .tabular,
-                    selectable: false,
                 )
             }
         }
@@ -282,7 +279,7 @@ export component StepperTitle(title: String = "", ...root: Props<Layout, Paint, 
     ) as export part title: Skin<Paint, Typography> {
         slot {
             if title != "" {
-                text(title, selectable: false)
+                text(title)
             }
         }
     }
@@ -302,7 +299,7 @@ export component StepperDescription(
     ) as export part description: Skin<Paint, Typography> {
         slot {
             if description != "" {
-                text(description, overflow_wrap: .anywhere, selectable: false)
+                text(description, overflow_wrap: .anywhere)
             }
         }
     }

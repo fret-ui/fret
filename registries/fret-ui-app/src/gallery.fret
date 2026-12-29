@@ -178,7 +178,7 @@ component RenderQuality(inout selected: String? = state("Balanced")) wraps headl
         a11y_label: "Render quality",
         orientation: .vertical,
     ) {
-        text("Render quality", font_weight: 500, selectable: false)
+        text("Render quality", font_weight: 500)
         for quality in ["Draft", "Balanced", "High"] key quality {
             row &option(
                 skin: ChoiceControlSkin,
@@ -191,7 +191,7 @@ component RenderQuality(inout selected: String? = state("Balanced")) wraps headl
                     frame(key: "radio_dot", skin: RadioDotSkin)
                         @visual_from(&option, .checked, .invalid, .disabled)
                 }
-                text(quality, selectable: false)
+                text(quality)
             }
         }
     }
@@ -249,7 +249,6 @@ component GalleryWorkspace(
             font_weight: 600,
             role: .heading,
             overflow_wrap: .anywhere,
-            selectable: false,
         )
         text(
             "Configure the Atlas preview and review its recent exports.",
@@ -418,7 +417,7 @@ component GalleryWorkspace(
 
 component DensitySample(size: ButtonSize, label: String) {
     col(w: 1fr, gap: $AppTokens.space.sm) {
-        text(label, color: $AppTokens.text.secondary, selectable: false)
+        text(label, color: $AppTokens.text.secondary)
         Button(label: "Primary", size: size)
         Button(label: "Outline", size: size, variant: .Outline)
         Button(label: "Loading", size: size, loading: true)
@@ -445,7 +444,6 @@ component GalleryCraft() {
             font_weight: 600,
             role: .heading,
             overflow_wrap: .anywhere,
-            selectable: false,
         )
         text(
             "Compare control sizes and inspect overlay transitions at a fixed time.",
@@ -532,17 +530,11 @@ component GalleryCraft() {
                 }
                 CardFrame(title: "Motion preview", show_footer: false) {
                     row(w: 100%, align_y: .center, gap: $AppTokens.space.sm) {
-                        text(
-                            "Entrance and exit",
-                            w: 1fr,
-                            color: $AppTokens.text.secondary,
-                            selectable: false,
-                        )
+                        text("Entrance and exit", w: 1fr, color: $AppTokens.text.secondary)
                         text(
                             f"{motion_ms ?? 200} / 200 ms",
                             text_style: $AppTokens.font.code,
                             role: .status,
-                            selectable: false,
                         )
                     }
                     stack(
@@ -609,7 +601,6 @@ component GalleryCollections(hosted_collections: Bool) {
             font_weight: 600,
             role: .heading,
             overflow_wrap: .anywhere,
-            selectable: false,
         )
         text(
             "Review output files and choose assets for the next preview.",
@@ -672,11 +663,7 @@ component GalleryCollections(hosted_collections: Bool) {
                                         align_y: .center,
                                         item_key: preview,
                                     ) as part tile {
-                                        text(
-                                            preview,
-                                            text_style: $AppTokens.font.code,
-                                            selectable: false,
-                                        )
+                                        text(preview, text_style: $AppTokens.font.code)
                                     }
                                 }
                             }
@@ -717,7 +704,7 @@ component GalleryCommandPalette() {
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             )
-            text("Commands", selectable: false)
+            text("Commands")
             Kbd(label: palette_shortcut ?? "Ctrl+Shift+P")
         }
     }

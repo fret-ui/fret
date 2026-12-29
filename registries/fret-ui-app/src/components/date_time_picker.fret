@@ -32,7 +32,7 @@ export component DateTimePicker(
         read_only: read_only,
         labelled_by: &field_label,
     ) as export part root: Skin<Paint> {
-        text &field_label(label, font_weight: 500, selectable: false)
+        text &field_label(label, font_weight: 500)
         flow(dir: .row, wrap: true, gap: $AppTokens.space.sm) {
             DateSegments(view: view.date) {
                 export part { year, month, date_day }

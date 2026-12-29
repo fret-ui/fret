@@ -83,8 +83,8 @@ component Inspector() {
     state pinned: Bool = false
     col(w: 1fr, h: 1fr, gap: 12dp, pad: 8dp, bg: $studio::StudioTokens.surface.panel) {
         row(w: 1fr, align_y: .center, gap: 8dp) {
-            icon($Icons.sliders, size: 16dp, hit: .none, a11y: .decorative)
-            text("Inspector", font_weight: 600, selectable: false)
+            icon($Icons.sliders, size: 16dp, a11y: .decorative)
+            text("Inspector", font_weight: 600)
         }
         studio::InspectorSectionRoot(label: "Transform") {
             fill trigger {
@@ -215,13 +215,12 @@ component Viewport(show_orbits: Bool) {
             bg: $studio::StudioTokens.keyframe.keyed,
             radius: $studio::StudioTokens.radius.pill,
         ) {}
-        text("Top orthographic", anchor: .top_start, pad: 16dp, selectable: false)
+        text("Top orthographic", anchor: .top_start, pad: 16dp)
         text(
             "Camera 01    /    50 mm",
             anchor: .bottom_start,
             pad: 16dp,
             color: $studio::StudioTokens.text.secondary,
-            selectable: false,
         )
     }
 }
@@ -278,7 +277,6 @@ export component Story() {
                     "Orbital study    /    Scene 04",
                     pad_start: 24dp,
                     color: $studio::StudioTokens.text.secondary,
-                    selectable: false,
                 )
             }
             row(w: 1fr, h: 1fr, gap: 1px, bg: $studio::StudioTokens.border.separator) {
@@ -418,7 +416,6 @@ export component Story() {
                                                         ),
                                                         color: $studio::StudioTokens.high_contrast ? $studio::StudioTokens.text.secondary : $studio::StudioTokens.text.muted,
                                                         font_numeric: .tabular,
-                                                        selectable: false,
                                                     )
                                                 }
                                                 studio::TreeOutlinerAccessories(pad_end: 6dp) {
@@ -426,7 +423,6 @@ export component Story() {
                                                         $Icons.eye,
                                                         size: 14dp,
                                                         color: $studio::StudioTokens.text.secondary,
-                                                        hit: .none,
                                                         a11y: .decorative,
                                                     )
                                                 }
@@ -496,7 +492,7 @@ export component Story() {
                         fill tools {
                             studio::DockTabBarTools() {
                                 if confirm_close {
-                                    text("Discard material changes?", selectable: false)
+                                    text("Discard material changes?")
                                     studio::IconButton(
                                         label: "Discard and close",
                                         icon: $Icons.check,
@@ -574,12 +570,8 @@ export component Story() {
                 border_top_width: 1px,
                 border_color: $studio::StudioTokens.border.separator,
             ) {
-                text(notice, w: 1fr, truncate: true, selectable: false)
-                text(
-                    "9 objects     /     24 fps     /     1920 × 1080",
-                    direction: .ltr,
-                    selectable: false,
-                )
+                text(notice, w: 1fr, truncate: true)
+                text("9 objects     /     24 fps     /     1920 × 1080", direction: .ltr)
             }
         }
     }

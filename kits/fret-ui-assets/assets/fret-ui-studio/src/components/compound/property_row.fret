@@ -88,7 +88,6 @@ export component PropertyRowLabel(...root: Props<Layout, Paint, A11y>) {
             w: 1fr,
             pad_start: $StudioTokens.space.sm,
             skin: PropertyLabelSkin(modified: modified, disabled: disabled),
-            selectable: false,
         ) as export part studio_property_row_caption: Skin<Paint, Typography>
     }
 }

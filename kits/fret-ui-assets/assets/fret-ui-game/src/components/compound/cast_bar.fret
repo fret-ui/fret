@@ -166,15 +166,8 @@ export(package) component CastBarFlow(
 
 export component CastBarIcon(glyph: String = "◆", ...root: Props<Layout, Paint, Typography>) {
     consume cast_ink as ink
-    text(
-        glyph,
-        font_family: $HudSymbols.font,
-        color: ink,
-        selectable: false,
-        a11y: .decorative,
-        hit: .none,
-        ...root,
-    ) as export part game_cast_bar_icon: Skin<Paint, Typography>
+    text(glyph, font_family: $HudSymbols.font, color: ink, a11y: .decorative, hit: .none, ...root)
+        as export part game_cast_bar_icon: Skin<Paint, Typography>
 }
 
 /// Supply preformatted time at display cadence, independently of progress.
@@ -196,18 +189,11 @@ export component CastBarLabel(
             line_height: inline_track ? 1.0x : 1.2x
         }
         slot icon {}
-        text(spell, w: 1fr, truncate: true, font_weight: 700, selectable: false)
+        text(spell, w: 1fr, truncate: true, font_weight: 700)
         if casting && remaining != "" {
-            text(
-                remaining,
-                color: ink,
-                direction: .ltr,
-                font_numeric: .tabular,
-                truncate: true,
-                selectable: false,
-            )
+            text(remaining, color: ink, direction: .ltr, font_numeric: .tabular, truncate: true)
         } else if show_status {
-            text(description, color: ink, aria_live: casting ? .off : .polite, selectable: false) {
+            text(description, color: ink, aria_live: casting ? .off : .polite) {
                 when compact {
                     w: clamp(0dp, .fit, 60%)
                     truncate: true

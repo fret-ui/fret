@@ -1449,3 +1449,56 @@ component Main() { Field() { fill editor(label: item) { text(item) } } }
         | R::PartExport => panic!("unexpected payload kind"),
     }
 }
+
+#[test]
+fn handle_pseudo_state_outputs_accept_all_canonical_states_and_reject_unknown() {
+    let catalog = standard_descriptor_catalog();
+    let scope = TagScope::default();
+    let valid_source = r#"@fret(1)
+export component Demo() {
+    row &host() {
+        frame {
+            when &host.checked || &host.focus_visible || &host.pressed || &host.dragging || &host.focus_within {
+                opacity: 1
+            }
+        }
+    }
+}
+"#;
+    let valid_index = DocumentIndex::new("valid.fret", valid_source);
+    let valid_diags = source_diagnostics(&valid_index, &catalog, &scope);
+    assert!(
+        valid_diags.is_empty(),
+        "expected no diagnostics for canonical handle pseudo-states, got {valid_diags:?}"
+    );
+
+    for &(state, _) in &fret_data::schema::VISUAL_PROJECTION_STATES {
+        let src = format!(
+            "@fret(1)\nexport component Demo() {{\n    row &host() {{\n        frame {{\n            when &host.{state} {{ opacity: 1 }}\n        }}\n    }}\n}}\n"
+        );
+        let index = DocumentIndex::new("state.fret", &src);
+        let diags = source_diagnostics(&index, &catalog, &scope);
+        assert!(
+            diags.is_empty(),
+            "expected no diagnostics for &host.{state}, got {diags:?}"
+        );
+    }
+
+    let invalid_source = r#"@fret(1)
+export component Demo() {
+    row &host() {
+        frame {
+            when &host.does_not_exist { opacity: 1 }
+        }
+    }
+}
+"#;
+    let invalid_index = DocumentIndex::new("invalid.fret", invalid_source);
+    let invalid_diags = source_diagnostics(&invalid_index, &catalog, &scope);
+    assert!(
+        invalid_diags
+            .iter()
+            .any(|d| d.code == SourceDiagnosticCode::UnknownOutput),
+        "expected descriptor.unknown-output for &host.does_not_exist, got {invalid_diags:?}"
+    );
+}

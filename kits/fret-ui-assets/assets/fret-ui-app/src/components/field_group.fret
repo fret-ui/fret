@@ -39,7 +39,6 @@ export component FieldGroup(
                     font_weight: 650,
                     role: .heading,
                     overflow_wrap: .anywhere,
-                    selectable: false,
                 ) as export part title: Skin<Paint, Typography>
                 if description != "" {
                     text &group_description(

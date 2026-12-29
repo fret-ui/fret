@@ -28,17 +28,46 @@ pub const fn author_type_name(kind: ValueKind) -> &'static str {
     kind.author_type_name()
 }
 
-/// Core state outputs available to a node's `@visual-from` projection.
-pub const VISUAL_PROJECTION_STATES: [(&str, PseudoState); 8] = [
+/// Canonical pseudo-state names available to `@visual_from`, `&handle.<state>`, and
+/// `state_scope` reads, indexed in exact `PseudoState` / ROM `PseudoStateMask` bit order.
+pub const VISUAL_PROJECTION_STATES: [(&str, PseudoState); 24] = [
     ("hover", PseudoState::HOVERED),
-    ("focus-within", PseudoState::FOCUS_WITHIN),
-    ("focus-visible-within", PseudoState::FOCUS_VISIBLE_WITHIN),
-    ("selected", PseudoState::SELECTED),
-    ("open", PseudoState::OPEN),
-    ("invalid", PseudoState::INVALID),
+    ("pressed", PseudoState::ACTIVE),
+    ("focused", PseudoState::FOCUSED),
+    ("focus_visible", PseudoState::FOCUS_VISIBLE),
     ("disabled", PseudoState::DISABLED),
-    ("active", PseudoState::ACTIVE),
+    ("drop_target", PseudoState::DRAG_OVER),
+    ("checked", PseudoState::CHECKED),
+    ("selected", PseudoState::SELECTED),
+    ("focus_within", PseudoState::FOCUS_WITHIN),
+    ("invalid", PseudoState::INVALID),
+    ("readonly", PseudoState::READ_ONLY),
+    ("indeterminate", PseudoState::INDETERMINATE),
+    ("open", PseudoState::OPEN),
+    ("exiting", PseudoState::EXITING),
+    ("active", PseudoState::ENGAGED),
+    ("focus_visible_within", PseudoState::FOCUS_VISIBLE_WITHIN),
+    ("starting", PseudoState::STARTING),
+    ("ending", PseudoState::ENDING),
+    ("empty", PseudoState::EMPTY),
+    ("placeholder_shown", PseudoState::PLACEHOLDER_SHOWN),
+    ("dragging", PseudoState::DRAGGING),
+    ("resizing", PseudoState::RESIZING),
+    ("first_item", PseudoState::FIRST_ITEM),
+    ("last_item", PseudoState::LAST_ITEM),
 ];
+
+const _: () = {
+    let mut covered = 0u32;
+    let mut i = 0usize;
+    while i < VISUAL_PROJECTION_STATES.len() {
+        let bits = VISUAL_PROJECTION_STATES[i].1.bits();
+        assert!(bits == (1u32 << i));
+        covered |= bits;
+        i += 1;
+    }
+    assert!(covered == PseudoState::all().bits());
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// The runtime value domain expected by an authored property.

@@ -31,12 +31,8 @@ export component Separator(
             a11y: .decorative,
         ) as export part line: Skin<Paint>
         if label != "" {
-            text(
-                label,
-                font_size: $AppTokens.font.size_xs,
-                color: $AppTokens.text.secondary,
-                selectable: false,
-            ) as export part label: Skin<Paint, Typography>
+            text(label, font_size: $AppTokens.font.size_xs, color: $AppTokens.text.secondary)
+                as export part label: Skin<Paint, Typography>
             frame(
                 w: vertical ? 1px : 1fr,
                 h: vertical ? 1fr : 1px,

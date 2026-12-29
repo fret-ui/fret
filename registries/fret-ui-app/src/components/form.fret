@@ -57,7 +57,7 @@ export component Form(
                         a11y_label: reset_label,
                         disabled: disabled,
                     ) @wire(headless::Form::Reset) as export part reset: Skin<Paint, Typography> {
-                        text(reset_label, skin: ButtonInkSkin(variant: .Outline), selectable: false)
+                        text(reset_label, skin: ButtonInkSkin(variant: .Outline))
                             @visual_from(&reset_button, .disabled)
                     }
                 }
@@ -72,7 +72,7 @@ export component Form(
                     )
                         @wire(headless::Form::Trigger)
                         as export part trigger: Skin<Paint, Typography> {
-                        text(submit_label, skin: ButtonInkSkin(variant: .Solid), selectable: false)
+                        text(submit_label, skin: ButtonInkSkin(variant: .Solid))
                             @visual_from(&submit_button, .disabled)
                     }
                 }

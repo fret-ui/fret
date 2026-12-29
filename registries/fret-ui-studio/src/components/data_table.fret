@@ -104,12 +104,11 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
                 $Icons.settings,
                 size: 16dp,
                 color: $StudioTokens.text.secondary,
-                hit: .none,
                 a11y: .decorative,
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }
             }
-            text(labels.title == "" ? t("fret-ui-studio-columns") : labels.title, selectable: false)
+            text(labels.title == "" ? t("fret-ui-studio-columns") : labels.title)
         }
         scroll_view(
             key: "column-picker",
@@ -155,7 +154,7 @@ component ColumnPicker(labels: ColumnLabels, options: List<TableColumnOption>, i
                     ) {
                         on activate => emit self::visibility(option.id, !option.visible)
                     }
-                    text(option.label, w: clamp(4rem, 1fr, 100%), truncate: true, selectable: false)
+                    text(option.label, w: clamp(4rem, 1fr, 100%), truncate: true)
                     row(w: .fit, align_y: .center, gap: $StudioTokens.space.xs) {
                         IconButton(
                             label: (
@@ -223,7 +222,6 @@ component StudioTableCells(item: StudioDataTableRow, wrap_cells: Bool = false) {
             pad_y: wrap_cells ? $StudioTokens.space.xs : 0dp,
             truncate: !wrap_cells,
             overflow_wrap: wrap_cells ? .anywhere : .normal,
-            selectable: false,
             a11y_role: .cell,
         ) as export part cell: Skin<Paint, Typography>
     }
@@ -373,7 +371,6 @@ export component DataTable(
                                 w: flex_fit(0),
                                 truncate: true,
                                 color: $StudioTokens.accent.text,
-                                selectable: false,
                             )
                             IconButton(
                                 label: remove_prefix == null ? t(
@@ -469,7 +466,6 @@ export component DataTable(
                                             font_weight: 600,
                                             skin: TableCellSkin(numeric: column.numeric),
                                             truncate: true,
-                                            selectable: false,
                                         )
                                     }
                                 } else {
@@ -479,7 +475,6 @@ export component DataTable(
                                         font_weight: 600,
                                         skin: TableCellSkin(numeric: column.numeric),
                                         truncate: true,
-                                        selectable: false,
                                     )
                                 }
                             }
@@ -507,14 +502,14 @@ export component DataTable(
                                         ),
                                         hit: .none,
                                         a11y: .decorative,
-                                    ) @visual_from(&resize_divider, .hover, .pressed, .dragging) {
-                                        when .hover {
-                                            w: 2dp
-                                            bg: $StudioTokens.accent.text
-                                        }
-                                        when .pressed || .dragging {
+                                    ) {
+                                        when &resize_divider.pressed || &resize_divider.dragging {
                                             w: 2dp
                                             bg: $StudioTokens.focus.color
+                                        }
+                                        else when &resize_divider.hover {
+                                            w: 2dp
+                                            bg: $StudioTokens.accent.text
                                         }
                                     }
                                 }
@@ -655,11 +650,5 @@ export component DataTable(
 }
 
 component TableStatus(label: String) {
-    text(
-        label,
-        w: 1fr,
-        pad: $StudioTokens.space.md,
-        color: $StudioTokens.text.secondary,
-        selectable: false,
-    )
+    text(label, w: 1fr, pad: $StudioTokens.space.md, color: $StudioTokens.text.secondary)
 }

@@ -7,7 +7,7 @@ skin SplitHandleSkin(vertical: Bool) {
     border_color: $StudioTokens.border.separator
     border_top_width: vertical ? $StudioTokens.border.divider_width : 0px
     border_start_width: vertical ? 0px : $StudioTokens.border.divider_width
-    when .hover && !.disabled {
+    when .hover {
         border_color: $StudioTokens.accent.text
         @transition(
             prop: .border_color,
@@ -15,7 +15,7 @@ skin SplitHandleSkin(vertical: Bool) {
             curve: .ease_out,
         )
     }
-    when (.pressed || .active) && !.disabled {
+    when .pressed || .active {
         border_color: $StudioTokens.focus.color
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }

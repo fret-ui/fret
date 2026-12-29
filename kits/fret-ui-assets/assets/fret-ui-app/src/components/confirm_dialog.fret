@@ -92,7 +92,7 @@ export component AlertDialogTrigger(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -169,7 +169,6 @@ export component AlertDialogTitle(
         w: 100%,
         skin: DialogTitleSkin,
         text_align: dialog_size == .Sm ? .center : .start,
-        selectable: false,
         ...root,
     ) as export part overlay_title: Skin<Paint, Typography>
 }
@@ -232,7 +231,7 @@ export component AlertDialogCancel(
         }
         on click => emit self::cancel()
         slot {
-            text(label, selectable: false)
+            text(label)
         }
     }
 }
@@ -276,7 +275,7 @@ export component AlertDialogAction(
                 on click => emit self::activate()
                 slot prefix
                 slot {
-                    text(label, selectable: false)
+                    text(label)
                 }
                 slot suffix
             }

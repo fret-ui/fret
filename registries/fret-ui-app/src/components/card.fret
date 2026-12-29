@@ -27,7 +27,6 @@ export skin PanelSkin {
 }
 
 skin CardRootSkin(size: CardSize = .Default) {
-    pad_x: 0dp
     pad_y: size == .Sm ? 16dp : 24dp
     gap: size == .Sm ? 16dp : 24dp
     bg: $AppTokens.surface.raised
@@ -103,7 +102,7 @@ export component CardTitle(title: String = "", ...root: Props<Layout, Paint, Typ
     ) as export part card_title: Skin<Paint, Typography> {
         slot {
             if title != "" {
-                text(title, w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere, selectable: false)
+                text(title, w: clamp(0dp, .fit, 100%), overflow_wrap: .anywhere)
             }
         }
     }
@@ -186,7 +185,6 @@ component FrameHeading(
                 font_weight: 600,
                 text_align: .start,
                 overflow_wrap: .anywhere,
-                selectable: false,
             ) as export part title: Skin<Paint, Typography>
         }
         if description != "" {

@@ -117,7 +117,6 @@ export component WorldMarkerPool(
                             x - container.w / 1px / $view.hud_scale / 2.0,
                         ) : 0rad,
                     },
-                    selectable: false,
                     a11y: .decorative,
                 ) as export part glyph: Skin<Paint, Typography, Motion>
                 if caption != "" || distance != "" {
@@ -139,15 +138,10 @@ export component WorldMarkerPool(
                         a11y: .decorative,
                     ) as export part marker_label: Skin<Paint, Typography> {
                         if caption != "" {
-                            text(caption, truncate: true, selectable: false)
+                            text(caption, truncate: true)
                         }
                         if distance != "" {
-                            text(
-                                distance,
-                                direction: .ltr,
-                                font_numeric: .tabular,
-                                selectable: false,
-                            )
+                            text(distance, direction: .ltr, font_numeric: .tabular)
                         }
                     }
                 }

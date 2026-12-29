@@ -97,14 +97,14 @@ export(package) component ToastCard(
         frame(skin: AppControl(coarse: $env.pointer_coarse), a11y_label: action_label)
             @wire(headless::ToastViewport::ToastAction)
             as export part toast_action: Skin<Paint, Typography> {
-            text(action_label, selectable: false)
+            text(action_label)
         }
         frame(
             key: "toast_dismiss",
             skin: CloseButtonSkin(coarse: $env.pointer_coarse),
             a11y_label: dismiss_label,
         ) @wire(headless::ToastViewport::ToastDismiss) as export part toast_dismiss: Skin<Paint> {
-            icon($Icons.close, size: 14dp, anchor: .center, hit: .none, a11y: .decorative)
+            icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
         }
     }
 }
@@ -146,7 +146,7 @@ export component ToastViewport(
             self_align_x: .end,
             a11y_label: expand_label,
         ) @wire(headless::ToastViewport::Trigger) as export part trigger: Skin<Paint, Typography> {
-            text(expand_label, selectable: false)
+            text(expand_label)
         }
         for row_index, slot_index in [4, 3, 2] key row_index {
             ToastCard(
@@ -188,13 +188,8 @@ component ToastPanel(
             }
         }
         col(w: 1fr, gap: $AppTokens.space.xs) as export part content: Skin<Paint, Typography> {
-            text &title(
-                title,
-                color: toast_ink(tone),
-                font_weight: 600,
-                overflow_wrap: .anywhere,
-                selectable: false,
-            ) as export part title: Skin<Paint, Typography>
+            text &title(title, color: toast_ink(tone), font_weight: 600, overflow_wrap: .anywhere)
+                as export part title: Skin<Paint, Typography>
             col &message(w: 100%, gap: $AppTokens.space.xs) {
                 slot body
             }
@@ -209,7 +204,7 @@ component ToastDismiss(label: String) wraps headless::Button {
         @wire(headless::Button::Trigger)
         as export part trigger: Skin<Paint> {
         on click => emit self::dismiss()
-        icon($Icons.close, size: 14dp, anchor: .center, hit: .none, a11y: .decorative)
+        icon($Icons.close, size: 14dp, anchor: .center, a11y: .decorative)
     }
 }
 

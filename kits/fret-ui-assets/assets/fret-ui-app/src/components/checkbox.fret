@@ -27,8 +27,8 @@ export(package) skin ChoiceControlSkin(invalid: Bool = false, coarse: Bool = fal
     when coarse { h: clamp(app_target(coarse, 0dp), .fit, .unbounded) }
     ...InteractiveSurfaceMotionSkin
     when .high_contrast {
-        when .hover && !.disabled { bg: $AppTokens.surface.hover }
-        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+        when .hover { bg: $AppTokens.surface.hover }
+        when .pressed { bg: $AppTokens.surface.pressed }
     }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
     ...FocusSkin(invalid: invalid)
@@ -49,24 +49,24 @@ skin ChoiceMarkSkin(invalid: Bool = false) {
     when !.high_contrast && !.disabled {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
-    when .hover && !.disabled && !.pressed {
-        bg: $AppTokens.surface.hover
+    when .pressed {
+        bg: $AppTokens.surface.pressed
         border_color: $AppTokens.border.focus
     }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
+    else when .hover {
+        bg: $AppTokens.surface.hover
         border_color: $AppTokens.border.focus
     }
     when .checked || .indeterminate {
         bg: brand::solid_selection()
         border_color: brand::solid_selection()
-        when .hover && !.disabled && !.pressed {
-            bg: brand::solid_selection_hover()
-            border_color: brand::solid_selection_hover()
-        }
-        when .pressed && !.disabled {
+        when .pressed {
             bg: brand::solid_selection_active()
             border_color: brand::solid_selection_active()
+        }
+        else when .hover {
+            bg: brand::solid_selection_hover()
+            border_color: brand::solid_selection_hover()
         }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
@@ -86,7 +86,6 @@ export(package) component CheckboxGlyph(mixed: Bool = false, ...root: Props<Pain
         anchor: .center,
         color: brand::solid_selection_ink(),
         opacity: 0.0,
-        hit: .none,
         a11y: .decorative,
         ...root,
     ) as export part glyph: Skin<Paint> {
@@ -131,7 +130,7 @@ export component Checkbox(
                 as export part glyph = glyph: Skin<Paint>
                 @visual_from(&trigger, .indeterminate)
         }
-        text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere, selectable: false)
+        text(label, key: "checkbox_label", w: 1fr, overflow_wrap: .anywhere)
             as export part label: Skin<Paint, Typography>
     }
 }

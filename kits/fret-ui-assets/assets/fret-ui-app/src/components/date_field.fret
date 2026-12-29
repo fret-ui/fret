@@ -72,12 +72,7 @@ export component DateField(
         read_only: read_only,
         labelled_by: &field_label,
     ) as export part root: Skin<Paint> {
-        text &field_label(
-            label,
-            color: $AppTokens.text.primary,
-            font_weight: 500,
-            selectable: false,
-        )
+        text &field_label(label, color: $AppTokens.text.primary, font_weight: 500)
         DateSegments(view: view) {
             export part { year, month, date_day }
         }
@@ -106,12 +101,7 @@ export component DateSegments(
         row &segments(gap: 2dp, align_y: .center) {
             for segment, index in view.segments key segment.key {
                 if index > 0 {
-                    text(
-                        view.separator,
-                        color: $AppTokens.text.muted,
-                        selectable: false,
-                        a11y: .decorative,
-                    )
+                    text(view.separator, color: $AppTokens.text.muted, a11y: .decorative)
                 }
                 match segment.key {
                     "year" => {
@@ -120,7 +110,7 @@ export component DateSegments(
                             a11y_label: year_label,
                             aria_invalid: view.invalid,
                         ) as export part year: Skin<Paint, Typography> {
-                            text(segment.text, selectable: false)
+                            text(segment.text)
                         }
                     }
                     "month" => {
@@ -129,7 +119,7 @@ export component DateSegments(
                             a11y_label: month_label,
                             aria_invalid: view.invalid,
                         ) as export part month: Skin<Paint, Typography> {
-                            text(segment.text, selectable: false)
+                            text(segment.text)
                         }
                     }
                     _ => {
@@ -138,7 +128,7 @@ export component DateSegments(
                             a11y_label: day_label,
                             aria_invalid: view.invalid,
                         ) as export part date_day: Skin<Paint, Typography> {
-                            text(segment.text, selectable: false)
+                            text(segment.text)
                         }
                     }
                 }

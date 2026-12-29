@@ -75,7 +75,6 @@ export component WorkbenchTitlebar(
                 truncate: true,
                 color: $StudioTokens.text.secondary,
                 hit: .none,
-                selectable: false,
             )
         }
         if controls {
@@ -102,7 +101,6 @@ export component WorkbenchTitlebar(
                             $Icons.copy,
                             size: 16dp,
                             color: $StudioTokens.text.primary,
-                            hit: .none,
                             a11y: .decorative,
                         )
                     } else {

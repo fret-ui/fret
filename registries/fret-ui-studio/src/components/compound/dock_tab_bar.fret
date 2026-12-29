@@ -101,10 +101,10 @@ export component DockTabBarTab<K>(
                 phase: .exit,
             ) {
             if pinned {
-                icon($Icons.pin, size: 14dp, hit: .none, a11y: .decorative)
+                icon($Icons.pin, size: 14dp, a11y: .decorative)
             }
             slot {
-                text(label, truncate: true, selectable: false)
+                text(label, truncate: true)
             }
             if dirty || closable {
                 stack(size: closable ? $StudioDensityTokens.density.input : 6dp) {
@@ -126,9 +126,10 @@ export component DockTabBarTab<K>(
                         }
                     }
                     if closable {
-                        stack(size: .fill, display: dirty && !$env.pointer_coarse ? .none : .auto)
-                            @visual_from(&dock_tab, .hover, .focused) {
-                            when .hover || .focused { display: .auto }
+                        stack(size: .fill, display: dirty && !$env.pointer_coarse ? .none : .auto) {
+                            when &dock_tab.hover || &dock_tab.focused || &dock_tab.focus_within {
+                                display: .auto
+                            }
                             slot close {
                                 DockTabBarClose(value: value, label: label, disabled: disabled)
                             }
@@ -170,7 +171,6 @@ export component DockTabBarClose<K>(
             $Icons.close,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
             size: 16dp,
-            hit: .none,
             a11y: .decorative,
         ) as export part studio_dock_tab_bar_close: Skin<Paint>
     }
@@ -253,7 +253,6 @@ export component DockTabBarTools(
                                     tab.label,
                                     w: flex_fit(0),
                                     truncate: true,
-                                    selectable: false,
                                     hit: .none,
                                     a11y: .decorative,
                                 )
@@ -271,8 +270,8 @@ skin ReorderGrip {
     color: $StudioTokens.text.primary
     text_style: $StudioTokens.font.body
     cursor: .grab
-    when .hover && !.disabled { bg: $StudioTokens.accent.subtle }
-    when (.pressed || .dragging) && !.disabled {
+    when .hover { bg: $StudioTokens.accent.subtle }
+    when .pressed || .dragging {
         bg: $StudioTokens.accent.primary;
         color: $StudioTokens.text.on_accent;
         cursor: .grabbing

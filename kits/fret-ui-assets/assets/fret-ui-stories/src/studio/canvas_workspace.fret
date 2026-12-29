@@ -140,7 +140,7 @@ component CanvasWorkspace() {
                     )
                     col(skin: GraphNodeSkin, offset_x: 20dp) {
                         row(skin: GraphTitleSkin) {
-                            text("Image Texture", w: 1fr, selectable: false)
+                            text("Image Texture", w: 1fr)
                         }
                         row(
                             w: 100%,
@@ -148,7 +148,7 @@ component CanvasWorkspace() {
                             align_x: .end,
                             color: $StudioTokens.axis.z.ink,
                         ) {
-                            text("Color  ●", selectable: false)
+                            text("Color  ●")
                         }
                     }
                     col(
@@ -157,10 +157,10 @@ component CanvasWorkspace() {
                         border_color: $StudioTokens.accent.text,
                     ) {
                         row(skin: GraphTitleSkin) {
-                            text("Material Output", w: 1fr, selectable: false)
+                            text("Material Output", w: 1fr)
                         }
                         row(w: 100%, skin: GraphCaptionSkin, color: $StudioTokens.axis.z.ink) {
-                            text("●  Surface", selectable: false)
+                            text("●  Surface")
                         }
                     }
                     if minimap {

@@ -74,11 +74,11 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
-    when !.disabled && !.focus_visible && !.high_contrast {
+    when !.focus_visible && !.high_contrast {
         box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }]
     }
     @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
-    when .hover && !.disabled && !.pressed && !.focus_visible {
+    when .hover && !.pressed && !.focus_visible {
         bg: $AppTokens.surface.hover
         border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
         when .high_contrast && !invalid && !.invalid { border_color: $AppTokens.border.strong }
@@ -88,13 +88,13 @@ export skin SelectTriggerSkin(invalid: Bool = false) {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
-    when .pressed && !.disabled && !.readonly {
+    when .pressed && !.readonly {
         bg: $AppTokens.surface.pressed
         when !invalid && !.invalid { border_color: $AppTokens.border.strong }
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
         box_shadow: null
     }
-    when .focus_visible && !.disabled {
+    when .focus_visible {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
         border_color: $AppTokens.focus.edge_color
         outline: {
@@ -137,15 +137,15 @@ export(package) skin OptionSkin {
     color: $AppTokens.text.primary
     font_size: $AppTokens.font.size_md
     line_height: 1.4x
-    when .active && !.disabled { bg: $AppTokens.surface.elevated }
+    when .active { bg: $AppTokens.surface.elevated }
     when .high_contrast {
         when .selected && !.pressed { bg: $AppTokens.accent.selection_subtle }
-        when .active && !.disabled {
+        when .active {
             border_color: $AppTokens.border.strong
             border_start_color: brand::solid_selection()
         }
     }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .pressed { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }
 
@@ -182,7 +182,7 @@ export component SelectValue(
     placeholder: String = t("fret-ui-app-choose-option"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Select::ValueLabel {
-    text(placeholder, key: "select_value", w: 1fr, truncate: true, selectable: false, ...root)
+    text(placeholder, key: "select_value", w: 1fr, truncate: true, ...root)
         as export part value_label: Skin<Paint, Typography>
 }
 
@@ -280,7 +280,6 @@ export(package) component ChoiceLabel(
         line_height: 1.4x,
         font_weight: 560,
         truncate: true,
-        selectable: false,
         ...root,
     ) as export part group_label: Skin<Paint, Typography>
 }
@@ -294,7 +293,7 @@ export component SelectGroup(
     show_separator: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Select::Group {
-    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
             SelectSeparator() as export part group_separator = group_separator
@@ -319,7 +318,6 @@ export component SelectEmpty(
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_sm,
         role: .status,
-        selectable: false,
         ...root,
     ) as export part empty: Skin<Paint, Typography>
 }
@@ -400,7 +398,6 @@ export(package) component ChoiceRow<K>(
                                 truncate: !variable_height,
                                 overflow_wrap: variable_height ? .anywhere : .normal,
                                 max_lines: variable_height ? 3 : 1,
-                                selectable: false,
                                 a11y: .decorative,
                             ) @visual_from(&option, .disabled) {
                                 when .disabled { color: $AppTokens.text.disabled }
@@ -416,7 +413,6 @@ export(package) component ChoiceRow<K>(
             size: 16dp,
             color: $AppTokens.accent.selection_mark,
             opacity: 0.0,
-            hit: .none,
             a11y: .decorative,
         ) @visual_from(&option, .selected, .disabled) {
             when .selected { opacity: 1.0 };
@@ -432,7 +428,6 @@ export(package) component ChoiceCaption(label: String, variable_height: Bool = f
         w: 100%,
         truncate: !variable_height,
         overflow_wrap: variable_height ? .anywhere : .normal,
-        selectable: false,
         a11y: .decorative,
     ) as export part option_label: Skin<Paint, Typography>
 }

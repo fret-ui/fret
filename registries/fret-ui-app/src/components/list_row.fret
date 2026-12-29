@@ -16,14 +16,14 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
     text_style: $AppTokens.font.body
     color: $AppTokens.text.primary
     text_align: .start
-    when .hover && !.pressed && !.disabled && !disabled && !selected && !.selected {
+    when .hover && !.pressed && !disabled && !selected && !.selected {
         bg: $AppTokens.surface.hover
     }
     when selected || .selected {
         bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection_mark
     }
-    when .pressed && !.disabled && !disabled { bg: $AppTokens.surface.pressed }
+    when .pressed && !disabled { bg: $AppTokens.surface.pressed }
     when disabled || .disabled {
         color: $AppTokens.text.disabled
         when .high_contrast { border_color: $AppTokens.text.primary; border_style: .dashed }
@@ -33,14 +33,8 @@ skin ListRowSkin(selected: Bool, disabled: Bool) {
 
 component ListRowText(title: String, subtitle: String, disabled: Bool) {
     col(w: 1fr, gap: $AppTokens.space.xs, a11y: .decorative, hit: .none) {
-        text(
-            title,
-            w: 100%,
-            font_weight: 550,
-            overflow_wrap: .anywhere,
-            selectable: false,
-            hit: .none,
-        ) as export part title: Skin<Paint, Typography>
+        text(title, w: 100%, font_weight: 550, overflow_wrap: .anywhere, hit: .none)
+            as export part title: Skin<Paint, Typography>
         if subtitle != "" {
             text(
                 subtitle,
@@ -48,7 +42,6 @@ component ListRowText(title: String, subtitle: String, disabled: Bool) {
                 color: disabled ? $AppTokens.text.disabled : $AppTokens.text.secondary,
                 font_size: $AppTokens.font.size_sm,
                 overflow_wrap: .anywhere,
-                selectable: false,
                 hit: .none,
             ) as export part subtitle: Skin<Paint, Typography>
         }
@@ -114,7 +107,7 @@ export component ListRow(
         when item_key != null {
             skin: ListRowSkin(selected: selected ?? false, disabled: disabled)
             hit: .opaque
-            when .active && !.disabled {
+            when .active {
                 box_shadow: { inset: true, spread: 2px, color: $AppTokens.border.strong }
             }
         }

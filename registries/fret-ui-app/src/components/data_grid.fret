@@ -141,7 +141,7 @@ export component DataGrid(
                     on select(keys) => emit self::select_multiple(keys)
                     if empty {
                         slot empty {
-                            text(empty_label, color: $AppTokens.text.secondary, selectable: false)
+                            text(empty_label, color: $AppTokens.text.secondary)
                                 as export part empty: Skin<Paint, Typography>
                         }
                     }
@@ -169,7 +169,7 @@ export component DataGrid(
                     on select(value) => emit self::select(value)
                     if empty {
                         slot empty {
-                            text(empty_label, color: $AppTokens.text.secondary, selectable: false)
+                            text(empty_label, color: $AppTokens.text.secondary)
                                 as export part empty: Skin<Paint, Typography>
                         }
                     }

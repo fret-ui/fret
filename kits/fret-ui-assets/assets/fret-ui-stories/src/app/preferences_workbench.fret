@@ -154,7 +154,6 @@ export component PreferencesWorkbench() {
                     w: 100%,
                     role: .status,
                     overflow_wrap: .anywhere,
-                    selectable: false,
                 )
             }
             fill primary {

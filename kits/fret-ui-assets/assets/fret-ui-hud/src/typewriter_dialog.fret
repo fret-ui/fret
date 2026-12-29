@@ -53,9 +53,9 @@ export component TypewriterDialog(
         on complete => emit self::complete()
         on advance => emit self::advance()
         if speaker != "" {
-            text(speaker, color: $GameTokens.accent, font_weight: 700, selectable: false)
+            text(speaker, color: $GameTokens.accent, font_weight: 700)
         }
-        text(line, w: .fill, overflow_wrap: .anywhere, selectable: false)
+        text(line, w: .fill, overflow_wrap: .anywhere)
             @wire(headless::Typewriter::Text)
             as export part text: Skin<Paint, Typography>
         row &advance(
@@ -67,12 +67,10 @@ export component TypewriterDialog(
             @wire(headless::Typewriter::Advance)
             as export part advance: Skin<Paint, Typography, Motion> {
             if revealing == null {
-                text(skip_label, selectable: false, a11y: .decorative)
-                    @wire(headless::Typewriter::SkipLabel)
-                text(advance_label, selectable: false, a11y: .decorative)
-                    @wire(headless::Typewriter::ContinueLabel)
+                text(skip_label, a11y: .decorative) @wire(headless::Typewriter::SkipLabel)
+                text(advance_label, a11y: .decorative) @wire(headless::Typewriter::ContinueLabel)
             } else {
-                text(prompt, selectable: false, a11y: .decorative)
+                text(prompt, a11y: .decorative)
             }
         }
     }

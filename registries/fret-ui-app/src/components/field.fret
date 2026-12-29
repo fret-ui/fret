@@ -53,11 +53,11 @@ export skin FieldSkin(invalid: Bool = false) {
     bg: $AppTokens.surface.input
     bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
     border: { width: 1px, color: $AppTokens.border.input }
-    when !.disabled && !.focused && !.high_contrast {
+    when !.focused && !.high_contrast {
         box_shadow: [{ offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }]
     }
     @transition(prop: .border_color, duration: $AppTokens.motion.border, curve: .ease_out)
-    when .hover && !.disabled && !.focused {
+    when .hover && !.focused {
         border_color: mix_color($AppTokens.border.input, $AppTokens.border.strong, 0.25)
         when .high_contrast { border_color: $AppTokens.border.strong }
     }
@@ -66,7 +66,7 @@ export skin FieldSkin(invalid: Bool = false) {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
     }
     when .readonly { bg: mix_color($AppTokens.surface.input, $AppTokens.surface.hover, 0.65) }
-    when .focused && !.disabled {
+    when .focused {
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
         border_color: $AppTokens.focus.edge_color
         outline: {
@@ -133,13 +133,7 @@ export component Field(
             when replace_hint || description == "" { described_by: &field_error }
         }
         if label != "" {
-            text &field_label(
-                label,
-                key: "field_label",
-                font_weight: 500,
-                overflow_wrap: .anywhere,
-                selectable: false,
-            )
+            text &field_label(label, key: "field_label", font_weight: 500, overflow_wrap: .anywhere)
                 @wire(headless::Field::Label)
                 as export part label: Skin<Paint, Typography>
                 @visual_from(&field, .invalid, .disabled) {
@@ -280,11 +274,11 @@ export component FieldLabel(
     ) as export part label: Skin<Paint, Typography> {
         slot {
             if label != "" {
-                text(label, overflow_wrap: .anywhere, selectable: false, a11y: .decorative)
+                text(label, overflow_wrap: .anywhere, a11y: .decorative)
             }
         }
         if required {
-            text("*", color: $AppTokens.status.danger_ink, selectable: false, a11y: .decorative)
+            text("*", color: $AppTokens.status.danger_ink, a11y: .decorative)
         }
     }
 }
@@ -396,12 +390,8 @@ export component FieldSeparator(
             as export part line: Skin<Paint>
         slot {
             if label != "" {
-                text(
-                    label,
-                    color: $AppTokens.text.muted,
-                    font_size: $AppTokens.font.size_xs,
-                    selectable: false,
-                ) as export part separator_label: Skin<Paint, Typography>
+                text(label, color: $AppTokens.text.muted, font_size: $AppTokens.font.size_xs)
+                    as export part separator_label: Skin<Paint, Typography>
             }
         }
         frame(w: 1fr, h: 1px, bg: $AppTokens.border.subtle, a11y: .decorative)
@@ -443,12 +433,8 @@ export component InputGroup(
         ) {
             slot prefix {
                 if prefix_text != "" {
-                    text(
-                        prefix_text,
-                        truncate: true,
-                        color: $AppTokens.text.secondary,
-                        selectable: false,
-                    ) @visual_from(&group_content, .invalid, .readonly, .disabled) {
+                    text(prefix_text, truncate: true, color: $AppTokens.text.secondary)
+                        @visual_from(&group_content, .invalid, .readonly, .disabled) {
                         when .readonly { color: $AppTokens.text.muted }
                         when .invalid { color: $AppTokens.status.danger_ink }
                         when .disabled { color: $AppTokens.text.disabled }
@@ -458,12 +444,8 @@ export component InputGroup(
             slot
             slot suffix {
                 if suffix_text != "" {
-                    text(
-                        suffix_text,
-                        truncate: true,
-                        color: $AppTokens.text.secondary,
-                        selectable: false,
-                    ) @visual_from(&group_content, .invalid, .readonly, .disabled) {
+                    text(suffix_text, truncate: true, color: $AppTokens.text.secondary)
+                        @visual_from(&group_content, .invalid, .readonly, .disabled) {
                         when .readonly { color: $AppTokens.text.muted }
                         when .invalid { color: $AppTokens.status.danger_ink }
                         when .disabled { color: $AppTokens.text.disabled }
@@ -509,7 +491,7 @@ export component InputGroupText(
     ) as export part addon_text: Skin<Paint, Typography> {
         slot {
             if label != "" {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -540,9 +522,9 @@ export component InputGroupButton(
         fill prefix {
             slot prefix {
                 if let glyph = icon {
-                    Icon(glyph: glyph, size: 14dp, color: null, a11y: .decorative)
+                    Icon(glyph: glyph, size: 14dp, a11y: .decorative)
                 } else if size == .Icon {
-                    Icon(glyph: $Icons.check, size: 14dp, color: null, a11y: .decorative)
+                    Icon(glyph: $Icons.check, size: 14dp, a11y: .decorative)
                 }
             }
         }
@@ -772,14 +754,9 @@ component NumberEditor(
             hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-decrease", args: { label: label }),
         ) @wire(headless::DragNumber::Decrease) as export part decrease: Skin<Paint> {
-            icon(
-                $Icons.minus,
-                size: 16dp,
-                hit: .none,
-                a11y: .decorative,
-                color: $AppTokens.text.secondary,
-            ) @visual_from(&decrease, .hover, .pressed, .disabled) {
-                when (.hover || .pressed) && !.disabled { color: $AppTokens.text.primary }
+            icon($Icons.minus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
+                @visual_from(&decrease, .hover, .pressed, .disabled) {
+                when .hover || .pressed { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -793,7 +770,6 @@ component NumberEditor(
             direction: .ltr,
             autofocus: autofocus,
             a11y_label: label,
-            selectable: false,
             hit: .opaque,
         ) @wire(headless::DragNumber::Input) as export part input: Skin<Paint, Typography> {
             when invalid { aria_invalid: true }
@@ -804,14 +780,9 @@ component NumberEditor(
             hit: .opaque,
             a11y_label: t("fret-ui-app-number-field-increase", args: { label: label }),
         ) @wire(headless::DragNumber::Increase) as export part increase: Skin<Paint> {
-            icon(
-                $Icons.plus,
-                size: 16dp,
-                hit: .none,
-                a11y: .decorative,
-                color: $AppTokens.text.secondary,
-            ) @visual_from(&increase, .hover, .pressed, .disabled) {
-                when (.hover || .pressed) && !.disabled { color: $AppTokens.text.primary }
+            icon($Icons.plus, size: 16dp, a11y: .decorative, color: $AppTokens.text.secondary)
+                @visual_from(&increase, .hover, .pressed, .disabled) {
+                when .hover || .pressed { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }
@@ -829,17 +800,17 @@ skin NumberStepSkin(coarse: Bool) {
     color: $AppTokens.text.secondary
     cursor: .pointer
     ...InstantPressMotionSkin
-    when .hover && !.disabled && !.pressed {
-        bg: $AppTokens.surface.hover
-        border_color: $AppTokens.border.subtle
-        when .high_contrast { border_color: $AppTokens.border.strong }
-    }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $AppTokens.surface.pressed
         border_color: $AppTokens.border.strong
         when !.high_contrast {
             box_shadow: { offset_y: 1dp, inset: true, color: $AppTokens.shadow.control_key }
         }
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.subtle
+        when .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .disabled { color: $AppTokens.text.disabled; cursor: .auto }
 }

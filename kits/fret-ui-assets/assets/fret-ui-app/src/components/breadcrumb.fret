@@ -87,8 +87,8 @@ export component BreadcrumbLink(
         ...root,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
         @transition(prop: .color, duration: $AppTokens.motion.normal, curve: .ease_out)
-        when .hover && !.disabled { color: $AppTokens.text.primary }
-        when .pressed && !.disabled {
+        when .hover { color: $AppTokens.text.primary }
+        when .pressed {
             color: $AppTokens.text.primary;
             @transition(prop: .color, duration: 0ms, curve: .linear)
         }
@@ -96,7 +96,7 @@ export component BreadcrumbLink(
         on press => emit self::activate()
         slot {
             if label != "" {
-                text(label, w: clamp(0dp, .fit, 1fr), truncate: true, selectable: false)
+                text(label, w: clamp(0dp, .fit, 1fr), truncate: true)
             }
         }
     }
@@ -117,7 +117,7 @@ export component BreadcrumbPage(
     ) as export part current: Skin<Paint, Typography> {
         slot {
             if label != "" {
-                text(label, w: clamp(0dp, .fit, 1fr), truncate: true, selectable: false)
+                text(label, w: clamp(0dp, .fit, 1fr), truncate: true)
             }
         }
     }
@@ -138,7 +138,6 @@ export component BreadcrumbSeparator(...root: Props<Layout, Paint, Typography, A
                 size: 14dp,
                 color: $AppTokens.text.muted,
                 mirror_rtl: true,
-                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -197,7 +196,6 @@ export component Breadcrumb(
                             size: 14dp,
                             color: $AppTokens.text.muted,
                             mirror_rtl: true,
-                            hit: .none,
                             a11y: .decorative,
                         )
                     }
@@ -209,7 +207,6 @@ export component Breadcrumb(
                             aria_current: .page,
                             w: clamp(0dp, .fit, 1fr),
                             truncate: true,
-                            selectable: false,
                         ) as export part current: Skin<Paint, Typography>
                     } else if interactive {
                         BreadcrumbLink(label: item.label, disabled: item.disabled)
@@ -220,7 +217,6 @@ export component Breadcrumb(
                         text(
                             item.label,
                             color: $AppTokens.text.muted,
-                            selectable: false,
                             w: clamp(0dp, .fit, 1fr),
                             truncate: true,
                         ) as export part segment: Skin<Paint, Typography>

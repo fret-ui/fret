@@ -47,15 +47,13 @@ skin ToggleSkin(invalid: Bool = false) {
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 1px, color: #00000000 }
-    when .hover && !.disabled && !.checked { bg: $AppTokens.surface.hover }
+    when .hover && !.checked { bg: $AppTokens.surface.hover }
     when .checked {
         bg: $AppTokens.surface.elevated
-        when .hover && !.disabled {
-            bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.4)
-        }
+        when .hover { bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.4) }
     }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
-    when .focus_visible && !.disabled { z_index: 10; border_color: $AppTokens.focus.edge_color }
+    when .pressed { bg: $AppTokens.surface.pressed }
+    when .focus_visible { z_index: 10; border_color: $AppTokens.focus.edge_color }
     when .high_contrast {
         when !.focus_visible && !invalid && !.invalid { border_color: $AppTokens.border.default }
         when .checked {
@@ -104,11 +102,11 @@ export component Toggle(
         on change(value: next) => emit self::change(next)
         slot prefix {
             if size == .Icon {
-                text(label, selectable: false)
+                text(label)
             }
         }
         if size != .Icon {
-            text(label, selectable: false) as export part caption: Skin<Paint, Typography>
+            text(label) as export part caption: Skin<Paint, Typography>
         }
         slot suffix
     }
@@ -185,30 +183,28 @@ skin ToggleGroupItemSkin(variant: ToggleVariant) {
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 1px, color: variant == .Outline ? $AppTokens.border.input : #00000000 }
-    when .hover && !.disabled && !.checked && !.pressed {
-        bg: $AppTokens.surface.hover
-        when variant == .Outline { border_color: $AppTokens.border.strong }
-    }
-    when .checked && !.pressed {
-        z_index: 1
-        bg: $AppTokens.surface.pressed
-        border_color: $AppTokens.border.choice
-        when .hover && !.disabled {
-            bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.14)
-        }
-    }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $AppTokens.surface.pressed
         when .checked { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24) }
         box_shadow: null
     }
-    when .focus_visible && !.disabled {
+    else when .checked {
+        z_index: 1
+        bg: $AppTokens.surface.pressed
+        border_color: $AppTokens.border.choice
+        when .hover { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.14) }
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        when variant == .Outline { border_color: $AppTokens.border.strong }
+    }
+    when .focus_visible {
         z_index: 10
         border_color: $AppTokens.focus.edge_color
     }
     when .high_contrast {
         border: { width: 1px, color: $AppTokens.border.default }
-        when .checked && !.pressed && !.disabled {
+        when .checked && !.pressed {
             bg: brand::solid_primary()
             color: brand::solid_ink()
             border_color: brand::solid_primary()
@@ -217,7 +213,7 @@ skin ToggleGroupItemSkin(variant: ToggleVariant) {
         when .checked && .disabled {
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         }
-        when .pressed && !.disabled {
+        when .pressed {
             bg: $AppTokens.surface.pressed
             color: $AppTokens.text.primary
             border_color: $AppTokens.border.strong
@@ -240,22 +236,20 @@ skin ToggleGroupJoinedItemSkin {
     color: $AppTokens.text.primary
     bg: #00000000
     border: { width: 0px, color: #00000000 }
-    when .hover && !.disabled && !.checked && !.pressed { bg: $AppTokens.surface.hover }
-    when .checked && !.pressed {
-        z_index: 1
-        bg: $AppTokens.surface.pressed
-        when .hover && !.disabled {
-            bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.14)
-        }
-    }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $AppTokens.surface.pressed
         when .checked { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.24) }
         box_shadow: null
     }
-    when .focus_visible && !.disabled { z_index: 10 }
+    else when .checked {
+        z_index: 1
+        bg: $AppTokens.surface.pressed
+        when .hover { bg: mix_color($AppTokens.surface.pressed, $AppTokens.border.strong, 0.14) }
+    }
+    else when .hover { bg: $AppTokens.surface.hover }
+    when .focus_visible { z_index: 10 }
     when .high_contrast {
-        when .checked && !.pressed && !.disabled {
+        when .checked && !.pressed {
             bg: brand::solid_primary()
             color: brand::solid_ink()
             when .hover { bg: brand::solid_hover() }
@@ -263,7 +257,7 @@ skin ToggleGroupJoinedItemSkin {
         when .checked && .disabled {
             box_shadow: { color: $AppTokens.accent.selection_mark, spread: 2px, inset: true }
         }
-        when .pressed && !.disabled {
+        when .pressed {
             bg: $AppTokens.surface.pressed
             color: $AppTokens.text.primary
             box_shadow: null
@@ -396,7 +390,7 @@ export component ToggleGroupItem<K>(
                 border_top_color: contrast ? $AppTokens.border.default : $AppTokens.border.input
                 margin_top: -1px
             }
-            when .focus_visible && !.disabled {
+            when .focus_visible {
                 z_index: 10
                 outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
             }
@@ -404,7 +398,7 @@ export component ToggleGroupItem<K>(
         slot {
             if !attached {
                 if let title = label {
-                    text(title, selectable: false)
+                    text(title)
                 }
             }
         }

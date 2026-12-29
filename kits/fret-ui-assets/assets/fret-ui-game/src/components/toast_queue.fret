@@ -81,12 +81,7 @@ export component ToastQueue(
                     HudLabel(label: category, color: ink)
                     HudLabel(label: notice.title, font_weight: 700)
                     if notice.detail != "" {
-                        text(
-                            notice.detail,
-                            color: $GameTokens.muted,
-                            overflow_wrap: .anywhere,
-                            selectable: false,
-                        )
+                        text(notice.detail, color: $GameTokens.muted, overflow_wrap: .anywhere)
                     }
                 }
             }

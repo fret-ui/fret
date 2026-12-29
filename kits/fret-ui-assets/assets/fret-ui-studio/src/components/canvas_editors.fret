@@ -12,8 +12,8 @@ import { ScrubNumber } from "./scrub_number.fret"
 skin GradientStopButtonSkin {
     border: { width: 1px, color: $StudioTokens.text.secondary }
     radius: $StudioTokens.radius.xs
-    when .hover && !.disabled { border_color: $StudioTokens.picker.marker_light }
-    when .pressed && !.disabled {
+    when .hover { border_color: $StudioTokens.picker.marker_light }
+    when .pressed {
         border_color: $StudioTokens.picker.marker_dark
         outline: { width: 1px, offset: -3px, color: $StudioTokens.picker.marker_light }
     }
@@ -91,7 +91,6 @@ component CanvasModeButton(label: String, selected: Bool, disabled: Bool) wraps 
             label,
             font_size: $StudioTokens.font.size_sm,
             color: disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-            selectable: false,
         )
     }
 }
@@ -146,7 +145,6 @@ export component CanvasEditors(
                     w: 1fr,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                     truncate: true,
-                    selectable: false,
                 )
                 if show_controls && zoom != 1.0 {
                     text(
@@ -156,7 +154,6 @@ export component CanvasEditors(
                         font_numeric: .tabular,
                         direction: .ltr,
                         color: $StudioTokens.text.secondary,
-                        selectable: false,
                     )
                 }
             }
@@ -226,7 +223,6 @@ export component CanvasEditors(
                                 font_numeric: .tabular,
                                 direction: .ltr,
                                 color: $StudioTokens.text.secondary,
-                                selectable: false,
                             )
                         }
                     }
@@ -257,7 +253,6 @@ export component CanvasEditors(
                     w: 1fr,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                     truncate: true,
-                    selectable: false,
                 )
             }
             if show_controls {
@@ -473,7 +468,7 @@ export component BezierCurve(
     event lock(id: u64, linked: Bool)
     col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
         flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
-            text(label, font_weight: 600, selectable: false)
+            text(label, font_weight: 600)
             if let active = view.active {
                 CanvasModeButton(
                     label: active.linked ? t("fret-ui-studio-linked") : t(
@@ -521,7 +516,6 @@ export component BezierCurve(
                     h: 100%,
                     stroke_width: 1dp,
                     color: $StudioTokens.border.separator,
-                    hit: .none,
                     a11y: .decorative,
                 )
                 if view.guides != "" {
@@ -532,7 +526,6 @@ export component BezierCurve(
                         h: 100%,
                         stroke_width: 1dp,
                         color: $StudioTokens.text.secondary,
-                        hit: .none,
                         a11y: .decorative,
                     )
                 }
@@ -544,7 +537,6 @@ export component BezierCurve(
                         h: 100%,
                         stroke_width: 2dp,
                         color: $StudioTokens.accent.text,
-                        hit: .none,
                         a11y: .decorative,
                     ) as export part curve: Skin<Paint>
                 }
@@ -595,7 +587,7 @@ export component GradientRamp(
     event delete_stop(id: u64)
     col(skin: EditorSurface, ...root, a11y_label: label) as export part editor: Skin<Paint> {
         flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
-            text(label, font_weight: 600, selectable: false)
+            text(label, font_weight: 600)
             IconButton(label: t("fret-ui-studio-add-stop"), icon: $Icons.plus, disabled: disabled) {
                 on activate => emit self::add_stop()
             }

@@ -86,21 +86,13 @@ export component NodeGraph(
             border_bottom_width: $StudioTokens.border.divider_width,
             border_bottom_color: $StudioTokens.border.separator,
         ) as export part toolbar: Skin<Paint> {
-            text(
-                title,
-                w: 1fr,
-                font_weight: 600,
-                truncate: true,
-                color: $StudioTokens.text.primary,
-                selectable: false,
-            )
+            text(title, w: 1fr, font_weight: 600, truncate: true, color: $StudioTokens.text.primary)
             text(
                 f"{projection.zoom * 100.0:.0}%",
                 direction: .ltr,
                 font_family: $StudioTokens.font.mono,
                 font_numeric: .tabular,
                 color: $StudioTokens.text.secondary,
-                selectable: false,
             ) as export part zoom: Skin<Paint, Typography>
             text(
                 match projection.lod {
@@ -109,7 +101,6 @@ export component NodeGraph(
                     _ => t("fret-ui-studio-full"),
                 },
                 color: $StudioTokens.text.secondary,
-                selectable: false,
             )
             text(
                 t("fret-ui-studio-selection", args: { count: projection.selection_count }),
@@ -117,7 +108,6 @@ export component NodeGraph(
                 direction: .ltr,
                 font_family: $StudioTokens.font.mono,
                 font_numeric: .tabular,
-                selectable: false,
             )
             if show_minimap_toggle {
                 ToggleButton(

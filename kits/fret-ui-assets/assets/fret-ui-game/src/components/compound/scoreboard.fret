@@ -206,7 +206,6 @@ export component ScoreboardCell(
         text_align: column == .Callsign ? .start : .end,
         overflow_wrap: .anywhere,
         truncate: !header && column == .Callsign,
-        selectable: false,
         ...root,
     ) as export part game_scoreboard_cell: Skin<Paint, Typography> {
         when !header && column == .Callsign { max_lines: 1 }

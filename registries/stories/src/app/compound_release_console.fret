@@ -55,7 +55,6 @@ export component Story() {
                                 font_weight: 600,
                                 pad_start: $app::AppTokens.space.sm,
                                 truncate: true,
-                                selectable: false,
                             )
                         }
                         app::SidebarTrigger(key: "release_console_sidebar_toggle") {
@@ -116,7 +115,6 @@ export component Story() {
                                 w: 1fr,
                                 font_size: $app::AppTokens.font.size_xs,
                                 truncate: true,
-                                selectable: false,
                             )
                         }
                     }
@@ -384,7 +382,6 @@ export component Story() {
                                         color: $app::AppTokens.text.secondary,
                                         font_size: $app::AppTokens.font.size_xs,
                                         font_numeric: .tabular,
-                                        selectable: false,
                                     )
                                 }
                                 app::Card(title: "Empty State", show_footer: false) {

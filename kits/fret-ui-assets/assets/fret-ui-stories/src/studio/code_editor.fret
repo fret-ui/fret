@@ -216,7 +216,7 @@ export component Story() {
                         }
                     }
                     if !folded {
-                        Source(number: 4, code: "    text(\"Scene navigator\", selectable: false)")
+                        Source(number: 4, code: "    text(\"Scene navigator\")")
                         Source(number: 5, code: "}")
                     }
                     Source(
@@ -244,7 +244,7 @@ export component Story() {
                             }
                             fill {
                                 text(
-                                    f"{source_prefix(tab.caption)}{names[tab.id - 1]}, selectable: false)",
+                                    f"{source_prefix(tab.caption)}{names[tab.id - 1]})",
                                     w: 1fr,
                                     skin: SourceText,
                                     selectable: true,
@@ -296,7 +296,6 @@ export component Story() {
                     font_size: $studio::StudioTokens.font.size_sm,
                     role: .status,
                     a11y_live: .polite,
-                    selectable: false,
                 )
             }
         }

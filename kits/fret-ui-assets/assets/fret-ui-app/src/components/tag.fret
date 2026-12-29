@@ -34,7 +34,7 @@ export component Tag(
         ...root,
     ) as export part root: Skin<Paint, Typography> {
         slot prefix
-        text(label, truncate: true, selectable: false) as export part label: Skin<Paint, Typography>
+        text(label, truncate: true) as export part label: Skin<Paint, Typography>
         slot dismiss
     }
 }

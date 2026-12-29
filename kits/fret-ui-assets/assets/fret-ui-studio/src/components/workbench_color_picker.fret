@@ -82,7 +82,6 @@ export component WorkbenchColorPicker(
                         w: 1fr,
                         truncate: true,
                         color: locked && !open ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                        selectable: false,
                     )
                 }
             }

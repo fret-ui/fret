@@ -63,11 +63,7 @@ export component Story() {
                         app::PopoverAnchor() {
                             row(gap: 8dp, align_y: .center) {
                                 app::Badge(label: "Synced", tone: .Success, dot: true)
-                                text(
-                                    "v2.4.0",
-                                    color: $app::AppTokens.text.secondary,
-                                    selectable: false,
-                                )
+                                text("v2.4.0", color: $app::AppTokens.text.secondary)
                             }
                         }
                         app::PopoverTrigger(label: "Inspect status", variant: .Outline)
@@ -115,7 +111,6 @@ export component Story() {
                                     w: 100%,
                                     color: $app::AppTokens.text.muted,
                                     font_size: $app::AppTokens.font.size_xs,
-                                    selectable: false,
                                 )
                             }
                         }

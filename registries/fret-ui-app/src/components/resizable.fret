@@ -25,11 +25,11 @@ skin ResizableDividerSkin(quiet: Bool) {
     bg: $AppTokens.border.default
     when .high_contrast { bg: $AppTokens.text.secondary }
     when quiet { bg: #00000000 }
-    when .hover && !.disabled {
+    when .hover {
         bg: mix_color($AppTokens.border.default, $AppTokens.border.strong, 0.65)
         when .high_contrast { bg: $AppTokens.text.primary }
     }
-    when .active && !.disabled { bg: brand::solid_primary() }
+    when .active { bg: brand::solid_primary() }
     when .focus_visible {
         bg: $AppTokens.border.focus
         outline: { width: 1px, color: $AppTokens.border.focus }
@@ -41,15 +41,12 @@ skin ResizableGripSkin {
     bg: $AppTokens.surface.raised
     border: { width: 1px, color: $AppTokens.border.default }
     box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_key }
-    when .hover && !.disabled {
-        bg: $AppTokens.surface.hover;
-        border_color: $AppTokens.border.strong
-    }
+    when .hover { bg: $AppTokens.surface.hover; border_color: $AppTokens.border.strong }
     when .high_contrast {
         border_color: $AppTokens.text.secondary
         box_shadow: null
     }
-    when .active && !.disabled {
+    when .active {
         bg: $AppTokens.surface.pressed;
         border_color: brand::solid_primary();
         box_shadow: null

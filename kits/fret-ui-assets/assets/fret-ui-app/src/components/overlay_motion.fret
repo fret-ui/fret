@@ -23,7 +23,7 @@ export(package) fn modal_scrim(high: Bool, reduced: Bool) -> ModalScrim = {
 }
 
 export(package) skin InstantPressMotionSkin {
-    when .pressed && !.disabled {
+    when .pressed {
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
         @transition(prop: .border_color, duration: motion_instant, curve: .linear)
         @transition(prop: .color, duration: motion_instant, curve: .linear)
@@ -50,15 +50,22 @@ export(package) skin OverlaySurfaceSkin {
 // Toast surfaces supply their own status border in every contrast mode.
 export(package) skin ElevatedSurfaceBaseSkin(elevation: OverlayElevation = .Popup) {
     ...OverlaySurfaceSkin
-    when elevation == .Popup {
-        box_shadow: [
-            { offset_y: 4dp, blur: 6dp, spread: -1dp, color: $AppTokens.shadow.popup_key },
-            { offset_y: 2dp, blur: 4dp, spread: -2dp, color: $AppTokens.shadow.popup_ambient },
-        ]
-    }
-    when elevation == .Modal {
-        radius: radii::radius_xl()
-        box_shadow: { offset_y: 2dp, blur: 6dp, spread: -2dp, color: $AppTokens.shadow.modal_key }
+    match elevation {
+        .Popup => {
+            box_shadow: [
+                { offset_y: 4dp, blur: 6dp, spread: -1dp, color: $AppTokens.shadow.popup_key },
+                { offset_y: 2dp, blur: 4dp, spread: -2dp, color: $AppTokens.shadow.popup_ambient },
+            ]
+        },
+        .Modal => {
+            radius: radii::radius_xl()
+            box_shadow: {
+                offset_y: 2dp,
+                blur: 6dp,
+                spread: -2dp,
+                color: $AppTokens.shadow.modal_key,
+            }
+        },
     }
     when .high_contrast { box_shadow: null }
 }
@@ -135,108 +142,21 @@ export skin ModalMotionSkin {
 }
 
 export skin SpringTransformMotionSkin(tier: MotionTier = .Smooth) {
-    when tier == .Snappy {
-        @transition(
-            prop: .x,
-            duration: $AppTokens.motion.slide,
-            curve: .spring(
-                $AppTokens.motion.spring_snappy_response,
-                $AppTokens.motion.spring_snappy_damping,
-            ),
-        )
-        @transition(
-            prop: .y,
-            duration: $AppTokens.motion.slide,
-            curve: .spring(
-                $AppTokens.motion.spring_snappy_response,
-                $AppTokens.motion.spring_snappy_damping,
-            ),
-        )
-        @transition(
-            prop: .scale_x,
-            duration: $AppTokens.motion.slide,
-            curve: .spring(
-                $AppTokens.motion.spring_snappy_response,
-                $AppTokens.motion.spring_snappy_damping,
-            ),
-        )
-        @transition(
-            prop: .scale_y,
-            duration: $AppTokens.motion.slide,
-            curve: .spring(
-                $AppTokens.motion.spring_snappy_response,
-                $AppTokens.motion.spring_snappy_damping,
-            ),
-        )
+    let duration = match tier { .Snappy => $AppTokens.motion.slide, _ => $AppTokens.motion.slow }
+    let response = match tier {
+        .Snappy => $AppTokens.motion.spring_snappy_response,
+        .Smooth => $AppTokens.motion.spring_smooth_response,
+        .Bouncy => $AppTokens.motion.spring_bouncy_response,
     }
-    when tier == .Smooth {
-        @transition(
-            prop: .x,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_smooth_response,
-                $AppTokens.motion.spring_smooth_damping,
-            ),
-        )
-        @transition(
-            prop: .y,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_smooth_response,
-                $AppTokens.motion.spring_smooth_damping,
-            ),
-        )
-        @transition(
-            prop: .scale_x,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_smooth_response,
-                $AppTokens.motion.spring_smooth_damping,
-            ),
-        )
-        @transition(
-            prop: .scale_y,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_smooth_response,
-                $AppTokens.motion.spring_smooth_damping,
-            ),
-        )
+    let damping = match tier {
+        .Snappy => $AppTokens.motion.spring_snappy_damping,
+        .Smooth => $AppTokens.motion.spring_smooth_damping,
+        .Bouncy => $AppTokens.motion.spring_bouncy_damping,
     }
-    when tier == .Bouncy {
-        @transition(
-            prop: .x,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_bouncy_response,
-                $AppTokens.motion.spring_bouncy_damping,
-            ),
-        )
-        @transition(
-            prop: .y,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_bouncy_response,
-                $AppTokens.motion.spring_bouncy_damping,
-            ),
-        )
-        @transition(
-            prop: .scale_x,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_bouncy_response,
-                $AppTokens.motion.spring_bouncy_damping,
-            ),
-        )
-        @transition(
-            prop: .scale_y,
-            duration: $AppTokens.motion.slow,
-            curve: .spring(
-                $AppTokens.motion.spring_bouncy_response,
-                $AppTokens.motion.spring_bouncy_damping,
-            ),
-        )
-    }
+    @transition(prop: .x, duration: duration, curve: .spring(response, damping))
+    @transition(prop: .y, duration: duration, curve: .spring(response, damping))
+    @transition(prop: .scale_x, duration: duration, curve: .spring(response, damping))
+    @transition(prop: .scale_y, duration: duration, curve: .spring(response, damping))
 }
 
 /// Tactile press detent: instant engagement on pointer-down (0ms), crisp spring rebound on release.
@@ -266,7 +186,7 @@ export skin TactilePressMotionSkin(subtle: Bool = true) {
                 $AppTokens.motion.spring_snappy_damping,
             ),
         )
-        when .pressed && !.disabled {
+        when .pressed {
             transform: {
                 y: subtle ? 1px : 1.5px,
                 scale: subtle ? $AppTokens.motion.press_scale : 0.96,

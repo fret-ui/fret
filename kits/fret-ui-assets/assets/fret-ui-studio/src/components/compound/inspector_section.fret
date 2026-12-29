@@ -77,18 +77,11 @@ export component InspectorSectionTrigger(
         if !as_child {
             stack(size: 16dp, hit: .none, a11y: .decorative)
                 as export part studio_inspector_section_trigger: Skin<Paint, Motion> {
-                icon(
-                    $Icons.chevron_right,
-                    size: 16dp,
-                    mirror_rtl: true,
-                    hit: .none,
-                    a11y: .decorative,
-                ) @visual_from(&trigger, .open) {
-                    when .open { opacity: 0.0 }
+                icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative) {
+                    when &trigger.open { opacity: 0.0 }
                 }
-                icon($Icons.chevron_down, size: 16dp, hit: .none, a11y: .decorative, opacity: 0.0)
-                    @visual_from(&trigger, .open) {
-                    when .open { opacity: 1.0 }
+                icon($Icons.chevron_down, size: 16dp, a11y: .decorative, opacity: 0.0) {
+                    when &trigger.open { opacity: 1.0 }
                 }
             }
         }
@@ -100,7 +93,7 @@ export component InspectorSectionTrigger(
 
 export component InspectorSectionTitle(...root: Props<Layout, Paint, Typography>) {
     consume section_label as label
-    text(label, w: 1fr, truncate: true, font_weight: 600, selectable: false, ...root)
+    text(label, w: 1fr, truncate: true, font_weight: 600, ...root)
         as export part studio_inspector_section_title: Skin<Paint, Typography>
 }
 

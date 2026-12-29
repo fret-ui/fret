@@ -115,7 +115,6 @@ component OutlinerActionGlyph(glyph: AssetRef<Icon>, ink: Color) {
         anchor: .center,
         color: ink,
         a11y: .decorative,
-        hit: .none,
     )
 }
 
@@ -403,13 +402,12 @@ export(package) component StudioSwipePoolRow() wraps headless::TreeView::Item {
                 disabled: !actions.can_toggle_visibility || (current?.disabled ?? false),
                 a11y_label: label,
             ) @wire(headless::TreeView::Toggle) as export part toggle: Skin<Paint> {
-                when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-                when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+                when .hover { bg: $StudioTokens.surface.hover }
+                when .pressed { bg: $StudioTokens.surface.pressed }
                 icon(
                     actions.visible ? $Icons.eye : $Icons.eye_off,
                     size: 16dp,
                     color: $StudioTokens.text.secondary,
-                    hit: .none,
                     a11y: .decorative,
                 )
             }
@@ -532,7 +530,6 @@ export component TreeOutliner(
                 color: $StudioTokens.text.primary,
                 font_weight: 600,
                 truncate: true,
-                selectable: false,
             ) as export part title: Skin<Paint, Typography>
             slot tools
         }
@@ -662,7 +659,6 @@ export component TreeOutliner(
                                             loading_label,
                                             color: $StudioTokens.text.secondary,
                                             pad: $StudioTokens.space.sm,
-                                            selectable: false,
                                         )
                                     }
                                 }
@@ -675,7 +671,6 @@ export component TreeOutliner(
                                             empty_label,
                                             color: $StudioTokens.text.secondary,
                                             pad: $StudioTokens.space.sm,
-                                            selectable: false,
                                         )
                                     }
                                 }

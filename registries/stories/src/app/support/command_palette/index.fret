@@ -45,7 +45,7 @@ export component GalleryCommandPalette(show_trigger: Bool = false) {
                 color: $AppTokens.text.secondary,
                 a11y: .decorative,
             )
-            text("Commands", color: $AppTokens.text.primary, selectable: false)
+            text("Commands", color: $AppTokens.text.primary)
             if $view.w >= 448dp {
                 Kbd(label: palette_shortcut ?? "Ctrl+Shift+P")
             }

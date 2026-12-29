@@ -30,7 +30,7 @@ export component Alert(
     ) as export part root: Skin<Paint, Typography> {
         StatusIcon(tone: tone, margin_top: 2px, margin_end: 12dp) as export part icon = icon
         col(w: 1fr, gap: 2dp) as export part body: Skin<Paint, Typography> {
-            text &title(title, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
+            text &title(title, font_weight: 500, overflow_wrap: .anywhere)
                 as export part title: Skin<Paint, Typography>
             if description != "" {
                 text &description(
@@ -99,7 +99,7 @@ export component AlertTitle(title: String = "", ...root: Props<Layout, Paint, Ty
     ) as export part title: Skin<Paint, Typography> {
         slot {
             if title != "" {
-                text(title, w: 1fr, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
+                text(title, w: 1fr, font_weight: 500, overflow_wrap: .anywhere)
             }
         }
     }

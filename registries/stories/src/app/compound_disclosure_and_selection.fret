@@ -62,15 +62,12 @@ export component Story() {
                         }
                         app::TabsContent(value: "account", label: "Account") {
                             app::FramePanel() {
-                                text(
-                                    "Nested FramePanel remains visible inside TabsContent.",
-                                    selectable: false,
-                                )
+                                text("Nested FramePanel remains visible inside TabsContent.")
                             }
                         }
                         if billing_open {
                             app::TabsContent(value: "billing", label: "Billing") {
-                                text("Manage invoices and payment methods.", selectable: false)
+                                text("Manage invoices and payment methods.")
                             }
                         }
                     }
@@ -84,16 +81,13 @@ export component Story() {
                             app::TabsTrigger(value: "logs", label: "Logs")
                         }
                         app::TabsContent(value: "overview", label: "Overview") {
-                            text(
-                                "Active underline indicator glides across tabs.",
-                                selectable: false,
-                            )
+                            text("Active underline indicator glides across tabs.")
                         }
                         app::TabsContent(value: "metrics", label: "Metrics") {
-                            text("Zero steady-state frame allocations.", selectable: false)
+                            text("Zero steady-state frame allocations.")
                         }
                         app::TabsContent(value: "logs", label: "Logs") {
-                            text("Streaming diagnostics and traces.", selectable: false)
+                            text("Streaming diagnostics and traces.")
                         }
                     }
                 }
@@ -132,7 +126,7 @@ export component Story() {
                     }
                     app::CollapsibleRoot(open <=> details_open) {
                         row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("Release artifacts (3 files)", font_weight: 500, selectable: false)
+                            text("Release artifacts (3 files)", font_weight: 500)
                             app::CollapsibleTrigger(attached: true) {
                                 app::Button(
                                     label: details_open ? "Hide files" : "Show files",

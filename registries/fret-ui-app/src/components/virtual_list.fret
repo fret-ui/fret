@@ -55,7 +55,6 @@ export component VirtualList<T>(
                             color: $AppTokens.text.secondary,
                             role: .status,
                             a11y_live: .polite,
-                            selectable: false,
                         ) as export part loading: Skin<Paint, Typography>
                     }
                 } else if empty || adapter == null {
@@ -66,7 +65,6 @@ export component VirtualList<T>(
                             pad: $AppTokens.space.md,
                             color: $AppTokens.text.muted,
                             role: .status,
-                            selectable: false,
                         ) as export part empty_state: Skin<Paint, Typography>
                     }
                 } else if let window = adapter {

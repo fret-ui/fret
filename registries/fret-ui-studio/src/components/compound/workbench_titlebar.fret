@@ -103,7 +103,6 @@ export component WorkbenchTitlebarDocument(title: String) {
         truncate: true,
         color: $StudioTokens.text.secondary,
         hit: .none,
-        selectable: false,
     ) as export part studio_workbench_titlebar_document: Skin<Paint, Typography>
 }
 
@@ -163,7 +162,6 @@ export component WorkbenchTitlebarActions(
                         $Icons.copy,
                         size: 16dp,
                         color: $StudioTokens.text.primary,
-                        hit: .none,
                         a11y: .decorative,
                     )
                 } else {

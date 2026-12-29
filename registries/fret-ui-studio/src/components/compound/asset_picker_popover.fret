@@ -115,7 +115,6 @@ component InlinePickerResults(
                 text(
                     t("fret-ui-studio-no-matching-assets"),
                     color: $StudioTokens.text.secondary,
-                    selectable: false,
                     role: .status,
                     a11y_live: .polite,
                 ) @wire(headless::Listbox::Empty)
@@ -277,9 +276,7 @@ export component AssetPickerPopoverTrigger(
             Icon(
                 glyph: $Icons.folder,
                 size: $StudioTokens.control.icon_size,
-                color: null,
                 skin: AssetTriggerIconSkin,
-                hit: .none,
                 a11y: .decorative,
             )
             text(
@@ -287,7 +284,6 @@ export component AssetPickerPopoverTrigger(
                 w: 1fr,
                 truncate: true,
                 color: $StudioTokens.text.primary,
-                selectable: false,
             )
         }
     }
@@ -349,7 +345,6 @@ export component AssetPickerPopoverResults(
             text(
                 t("fret-ui-studio-no-matching-assets"),
                 color: $StudioTokens.text.secondary,
-                selectable: false,
                 a11y_role: .status,
                 a11y_live: .polite,
             )

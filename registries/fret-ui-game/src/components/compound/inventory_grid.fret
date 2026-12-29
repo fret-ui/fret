@@ -32,7 +32,7 @@ export component InventoryGridDetails(
     col(w: .fill, gap: $GameTokens.space_xs, ...root)
         as export part game_inventory_grid_details: Skin<Paint, Typography> {
         slot {
-            text(label, w: .fill, overflow_wrap: .anywhere, selectable: false)
+            text(label, w: .fill, overflow_wrap: .anywhere)
         }
     }
 }

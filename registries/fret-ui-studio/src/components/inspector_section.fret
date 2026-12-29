@@ -13,8 +13,8 @@ export(package) skin DisclosureSkin {
     bg: $StudioTokens.surface.section
     color: $StudioTokens.text.primary
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled {
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
@@ -111,8 +111,6 @@ export component InspectorSection(
                         NamedIcon(
                             name: icon,
                             size: $StudioTokens.control.icon_size,
-                            color: null,
-                            hit: .none,
                             a11y: .decorative,
                         )
                     }
@@ -123,7 +121,6 @@ export component InspectorSection(
                     truncate: true,
                     font_weight: 600,
                     color: $StudioTokens.text.primary,
-                    selectable: false,
                 ) @visual_from(&trigger, .disabled) {
                     when .disabled { color: $StudioTokens.text.disabled }
                 }

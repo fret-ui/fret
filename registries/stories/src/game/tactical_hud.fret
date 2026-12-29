@@ -390,26 +390,19 @@ export component FullscreenHud(
                                     skin: RelayHotbarCaption,
                                     line_height: 1.2x,
                                 ) {
-                                    text(ability.label, font_weight: 700, selectable: false)
+                                    text(ability.label, font_weight: 700)
                                     row(
                                         align_y: .center,
                                         gap: 4dp,
                                         direction: .ltr,
                                         font_numeric: .tabular,
                                     ) {
-                                        text(
-                                            ability.binding ?? "",
-                                            color: $game::GameTokens.accent,
-                                            selectable: false,
-                                        )
+                                        text(ability.binding ?? "", color: $game::GameTokens.accent)
                                         if let amount = ability.count {
-                                            text(f"×{amount}", selectable: false)
+                                            text(f"×{amount}")
                                         }
                                         if !action_state.enabled {
-                                            text(
-                                                ability.cooldown_text ?? action_state.badge,
-                                                selectable: false,
-                                            )
+                                            text(ability.cooldown_text ?? action_state.badge)
                                         }
                                     }
                                 }

@@ -69,9 +69,9 @@ fret-ui-assets = { version = "0.1", default-features = false, features = ["app-c
 ## Icons
 
 The catalog exports named SVG assets and the `Icon` component. Icons default to 16 logical
-pixels, with a 1.5-unit stroke inside a 24 × 24 view box and round caps and joins. Set
-`color` with a token or a color literal such as `#2563eb`, or apply a theme for `Icons` to
-set its `default_color` within a subtree.
+pixels, with a 1.5-unit stroke inside a 24 × 24 view box and round caps and joins, and inherit
+the surrounding text color (`color: Color? = null`) by default. Pass `color` with a semantic
+token or a color literal such as `#2563eb` to override it.
 
 ```fret
 @fret(1)

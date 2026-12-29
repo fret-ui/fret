@@ -135,7 +135,6 @@ export component Story() {
             font_size: $AppTokens.font.size_2xl,
             font_weight: 600,
             role: .heading,
-            selectable: false,
         )
         flow(wrap: true, w: 100%, gap: $AppTokens.space.xl, align_y: .start) {
             col(w: clamp(0dp, 352dp, 100%), gap: $AppTokens.space.md) {

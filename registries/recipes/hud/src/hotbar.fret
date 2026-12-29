@@ -54,15 +54,8 @@ export struct HotbarSlotState {
 component HotbarContent(item: HotbarSlot, extra: HotbarSlotState?, activation: SlotActivation) {
     slot content(item: item) {
         if let picture = (extra?.icon_ready ?? false) ? extra?.icon : null {
-            image(
-                picture,
-                key: "slot-art",
-                w: .fill,
-                h: 1fr,
-                fit: .contain,
-                a11y: .decorative,
-                hit: .none,
-            ) as export part art: Skin<Paint>
+            image(picture, key: "slot-art", w: .fill, h: 1fr, fit: .contain, a11y: .decorative)
+                as export part art: Skin<Paint>
         } else {
             frame(w: .fill, h: 1fr, align_y: .center) {
                 text(
@@ -72,7 +65,6 @@ component HotbarContent(item: HotbarSlot, extra: HotbarSlotState?, activation: S
                     truncate: true,
                     color: activation.enabled ? $GameTokens.ink : $GameTokens.muted,
                     font_weight: 600,
-                    selectable: false,
                 ) as export part label: Skin<Paint, Typography>
             }
         }
@@ -116,7 +108,7 @@ component HotbarTrigger(
         cue_haptic: feedback?.haptic ?? .light,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on press => emit self::press()
-        stack(w: 100%, h: 100%, gap: 0dp, hit: .none) {
+        stack(w: 100%, h: 100%, hit: .none) {
             slot face(item: item, activation: activation, selected: selected) {
                 col(w: .fill, h: .fill, gap: $GameTokens.space_xs, pad_bottom: 6dp) {
                     HotbarContent(item: item, extra: extra, activation: activation) {
@@ -140,7 +132,6 @@ component HotbarTrigger(
                                 color: !activation.enabled ? $GameTokens.muted : selected && cue == HudCueProfile::Click ? $HudCueTokens.click : $GameTokens.accent,
                                 font_weight: 700,
                                 truncate: true,
-                                selectable: false,
                             ) as export part binding: Skin<Paint, Typography>
                         }
                         if let charges = extra?.charges {
@@ -150,7 +141,6 @@ component HotbarTrigger(
                                     direction: .ltr,
                                     font_numeric: .tabular,
                                     color: $GameTokens.muted,
-                                    selectable: false,
                                 ) as export part charges: Skin<Paint, Typography>
                             }
                         } else if let count = item.count {
@@ -159,7 +149,6 @@ component HotbarTrigger(
                                 color: $GameTokens.muted,
                                 direction: .ltr,
                                 font_numeric: .tabular,
-                                selectable: false,
                             )
                         }
                         if (item.cooldown_text ?? "") != "" {
@@ -169,7 +158,6 @@ component HotbarTrigger(
                                 font_numeric: .tabular,
                                 truncate: true,
                                 color: $GameTokens.muted,
-                                selectable: false,
                             )
                         }
                     }
@@ -186,7 +174,6 @@ component HotbarTrigger(
                             truncate: true,
                             direction: $view.is_rtl ? .rtl : .ltr,
                             font_numeric: .tabular,
-                            selectable: false,
                         ) as export part status: Skin<Paint, Typography>
                     }
                 }

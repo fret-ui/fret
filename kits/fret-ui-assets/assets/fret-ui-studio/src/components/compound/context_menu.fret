@@ -203,9 +203,9 @@ export component ContextMenuSubmenu(
             item_key: item_key,
             a11y_label: label,
         ) @wire(headless::Menu::MenuSubTrigger) as export part menu_sub_trigger: Skin<Paint> {
-            text(label, w: 1fr, truncate: true, selectable: false)
+            text(label, w: 1fr, truncate: true)
                 as export part studio_context_menu_submenu: Skin<Paint, Typography>
-            icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, hit: .none, a11y: .decorative)
+            icon($Icons.chevron_right, size: 16dp, mirror_rtl: true, a11y: .decorative)
         }
         slot content {
             MenuPopupSurface() @wire(headless::Menu::Content) {
@@ -242,11 +242,11 @@ export component ContextMenuAction(
         on select => emit self::select(item_key)
 
         slot {
-            text(label, w: 1fr, truncate: true, selectable: false)
+            text(label, w: 1fr, truncate: true)
                 as export part studio_context_menu_action: Skin<Paint, Typography>
         }
         if shortcut != "" {
-            text(shortcut, direction: .ltr, selectable: false)
+            text(shortcut, direction: .ltr)
         }
     }
 }
@@ -280,17 +280,16 @@ export component ContextMenuCheck(
     ) as export part entry: Skin<Paint> {
         on change(value) => emit self::check({ key: item_key, checked: value == true })
         on click => emit self::select(item_key)
-        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
-            @wire(headless::MenuItemCheckbox::Indicator)
-            @visual_from(&entry, .checked) {
-            when .checked { opacity: 1.0 }
+        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative)
+            @wire(headless::MenuItemCheckbox::Indicator) {
+            when &entry.checked { opacity: 1.0 }
         }
         slot {
-            text(label, w: 1fr, truncate: true, selectable: false)
+            text(label, w: 1fr, truncate: true)
                 as export part studio_context_menu_check: Skin<Paint, Typography>
         }
         if shortcut != "" {
-            text(shortcut, direction: .ltr, selectable: false)
+            text(shortcut, direction: .ltr)
         }
     }
 }
@@ -327,17 +326,16 @@ export component ContextMenuRadio(
     ) as export part entry: Skin<Paint> {
         on change(value) => emit self::check({ key: item_key, checked: value == true })
         on click => emit self::select(item_key)
-        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative, hit: .none)
-            @wire(headless::MenuItemRadio::Indicator)
-            @visual_from(&entry, .checked) {
-            when .checked { opacity: 1.0 }
+        icon($Icons.check, size: 16dp, opacity: 0.0, a11y: .decorative)
+            @wire(headless::MenuItemRadio::Indicator) {
+            when &entry.checked { opacity: 1.0 }
         }
         slot {
-            text(label, w: 1fr, truncate: true, selectable: false)
+            text(label, w: 1fr, truncate: true)
                 as export part studio_context_menu_radio: Skin<Paint, Typography>
         }
         if shortcut != "" {
-            text(shortcut, direction: .ltr, selectable: false)
+            text(shortcut, direction: .ltr)
         }
     }
 }

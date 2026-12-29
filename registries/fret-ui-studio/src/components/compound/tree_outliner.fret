@@ -56,7 +56,7 @@ export component TreeOutlinerRoot(
             pad: $StudioTokens.space.sm,
             bg: $StudioTokens.surface.section,
         ) {
-            text(label, w: 1fr, font_weight: 600, truncate: true, selectable: false)
+            text(label, w: 1fr, font_weight: 600, truncate: true)
             slot tools
         }
         if mode == .Virtual {

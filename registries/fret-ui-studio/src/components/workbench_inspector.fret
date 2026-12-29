@@ -91,7 +91,6 @@ export component WorkbenchInspector(
                         w: 1fr,
                         pad: $StudioTokens.space.md,
                         color: $StudioTokens.text.secondary,
-                        selectable: false,
                     )
                 }
                 for group in model.groups key group.id {

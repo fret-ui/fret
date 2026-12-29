@@ -137,7 +137,6 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     skin: WorkspaceKickerSkin,
                     max_lines: 1,
                     truncate: true,
-                    selectable: false,
                 )
                 text &gallery_title(
                     "Lighting study",
@@ -146,15 +145,9 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     max_lines: 1,
                     truncate: true,
                     role: .heading,
-                    selectable: false,
                 )
             }
-            text &session(
-                "WORKSPACE 01",
-                skin: WorkspaceKickerSkin,
-                truncate: true,
-                selectable: false,
-            )
+            text &session("WORKSPACE 01", skin: WorkspaceKickerSkin, truncate: true)
         }
         studio::DockTabBar &scene_tabs(
             tabs: dock_tabs ?? [{ id: 1u64, label: "Scene" }],
@@ -166,7 +159,6 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     text &active_dock(
                         studio_tab == 2u64 ? "TIMELINE" : "SCENE",
                         skin: WorkspaceKickerSkin,
-                        selectable: false,
                     )
                 }
             }
@@ -180,7 +172,7 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                     color: $studio::StudioTokens.text.secondary,
                     a11y: .decorative,
                 )
-                text &coordinates("LOCAL", skin: WorkspaceKickerSkin, selectable: false)
+                text &coordinates("LOCAL", skin: WorkspaceKickerSkin)
             }
         }
         row &workspace_columns(
@@ -393,14 +385,12 @@ export component Gallery(live_sync: Bool = true, project_name: String = "") {
                             skin: WorkspaceKickerSkin,
                             max_lines: 1,
                             truncate: true,
-                            selectable: false,
                         )
                         text &preview_name(
                             !live_sync ? paused_preview_label ?? "Camera Rig / 50 mm" : preview_mesh != "" ? preview_mesh : outliner_preview_label ?? "Camera Rig / 50 mm",
                             skin: WorkspaceValueSkin,
                             max_lines: 1,
                             truncate: true,
-                            selectable: false,
                         )
                     }
                 }

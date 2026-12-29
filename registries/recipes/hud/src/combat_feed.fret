@@ -58,7 +58,6 @@ export component CombatFeed(
                     font_numeric: .tabular,
                     color: ink,
                     truncate: true,
-                    selectable: false,
                     a11y: .decorative,
                 )
             }

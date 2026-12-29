@@ -162,7 +162,6 @@ export component CarouselPrevious(
                 vertical ? $Icons.chevron_up : $Icons.chevron_left,
                 size: 16dp,
                 mirror_rtl: !vertical,
-                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -182,7 +181,6 @@ export component CarouselNext(
                 vertical ? $Icons.chevron_down : $Icons.chevron_right,
                 size: 16dp,
                 mirror_rtl: !vertical,
-                hit: .none,
                 a11y: .decorative,
             )
         }
@@ -210,7 +208,7 @@ export component CarouselDot(
         a11y_label: resolved_label,
         ...root,
     ) as export part dot: Skin<Paint> {
-        when .pressed && !.disabled { opacity: 0.72 }
+        when .pressed { opacity: 0.72 }
         when .disabled { opacity: 0.4 }
         stack(w: 100%, h: 100%, anchor: .center) {
             slot {
@@ -226,12 +224,12 @@ export component CarouselDot(
                 )
                     @visual_from(&dot, .selected, .hover, .pressed, .disabled)
                     @transition(prop: .bg, duration: $AppTokens.motion.fast, curve: .ease_out) {
-                    when .hover && !.selected && !.disabled { bg: $AppTokens.text.secondary }
+                    when .hover && !.selected { bg: $AppTokens.text.secondary }
                     when .selected {
                         when expand_selected { w: 18dp }
                         bg: brand::solid_primary()
                     }
-                    when .pressed && !.disabled {
+                    when .pressed {
                         bg: brand::solid_active()
                         @transition(prop: .bg, duration: 0ms, curve: .linear)
                     }
@@ -251,7 +249,6 @@ export component CarouselStatus(...root: Props<Layout, Paint, Typography, A11y>)
         role: .status,
         font_numeric: .tabular,
         direction: .ltr,
-        selectable: false,
         ...root,
     ) as export part status: Skin<Paint, Typography>
 }
@@ -270,27 +267,23 @@ export component CarouselAutoplayToggle(
         ...root,
     ) as export part autoplay_toggle: Skin<Paint> {
         when .checked && !.pressed { bg: $AppTokens.accent.selection_subtle }
-        when .checked && .hover && !.pressed && !.disabled {
+        when .checked && .hover && !.pressed {
             bg: mix_color($AppTokens.accent.selection_subtle, brand::solid_selection(), 0.10)
         }
         when .checked && !.focus_visible { border_color: $AppTokens.accent.selection_mark }
         when autoplay > 0.0 && .checked { a11y_label: start_label }
         slot {
-            icon($Icons.pause, size: 16dp, hit: .none, a11y: .decorative)
-                @visual_from(&autoplay_btn, .checked) {
-                when autoplay > 0.0 && .checked { display: .none }
+            icon($Icons.pause, size: 16dp, a11y: .decorative) {
+                when autoplay > 0.0 && &autoplay_btn.checked { display: .none }
             }
-            icon($Icons.play, size: 16dp, display: .none, hit: .none, a11y: .decorative)
-                @visual_from(&autoplay_btn, .checked) {
-                when autoplay > 0.0 && .checked { display: .auto }
+            icon($Icons.play, size: 16dp, display: .none, a11y: .decorative) {
+                when autoplay > 0.0 && &autoplay_btn.checked { display: .auto }
             }
-            text(autoplay > 0.0 ? pause_label : t("fret-ui-app-carousel-off"), selectable: false)
-                @visual_from(&autoplay_btn, .checked) {
-                when autoplay > 0.0 && .checked { display: .none }
+            text(autoplay > 0.0 ? pause_label : t("fret-ui-app-carousel-off")) {
+                when autoplay > 0.0 && &autoplay_btn.checked { display: .none }
             }
-            text(start_label, display: .none, selectable: false)
-                @visual_from(&autoplay_btn, .checked) {
-                when autoplay > 0.0 && .checked { display: .auto }
+            text(start_label, display: .none) {
+                when autoplay > 0.0 && &autoplay_btn.checked { display: .auto }
             }
         }
     }
@@ -321,8 +314,8 @@ export component CarouselThumb(
             as export part carousel_thumb: Skin<Paint>
             @transition(prop: .opacity, duration: $AppTokens.motion.fast, curve: .ease_out)
             @transition(prop: .border_color, duration: $AppTokens.motion.fast, curve: .ease_out) {
-            when .hover && !.disabled && !.selected && !.pressed { opacity: 0.9 }
-            when .pressed && !.disabled && !.selected {
+            when .hover && !.selected && !.pressed { opacity: 0.9 }
+            when .pressed && !.selected {
                 opacity: 0.78
                 border_color: $AppTokens.border.strong
             }
@@ -330,7 +323,7 @@ export component CarouselThumb(
                 opacity: 1.0
                 border_color: brand::solid_primary()
             }
-            when .selected && .pressed && !.disabled { opacity: 0.82 }
+            when .selected && .pressed { opacity: 0.82 }
             when .focus_visible { outline: { width: 2px, color: $AppTokens.border.focus } }
             when .disabled {
                 opacity: 0.4
@@ -403,7 +396,7 @@ export component Carousel(
                 ) {
                     export part slide = slide
                     slot content(slide: slide) {
-                        text(slide.label, selectable: false)
+                        text(slide.label)
                     }
                 }
             }

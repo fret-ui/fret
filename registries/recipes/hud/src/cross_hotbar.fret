@@ -131,7 +131,6 @@ component FaceSlotButton(
                                 h: 1.4rem,
                                 fit: .contain,
                                 a11y: .decorative,
-                                hit: .none,
                             ) as export part art: Skin<Paint>
                         } else {
                             HudLabel(
@@ -163,17 +162,12 @@ component FaceSlotButton(
                             font_numeric: .tabular,
                             w: .fill,
                             truncate: true,
-                            selectable: false,
                         ) as export part status: Skin<Paint, Typography>
                     }
                     if let charges = extra?.charges {
                         if let maximum = extra?.max_charges {
-                            text(
-                                f"{charges}/{maximum}",
-                                direction: .ltr,
-                                font_numeric: .tabular,
-                                selectable: false,
-                            ) as export part charges: Skin<Paint, Typography>
+                            text(f"{charges}/{maximum}", direction: .ltr, font_numeric: .tabular)
+                                as export part charges: Skin<Paint, Typography>
                             if charges > 0 && charges < maximum && (extra?.recharge ?? 0.0) > 0.0 {
                                 HudProgress(
                                     label: label,

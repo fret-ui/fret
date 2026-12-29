@@ -41,7 +41,6 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
     gap: $StudioTokens.space.md
     radius: $StudioTokens.radius.md
     corner_smoothing: $StudioTokens.radius.smoothing
-    corner_smoothing: $StudioTokens.radius.smoothing
     border: { width: $StudioTokens.border.control_width, color: $StudioTokens.border.quiet_edge }
     bg: $StudioTokens.action.idle
     color: $StudioTokens.text.secondary
@@ -52,11 +51,11 @@ skin ToolItemSkin(selected: Bool = false, compact: Bool = false) {
         bg: $StudioTokens.accent.subtle
         color: $StudioTokens.accent.text
     }
-    when .hover && !.disabled && !selected { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
+    else when .hover && !selected { bg: $StudioTokens.surface.hover }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -79,23 +78,17 @@ component ToolCaption(
             name: name,
             size: compact ? 16dp : $StudioTokens.control.icon_size,
             color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
-            hit: .none,
             a11y: .decorative,
         )
     } else if let icon = item.icon {
-        icon(
-            icon,
-            size: compact ? 16dp : $StudioTokens.control.icon_size,
-            hit: .none,
-            a11y: .decorative,
-        ) as part glyph: Skin<Paint>
+        icon(icon, size: compact ? 16dp : $StudioTokens.control.icon_size, a11y: .decorative)
+            as part glyph: Skin<Paint>
     }
     if !compact || (item.icon == null && icon_name == null) {
         text(
             item.label,
             truncate: true,
             color: item.disabled ? $StudioTokens.text.disabled : selected ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
-            selectable: false,
         )
         if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
             if shortcut != "" && $view.text_a11y_scale <= 1.25 && 100vw >= 320dp {
@@ -106,7 +99,6 @@ component ToolCaption(
                     direction: .ltr,
                     font_numeric: .tabular,
                     color: item.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
-                    selectable: false,
                 )
             }
         }
@@ -225,7 +217,7 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
             },
             hit: .none,
         ) @wire(headless::Tooltip::Content) {
-            text(item.label, color: $StudioTokens.text.primary, selectable: false)
+            text(item.label, color: $StudioTokens.text.primary)
             if let shortcut = binding.chord.key == "" ? item.shortcut : shortcut_caption(binding) {
                 if shortcut != "" {
                     text(
@@ -235,7 +227,6 @@ component ToolHint(item: ToolItem, binding: ShortcutBinding) wraps headless::Too
                         direction: .ltr,
                         font_numeric: .tabular,
                         color: $StudioTokens.text.secondary,
-                        selectable: false,
                     )
                 }
             }
@@ -495,7 +486,6 @@ export(package) component ToolOverflow(
                 size: 20dp,
                 stroke_width: 3dp,
                 color: $StudioTokens.text.primary,
-                hit: .none,
                 a11y: .decorative,
             ) {
                 when .disabled { color: $StudioTokens.text.disabled }

@@ -31,7 +31,6 @@ export component PageHeader(
                     font_size: $AppTokens.font.size_3xl,
                     font_weight: 600,
                     overflow_wrap: .anywhere,
-                    selectable: false,
                 ) as export part title: Skin<Paint, Typography>
                 slot status
             }

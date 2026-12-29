@@ -125,7 +125,6 @@ export component Story() {
                         last_action,
                         color: $app::AppTokens.text.muted,
                         font_size: $app::AppTokens.font.size_xs,
-                        selectable: false,
                     )
                 }
             }
@@ -149,11 +148,7 @@ export component Story() {
                             },
                             bg: $app::AppTokens.surface.elevated,
                         ) {
-                            text(
-                                "Right click here",
-                                color: $app::AppTokens.text.secondary,
-                                selectable: false,
-                            )
+                            text("Right click here", color: $app::AppTokens.text.secondary)
                         }
                     }
                     app::ContextMenuContent() {

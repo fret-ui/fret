@@ -62,11 +62,11 @@ skin RenderQualityOptionSkin {
         bg: $app::AppTokens.accent.selection_subtle
         border_color: $app::AppTokens.accent.selection
     }
-    when .checked && .hover && !.pressed && !.disabled {
+    when .checked && .hover && !.pressed {
         bg: $app::AppTokens.surface.hover
         border_color: $app::AppTokens.accent.hover
     }
-    when .invalid && !.disabled { border_color: $app::AppTokens.status.danger }
+    when .invalid { border_color: $app::AppTokens.status.danger }
     when .focus_visible {
         outline: { width: 2px, offset: 2px, color: $app::AppTokens.border.focus }
     }
@@ -112,7 +112,6 @@ export component WorkspacePage(
                 key: "gallery_title",
                 skin: GalleryTitleSkin,
                 role: .heading,
-                selectable: false,
             )
             text &gallery_subtitle(
                 "Configure the Atlas preview and review its recent exports.",
@@ -371,7 +370,7 @@ component RenderQuality(items: List<app::ChoiceItem>, inout? selected: String?) 
         a11y_label: "Render quality",
         orientation: .vertical,
     ) {
-        text("Render quality", font_weight: 500, selectable: false)
+        text("Render quality", font_weight: 500)
         for item in items key item.label {
             row(
                 skin: RenderQualityOptionSkin,
@@ -380,7 +379,7 @@ component RenderQuality(items: List<app::ChoiceItem>, inout? selected: String?) 
                 a11y_label: item.label,
                 disabled: item.disabled,
             ) @wire(headless::RadioGroup::Item) {
-                text(item.label, selectable: false)
+                text(item.label)
             }
         }
     }

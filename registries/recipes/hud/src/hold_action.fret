@@ -63,14 +63,8 @@ export component HoldAction(
             @wire(headless::HoldButton::Trigger)
             as export part trigger: Skin<Paint, Typography, Motion> {
             stack(w: .fit, h: .fit, a11y: .decorative, hit: .none) {
-                text(
-                    prompt,
-                    truncate: true,
-                    text_align: .center,
-                    font_weight: 600,
-                    selectable: false,
-                ) @visual_from(&trigger, .checked) {
-                    when .checked && !ready { opacity: 0.0 }
+                text(prompt, truncate: true, text_align: .center, font_weight: 600) {
+                    when &trigger.checked && !ready { opacity: 0.0 }
                 }
                 // Base prefixes the trigger label from this part only while checked.
                 if !ready {
@@ -80,7 +74,6 @@ export component HoldAction(
                         truncate: true,
                         text_align: .center,
                         font_weight: 600,
-                        selectable: false,
                     )
                         @visual_from(&trigger, .checked)
                         @wire(headless::HoldButton::HoldReady)
@@ -105,7 +98,7 @@ export component HoldAction(
                                 restart: confirmations,
                                 reduced_motion: .keep,
                             ) {
-                            text(confirmed_text, truncate: true, selectable: false)
+                            text(confirmed_text, truncate: true)
                         }
                     }
                 }

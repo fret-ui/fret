@@ -131,7 +131,7 @@ component Metric(
         radius: $AppTokens.radius.md,
     ) {
         row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.xs) {
-            text(label, w: 1fr, skin: PanelCopySkin, truncate: true, selectable: false)
+            text(label, w: 1fr, skin: PanelCopySkin, truncate: true)
             Icon(glyph: glyph, size: 16dp, color: $AppTokens.text.muted, a11y: .decorative)
         }
         row(w: 100%, h: .fit, align_y: .center, gap: $AppTokens.space.sm) {
@@ -141,7 +141,6 @@ component Metric(
                 font_size: $AppTokens.font.size_2xl,
                 font_weight: 600,
                 direction: .ltr,
-                selectable: false,
             )
             row(
                 w: 1fr,
@@ -187,15 +186,8 @@ component FileRow(name: String, current: Bool) wraps headless::Button {
         when .focus_visible {
             outline: { width: 2px, offset: -2px, color: $AppTokens.border.focus }
         }
-        Icon(glyph: $Icons.file, size: 15dp, color: null, a11y: .decorative)
-        text(
-            name,
-            w: 1fr,
-            font_size: $AppTokens.font.size_sm,
-            text_align: .start,
-            truncate: true,
-            selectable: false,
-        )
+        Icon(glyph: $Icons.file, size: 15dp, a11y: .decorative)
+        text(name, w: 1fr, font_size: $AppTokens.font.size_sm, text_align: .start, truncate: true)
     }
 }
 
@@ -211,7 +203,7 @@ component DocumentSplit() {
                 pad_y: large_text ? $AppTokens.space.xs : $AppTokens.space.lg,
                 gap: large_text ? $AppTokens.space.xs : $AppTokens.space.md,
             ) {
-                text(panel.label, role: .heading, skin: PanelTitleSkin, selectable: false)
+                text(panel.label, role: .heading, skin: PanelTitleSkin)
                 scroll_view(w: 100%, h: 1fr, axis: .y, gap: $AppTokens.space.xs) {
                     match panel.id {
                         "files" => {
@@ -234,7 +226,6 @@ component DocumentSplit() {
                                     "Atlas 2.4",
                                     font_size: $AppTokens.font.size_xs,
                                     color: $AppTokens.text.secondary,
-                                    selectable: false,
                                 )
                                 text(
                                     document.title,
@@ -260,16 +251,14 @@ component DocumentSplit() {
                                 "Owner",
                                 margin_top: large_text ? 0dp : $AppTokens.space.sm,
                                 skin: PanelCopySkin,
-                                selectable: false,
                             )
                             text(document.owner, w: 100%, skin: PanelValueSkin, selectable: true)
                             text(
                                 "Updated",
                                 margin_top: large_text ? 0dp : $AppTokens.space.sm,
                                 skin: PanelCopySkin,
-                                selectable: false,
                             )
-                            text(document.updated, w: 100%, skin: PanelValueSkin, selectable: false)
+                            text(document.updated, w: 100%, skin: PanelValueSkin)
                         }
                     }
                 }
@@ -409,7 +398,7 @@ export component AppShellPreview(
                         color: $AppTokens.text.secondary,
                         a11y: .decorative,
                     )
-                    text("Go to", skin: PanelCopySkin, selectable: false)
+                    text("Go to", skin: PanelCopySkin)
                     Kbd(chord: "Primary+K")
                 }
             }
@@ -447,7 +436,7 @@ export component AppShellPreview(
         match active {
             1u64 => {
                 col(w: 100%, h: 1fr, pad: $AppTokens.space.lg, gap: $AppTokens.space.md) {
-                    text("Atlas 2.4", role: .heading, skin: PanelTitleSkin, selectable: false)
+                    text("Atlas 2.4", role: .heading, skin: PanelTitleSkin)
                     Popover(
                         title: "Review progress",
                         trigger_label: "Review progress",
@@ -457,12 +446,7 @@ export component AppShellPreview(
             }
             3u64 => {
                 col(w: 100%, h: 1fr, pad: $AppTokens.space.lg, gap: $AppTokens.space.sm) {
-                    text(
-                        "Workspace appearance",
-                        role: .heading,
-                        skin: PanelTitleSkin,
-                        selectable: false,
-                    )
+                    text("Workspace appearance", role: .heading, skin: PanelTitleSkin)
                     Switch(label: "Inset canvas", checked <=> inset)
                 }
             }

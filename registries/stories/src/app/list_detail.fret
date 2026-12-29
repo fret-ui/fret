@@ -64,7 +64,6 @@ component LibraryRow(item: LibraryItem, ...root: Props<Layout>) {
                 size: 16dp,
                 color: $app::AppTokens.text.secondary,
                 a11y: .decorative,
-                hit: .none,
             )
         }
         fill trailing {
@@ -74,7 +73,6 @@ component LibraryRow(item: LibraryItem, ...root: Props<Layout>) {
                 font_size: $app::AppTokens.font.size_sm,
                 color: $app::AppTokens.text.secondary,
                 overflow_wrap: .anywhere,
-                selectable: false,
                 a11y: .decorative,
                 hit: .none,
             )
@@ -169,7 +167,6 @@ component ItemEditor(
                         w: 100%,
                         role: .status,
                         overflow_wrap: .anywhere,
-                        selectable: false,
                     )
                 }
                 fill secondary {
@@ -199,7 +196,7 @@ component ItemEditor(
                         a11y_label: caption,
                         disabled: save_disabled,
                     ) @wire(headless::Form::Trigger) {
-                        text(caption, selectable: false) {
+                        text(caption) {
                             when .disabled && .high_contrast { color: $app::AppTokens.text.primary }
                         }
                     }
@@ -356,6 +353,6 @@ component ReplyCompletion() wraps headless::Typewriter {
         a11y: .decorative,
     ) {
         on complete => emit self::complete()
-        text(selectable: false, a11y: .decorative) @wire(headless::Typewriter::Text)
+        text(a11y: .decorative) @wire(headless::Typewriter::Text)
     }
 }

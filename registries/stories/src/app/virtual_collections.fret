@@ -90,7 +90,7 @@ export component Story() {
             h: 120dp,
         ) {
             fill item(item: item, index: _index) {
-                text(item.label, selectable: false)
+                text(item.label)
             }
         }
         if let selected = command {

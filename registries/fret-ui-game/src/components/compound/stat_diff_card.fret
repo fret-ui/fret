@@ -145,7 +145,6 @@ export component StatDiffCardValue(
         font_numeric: .tabular,
         text_align: .end,
         overflow_wrap: .anywhere,
-        selectable: false,
         ...root,
     ) as export part game_stat_diff_card_value: Skin<Paint, Typography> {
         // Caller-supplied cells keep their lexical text style across the table slot.
@@ -192,7 +191,6 @@ export component StatDiffCardDelta(
             w: .fill,
             text_align: .end,
             overflow_wrap: .anywhere,
-            selectable: false,
             hit: .none,
         ) {
             when on_panel { font_size: $GameTokens.label_size * $GameViewportTokens.scale }
@@ -204,7 +202,6 @@ export component StatDiffCardDelta(
             w: .fill,
             text_align: .end,
             overflow_wrap: .anywhere,
-            selectable: false,
             a11y: .decorative,
             hit: .none,
         )

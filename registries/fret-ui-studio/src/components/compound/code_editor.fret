@@ -113,7 +113,6 @@ export component CodeEditorHeader(
             radius: $StudioTokens.radius.sm,
             bg: $StudioTokens.accent.subtle,
             color: $StudioTokens.accent.text,
-            selectable: false,
         )
         slot actions
     }
@@ -161,7 +160,6 @@ export component CodeEditorFindBar(
                     role: .status,
                     a11y_live: .polite,
                     font_numeric: .tabular,
-                    selectable: false,
                 )
             }
             row(gap: 3dp, align_y: .center) {
@@ -195,7 +193,6 @@ export component CodeEditorFindBar(
                         text(
                             t("fret-ui-studio-editor-case-short"),
                             color: case_sensitive ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
-                            selectable: false,
                         )
                     }
                 }
@@ -215,7 +212,6 @@ export component CodeEditorFindBar(
                         text(
                             t("fret-ui-studio-editor-word-short"),
                             color: whole_word ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
-                            selectable: false,
                         )
                     }
                 }
@@ -354,7 +350,6 @@ export component CodeEditorLineNumber(number: Int, active: Bool = false) {
         text_align: .end,
         color: active ? $StudioTokens.accent.text : $StudioTokens.text.muted,
         font_weight: active ? 700 : 400,
-        selectable: false,
     ) as export part editor_number: Skin<Paint, Typography>
 }
 
@@ -374,8 +369,6 @@ export component CodeEditorFoldToggle(inout folded: Bool = state(false)) wraps h
         Icon(
             glyph: folded ? $Icons.chevron_right : $Icons.chevron_down,
             size: $StudioTokens.control.icon_size,
-            color: null,
-            hit: .none,
             a11y: .decorative,
         )
     }
@@ -472,7 +465,6 @@ export component CodeEditorStatusBar(
                         f"{errors}",
                         font_numeric: .tabular,
                         color: errors > 0 ? $StudioTokens.status.danger : $StudioTokens.text.muted,
-                        selectable: false,
                     )
                 }
                 row(
@@ -490,7 +482,6 @@ export component CodeEditorStatusBar(
                         f"{warnings}",
                         font_numeric: .tabular,
                         color: warnings > 0 ? $StudioTokens.status.warning : $StudioTokens.text.muted,
-                        selectable: false,
                     )
                 }
             }
@@ -502,7 +493,6 @@ export component CodeEditorStatusBar(
                     t("fret-ui-studio-editor-position", args: { line: line, column: column }),
                     color: $StudioTokens.text.primary,
                     font_numeric: .tabular,
-                    selectable: false,
                 )
             }
             if cursors > 1 {
@@ -510,12 +500,11 @@ export component CodeEditorStatusBar(
                     t("fret-ui-studio-editor-cursors", args: { cursors: cursors }),
                     color: $StudioTokens.accent.text,
                     font_numeric: .tabular,
-                    selectable: false,
                 )
             }
-            text(encoding, color: $StudioTokens.text.secondary, selectable: false)
-            text(ending, color: $StudioTokens.text.secondary, selectable: false)
-            text(language, color: $StudioTokens.text.secondary, selectable: false)
+            text(encoding, color: $StudioTokens.text.secondary)
+            text(ending, color: $StudioTokens.text.secondary)
+            text(language, color: $StudioTokens.text.secondary)
             slot trailing
         }
     }

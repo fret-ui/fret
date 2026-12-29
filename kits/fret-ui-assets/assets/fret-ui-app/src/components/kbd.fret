@@ -234,12 +234,8 @@ component KbdChordLabel(
             ],
         ) ?? fallback
     )
-    text(
-        caption,
-        selectable: false,
-        a11y_label: spoken,
-        aria_keyshortcuts: key_chord_aria(hint, mac),
-    ) as export part label: Skin<Paint, Typography>
+    text(caption, a11y_label: spoken, aria_keyshortcuts: key_chord_aria(hint, mac))
+        as export part label: Skin<Paint, Typography>
 }
 
 /// A keycap for a verbatim label or a chord formatted in the presenting tree's convention.

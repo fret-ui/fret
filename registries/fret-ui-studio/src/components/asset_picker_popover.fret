@@ -47,18 +47,18 @@ skin AssetTriggerIconSkin {
 
 skin AssetPickerOptionSkin(hc: Bool = false) {
     ...StudioOptionSkin
-    when .active && !.disabled && !.pressed {
+    when .active && !.pressed {
         bg: $StudioTokens.surface.hover
         border_color: $StudioTokens.border.subtle
     }
-    when .active && !.disabled && (.high_contrast || hc) {
+    when .active && (.high_contrast || hc) {
         box_shadow: {
             inset: true,
             spread: $StudioTokens.focus.width,
             color: $StudioTokens.focus.color,
         }
     }
-    when .drop_target && !.disabled && !.pressed {
+    when .drop_target && !.pressed {
         bg: $StudioTokens.status.success_tint
         border_color: $StudioTokens.status.success
     }
@@ -96,7 +96,6 @@ export component AssetPickerRow(
             w: 1fr,
             truncate: true,
             color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
         ) as export part label: Skin<Paint, Typography>
         if metadata != "" {
             text(
@@ -105,7 +104,6 @@ export component AssetPickerRow(
                 truncate: true,
                 color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.muted,
                 font_size: $StudioTokens.font.size_sm,
-                selectable: false,
             )
         }
     }
@@ -128,7 +126,6 @@ export(package) component AssetPickerPoolRow() wraps headless::TreeView::Item {
             w: 1fr,
             truncate: true,
             color: $StudioTokens.text.primary,
-            selectable: false,
             a11y: .decorative,
             a11y_label: "",
         ) @visual_from(&option, .disabled) as export part label: Skin<Paint, Typography> {
@@ -226,7 +223,6 @@ component InlinePickerResults(
                 text(
                     t("fret-ui-studio-no-matching-assets"),
                     color: $StudioTokens.text.secondary,
-                    selectable: false,
                     role: .status,
                     a11y_live: .polite,
                 ) @wire(headless::Listbox::Empty)
@@ -320,7 +316,6 @@ export component AssetPickerPopover(
                     Icon(
                         glyph: $Icons.folder,
                         size: $StudioTokens.control.icon_size,
-                        color: null,
                         skin: AssetTriggerIconSkin,
                         a11y: .decorative,
                     ) @visual_from(&trigger, .disabled)
@@ -332,7 +327,6 @@ export component AssetPickerPopover(
                         w: 1fr,
                         truncate: true,
                         color: $StudioTokens.text.primary,
-                        selectable: false,
                     ) @visual_from(&trigger, .disabled) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
@@ -389,7 +383,6 @@ export component AssetPickerPopover(
                 text(
                     t("fret-ui-studio-no-matching-assets"),
                     color: $StudioTokens.text.secondary,
-                    selectable: false,
                     a11y_role: .status,
                     a11y_live: .polite,
                 )

@@ -56,8 +56,8 @@ export component FileDropzone(
             @transition(prop: .bg, duration: $AppTokens.motion.border, curve: .ease_out)
             on click => emit self::browse()
             on drop => emit self::drop()
-            when .hover && !.disabled { bg: $AppTokens.surface.hover }
-            when .drop_target && !.disabled {
+            when .hover { bg: $AppTokens.surface.hover }
+            when .drop_target {
                 bg: $AppTokens.accent.selection_subtle;
                 @transition(prop: .bg, duration: 0ms, curve: .linear)
                 border_color: $AppTokens.accent.selection_mark;
@@ -65,7 +65,7 @@ export component FileDropzone(
             }
             when .invalid { border_color: $AppTokens.status.danger }
             when .invalid && .drop_target { bg: $AppTokens.status.danger_tint }
-            when .pressed && !.disabled {
+            when .pressed {
                 bg: $AppTokens.surface.pressed;
                 @transition(prop: .bg, duration: 0ms, curve: .linear)
             }
@@ -90,7 +90,7 @@ export component FileDropzone(
                         when .disabled { color: $AppTokens.text.disabled }
                     }
                 }
-                text(label, font_weight: 500, selectable: false, overflow_wrap: .anywhere)
+                text(label, font_weight: 500, overflow_wrap: .anywhere)
                     as export part label: Skin<Paint, Typography>
                     @visual_from(&target, .disabled) {
                     when .disabled { color: $AppTokens.text.disabled }
@@ -100,7 +100,6 @@ export component FileDropzone(
                         hint,
                         color: $AppTokens.text.secondary,
                         overflow_wrap: .anywhere,
-                        selectable: false,
                     )
                         as export part hint: Skin<Paint, Typography>
                         @visual_from(&target, .disabled) {
@@ -113,14 +112,12 @@ export component FileDropzone(
                             keyboard_hint,
                             key: "file_dropzone_keyboard_hint",
                             color: $AppTokens.text.secondary,
-                            selectable: false,
                             overflow_wrap: .anywhere,
                         ) @visual_from(&target, .disabled) {
                             when .disabled { color: $AppTokens.text.disabled }
                         }
                     }
-                    text(browse_label, font_weight: 500, selectable: false)
-                        as export part browse: Skin<Paint>
+                    text(browse_label, font_weight: 500) as export part browse: Skin<Paint>
                 }
             }
         }

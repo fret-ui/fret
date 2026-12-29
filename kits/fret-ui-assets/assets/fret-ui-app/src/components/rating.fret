@@ -34,10 +34,8 @@ skin RatingSkin(invalid: Bool = false) {
     font_size: $AppTokens.font.size_3xl
     line_height: 1.2x
     cursor: .default
-    when (invalid || .invalid) && !.disabled {
-        outline: { width: 1px, color: $AppTokens.status.danger }
-    }
-    when .focus_visible && !.disabled {
+    when invalid || .invalid { outline: { width: 1px, color: $AppTokens.status.danger } }
+    when .focus_visible {
         outline: { width: 2dp, color: $AppTokens.border.focus }
         when invalid || .invalid { outline: { width: 2dp, color: $AppTokens.status.danger } }
     }
@@ -103,7 +101,6 @@ export component Rating(
                             anchor: .end,
                             text_align: .center,
                             color: $AppTokens.text.muted,
-                            selectable: false,
                             a11y: .decorative,
                         ) @visual_from(&star, .disabled) {
                             when .disabled { color: $AppTokens.text.disabled }
@@ -128,7 +125,6 @@ export component Rating(
                             w: extent,
                             self_align_y: .center,
                             text_align: .center,
-                            selectable: false,
                             a11y: .decorative,
                         ) @visual_from(&star, .disabled)
                     }
@@ -146,7 +142,6 @@ export component Rating(
                 text_align: .end,
                 font_numeric: .tabular,
                 color: $AppTokens.text.secondary,
-                selectable: false,
                 hit: .none,
                 a11y: .decorative,
             ) @wire(headless::Rating::Readout) as export part readout: Skin<Paint, Typography>

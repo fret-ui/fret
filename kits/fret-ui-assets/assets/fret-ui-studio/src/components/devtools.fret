@@ -74,7 +74,6 @@ component DevToolsElementSelect(
             font_numeric: .tabular,
             truncate: true,
             color: disabled ? $StudioTokens.text.disabled : node.selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-            selectable: false,
         ) as export part label: Skin<Paint, Typography>
     }
 }
@@ -140,8 +139,8 @@ skin DevToolsElementChevronSkin {
     border: { width: $StudioTokens.border.control_width, color: #0000 }
 
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled {
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
@@ -191,7 +190,6 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                             expanded ? $Icons.chevron_down : $Icons.chevron_right,
                             size: 16dp,
                             mirror_rtl: !expanded,
-                            hit: .none,
                             a11y: .decorative,
                         )
                     }
@@ -219,7 +217,6 @@ export(package) component DevToolsElementPoolRow() wraps headless::DevToolsEleme
                         font_numeric: .tabular,
                         truncate: true,
                         color: selected ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-                        selectable: false,
                     ) @visual_from(&item, .disabled) {
                         when .disabled { color: $StudioTokens.text.disabled }
                     }
@@ -262,7 +259,6 @@ component DevToolsToggle(label: String, inout checked: Bool = state(false), disa
         text(
             label,
             color: disabled ? $StudioTokens.text.disabled : checked ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-            selectable: false,
         ) {
             when .disabled { color: $StudioTokens.text.disabled }
         }

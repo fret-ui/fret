@@ -106,7 +106,7 @@ export component DialogTrigger(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -197,7 +197,7 @@ export component DialogContent(
                 a11y_label: close_label,
             ) @wire(headless::Dialog::Close) as export part close: Skin<Paint> {
                 on click => emit self::close()
-                icon($Icons.close, size: 14dp, hit: .none, a11y: .decorative, anchor: .center)
+                icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
             }
         }
     }
@@ -218,7 +218,7 @@ export component DialogHeader(...root: Props<Layout, Paint, Typography, A11y>) {
 }
 
 export component DialogTitle(title: String = "", ...root: Props<Layout, Paint, Typography, A11y>) wraps headless::Dialog::OverlayTitle {
-    text(title, key: "dialog_title", w: 100%, skin: DialogTitleSkin, selectable: false, ...root)
+    text(title, key: "dialog_title", w: 100%, skin: DialogTitleSkin, ...root)
         as export part overlay_title: Skin<Paint, Typography>
 }
 
@@ -294,7 +294,7 @@ component DialogCloseFace(
         }
         slot {
             if !attached {
-                text(label, selectable: false)
+                text(label)
             }
         }
     }
@@ -325,7 +325,7 @@ component DialogCancelButton(label: String) {
         autofocus: true,
     ) as export part close: Skin<Paint> {
         on click => emit self::close()
-        text(label, selectable: false)
+        text(label)
     }
 }
 
@@ -339,7 +339,7 @@ component DialogEmbeddedCancelButton(label: String) wraps headless::Button {
         autofocus: true,
     ) @wire(headless::Button::Trigger) as export part close: Skin<Paint> {
         on press => emit self::close()
-        text(label, selectable: false)
+        text(label)
     }
 }
 
@@ -418,13 +418,7 @@ export component Dialog(
                                 }
                                 emit self::close()
                             }
-                            icon(
-                                $Icons.close,
-                                size: 14dp,
-                                hit: .none,
-                                a11y: .decorative,
-                                anchor: .center,
-                            )
+                            icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
                         }
                     }
                     fill header {
@@ -505,13 +499,7 @@ export component Dialog(
                                 }
                                 emit self::close()
                             }
-                            icon(
-                                $Icons.close,
-                                size: 14dp,
-                                hit: .none,
-                                a11y: .decorative,
-                                anchor: .center,
-                            )
+                            icon($Icons.close, size: 14dp, a11y: .decorative, anchor: .center)
                         }
                     }
                     fill header {
@@ -521,7 +509,6 @@ export component Dialog(
                                 key: "dialog_title",
                                 w: 100%,
                                 skin: DialogTitleSkin,
-                                selectable: false,
                             ) as export part title: Skin<Paint, Typography>
                         }
                     }

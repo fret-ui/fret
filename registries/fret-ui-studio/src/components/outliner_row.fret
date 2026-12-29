@@ -21,8 +21,8 @@ export struct OutlinerItem {
 
 skin OutlinerDisclosureSkin {
     radius: $StudioTokens.radius.xs
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
-    when .pressed && !.disabled { bg: $StudioTokens.surface.pressed }
+    when .hover { bg: $StudioTokens.surface.hover }
+    when .pressed { bg: $StudioTokens.surface.pressed }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -50,7 +50,7 @@ skin OutlinerRowSkin(selected: Bool = false, compact: Bool = false) {
     border_width: 0px
     border_start_width: 2px
     border_color: #0000
-    when .hover && !.disabled { bg: $StudioTokens.surface.hover }
+    when .hover { bg: $StudioTokens.surface.hover }
     when (.selected || selected) && !.drop_target {
         bg: $StudioTokens.surface.selected_secondary
         border_color: $StudioTokens.border.strong
@@ -111,7 +111,6 @@ component OutlinerDisclosure(expanded: Bool, compact: Bool, disabled: Bool) wrap
             expanded ? $Icons.chevron_down : $Icons.chevron_right,
             size: compact ? $StudioTokens.control.icon_size_small : $StudioTokens.control.icon_size,
             mirror_rtl: !expanded,
-            hit: .none,
             a11y: .decorative,
         )
     }
@@ -237,7 +236,6 @@ export component OutlinerRow(
                     truncate: true,
                     max_lines: 1,
                     color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                    selectable: false,
                 ) as export part label: Skin<Paint, Typography>
             } else {
                 row(
@@ -248,9 +246,9 @@ export component OutlinerRow(
                     hit: .none,
                     a11y: .decorative,
                 ) {
-                    text(label, w: flex_fit(0), truncate: true, max_lines: 1, selectable: false)
+                    text(label, w: flex_fit(0), truncate: true, max_lines: 1)
                         as export part label: Skin<Paint, Typography>
-                    text(label_suffix, direction: .ltr, w: .fit, max_lines: 1, selectable: false)
+                    text(label_suffix, direction: .ltr, w: .fit, max_lines: 1)
                 }
             }
             if editing {
@@ -356,10 +354,9 @@ export(package) component OutlinerPoolRow(
                     size: compact ? $StudioTokens.control.icon_size_small : $StudioTokens.control.icon_size,
                     mirror_rtl: true,
                     a11y: .decorative,
-                    hit: .none,
-                ) @visual_from(&trigger, .open) {
-                    when .open { transform: { rotate: 90deg } }
-                    when .open && .rtl { transform: { rotate: -90deg } }
+                ) {
+                    when &trigger.open { transform: { rotate: 90deg } }
+                    when &trigger.open && .rtl { transform: { rotate: -90deg } }
                 }
             }
         }
@@ -373,11 +370,10 @@ export(package) component OutlinerPoolRow(
                     w: flex_fit(0),
                     truncate: !variable_row_height,
                     overflow_wrap: variable_row_height ? .anywhere : .normal,
-                    selectable: false,
                 ) as export part label: Skin<Paint, Typography> {
                     when !variable_row_height { max_lines: 1 }
                 }
-                text(label_suffix, direction: .ltr, w: .fit, max_lines: 1, selectable: false)
+                text(label_suffix, direction: .ltr, w: .fit, max_lines: 1)
             }
             text_input(
                 w: 1fr,

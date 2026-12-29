@@ -8,7 +8,7 @@ import { HudPanelSkin } from "./primitives.fret"
 component PerfMetric(label: String, readout: String) {
     col(w: clamp(68dp * $GameViewportTokens.scale, .fit, .unbounded), gap: 2dp) {
         text(readout, font_weight: 700, font_numeric: .tabular, direction: .ltr, selectable: true)
-        text(label, color: $GameTokens.muted, selectable: false)
+        text(label, color: $GameTokens.muted)
     }
 }
 

@@ -39,7 +39,7 @@ export component Story() {
             on open => set picker_open = true
             on dismiss => set picker_open = false
             fill trigger {
-                text("Find an asset", selectable: false)
+                text("Find an asset")
             }
         }
         studio::AssetPickerRow()
@@ -114,7 +114,6 @@ export component Story() {
                         "Animation canvas",
                         anchor: .center,
                         color: $studio::StudioTokens.text.secondary,
-                        selectable: false,
                     )
                 }
             }

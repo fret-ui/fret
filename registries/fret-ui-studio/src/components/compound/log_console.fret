@@ -175,12 +175,7 @@ export component LogConsoleToolbar(
         align_y: .center,
         bg: $StudioTokens.surface.section,
     ) as export part studio_log_console_toolbar: Skin<Paint> {
-        text(
-            t("fret-ui-studio-output"),
-            font_weight: 600,
-            color: $StudioTokens.text.primary,
-            selectable: false,
-        )
+        text(t("fret-ui-studio-output"), font_weight: 600, color: $StudioTokens.text.primary)
         text_input(
             w: clamp(96dp, 1fr, 280dp),
             skin: StudioInputSkin,
@@ -338,7 +333,6 @@ export component LogConsoleViewport(
                                 .Success => t("fret-ui-studio-success"),
                             },
                             color: level_ink(item.entry.level),
-                            selectable: false,
                         )
                         text(
                             item.entry.message,
@@ -395,7 +389,6 @@ export component LogConsoleViewport(
                                 .Success => t("fret-ui-studio-success"),
                             },
                             color: level_ink(entry.level),
-                            selectable: false,
                         )
                         text(
                             entry.message,

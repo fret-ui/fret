@@ -41,7 +41,6 @@ export component Story() {
                         font_weight: 600,
                         text_align: .center,
                         overflow_wrap: .anywhere,
-                        selectable: false,
                     )
                     HudButton(key: "curtain-uncover", label: "Finish loading", w: .fit) {
                         on press => set covered = false

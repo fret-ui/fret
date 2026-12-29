@@ -75,7 +75,7 @@ skin SortableItemSkin {
     color: $AppTokens.text.primary
     border: { width: 1px, color: $AppTokens.border.default }
     when .high_contrast { border_color: $AppTokens.border.strong }
-    when .hover && !.dragging && !.disabled && !.focus_visible {
+    when .hover && !.dragging && !.focus_visible {
         border_color: $AppTokens.border.strong
         when .high_contrast { border_color: $AppTokens.text.primary }
     }
@@ -110,21 +110,21 @@ skin SortableHandleSkin(coarse: Bool) {
     radius: radii::radius_sm()
     border: { width: 1px, color: #00000000 }
     cursor: .grab
-    when .hover && !.disabled && !.pressed && !.dragging {
-        bg: $AppTokens.surface.hover
-        when .high_contrast { border_color: $AppTokens.border.strong }
-    }
-    when .pressed && !.disabled && !.dragging {
-        bg: $AppTokens.surface.pressed
-        border_color: $AppTokens.border.strong
-        cursor: .grabbing
-        when .high_contrast { border_color: $AppTokens.border.focus }
-    }
     when .dragging {
         bg: $AppTokens.accent.selection_subtle
         border_color: $AppTokens.accent.selection_mark
         cursor: .grabbing
         when .high_contrast { border_color: $AppTokens.border.focus }
+    }
+    else when .pressed {
+        bg: $AppTokens.surface.pressed
+        border_color: $AppTokens.border.strong
+        cursor: .grabbing
+        when .high_contrast { border_color: $AppTokens.border.focus }
+    }
+    else when .hover {
+        bg: $AppTokens.surface.hover
+        when .high_contrast { border_color: $AppTokens.border.strong }
     }
     when .disabled {
         opacity: 0.4
@@ -334,9 +334,7 @@ export component SortableHandle(
                             a11y: .decorative,
                         ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
                             when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
+                            when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
                             when .disabled { bg: $AppTokens.text.disabled }
                         }
                         frame(
@@ -347,9 +345,7 @@ export component SortableHandle(
                             a11y: .decorative,
                         ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
                             when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
+                            when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
                             when .disabled { bg: $AppTokens.text.disabled }
                         }
                     }
@@ -362,9 +358,7 @@ export component SortableHandle(
                             a11y: .decorative,
                         ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
                             when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
+                            when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
                             when .disabled { bg: $AppTokens.text.disabled }
                         }
                         frame(
@@ -375,9 +369,7 @@ export component SortableHandle(
                             a11y: .decorative,
                         ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
                             when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
+                            when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
                             when .disabled { bg: $AppTokens.text.disabled }
                         }
                     }
@@ -390,9 +382,7 @@ export component SortableHandle(
                             a11y: .decorative,
                         ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
                             when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
+                            when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
                             when .disabled { bg: $AppTokens.text.disabled }
                         }
                         frame(
@@ -403,9 +393,7 @@ export component SortableHandle(
                             a11y: .decorative,
                         ) @visual_from(&grip, .hover, .pressed, .dragging, .disabled) {
                             when .high_contrast && !.disabled { bg: $AppTokens.text.primary }
-                            when (.hover || .pressed || .dragging) && !.disabled {
-                                bg: $AppTokens.text.primary
-                            }
+                            when .hover || .pressed || .dragging { bg: $AppTokens.text.primary }
                             when .disabled { bg: $AppTokens.text.disabled }
                         }
                     }

@@ -78,7 +78,6 @@ export component TransitionCurtain(
                             font_weight: 600,
                             text_align: .center,
                             overflow_wrap: .anywhere,
-                            selectable: false,
                         )
                     }
                 }

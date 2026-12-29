@@ -115,7 +115,7 @@ export(package) component PartyFrameEntry(
 
 export component PartyFrameName(...root: Props<Layout, Paint, Typography>) {
     consume party_name as name
-    text(name, w: 1fr, truncate: true, font_weight: 700, selectable: false, hit: .none, ...root)
+    text(name, w: 1fr, truncate: true, font_weight: 700, hit: .none, ...root)
         as export part game_party_frame_name: Skin<Paint, Typography>
 }
 
@@ -127,7 +127,6 @@ component PartyBadge(label: String, ink: Color) {
         radius: $GameTokens.radius == 0dp ? 0dp : $GameTokens.marker_radius,
         color: ink,
         overflow_wrap: .anywhere,
-        selectable: false,
     )
 }
 
@@ -146,23 +145,11 @@ export component PartyFrameBadges(
             PartyBadge(label: role_label, ink: $GameTokens.muted)
         }
         if leader {
-            text(
-                "★",
-                color: $GameTokens.faction.squad,
-                a11y: .decorative,
-                selectable: false,
-                hit: .none,
-            )
+            text("★", color: $GameTokens.faction.squad, a11y: .decorative, hit: .none)
             PartyBadge(label: leader_label, ink: $GameTokens.faction.squad)
         }
         if downed {
-            text(
-                "×",
-                color: $GameTokens.signal.danger,
-                a11y: .decorative,
-                selectable: false,
-                hit: .none,
-            )
+            text("×", color: $GameTokens.signal.danger, a11y: .decorative, hit: .none)
         }
         if status != "" {
             PartyBadge(label: status, ink: downed ? $GameTokens.signal.danger : $GameTokens.accent)

@@ -88,7 +88,6 @@ export component LogRow(
                     color: $StudioTokens.text.secondary,
                     overflow_wrap: .anywhere,
                     truncate: single_line,
-                    selectable: false,
                 ) as export part time: Skin<Paint, Typography>
             }
             row(
@@ -123,7 +122,6 @@ export component LogRow(
                     font_weight: 600,
                     overflow_wrap: .anywhere,
                     truncate: single_line,
-                    selectable: false,
                 ) as export part severity: Skin<Paint, Typography>
             }
             col(w: clamp(6rem, 1fr, 100%)) {
@@ -156,7 +154,6 @@ export component LogRow(
                             text_align: .end,
                             overflow_wrap: .anywhere,
                             truncate: single_line,
-                            selectable: false,
                         ) as export part repeats: Skin<Paint, Typography>
                     }
                 }

@@ -117,7 +117,7 @@ export component CollectionsPage(
                                         align_y: .center,
                                         item_key: preview,
                                     ) as part tile {
-                                        text(preview, skin: GalleryMonoSkin, selectable: false)
+                                        text(preview, skin: GalleryMonoSkin)
                                     }
                                 }
                             }

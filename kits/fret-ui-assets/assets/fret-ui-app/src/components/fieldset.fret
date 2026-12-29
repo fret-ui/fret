@@ -17,7 +17,7 @@ export component Fieldset(
         disabled: disabled,
     ) as export part root: Skin<Layout, Paint, Typography> {
         if label != "" {
-            text(label, font_weight: 600, overflow_wrap: .anywhere, selectable: false)
+            text(label, font_weight: 600, overflow_wrap: .anywhere)
                 @wire(headless::Fieldset::Label)
                 as export part label: Skin<Paint, Typography>
                 @visual_from(&fieldset, .invalid, .disabled) {

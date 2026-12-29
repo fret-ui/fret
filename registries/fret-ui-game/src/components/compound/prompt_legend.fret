@@ -186,7 +186,6 @@ export component PromptLegendKeycap(...root: Props<Layout, Paint, Typography, A1
             glyph,
             w: face ? 1.55rem * scale - 2px : .fit,
             text_align: .center,
-            selectable: false,
             a11y: .decorative,
             hit: .none,
         )
@@ -201,7 +200,6 @@ export component PromptLegendLabel(...root: Props<Layout, Paint, Typography, A11
         skin: HudTypography,
         font_size: $GameTokens.label_size * scale,
         truncate: true,
-        selectable: false,
         a11y: .decorative,
         hit: .none,
         ...root,

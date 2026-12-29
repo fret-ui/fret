@@ -167,13 +167,7 @@ export component ExportPreviewWorkbench() {
             app::ActionBar() {
                 fill leading {
                     if complete {
-                        text(
-                            "Export complete",
-                            w: 100%,
-                            role: .status,
-                            overflow_wrap: .anywhere,
-                            selectable: false,
-                        )
+                        text("Export complete", w: 100%, role: .status, overflow_wrap: .anywhere)
                     } else {
                         text(
                             f"{filename}.{extension}",
@@ -207,8 +201,8 @@ export component ExportPreviewWorkbench() {
                         aria_busy: busy,
                     ) @wire(headless::Form::Trigger) {
                         row(anchor: .center, align_y: .center, gap: $app::AppTokens.space.xs) {
-                            Icon(glyph: $Icons.file, size: 16dp, color: null, a11y: .decorative)
-                            text(caption, overflow_wrap: .anywhere, selectable: false)
+                            Icon(glyph: $Icons.file, size: 16dp, a11y: .decorative)
+                            text(caption, overflow_wrap: .anywhere)
                         }
                     }
                 }
@@ -232,6 +226,6 @@ component ReplyCompletion() wraps headless::Typewriter {
         a11y: .decorative,
     ) {
         on complete => emit self::complete()
-        text(selectable: false, a11y: .decorative) @wire(headless::Typewriter::Text)
+        text(a11y: .decorative) @wire(headless::Typewriter::Text)
     }
 }

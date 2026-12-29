@@ -102,7 +102,7 @@ skin PickerModeSkin(selected: Bool = false) {
         bg: $StudioTokens.accent.subtle
         border_color: $StudioTokens.accent.text
     }
-    when selected && .hover && !.disabled && !.pressed {
+    when selected && .hover && !.pressed {
         bg: mix_color($StudioTokens.accent.subtle, $StudioTokens.surface.hover, 0.35)
     }
 }
@@ -122,11 +122,7 @@ export(package) component PickerButton(
         disabled: disabled,
     ) as export part action: Skin<Paint> {
         on click => emit self::activate()
-        text(
-            label,
-            color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-            selectable: false,
-        )
+        text(label, color: disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary)
     }
 }
 
@@ -143,8 +139,8 @@ component SwatchButton(swatch: ColorPickerSwatch, disabled: Bool) {
         disabled: disabled,
     ) as export part swatch: Skin<Paint> {
         on click => emit self::choose(swatch.color)
-        when .hover && !.disabled { border_color: $StudioTokens.picker.marker_light }
-        when .pressed && !.disabled {
+        when .hover { border_color: $StudioTokens.picker.marker_light }
+        when .pressed {
             border_color: $StudioTokens.picker.marker_dark
             outline: { width: 1px, offset: -3px, color: $StudioTokens.picker.marker_light }
         }
@@ -189,17 +185,12 @@ export component ColorPickerPalette(
                 w: 1fr,
                 color: $StudioTokens.text.secondary,
                 a11y_role: .status,
-                selectable: false,
             )
         }
         if len(swatches.saved) > 0 {
             flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm, align_y: .center)
                 as export part saved: Skin<Paint> {
-                text(
-                    t("fret-ui-studio-saved"),
-                    color: $StudioTokens.text.secondary,
-                    selectable: false,
-                )
+                text(t("fret-ui-studio-saved"), color: $StudioTokens.text.secondary)
                 for swatch in swatches.saved key swatch.id {
                     SwatchButton(swatch: swatch, disabled: disabled) as part saved_swatch = swatch {
                         on choose(color) => emit self::saved_swatch(color)
@@ -210,11 +201,7 @@ export component ColorPickerPalette(
         if len(swatches.recent) > 0 {
             flow(w: 1fr, wrap: true, gap: $StudioTokens.space.sm, align_y: .center)
                 as export part recent: Skin<Paint> {
-                text(
-                    t("fret-ui-studio-recent"),
-                    color: $StudioTokens.text.secondary,
-                    selectable: false,
-                )
+                text(t("fret-ui-studio-recent"), color: $StudioTokens.text.secondary)
                 for swatch in swatches.recent key swatch.id {
                     SwatchButton(swatch: swatch, disabled: disabled)
                         as part recent_swatch = swatch {
@@ -498,7 +485,6 @@ export component ColorPickerPopover(
                         w: 1fr,
                         truncate: true,
                         color: locked && !open ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                        selectable: false,
                     )
                 }
             }
@@ -724,7 +710,6 @@ export component ColorPickerPopover(
                         text(
                             view.hex_sdr_preview ? "Hex · SDR" : "Hex",
                             color: $StudioTokens.text.secondary,
-                            selectable: false,
                         )
                         text_input(
                             w: 1fr,

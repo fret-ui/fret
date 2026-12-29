@@ -30,7 +30,7 @@ export(package) skin AppTextSkin {
 }
 
 export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = true) {
-    when .focus_visible && !.disabled {
+    when .focus_visible {
         outline: {
             width: $AppTokens.focus.halo_width,
             color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
@@ -52,7 +52,7 @@ export(package) skin FocusOutlineSkin(invalid: Bool = false, validates: Bool = t
 
 // A solid edge for targets without a contrasting focus border.
 export(package) skin SolidFocusSkin(inset: Bool = false) {
-    when .focus_visible && !.disabled {
+    when .focus_visible {
         outline: { width: 2px, offset: inset ? -2px : 0px, color: $AppTokens.border.focus }
     }
 }
@@ -65,26 +65,26 @@ export(package) skin CloseButtonSkin(coarse: Bool) {
     align_x: .center
     align_y: .center
     color: $AppTokens.text.muted
-    when .hover && !.disabled { bg: $AppTokens.surface.hover; color: $AppTokens.text.primary }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed; color: $AppTokens.text.primary }
+    when .hover { bg: $AppTokens.surface.hover; color: $AppTokens.text.primary }
+    when .pressed { bg: $AppTokens.surface.pressed; color: $AppTokens.text.primary }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
 export(package) skin NeutralFocusSkin {
     ...FocusOutlineSkin(validates: false)
-    when .focus_visible && !.disabled { border_color: $AppTokens.focus.edge_color }
+    when .focus_visible { border_color: $AppTokens.focus.edge_color }
 }
 
 export(package) skin FocusSkin(invalid: Bool = false, validates: Bool = true) {
     ...FocusOutlineSkin(invalid: invalid, validates: validates)
-    when .focus_visible && !.disabled {
+    when .focus_visible {
         border_color: $AppTokens.focus.edge_color
         when validates && (invalid || .invalid) { border_color: $AppTokens.status.danger }
     }
 }
 
 skin RaisedControlSkin(enabled: Bool = true) {
-    when enabled && !.disabled && !.focus_visible && !.high_contrast && !.pressed {
+    when enabled && !.focus_visible && !.high_contrast && !.pressed {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
 }
@@ -105,8 +105,8 @@ export(package) skin AppControl(coarse: Bool = false) {
     color: $AppTokens.text.primary
     text_style: $AppTokens.font.body
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .hover { bg: $AppTokens.surface.hover }
+    when .pressed { bg: $AppTokens.surface.pressed }
     when .disabled {
         opacity: 0.55
         color: $AppTokens.text.disabled
@@ -133,31 +133,34 @@ export skin ButtonSizeSkin(size: ButtonSize = .Md) {
     text_style: $AppTokens.font.body
     pad_x: $AppDensityTokens.control.pad_x + 4dp
     font_weight: 500
-    when size == .Xs {
-        h: clamp($AppDensityTokens.control.height_xs, .fit, 80dp);
-        pad_x: $AppTokens.space.sm;
-        pad_y: 2dp;
-        font_size: $AppTokens.font.size_xs
-    }
-    when size == .Sm {
-        h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp);
-        pad_y: 2dp;
-        font_size: $AppTokens.font.size_md
-    }
-    when size == .Lg {
-        h: clamp($AppDensityTokens.control.height_lg, .fit, 88dp);
-        font_size: $AppTokens.font.size_md;
-        pad_y: 3dp
-    }
-    when size == .Xl {
-        h: clamp($AppDensityTokens.control.height_xl, .fit, 96dp);
-        pad_x: $AppTokens.space.xl;
-        font_size: $AppTokens.font.size_lg
-    }
-    when size == .Icon {
-        pad_x: $AppTokens.space.xs;
-        pad_y: $AppTokens.space.xs;
-        size: $AppDensityTokens.control.height
+    match size {
+        .Xs => {
+            h: clamp($AppDensityTokens.control.height_xs, .fit, 80dp)
+            pad_x: $AppTokens.space.sm
+            pad_y: 2dp
+            font_size: $AppTokens.font.size_xs
+        },
+        .Sm => {
+            h: clamp($AppDensityTokens.control.height_sm, .fit, 80dp)
+            pad_y: 2dp
+            font_size: $AppTokens.font.size_md
+        },
+        .Md => {},
+        .Lg => {
+            h: clamp($AppDensityTokens.control.height_lg, .fit, 88dp)
+            font_size: $AppTokens.font.size_md
+            pad_y: 3dp
+        },
+        .Xl => {
+            h: clamp($AppDensityTokens.control.height_xl, .fit, 96dp)
+            pad_x: $AppTokens.space.xl
+            font_size: $AppTokens.font.size_lg
+        },
+        .Icon => {
+            pad_x: $AppTokens.space.xs
+            pad_y: $AppTokens.space.xs
+            size: $AppDensityTokens.control.height
+        },
     }
 }
 
@@ -182,48 +185,64 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
     bg: $AppTokens.surface.raised
     color: button_ink(variant)
     border: { width: 1px, color: $AppTokens.border.default }
-    when variant == .Solid {
-        bg: brand::solid_primary()
-        border_color: brand::solid_primary()
+    match variant {
+        .Solid => {
+            bg: brand::solid_primary()
+            border_color: brand::solid_primary()
+        },
+        .Secondary => {
+            bg: $AppTokens.surface.elevated
+            border_color: $AppTokens.border.subtle
+            bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+        },
+        .Outline => {
+            bg: $AppTokens.surface.outline
+            border_color: $AppTokens.border.outline
+            bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
+        },
+        .Ghost => {
+            bg: #00000000
+            border_color: #00000000
+        },
+        .Destructive | .DestructiveSolid => {
+            bg: $AppTokens.status.danger_solid
+            // The muted fill carries white ink. Keep a stable 3:1 edge against the card.
+            border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.status.danger, 0.06)
+        },
     }
-    when variant == .Secondary {
-        bg: $AppTokens.surface.elevated
-        border_color: $AppTokens.border.subtle
-        bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
-    }
-    when variant == .Outline {
-        bg: $AppTokens.surface.outline
-        border_color: $AppTokens.border.outline
-        bg_clip: $AppTokens.surface.clip == .PaddingBox ? .padding_box : .border_box
-    }
-    when variant == .Ghost { bg: #00000000; border_color: #00000000 }
-    when variant == .Destructive || variant == .DestructiveSolid {
-        bg: $AppTokens.status.danger_solid
-        // The muted fill carries white ink. Keep a stable 3:1 edge against the card.
-        border_color: mix_color($AppTokens.status.danger_solid, $AppTokens.status.danger, 0.06)
-    }
-    when .hover && !.disabled {
-        bg: $AppTokens.surface.hover
-        when variant == .Secondary {
-            bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.5)
+    when .hover {
+        match variant {
+            .Solid => {
+                bg: brand::solid_hover()
+                border_color: brand::solid_hover()
+            },
+            .Secondary => {
+                bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.pressed, 0.5)
+            },
+            .Outline => {
+                bg: $AppTokens.surface.hover
+                when .high_contrast { border_color: $AppTokens.border.strong }
+            },
+            .Ghost => {
+                bg: $AppTokens.surface.hover
+            },
+            .Destructive | .DestructiveSolid => {
+                bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.01)
+            },
         }
-        when variant == .Outline && .high_contrast { border_color: $AppTokens.border.strong }
-        when variant == .Solid {
-            bg: brand::solid_hover()
-            border_color: brand::solid_hover()
-        }
-        when variant == .Destructive || variant == .DestructiveSolid {
-            bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.01)
-        }
     }
-    when .pressed && !.disabled {
-        bg: $AppTokens.surface.pressed
-        when variant == .Solid {
-            bg: brand::solid_active()
-            border_color: brand::solid_active()
-        }
-        when variant == .Destructive || variant == .DestructiveSolid {
-            bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.02)
+    when .pressed {
+        match variant {
+            .Solid => {
+                bg: brand::solid_active()
+                border_color: brand::solid_active()
+            },
+            .Destructive | .DestructiveSolid => {
+                bg: mix_color($AppTokens.status.danger_solid, $AppTokens.text.on_track, 0.02)
+            },
+            _ => {
+                bg: $AppTokens.surface.pressed
+            },
         }
     }
     when .disabled {
@@ -232,28 +251,32 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
         cursor: .auto
         @transition(prop: .bg, duration: motion_instant, curve: .linear)
         @transition(prop: .border_color, duration: motion_instant, curve: .linear)
-        when variant == .Solid {
-            bg: mix_color(
-                brand::solid_primary(),
-                $AppTokens.surface.raised,
-                brand::solid_disabled_mix(),
-            )
-            border_color: #00000000
-        }
-        when variant == .Secondary {
-            bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.raised, 0.5)
-            border_color: mix_color($AppTokens.border.subtle, $AppTokens.surface.raised, 0.5)
-        }
-        when variant == .Outline {
-            bg: mix_color($AppTokens.surface.outline, $AppTokens.surface.raised, 0.5)
-            border_color: mix_color($AppTokens.border.outline, $AppTokens.surface.raised, 0.5)
-        }
-        when variant == .Destructive || variant == .DestructiveSolid {
-            bg: mix_color($AppTokens.status.danger_solid, $AppTokens.surface.raised, 0.12)
-            border_color: #00000000
-        }
-        when variant == .Secondary || variant == .Outline || variant == .Ghost {
-            color: mix_color($AppTokens.text.secondary, $AppTokens.text.disabled, 0.72)
+        match variant {
+            .Solid => {
+                bg: mix_color(
+                    brand::solid_primary(),
+                    $AppTokens.surface.raised,
+                    brand::solid_disabled_mix(),
+                )
+                border_color: #00000000
+            },
+            .Secondary => {
+                bg: mix_color($AppTokens.surface.elevated, $AppTokens.surface.raised, 0.5)
+                border_color: mix_color($AppTokens.border.subtle, $AppTokens.surface.raised, 0.5)
+                color: mix_color($AppTokens.text.secondary, $AppTokens.text.disabled, 0.72)
+            },
+            .Outline => {
+                bg: mix_color($AppTokens.surface.outline, $AppTokens.surface.raised, 0.5)
+                border_color: mix_color($AppTokens.border.outline, $AppTokens.surface.raised, 0.5)
+                color: mix_color($AppTokens.text.secondary, $AppTokens.text.disabled, 0.72)
+            },
+            .Ghost => {
+                color: mix_color($AppTokens.text.secondary, $AppTokens.text.disabled, 0.72)
+            },
+            .Destructive | .DestructiveSolid => {
+                bg: mix_color($AppTokens.status.danger_solid, $AppTokens.surface.raised, 0.12)
+                border_color: #00000000
+            },
         }
         when .high_contrast {
             when variant != .Ghost { bg: $AppTokens.surface.raised }
@@ -263,65 +286,97 @@ export skin ButtonSurfaceSkin(variant: ButtonVariant = .Solid) {
             border_color: $AppTokens.text.primary
         }
     }
-    when .focus_visible && !.disabled {
+    when .focus_visible {
         z_index: 2
         @transition(prop: .border_color, duration: 0ms, curve: .linear)
-        border_color: $AppTokens.focus.edge_color
-        when variant == .Solid { border_color: brand::solid_ink() }
-        when variant == .Destructive || variant == .DestructiveSolid {
-            border_color: mix_color(brand::solid_ink(), $AppTokens.text.on_track, 0.35)
+        match variant {
+            .Solid => {
+                border_color: brand::solid_ink()
+            },
+            .Destructive | .DestructiveSolid => {
+                border_color: mix_color(brand::solid_ink(), $AppTokens.text.on_track, 0.35)
+            },
+            _ => {
+                border_color: $AppTokens.focus.edge_color
+            },
         }
         outline: {
             width: $AppTokens.focus.halo_width,
             offset: $AppTokens.focus.button_offset,
             color: with_alpha($AppTokens.focus.ring_color, $AppTokens.focus.halo_alpha),
         }
-        when .high_contrast && !.selected {
-            outline: {
-                width: $AppTokens.focus.halo_width,
-                offset: $AppTokens.focus.button_offset,
-                color: $AppTokens.border.focus,
+        when .high_contrast {
+            when !.selected {
+                outline: {
+                    width: $AppTokens.focus.halo_width,
+                    offset: $AppTokens.focus.button_offset,
+                    color: $AppTokens.border.focus,
+                }
+            }
+            match variant {
+                .Solid | .Destructive | .DestructiveSolid => {
+                    outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+                },
+                _ => {},
             }
         }
-        when .high_contrast && (
-            variant == .Solid || variant == .Destructive || variant == .DestructiveSolid
-        ) { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
     }
 }
 
 export(package) skin ButtonValidationSkin(variant: ButtonVariant = .Solid) {
-    when .invalid && !.disabled {
+    when .invalid {
         border_color: $AppTokens.status.danger
         when .selected {
-            box_shadow: { inset: true, spread: 2px, color: $AppTokens.accent.selection_mark }
-            when variant == .Solid {
-                box_shadow: { inset: true, spread: 2px, color: brand::solid_ink() }
-            }
-            when variant == .Destructive || variant == .DestructiveSolid {
-                box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger_on_solid }
+            match variant {
+                .Solid => {
+                    box_shadow: { inset: true, spread: 2px, color: brand::solid_ink() }
+                },
+                .Destructive | .DestructiveSolid => {
+                    box_shadow: {
+                        inset: true,
+                        spread: 2px,
+                        color: $AppTokens.status.danger_on_solid,
+                    }
+                },
+                _ => {
+                    box_shadow: {
+                        inset: true,
+                        spread: 2px,
+                        color: $AppTokens.accent.selection_mark,
+                    }
+                },
             }
         }
         when .focus_visible {
+            let offset = (variant == .Destructive || variant == .DestructiveSolid) ? 2px : 0px
             outline: {
                 width: $AppTokens.focus.halo_width,
-                offset: (variant == .Destructive || variant == .DestructiveSolid) ? 2px : 0px,
+                offset: offset,
                 color: with_alpha($AppTokens.status.danger, $AppTokens.focus.invalid_alpha),
             }
             when .high_contrast {
                 outline: {
                     width: $AppTokens.focus.halo_width,
-                    offset: (variant == .Destructive || variant == .DestructiveSolid) ? 2px : 0px,
+                    offset: offset,
                     color: $AppTokens.status.danger,
                 }
             }
-            when variant == .Destructive || variant == .DestructiveSolid {
-                border_color: mix_color(brand::solid_ink(), $AppTokens.text.on_track, 0.35)
+            match variant {
+                .Destructive | .DestructiveSolid => {
+                    border_color: mix_color(brand::solid_ink(), $AppTokens.text.on_track, 0.35)
+                },
+                _ => {},
             }
         }
     }
-    when .high_contrast && .invalid && .focus_visible && !.disabled && (
-        variant == .Solid || variant == .Outline
-    ) { outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus } }
+    when .high_contrast && .invalid && .focus_visible {
+        match variant {
+            .Solid | .Outline => {
+                outline: { width: 2px, offset: 2px, color: $AppTokens.border.focus }
+            },
+            _ => {},
+        }
+    }
 }
 
 export skin ButtonSkin(variant: ButtonVariant = .Solid) {
@@ -335,30 +390,46 @@ export skin ButtonSkin(variant: ButtonVariant = .Solid) {
     ) : $AppTokens.contrast.high ? $AppTokens.accent.selection_mark : $AppTokens.border.choice
     ...ButtonSurfaceSkin(variant: variant)
 
-    when .selected && !.hover && !.pressed && !.disabled {
+    when .selected {
         border_color: selected_border
-        when variant == .Solid { bg: brand::solid_selected() }
-        when variant == .Outline || variant == .Ghost || variant == .Secondary {
-            bg: $AppTokens.accent.selection_subtle
+        when .pressed {
+            match variant {
+                .Destructive | .DestructiveSolid => {
+                    bg: mix_color(
+                        $AppTokens.status.danger_solid_selected,
+                        $AppTokens.text.on_track,
+                        0.02,
+                    )
+                },
+                _ => {},
+            }
         }
-        when variant == .Destructive || variant == .DestructiveSolid {
-            bg: $AppTokens.status.danger_solid_selected
+        else when .hover {
+            match variant {
+                .Destructive | .DestructiveSolid => {
+                    bg: mix_color(
+                        $AppTokens.status.danger_solid_selected,
+                        $AppTokens.text.on_track,
+                        0.01,
+                    )
+                },
+                _ => {},
+            }
         }
-    }
-    when .selected && .hover && !.pressed && !.disabled {
-        border_color: selected_border
-        when variant == .Destructive || variant == .DestructiveSolid {
-            bg: mix_color($AppTokens.status.danger_solid_selected, $AppTokens.text.on_track, 0.01)
+        else {
+            match variant {
+                .Solid => {
+                    bg: brand::solid_selected()
+                },
+                .Outline | .Ghost | .Secondary => {
+                    bg: $AppTokens.accent.selection_subtle
+                },
+                .Destructive | .DestructiveSolid => {
+                    bg: $AppTokens.status.danger_solid_selected
+                },
+            }
         }
-    }
-    when .selected && .pressed && !.disabled {
-        border_color: selected_border
-        when variant == .Destructive || variant == .DestructiveSolid {
-            bg: mix_color($AppTokens.status.danger_solid_selected, $AppTokens.text.on_track, 0.02)
-        }
-    }
-    when .selected && .focus_visible && !.disabled {
-        outline: { width: 2dp, offset: 2dp, color: $AppTokens.border.focus }
+        when .focus_visible { outline: { width: 2dp, offset: 2dp, color: $AppTokens.border.focus } }
     }
     ...ButtonValidationSkin(variant: variant)
 }
@@ -395,23 +466,18 @@ component ButtonContent(label: String, loading: Bool, size: ButtonSize, variant:
     ) {
         slot prefix {
             if size == .Icon {
-                text(
-                    label,
-                    key: "caption",
-                    skin: ButtonInkSkin(variant: variant),
-                    selectable: false,
-                )
+                text(label, key: "caption", skin: ButtonInkSkin(variant: variant))
             }
         }
         if size != .Icon {
-            text(label, key: "caption", skin: ButtonInkSkin(variant: variant), selectable: false)
+            text(label, key: "caption", skin: ButtonInkSkin(variant: variant))
                 as export part caption: Skin<Paint, Typography>
         }
         slot suffix
     }
     if loading {
         frame(key: "button_spinner", size: 16dp, anchor: .center, a11y: .decorative, hit: .none) {
-            icon($Icons.refresh, size: 16dp, hit: .none, a11y: .decorative) {
+            icon($Icons.refresh, size: 16dp, a11y: .decorative) {
                 when !.reduced_motion && !.high_contrast {
                     @animation(
                         frames: rotate_loading,
@@ -522,7 +588,7 @@ export(package) component PressButton(
         }
         when detent && !joined && !.high_contrast && !.reduced_motion {
             @transition(prop: .y, duration: $AppTokens.motion.normal, curve: .ease_out)
-            when .pressed && !.disabled {
+            when .pressed {
                 transform: { y: 1px }
                 @transition(prop: .y, duration: 0ms, curve: .linear)
             }
@@ -536,10 +602,10 @@ export(package) component PressButton(
             border_start_width: joined_orientation == .Horizontal ? 1px : 0px
             when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
             when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
-            when .selected && !.disabled {
+            when .selected {
                 box_shadow: { inset: true, spread: 2px, color: joined_selected_stroke(variant) }
             }
-            when .invalid && !.disabled {
+            when .invalid {
                 box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger }
                 when .selected {
                     box_shadow: [
@@ -551,7 +617,7 @@ export(package) component PressButton(
             when .disabled && .high_contrast {
                 box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
             }
-            when .focus_visible && !.disabled {
+            when .focus_visible {
                 z_index: 2
                 when filled_variant {
                     outline: null
@@ -660,10 +726,10 @@ export component HoldButton(
             border_start_width: joined_orientation == .Horizontal ? 1px : 0px
             when !wrapped && joined_orientation == .Horizontal { margin_start: -1px }
             when !wrapped && joined_orientation == .Vertical { margin_top: -1px }
-            when .selected && !.disabled {
+            when .selected {
                 box_shadow: { inset: true, spread: 2px, color: joined_selected_stroke(variant) }
             }
-            when .invalid && !.disabled {
+            when .invalid {
                 box_shadow: { inset: true, spread: 2px, color: $AppTokens.status.danger }
                 when .selected {
                     box_shadow: [
@@ -675,7 +741,7 @@ export component HoldButton(
             when .disabled && .high_contrast {
                 box_shadow: { inset: true, spread: 1px, color: $AppTokens.text.muted }
             }
-            when .focus_visible && !.disabled {
+            when .focus_visible {
                 z_index: 2
                 when filled_variant {
                     outline: null
@@ -719,8 +785,8 @@ export component HoldButton(
         ) @wire(headless::HoldButton::HoldFill) as export part hold_fill: Skin<Paint, Motion> {
             when .rtl { transform: { pivot: (1.0, 0.5) } }
         }
-        stack(w: .fit, h: .fit, anchor: .center) @visual_from(&trigger, .checked) {
-            when .checked { opacity: 0.0 }
+        stack(w: .fit, h: .fit, anchor: .center) {
+            when &trigger.checked { opacity: 0.0 }
             ButtonContent(label: label, loading: loading, size: size, variant: variant) {
                 export part caption = caption
                 fill prefix => slot
@@ -734,7 +800,6 @@ export component HoldButton(
             display: .none,
             truncate: true,
             text_align: .center,
-            selectable: false,
             a11y: .decorative,
             hit: .none,
         )

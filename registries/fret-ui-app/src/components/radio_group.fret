@@ -28,24 +28,24 @@ export(package) skin RadioIndicatorSkin(invalid: Bool = false) {
     when !.high_contrast && !.disabled {
         box_shadow: { offset_y: 1dp, blur: 2dp, color: $AppTokens.shadow.control_ambient }
     }
-    when .hover && !.checked && !.disabled && !.pressed {
-        bg: $AppTokens.surface.hover
-        border_color: $AppTokens.border.focus
-    }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $AppTokens.surface.pressed
         border_color: $AppTokens.accent.selection_mark
         @transition(prop: .border_color, duration: $AppTokens.motion.instant, curve: .linear)
     }
+    else when .hover && !.checked {
+        bg: $AppTokens.surface.hover
+        border_color: $AppTokens.border.focus
+    }
     when .checked {
         border_color: brand::solid_selection()
-        when .hover && !.disabled && !.pressed {
-            bg: $AppTokens.surface.hover
-            border_color: brand::solid_selection_hover()
-        }
-        when .pressed && !.disabled {
+        when .pressed {
             bg: $AppTokens.surface.pressed
             border_color: brand::solid_selection_active()
+        }
+        else when .hover {
+            bg: $AppTokens.surface.hover
+            border_color: brand::solid_selection_hover()
         }
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
@@ -101,8 +101,7 @@ export component RadioGroup(
         }
         provide radio_group_orientation: orientation
         provide radio_group_invalid: aria_invalid
-        text &group_label(label, font_weight: 500, selectable: false)
-            as export part label: Skin<Paint, Typography>
+        text &group_label(label, font_weight: 500) as export part label: Skin<Paint, Typography>
         flow(
             w: 100%,
             dir: orientation == .Vertical ? .col : .row,
@@ -175,7 +174,7 @@ export component RadioGroupLabel(
         as export part label: Skin<Paint, Typography> {
         slot {
             if label != "" {
-                text(label, font_weight: 500, selectable: false)
+                text(label, font_weight: 500)
             }
         }
     }
@@ -230,7 +229,6 @@ export component RadioGroupItem<K>(
                     key: "radio_caption",
                     w: orientation == .Vertical ? 1fr : .fit,
                     overflow_wrap: .anywhere,
-                    selectable: false,
                 )
             }
         }

@@ -77,7 +77,7 @@ export component Story() {
                 }
             }
         }
-        text(status, role: .status, color: $MissionStoryTokens.ink, selectable: false)
+        text(status, role: .status, color: $MissionStoryTokens.ink)
         hud::KeybindCapture(action_label: "Interact", binding: "Key(E)") {
             on change(next) => emit rebind_key(next)
         }

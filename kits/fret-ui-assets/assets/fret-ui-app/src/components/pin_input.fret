@@ -85,7 +85,7 @@ skin PinSlotSkin(invalid: Bool) {
     text_style: $AppTokens.font.body
     border: { width: 1px, color: $AppTokens.border.input }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
-    when .selected && !.disabled { bg: $AppTokens.accent.selection_subtle }
+    when .selected { bg: $AppTokens.accent.selection_subtle }
     when .disabled {
         opacity: 0.55
         color: $AppTokens.text.disabled
@@ -105,7 +105,6 @@ component PinSeparator(label: String) {
         w: clamp(label == "–" ? 1rem : 4rem, .fit, 100%),
         overflow_wrap: .anywhere,
         text_align: .center,
-        selectable: false,
         a11y: .decorative,
     )
 }
@@ -130,22 +129,21 @@ export(package) component PinSlot(
         a11y: .decorative,
     ) as export part slot: Skin<Paint, Typography> {
         when !first {
-            radius_top_start: 0dp;
-            radius_bottom_start: 0dp;
+            radius_start: 0dp
             border_start_color: #00000000
         }
-        when !last { radius_top_end: 0dp; radius_bottom_end: 0dp }
-        when .active && scope::pin_group.focus_within && !.disabled {
+        when !last { radius_end: 0dp }
+        when .active && scope::pin_group.focus_within {
             border_color: $AppTokens.border.focus
             bg: $AppTokens.surface.pressed
             when invalid || .invalid { border_color: $AppTokens.status.danger }
         }
-        text(private ? "•" : "", w: 100%, text_align: .center, selectable: false, a11y: .decorative)
+        text(private ? "•" : "", w: 100%, text_align: .center, a11y: .decorative)
         if !private {
             frame(w: 1px, h: 1rem, bg: $AppTokens.text.caret, visible: false, a11y: .decorative)
                 @wire(headless::PinInput::Caret)
                 as export part caret: Skin<Paint> {
-                when .active && scope::pin_group.focus_within && !.disabled { visible: true }
+                when .active && scope::pin_group.focus_within { visible: true }
             }
         }
     }
@@ -174,7 +172,6 @@ component PinInputControl(
     )
     col(
         w: 100%,
-        gap: 0dp,
         value <=>? value,
         length: slot_count,
         pattern: match pattern {
@@ -196,7 +193,7 @@ component PinInputControl(
             radius: radii::radius_md(),
             skin: FocusOutlineSkin(invalid: invalid),
         ) @visual_from(&pin_editor, .focus_visible, .invalid) state_scope pin_group {
-            row(wrap: true, w: 100%, gap: 0dp, align_y: .center, a11y: .decorative, hit: .none) {
+            row(wrap: true, w: 100%, align_y: .center, a11y: .decorative, hit: .none) {
                 for index in pin_indices key index {
                     if index < slot_count {
                         if index > 0 && index == separator_at && separator != "" {
@@ -374,14 +371,7 @@ export component SecretPinInput(
                     radius: radii::radius_md(),
                     skin: FocusOutlineSkin(invalid: invalid),
                 ) @visual_from(&pin_editor, .focus_visible, .invalid) state_scope pin_group {
-                    row(
-                        wrap: true,
-                        w: 100%,
-                        gap: 0dp,
-                        align_y: .center,
-                        a11y: .decorative,
-                        hit: .none,
-                    ) {
+                    row(wrap: true, w: 100%, align_y: .center, a11y: .decorative, hit: .none) {
                         for index in pin_indices key index {
                             if index < slot_count {
                                 if index > 0 && index == separator_at && separator != "" {

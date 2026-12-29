@@ -63,12 +63,11 @@ export component Story() {
     ) {
         row(w: 100%, distribute: .space_between, align_y: .center) {
             col(gap: 2dp) {
-                text("Sortable & Cross-Container DnD", font_weight: 600, selectable: false)
+                text("Sortable & Cross-Container DnD", font_weight: 600)
                 text(
                     last_event,
                     color: $app::AppTokens.text.secondary,
                     font_size: $app::AppTokens.font.size_sm,
-                    selectable: false,
                 )
             }
             app::Badge(label: "headless::Sortable")
@@ -107,13 +106,13 @@ export component Story() {
                     for item in priority_items key item.id {
                         app::SortableItem::<String>(value: item.id, label: item.title) {
                             app::SortableHandle(label: f"Reorder {item.title}")
-                            text(item.title, w: 1fr, selectable: false)
+                            text(item.title, w: 1fr)
                             app::Badge(label: item.tag)
                         }
                     }
                     app::SortableOverlay() {
                         app::Badge(label: "Moving")
-                        text(active_label, font_weight: 500, selectable: false)
+                        text(active_label, font_weight: 500)
                     }
                 }
             }
@@ -142,7 +141,7 @@ export component Story() {
                     for item in indicator_items key item.id {
                         app::SortableItem::<String>(value: item.id, label: item.title) {
                             app::SortableHandle(label: f"Move {item.title}")
-                            text(item.title, w: 1fr, selectable: false)
+                            text(item.title, w: 1fr)
                             app::Badge(label: item.tag)
                         }
                     }
@@ -205,7 +204,7 @@ export component Story() {
                 grid(w: 100%, cols: [1fr, 1fr, 1fr], gap: 12dp) {
                     col(w: 100%, gap: 8dp) {
                         row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("To Do", font_weight: 600, selectable: false)
+                            text("To Do", font_weight: 600)
                             app::Badge(label: f"{len(todo_items)}")
                         }
                         app::SortableList::<String>(
@@ -216,7 +215,7 @@ export component Story() {
                             for card in todo_items key card.id {
                                 app::SortableItem::<String>(value: card.id, label: card.title) {
                                     app::SortableHandle(label: f"Move {card.title}")
-                                    text(card.title, w: 1fr, selectable: false)
+                                    text(card.title, w: 1fr)
                                     app::Badge(label: card.tag)
                                 }
                             }
@@ -224,7 +223,7 @@ export component Story() {
                     }
                     col(w: 100%, gap: 8dp) {
                         row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("In Progress", font_weight: 600, selectable: false)
+                            text("In Progress", font_weight: 600)
                             app::Badge(label: f"{len(doing_items)}")
                         }
                         app::SortableList::<String>(
@@ -235,7 +234,7 @@ export component Story() {
                             for card in doing_items key card.id {
                                 app::SortableItem::<String>(value: card.id, label: card.title) {
                                     app::SortableHandle(label: f"Move {card.title}")
-                                    text(card.title, w: 1fr, selectable: false)
+                                    text(card.title, w: 1fr)
                                     app::Badge(label: card.tag)
                                 }
                             }
@@ -243,7 +242,7 @@ export component Story() {
                     }
                     col(w: 100%, gap: 8dp) {
                         row(w: 100%, distribute: .space_between, align_y: .center) {
-                            text("Done", font_weight: 600, selectable: false)
+                            text("Done", font_weight: 600)
                             app::Badge(label: f"{len(done_items)}")
                         }
                         app::SortableList::<String>(
@@ -256,13 +255,12 @@ export component Story() {
                                     "Drop cards here",
                                     color: $app::AppTokens.text.secondary,
                                     font_size: $app::AppTokens.font.size_sm,
-                                    selectable: false,
                                 )
                             }
                             for card in done_items key card.id {
                                 app::SortableItem::<String>(value: card.id, label: card.title) {
                                     app::SortableHandle(label: f"Move {card.title}")
-                                    text(card.title, w: 1fr, selectable: false)
+                                    text(card.title, w: 1fr)
                                     app::Badge(label: card.tag)
                                 }
                             }
@@ -271,7 +269,7 @@ export component Story() {
                 }
                 app::SortableOverlay() {
                     app::Badge(label: "Moving")
-                    text(active_label, font_weight: 500, selectable: false)
+                    text(active_label, font_weight: 500)
                 }
             }
         }

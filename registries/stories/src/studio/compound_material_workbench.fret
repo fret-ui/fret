@@ -80,7 +80,6 @@ component MaterialTile(id: RowKey, label: String, tint: Color, selected: RowKey?
                     selected == id ? "Active" : "PBR",
                     font_size: $studio::StudioTokens.font.size_sm,
                     color: $studio::StudioTokens.text.secondary,
-                    selectable: false,
                 )
             }
         }
@@ -272,7 +271,7 @@ export component Story() {
         }
         row(w: 1fr, h: 1fr, gap: 1dp) {
             col(w: 23%, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
-                text("Library", font_weight: 600, selectable: false)
+                text("Library", font_weight: 600)
                 studio::AssetPickerPopoverRoot(
                     open <=> assets,
                     query <=> query,
@@ -296,7 +295,7 @@ export component Story() {
                 ) {}
                 studio::AssetGridScroller(view_height: 1fr) {
                     col(w: 1fr, h: .fit, pad: 8dp, gap: 12dp) {
-                        text("Collections", font_weight: 600, selectable: false)
+                        text("Collections", font_weight: 600)
                         text(
                             "Ceramics    /    04",
                             direction: .ltr,
@@ -361,7 +360,7 @@ export component Story() {
                     bg: $studio::StudioTokens.surface.input,
                 ) {
                     col(w: 1fr, h: .fit, pad: 12dp, gap: 8dp) {
-                        text("Shader parameters", font_weight: 600, selectable: false)
+                        text("Shader parameters", font_weight: 600)
                         for name in [
                             "Base color",
                             "Metallic",
@@ -370,7 +369,7 @@ export component Story() {
                             "Transmission",
                         ] key name {
                             row(w: 1fr, h: clamp(28dp, .fit, 64dp), align_y: .center, gap: 12dp) {
-                                text(name, w: 38%, truncate: true, selectable: false)
+                                text(name, w: 38%, truncate: true)
                                 stack(
                                     w: 1fr,
                                     h: 8dp,
@@ -398,7 +397,7 @@ export component Story() {
                 }
             }
             col(w: 27%, h: 1fr, pad: 12dp, gap: 12dp, bg: $studio::StudioTokens.surface.panel) {
-                text("Emission", font_weight: 600, selectable: false)
+                text("Emission", font_weight: 600)
                 studio::ColorPickerPopoverRoot(
                     open <=> color,
                     picker_view <=> view,
@@ -411,12 +410,7 @@ export component Story() {
                     on open => set color = true
                     on dismiss => set color = false
                     fill tools {
-                        text(
-                            "OKLCH    /    sRGB + Display P3",
-                            direction: .ltr,
-                            font_weight: 600,
-                            selectable: false,
-                        )
+                        text("OKLCH    /    sRGB + Display P3", direction: .ltr, font_weight: 600)
                     }
                 }
             }

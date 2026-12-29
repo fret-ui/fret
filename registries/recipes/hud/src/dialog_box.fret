@@ -80,7 +80,6 @@ export component DialogBox(
             font_size: $GameTokens.font_size.body * $GameViewportTokens.scale,
             overflow_wrap: .anywhere,
             visible_ratio: $env.prefers_reduced_motion ? 1.0 : clamp(0.0, reveal_progress, 1.0),
-            selectable: false,
         ) as export part line: Skin<Paint, Typography>
         col(
             w: .fill,

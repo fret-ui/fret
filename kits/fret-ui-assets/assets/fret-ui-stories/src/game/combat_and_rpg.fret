@@ -81,14 +81,7 @@ component BladeAppearance(label: String) {
             transform: { rotate: 45deg },
             hit: .none,
         )
-        text(
-            label,
-            font_weight: 700,
-            text_align: .center,
-            max_lines: 1,
-            truncate: true,
-            selectable: false,
-        )
+        text(label, font_weight: 700, text_align: .center, max_lines: 1, truncate: true)
     }
 }
 
@@ -131,7 +124,6 @@ component InventoryShowcase() {
                                     color: $game::GameTokens.signal.danger,
                                     font_weight: 700,
                                     text_align: .center,
-                                    selectable: false,
                                     a11y: .decorative,
                                 )
                             } else if cell.occupant == blade && cell.item_anchor {
@@ -141,7 +133,6 @@ component InventoryShowcase() {
                                     "Medkit",
                                     text_align: .center,
                                     truncate: true,
-                                    selectable: false,
                                     a11y: .decorative,
                                 )
                             }
@@ -154,14 +145,7 @@ component InventoryShowcase() {
                     }
                     game::HudLabel(label: "R / X", color: $game::GameTokens.muted)
                 }
-                text(
-                    status,
-                    w: .fill,
-                    role: .status,
-                    aria_live: .polite,
-                    overflow_wrap: .anywhere,
-                    selectable: false,
-                )
+                text(status, w: .fill, role: .status, aria_live: .polite, overflow_wrap: .anywhere)
             }
             col(w: clamp(0dp, 100%, 376dp), gap: 8dp, align_x: .start) {
                 game::InventorySlotCard(

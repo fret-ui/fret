@@ -25,17 +25,17 @@ export(package) skin DockTabSkin(group_focused: Bool = true) {
     border_bottom_width: 2px
     border_bottom_color: #0000
     @transition(prop: .bg, duration: $StudioTokens.motion.hover_duration, curve: .ease_out)
-    when .hover && !.selected && !.disabled { bg: $StudioTokens.surface.hover }
+    when .hover && !.selected { bg: $StudioTokens.surface.hover }
     when .selected {
         bg: $StudioTokens.surface.panel
         border_bottom_color: $StudioTokens.border.strong
         when group_focused { border_bottom_color: $StudioTokens.accent.text }
     }
-    when .pressed && !.disabled {
+    when .pressed {
         bg: $StudioTokens.surface.pressed
         @transition(prop: .bg, duration: 0ms, curve: .linear)
     }
-    when .drop_target && !.disabled && !.pressed { bg: $StudioTokens.status.success_tint }
+    when .drop_target && !.pressed { bg: $StudioTokens.status.success_tint }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -48,8 +48,8 @@ export(package) skin DockTabSkin(group_focused: Bool = true) {
 
 export(package) skin DockCloseSkin {
     radius: $StudioTokens.radius.xs
-    when .hover && !.disabled { bg: $StudioTokens.accent.subtle }
-    when .pressed && !.disabled { bg: $StudioTokens.accent.active }
+    when .hover { bg: $StudioTokens.accent.subtle }
+    when .pressed { bg: $StudioTokens.accent.active }
     when .focus_visible {
         outline: {
             width: $StudioTokens.focus.width,
@@ -105,7 +105,7 @@ export component DockTabBar(
                 focusable: false,
                 key: "dock_strip",
             ) as export part viewport: Skin<Paint> {
-                row(w: .fit, h: 100%, gap: 0dp, a11y_label: label)
+                row(w: .fit, h: 100%, a11y_label: label)
                     @wire(headless::Tabs::Strip)
                     as export part strip: Skin<Paint> {
                     for tab, index in tabs key tab.id {
@@ -157,14 +157,12 @@ export component DockTabBar(
                                         size: $StudioTokens.control.icon_size_small,
                                         color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                                         a11y: .decorative,
-                                        hit: .none,
                                     )
                                 } else if let name = index < len(icon_names) ? icon_names[index] : null {
                                     NamedIcon(
                                         name: name,
                                         color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.secondary,
                                         a11y: .decorative,
-                                        hit: .none,
                                     )
                                 }
                                 text(
@@ -175,7 +173,6 @@ export component DockTabBar(
                                     max_lines: 1,
                                     truncate: true,
                                     color: tab.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                                    selectable: false,
                                 )
                                 if tab.dirty || tab.closable {
                                     stack(

@@ -38,7 +38,7 @@ component QuestToggle(quest: Quest, label: String, cue: HudCueProfile?, feedback
         color: cue == HudCueProfile::Click && quest.tracked ? $HudCueTokens.click : $GameTokens.ink,
     ) @wire(headless::Toggle::Trigger) as export part trigger: Skin<Paint, Typography, Motion> {
         on change => emit self::toggle()
-        text(label, selectable: false, a11y: .decorative)
+        text(label, a11y: .decorative)
     }
 }
 
@@ -136,7 +136,6 @@ export component QuestTracker(
                                         objective.label,
                                         font_size: $GameTokens.font_size.caption * $GameViewportTokens.scale,
                                         overflow_wrap: .anywhere,
-                                        selectable: false,
                                     )
                                     if objective.completed {
                                         HudLabel(

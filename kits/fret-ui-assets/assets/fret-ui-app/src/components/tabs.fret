@@ -64,13 +64,11 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
     color: mix_color($AppTokens.text.secondary, $AppTokens.text.primary, 0.25)
     cursor: .default
     when .high_contrast { color: $AppTokens.text.primary }
-    when .hover && !.pressed && !.selected && !.disabled {
+    when .hover && !.pressed && !.selected {
         bg: tray_hover()
         when .high_contrast { bg: $AppTokens.surface.hover }
     }
-    when (.hover || .active || .pressed || .selected) && !.disabled {
-        color: $AppTokens.text.primary
-    }
+    when .hover || .active || .pressed || .selected { color: $AppTokens.text.primary }
     when variant == .Segmented {
         when .selected {
             when .disabled {
@@ -107,7 +105,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
                 }
             }
         }
-        when .pressed && !.disabled && !.selected { transform: { y: 1px } }
+        when .pressed && !.selected { transform: { y: 1px } }
     }
     when .disabled {
         color: $AppTokens.text.disabled
@@ -118,7 +116,7 @@ skin TabSkin(coarse: Bool, variant: TabsVariant) {
         }
     }
     ...FocusSkin
-    when .focus_visible && !.disabled {
+    when .focus_visible {
         box_shadow: null
         outline: { width: $AppTokens.focus.halo_width, color: $AppTokens.border.focus }
     }
@@ -131,9 +129,9 @@ skin TabSelectionSkin {
     display: .none
     a11y: .decorative
     hit: .none
-    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
+    radius: .parent_radius
     border: { width: 1px, color: #00000000 }
-    when .selected && !.disabled {
+    when .selected {
         display: .auto
         when !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
@@ -486,7 +484,7 @@ export component TabsTrigger<K>(
         row(anchor: .center, align_y: .center, gap: 6dp) {
             slot {
                 if let title = label {
-                    text(title, key: "tab_label", selectable: false)
+                    text(title, key: "tab_label")
                 }
             }
             if dirty {
@@ -502,7 +500,7 @@ export component TabsTrigger<K>(
                     @wire(headless::Tabs::DirtyIndicator)
                     as export part dirty_indicator: Skin<Paint>
                     @visual_from(&tab_row, .selected, .pressed, .disabled) {
-                    when .selected && !.pressed && !.disabled {
+                    when .selected && !.pressed {
                         bg: contrast && !underline ? brand::solid_ink() : $AppTokens.accent.selection_mark
                     }
                     when .disabled { bg: $AppTokens.text.disabled }
@@ -576,30 +574,24 @@ export component TabsClose<K>(
         ...root,
     ) as export part close: Skin<Paint> {
         // A selected high-contrast tab uses the accent surface.
-        when .high_contrast && !underline && .active && !.hover && !.pressed && !.disabled {
+        when .high_contrast && !underline && .active && !.hover && !.pressed {
             color: brand::solid_ink()
         }
-        when .high_contrast && !underline && .active && .focus_visible && !.disabled {
+        when .high_contrast && !underline && .active && .focus_visible {
             outline: { width: 2px, color: brand::solid_ink() }
         }
-        when .hover && !.disabled {
+        when .hover {
             bg: $AppTokens.surface.hover
             color: $AppTokens.text.primary
         }
-        when .pressed && !.disabled {
+        when .pressed {
             bg: $AppTokens.surface.pressed
             color: $AppTokens.text.primary
         }
         slot {
-            icon(
-                $Icons.close,
-                key: "close_icon",
-                size: 12dp,
-                anchor: .center,
-                hit: .none,
-                a11y: .decorative,
-            ) @visual_from(&close_button, .hover, .pressed, .disabled) {
-                when (.hover || .pressed) && !.disabled { color: $AppTokens.text.primary }
+            icon($Icons.close, key: "close_icon", size: 12dp, anchor: .center, a11y: .decorative)
+                @visual_from(&close_button, .hover, .pressed, .disabled) {
+                when .hover || .pressed { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }

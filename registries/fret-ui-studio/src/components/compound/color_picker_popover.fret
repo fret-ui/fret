@@ -280,7 +280,6 @@ export component ColorPickerPopoverRoot(
                                     glyph: $Icons.close,
                                     size: 16dp,
                                     color: $StudioTokens.text.secondary,
-                                    hit: .none,
                                     a11y: .decorative,
                                 ) @visual_from(&close_picker, .disabled) {
                                     when .disabled { color: $StudioTokens.text.disabled }
@@ -341,13 +340,7 @@ export component ColorPickerPopoverTrigger(
         as export part studio_color_picker_popover_trigger: Skin<Paint> {
         ColorChip(color: swatch)
         slot {
-            text(
-                label,
-                w: 1fr,
-                truncate: true,
-                color: $StudioTokens.text.primary,
-                selectable: false,
-            )
+            text(label, w: 1fr, truncate: true, color: $StudioTokens.text.primary)
         }
     }
 }
@@ -525,11 +518,7 @@ export component ColorPickerPopoverPlane(
         }
         if wide.active {
             if wide.hdr {
-                text(
-                    t("fret-ui-studio-color-hdr"),
-                    color: $StudioTokens.text.primary,
-                    selectable: false,
-                )
+                text(t("fret-ui-studio-color-hdr"), color: $StudioTokens.text.primary)
             }
             text(
                 f"L {wide.l:.3}    C {wide.c:.3}    H {wide.h:.1}°",
@@ -544,7 +533,6 @@ export component ColorPickerPopoverPlane(
                         "fret-ui-studio-color-p3",
                     ) : t("fret-ui-studio-color-srgb"),
                     color: wide.srgb ? $StudioTokens.text.primary : $StudioTokens.status.warning,
-                    selectable: false,
                 )
                 PickerButton(
                     label: t("fret-ui-studio-map", args: { label: "sRGB" }),
@@ -584,7 +572,7 @@ export component ColorPickerPopoverContrast(wide: WideColorView = {}) {
                 text(apca > 0.0 ? f"APCA +{apca:.1} Lc" : f"APCA {apca:.1} Lc", selectable: true)
             }
         } else {
-            text(t("fret-ui-studio-unavailable"), selectable: false)
+            text(t("fret-ui-studio-unavailable"))
         }
     }
 }
@@ -733,11 +721,7 @@ export component ColorPickerPopoverChannels(
             }
         }
         row(w: 1fr, gap: $StudioTokens.space.sm, align_y: .center) {
-            text(
-                view.hex_sdr_preview ? "Hex · SDR" : "Hex",
-                color: $StudioTokens.text.secondary,
-                selectable: false,
-            )
+            text(view.hex_sdr_preview ? "Hex · SDR" : "Hex", color: $StudioTokens.text.secondary)
             text_input(
                 w: 1fr,
                 value <=>? hex ?? controller_hex using .enter,

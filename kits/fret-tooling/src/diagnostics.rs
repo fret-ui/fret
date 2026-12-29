@@ -694,7 +694,11 @@ fn unknown_member<'a>(
                 .iter()
                 .filter(|o| o.visibility == fret_data::schema::OutputVisibility::Public)
                 .map(|o| o.key.as_str())
-                .chain(fret_data::schema::VISUAL_PROJECTION_STATES.map(|(name, _)| name))
+                .chain(
+                    fret_data::schema::VISUAL_PROJECTION_STATES
+                        .iter()
+                        .map(|&(name, _)| name),
+                )
                 .collect(),
         ),
         D::Tag | D::Directive => return None,

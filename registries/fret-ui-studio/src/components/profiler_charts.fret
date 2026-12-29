@@ -57,8 +57,8 @@ component FrameSample(bar: FrameColumn, summary: String, plot_height: Length, se
             anchor: .bottom_center,
             hit: .none,
             a11y: .decorative,
-        ) @visual_from(&trigger, .hover) {
-            when .hover { bg: $StudioTokens.accent.text }
+        ) {
+            when &trigger.hover { bg: $StudioTokens.accent.text }
         }
     }
 }
@@ -74,14 +74,13 @@ export component FrameHistoryBarChart(
     let active = clamp(0, sample_index, max(0, len(view.bars) - 1))
     col(skin: ChartSurface, ...root, a11y_label: label) as export part chart: Skin<Paint> {
         flow(w: 1fr, wrap: true, gap: $StudioTokens.space.md, align_y: .center) {
-            text(label, font_weight: 600, selectable: false)
+            text(label, font_weight: 600)
             for line, index in view.lines key index {
                 text(
                     f"{line.ms:.2} ms",
                     color: $StudioTokens.text.secondary,
                     direction: .ltr,
                     font_numeric: .tabular,
-                    selectable: false,
                 )
             }
         }
@@ -115,7 +114,6 @@ export component FrameHistoryBarChart(
                     font_numeric: .tabular,
                     hit: .none,
                     opacity: 0,
-                    selectable: false,
                     a11y: .decorative,
                 ) @visual_from(&sample, .hover) {
                     when .hover { opacity: 1 }
@@ -219,7 +217,7 @@ export component ProfilerFlameGraph(
     let lane = max(24dp, 1.5rem)
     col(skin: ChartSurface, ...root, a11y_label: label) as export part chart: Skin<Paint> {
         flow(w: 1fr, wrap: true, align_y: .center, gap: $StudioTokens.space.sm) {
-            text(label, font_weight: 600, selectable: false)
+            text(label, font_weight: 600)
             text(
                 f"{view.start_ms:.2} – {view.end_ms:.2} ms",
                 direction: .ltr,
@@ -286,7 +284,6 @@ export component ProfilerFlameGraph(
                                 color: bar.selected ? $StudioTokens.text.on_accent : $StudioTokens.text.primary,
                                 font_numeric: .tabular,
                                 truncate: true,
-                                selectable: false,
                                 hit: .none,
                             ) {
                                 when .disabled { color: $StudioTokens.text.disabled }

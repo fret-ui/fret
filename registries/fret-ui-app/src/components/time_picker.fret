@@ -42,8 +42,8 @@ export(package) skin DateTimeSegmentSkin {
     align_y: .center
     font_numeric: .tabular
     text_align: .center
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .focused && !.disabled {
+    when .hover { bg: $AppTokens.surface.hover }
+    when .focused {
         bg: $AppTokens.accent.selection_subtle
         outline: { width: 2px, offset: -2px, color: $AppTokens.focus.edge_color }
         when .high_contrast {
@@ -51,7 +51,7 @@ export(package) skin DateTimeSegmentSkin {
             when .invalid { outline: { width: 2px, offset: -2px, color: $AppTokens.status.danger } }
         }
     }
-    when .invalid && !.disabled { color: $AppTokens.status.danger_ink }
+    when .invalid { color: $AppTokens.status.danger_ink }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -111,7 +111,7 @@ export component TimePicker(
         read_only: read_only,
         labelled_by: &field_label,
     ) as export part root: Skin<Paint> {
-        text &field_label(label, font_weight: 500, selectable: false)
+        text &field_label(label, font_weight: 500)
         TimeSegments(
             view: view,
             w: clamp(0dp, .fit, 100%),
@@ -159,37 +159,25 @@ export component TimeSegments(
             row(w: clamp(0dp, .fit, 1fr), direction: .ltr, gap: 2dp, align_y: .center) {
                 for segment, index in view.segments key segment.key {
                     if index > 0 && segment.key != "meridiem" {
-                        text(":", selectable: false, a11y: .decorative)
+                        text(":", a11y: .decorative)
                     }
                     match segment.key {
                         "hour" => {
                             frame(skin: TimeDigitSkin, a11y_label: hour_label)
                                 as export part hour: Skin<Paint, Typography> {
-                                text(
-                                    segment.text,
-                                    w: clamp(0dp, digit_width, 100%),
-                                    selectable: false,
-                                )
+                                text(segment.text, w: clamp(0dp, digit_width, 100%))
                             }
                         }
                         "minute" => {
                             frame(skin: TimeDigitSkin, a11y_label: minute_label)
                                 as export part minute: Skin<Paint, Typography> {
-                                text(
-                                    segment.text,
-                                    w: clamp(0dp, digit_width, 100%),
-                                    selectable: false,
-                                )
+                                text(segment.text, w: clamp(0dp, digit_width, 100%))
                             }
                         }
                         "second" => {
                             frame(skin: TimeDigitSkin, a11y_label: second_label)
                                 as export part second: Skin<Paint, Typography> {
-                                text(
-                                    segment.text,
-                                    w: clamp(0dp, digit_width, 100%),
-                                    selectable: false,
-                                )
+                                text(segment.text, w: clamp(0dp, digit_width, 100%))
                             }
                         }
                         _ => {}
@@ -200,7 +188,7 @@ export component TimeSegments(
                 if segment.key == "meridiem" {
                     frame(skin: DateTimeSegmentSkin, a11y_label: meridiem_label)
                         as export part meridiem: Skin<Paint, Typography> {
-                        text(segment.text, selectable: false)
+                        text(segment.text)
                     }
                 }
             }

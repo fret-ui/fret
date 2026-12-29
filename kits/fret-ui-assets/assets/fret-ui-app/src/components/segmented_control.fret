@@ -77,14 +77,14 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
     )
     border: { width: 1px, color: #00000000 }
     cursor: .default
-    when (.hover || .pressed) && !.checked && !.disabled {
+    when (.hover || .pressed) && !.checked {
         color: $AppTokens.text.primary
         when !.pressed {
             bg: tray_hover()
             when .high_contrast { bg: $AppTokens.surface.hover }
         }
     }
-    when .checked && !.disabled {
+    when .checked {
         bg: $AppTokens.surface.tab_tray
         color: $AppTokens.text.primary
         when !.reduced_motion && !.high_contrast { z_index: -1 }
@@ -114,7 +114,7 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
             else when .hover { bg: brand::solid_hover() }
         }
     }
-    when .pressed && !.disabled && !.checked { transform: { y: 1px } }
+    when .pressed && !.checked { transform: { y: 1px } }
     when .disabled {
         color: $AppTokens.text.disabled
         cursor: .auto
@@ -131,8 +131,8 @@ skin SegmentItemSkin(invalid: Bool = false, coarse: Bool = false) {
     }
     when invalid || .invalid { border_color: $AppTokens.status.danger }
     ...FocusSkin(invalid: invalid)
-    when .focus_visible && !.disabled { box_shadow: null }
-    when .focus_visible && .checked && !.disabled && !.pressed {
+    when .focus_visible { box_shadow: null }
+    when .focus_visible && .checked && !.pressed {
         when .high_contrast { box_shadow: { color: brand::solid_ink(), spread: 2px, inset: true } }
     }
 }
@@ -144,9 +144,9 @@ skin SegmentItemIndicatorSkin(invalid: Bool) {
     display: .none
     hit: .none
     a11y: .decorative
-    radius: max(0dp, radii::radius_lg() - $AppDensityTokens.control.tray_pad)
+    radius: .parent_radius
     border: { width: 1px, color: #00000000 }
-    when .checked && !.disabled {
+    when .checked {
         display: .auto
         when !.reduced_motion && !.high_contrast {
             bg: $AppTokens.surface.tab_active
@@ -258,7 +258,7 @@ export component SegmentedControlItem<K>(
         }
         if icon == null && !inverted {
             if label != "" {
-                text(label, overflow_wrap: .anywhere, selectable: false, hit: .none)
+                text(label, overflow_wrap: .anywhere, hit: .none)
             }
             slot
         } else {
@@ -271,10 +271,10 @@ export component SegmentedControlItem<K>(
             ) {
                 provide inverted_surface: inverted
                 if let glyph = icon {
-                    Icon(glyph: glyph, size: 16dp, color: null, a11y: .decorative, hit: .none)
+                    Icon(glyph: glyph, size: 16dp, a11y: .decorative)
                 }
                 if label != "" {
-                    text(label, overflow_wrap: .anywhere, selectable: false, hit: .none)
+                    text(label, overflow_wrap: .anywhere, hit: .none)
                 }
                 slot
             }

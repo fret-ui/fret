@@ -17,8 +17,8 @@ skin DisclosureTriggerSkin {
     radius: radii::radius_md()
     cursor: .pointer
     when .high_contrast {
-        when .hover && !.disabled { bg: $AppTokens.surface.hover }
-        when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+        when .hover { bg: $AppTokens.surface.hover }
+        when .pressed { bg: $AppTokens.surface.pressed }
     }
     when .high_contrast { border: { width: 1px, color: #00000000 } }
     when .disabled {
@@ -137,7 +137,6 @@ component AccordionSectionFrame(
 ) {
     col(
         w: 100%,
-        gap: 0dp,
         border_bottom: { width: divider ? 1px : 0px, color: $AppTokens.border.subtle },
         ...root,
     ) as export part section: Skin<Paint> {
@@ -192,16 +191,15 @@ export(package) component AccordionTriggerRow<K>(
                         w: flex_fit(1),
                         border_bottom: { width: 1px, color: #00000000 },
                         font_weight: 500,
-                        selectable: false,
                     )
                         as export part title: Skin<Paint, Typography>
                         @visual_from(&trigger, .hover, .pressed, .disabled) {
-                        when .hover && !.disabled && !.pressed {
-                            border_bottom: { width: 1px, color: $AppTokens.text.primary }
-                        }
-                        when .pressed && !.disabled {
+                        when .pressed {
                             color: $AppTokens.text.secondary
                             border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                        }
+                        else when .hover {
+                            border_bottom: { width: 1px, color: $AppTokens.text.primary }
                         }
                     }
                 }
@@ -225,8 +223,7 @@ export(package) component AccordionTriggerRow<K>(
                         ),
                     ) {
                     when .open { rotate: 180deg }
-                    when .hover && !.disabled && !.pressed { color: $AppTokens.text.primary }
-                    when .pressed && !.disabled { color: $AppTokens.text.primary }
+                    when .hover || .pressed { color: $AppTokens.text.primary }
                     when .disabled { color: $AppTokens.text.disabled }
                 }
             }
@@ -296,7 +293,6 @@ export component CollapsibleRoot(
     col(
         key: "collapsible",
         w: 100%,
-        gap: 0dp,
         ...root,
         open <=>? open,
         default_open: default_open,
@@ -332,18 +328,14 @@ export component CollapsibleTrigger(
     ) as export part trigger: Skin<Paint, Typography> {
         slot {
             if !attached {
-                text(
-                    label,
-                    w: flex_fit(1),
-                    selectable: false,
-                    border_bottom: { width: 1px, color: #00000000 },
-                ) @visual_from(&trigger, .hover, .pressed, .disabled) {
-                    when .hover && !.disabled && !.pressed {
-                        border_bottom: { width: 1px, color: $AppTokens.text.primary }
-                    }
-                    when .pressed && !.disabled {
+                text(label, w: flex_fit(1), border_bottom: { width: 1px, color: #00000000 })
+                    @visual_from(&trigger, .hover, .pressed, .disabled) {
+                    when .pressed {
                         color: $AppTokens.text.secondary
                         border_bottom: { width: 1px, color: $AppTokens.text.secondary }
+                    }
+                    else when .hover {
+                        border_bottom: { width: 1px, color: $AppTokens.text.primary }
                     }
                 }
             }
@@ -366,8 +358,7 @@ export component CollapsibleTrigger(
                     ),
                 ) {
                 when .open { rotate: 180deg }
-                when .hover && !.disabled && !.pressed { color: $AppTokens.text.primary }
-                when .pressed && !.disabled { color: $AppTokens.text.primary }
+                when .hover || .pressed { color: $AppTokens.text.primary }
                 when .disabled { color: $AppTokens.text.disabled }
             }
         }

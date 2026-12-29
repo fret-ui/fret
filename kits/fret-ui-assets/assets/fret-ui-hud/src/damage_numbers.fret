@@ -61,7 +61,6 @@ export component DamageNumberPool(
                     w: .fill,
                     text_outline: { width: 1.5dp, color: $GameTokens.curtain },
                     truncate: true,
-                    selectable: false,
                     a11y: .decorative,
                 )
             }

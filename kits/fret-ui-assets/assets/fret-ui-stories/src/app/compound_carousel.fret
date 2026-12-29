@@ -58,10 +58,10 @@ component DemoCard(slide: DemoSlide) {
         border: { width: 1px, color: $app::AppTokens.border.subtle },
     ) {
         row(w: 100%, distribute: .space_between, align_y: .center, gap: $app::AppTokens.space.sm) {
-            text(slide.title, font_weight: 600, selectable: false)
+            text(slide.title, font_weight: 600)
             app::Badge(label: slide.tag)
         }
-        text(slide.subtitle, color: $app::AppTokens.text.secondary, selectable: false)
+        text(slide.subtitle, color: $app::AppTokens.text.secondary)
     }
 }
 
@@ -218,7 +218,6 @@ export component Story() {
                                             slide.tag,
                                             font_size: $app::AppTokens.font.size_xs,
                                             font_weight: 600,
-                                            selectable: false,
                                         )
                                     }
                                 }

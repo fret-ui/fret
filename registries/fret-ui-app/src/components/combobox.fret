@@ -71,8 +71,8 @@ skin ChipCloseSkin {
     align_y: .center
     radius: radii::radius_xs()
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .hover { bg: $AppTokens.surface.hover }
+    when .pressed { bg: $AppTokens.surface.pressed }
 }
 
 skin ComboboxInlineAffordanceSkin(coarse: Bool) {
@@ -82,8 +82,8 @@ skin ComboboxInlineAffordanceSkin(coarse: Bool) {
     radius: radii::radius_xs()
     color: $AppTokens.text.muted
     ...InteractiveSurfaceMotionSkin
-    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-    when .pressed && !.disabled { bg: $AppTokens.surface.pressed }
+    when .hover { bg: $AppTokens.surface.hover }
+    when .pressed { bg: $AppTokens.surface.pressed }
     when .disabled { color: $AppTokens.text.disabled }
 }
 
@@ -134,7 +134,7 @@ export component ComboboxValue(
     placeholder: String = t("fret-ui-app-choose-option"),
     ...root: Props<Layout, Paint, Typography, Motion, A11y>,
 ) wraps headless::Combobox::ValueLabel {
-    text(placeholder, w: 1fr, truncate: true, selectable: false, ...root)
+    text(placeholder, w: 1fr, truncate: true, ...root)
         as export part value_label: Skin<Paint, Typography>
 }
 
@@ -326,7 +326,7 @@ export component ComboboxGroup(
     show_separator: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Combobox::Group {
-    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
             ComboboxSeparator() as export part group_separator = group_separator
@@ -343,7 +343,7 @@ export(package) component AutocompleteGroup(
     show_separator: Bool = true,
     ...root: Props<Layout, Paint, Typography, A11y>,
 ) wraps headless::Autocomplete::Group {
-    col(w: 100%, h: .fit, gap: 0dp, ...root, role: .group, a11y_label: heading)
+    col(w: 100%, h: .fit, ...root, role: .group, a11y_label: heading)
         as export part group: Skin<Paint> {
         if show_separator {
             ChoiceSeparator()
@@ -408,7 +408,6 @@ component ChoiceEmpty(
         text_align: .center,
         color: $AppTokens.text.muted,
         font_size: $AppTokens.font.size_sm,
-        selectable: false,
         ...root,
     ) as export part empty: Skin<Paint, Typography>
 }
@@ -428,7 +427,7 @@ export component ComboboxCreateItem(...root: Props<Layout, Paint, Typography, Mo
             @visual_from(&option, .disabled) {
             when .disabled { color: $AppTokens.text.disabled }
         }
-        text(w: 1fr, truncate: true, selectable: false, a11y: .decorative)
+        text(w: 1fr, truncate: true, a11y: .decorative)
             @wire(headless::Combobox::CreateLabel)
             as export part create_label: Skin<Paint, Typography>
     }
@@ -593,8 +592,7 @@ export component Combobox(
                         col(w: 100%, h: .fit, role: .status, a11y_live: .polite)
                             @wire(headless::Combobox::Loading) {
                             slot loading {
-                                text(loading_label, selectable: false)
-                                    as export part loading: Skin<Paint, Typography>
+                                text(loading_label) as export part loading: Skin<Paint, Typography>
                             }
                         }
                         if load_error != "" {
@@ -617,7 +615,7 @@ export component Combobox(
                                         disabled: disabled,
                                     ) as export part retry: Skin<Paint> {
                                         on click => emit self::retry()
-                                        text(retry_label, selectable: false)
+                                        text(retry_label)
                                     }
                                 }
                             }
@@ -722,8 +720,7 @@ export component TagInput(
             }
             fill loading(relay: true) {
                 slot loading {
-                    text(loading_label, selectable: false)
-                        as export part loading: Skin<Paint, Typography>
+                    text(loading_label) as export part loading: Skin<Paint, Typography>
                 }
             }
             fill load_error(relay: true) {
@@ -746,7 +743,7 @@ export component TagInput(
                         disabled: disabled,
                     ) as export part retry: Skin<Paint> {
                         on click => emit self::retry()
-                        text(retry_label, selectable: false)
+                        text(retry_label)
                     }
                 }
             }
@@ -833,7 +830,7 @@ component TagEditor(
         when results_revision != null { results_revision: results_revision }
         on create(value: query) => emit self::create(query)
         if label != "" {
-            text &tag_label(label, font_weight: 500, overflow_wrap: .anywhere, selectable: false)
+            text &tag_label(label, font_weight: 500, overflow_wrap: .anywhere)
                 @visual_from(&host, .invalid, .disabled) {
                 when .invalid { color: $AppTokens.status.danger_ink }
                 when .disabled { color: $AppTokens.text.disabled }
@@ -885,15 +882,12 @@ component TagEditor(
                                 phase: .exit,
                             )
                             @visual_from(&chip_text, .active, .disabled) {
-                            when .active && !.disabled {
-                                outline: { width: 2px, color: $AppTokens.border.focus }
-                            }
+                            when .active { outline: { width: 2px, color: $AppTokens.border.focus } }
                             text &chip_text(
                                 f"{tag}",
                                 item_key: tag,
                                 w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                                 truncate: true,
-                                selectable: false,
                             )
                                 @wire(headless::Combobox::Chip)
                                 as export part chip: Skin<Paint, Typography>
@@ -911,7 +905,6 @@ component TagEditor(
                                     size: 12dp,
                                     anchor: .center,
                                     color: $AppTokens.text.secondary,
-                                    hit: .none,
                                     a11y: .decorative,
                                 ) @visual_from(&remove_remote, .disabled) {
                                     when .disabled {
@@ -925,7 +918,6 @@ component TagEditor(
                                     size: 12dp,
                                     anchor: .center,
                                     color: $AppTokens.text.disabled,
-                                    hit: .none,
                                     a11y: .decorative,
                                 ) @visual_from(&remove_remote, .disabled) {
                                     when !.disabled { display: .none }
@@ -960,7 +952,7 @@ component TagEditor(
                                 )
                                 @wire(headless::Combobox::Chip)
                                 as export part chip: Skin<Paint, Typography> {
-                                when .active && !.disabled {
+                                when .active {
                                     border_color: $AppTokens.border.focus
                                     outline: { width: 2px, color: $AppTokens.border.focus }
                                 }
@@ -968,7 +960,6 @@ component TagEditor(
                                     label,
                                     w: clamp(0dp, .fit, 100% - close_size - $AppTokens.space.xs),
                                     truncate: true,
-                                    selectable: false,
                                 )
                                 frame &remove_chip(
                                     skin: ChipCloseSkin,
@@ -1064,7 +1055,7 @@ component TagEditor(
                         disabled: disabled,
                     ) as export part error_retry: Skin<Paint> {
                         on click => emit self::retry()
-                        text(retry_label, overflow_wrap: .anywhere, selectable: false)
+                        text(retry_label, overflow_wrap: .anywhere)
                     }
                 }
             }
@@ -1163,7 +1154,7 @@ export component Autocomplete<T>(
         as export part root: Skin<Paint>
         @portal_host(space: .local, clip: .surface, modal: .surface) {
         when results_revision != null { results_revision: results_revision }
-        text(label, selectable: false)
+        text(label)
         AutocompleteInput &input(label: label, placeholder: placeholder)
             @wire(headless::Autocomplete::Input)
             as export part input = input {
@@ -1263,13 +1254,8 @@ export component Autocomplete<T>(
                     }
                 }
                 if pending {
-                    text(
-                        loading_label,
-                        w: 100%,
-                        role: .status,
-                        a11y_live: .polite,
-                        selectable: false,
-                    ) as export part loading: Skin<Paint, Typography>
+                    text(loading_label, w: 100%, role: .status, a11y_live: .polite)
+                        as export part loading: Skin<Paint, Typography>
                 } else if error != "" {
                     text(
                         error,

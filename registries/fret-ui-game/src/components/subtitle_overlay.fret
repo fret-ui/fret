@@ -33,7 +33,7 @@ export component SubtitleOverlay(
         ...root,
     ) as export part root: Skin<Paint, Typography, Motion> {
         if speaker != "" {
-            text(speaker, w: .fill, color: $GameTokens.accent, font_weight: 700, selectable: false)
+            text(speaker, w: .fill, color: $GameTokens.accent, font_weight: 700)
                 as export part speaker: Skin<Paint, Typography>
         }
         text(
@@ -43,7 +43,6 @@ export component SubtitleOverlay(
             w: .fill,
             font_size: compact ? $GameTokens.font_size.subtitle : $GameTokens.title_size * $GameViewportTokens.scale,
             line_height: compact ? 1.2x : $GameTokens.line_height,
-            selectable: false,
         ) as export part caption: Skin<Paint, Typography> {
             when compact {
                 max_lines: 2

@@ -67,7 +67,6 @@ export component StatusBar(
                 direction: .ltr,
                 color: $StudioTokens.text.secondary,
                 truncate: true,
-                selectable: false,
             ) as export part frame: Skin<Paint, Typography>
         }
         if fps != null {
@@ -77,7 +76,6 @@ export component StatusBar(
                 direction: .ltr,
                 color: $StudioTokens.text.secondary,
                 truncate: true,
-                selectable: false,
             ) as export part fps: Skin<Paint, Typography>
         }
         if metric != "" {

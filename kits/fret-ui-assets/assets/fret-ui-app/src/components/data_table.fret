@@ -203,8 +203,8 @@ component TableSortTrigger(label: String, direction: SortDirection, numeric: Boo
         border_width: 0px,
         a11y_label: label,
     ) @wire(headless::Button::Trigger) as export part trigger: Skin<Paint, Typography> {
-        when .hover && !.disabled { bg: $AppTokens.surface.hover }
-        when .pressed && !.disabled {
+        when .hover { bg: $AppTokens.surface.hover }
+        when .pressed {
             bg: $AppTokens.surface.pressed
             @transition(prop: .bg, duration: 0ms, curve: .linear)
         }
@@ -268,7 +268,6 @@ export component TableHead(
                                 w: clamp(0dp, .fit, 100%),
                                 text_align: numeric ? .end : .start,
                                 truncate: true,
-                                selectable: false,
                             )
                         }
                     }
@@ -293,12 +292,12 @@ export component TableHead(
                     bg: $AppTokens.border.subtle,
                     hit: .none,
                     a11y: .decorative,
-                ) @visual_from(&resize_divider, .hover, .pressed) {
-                    when .hover || .high_contrast {
+                ) {
+                    when &resize_divider.hover || .high_contrast {
                         scale_x: 2.0
                         bg: $AppTokens.border.strong
                     }
-                    when .pressed {
+                    when &resize_divider.pressed {
                         scale_x: 2.0
                         bg: brand::solid_primary()
                     }
@@ -327,7 +326,6 @@ export component TableHead(
                             w: clamp(0dp, .fit, 100%),
                             text_align: numeric ? .end : .start,
                             truncate: true,
-                            selectable: false,
                         )
                     }
                 }
@@ -359,7 +357,6 @@ export component TableCell(
                     text_align: numeric ? .end : .start,
                     truncate: !wrap,
                     overflow_wrap: wrap ? .anywhere : .normal,
-                    selectable: false,
                 )
             }
         }
@@ -406,7 +403,6 @@ component TableCells(row: DataTableRow, wrap_cells: Bool = false) {
             role: .cell,
             truncate: !wrap_cells,
             overflow_wrap: wrap_cells ? .anywhere : .normal,
-            selectable: false,
         ) as export part cell: Skin<Paint, Typography>
     }
 }
@@ -460,7 +456,6 @@ component SortHeading(label: String, direction: SortDirection, numeric: Bool = f
             line_height: 1.4x,
             font_weight: 500,
             text_align: numeric ? .end : .start,
-            selectable: false,
             truncate: true,
             hit: .none,
         )
@@ -473,7 +468,6 @@ component SortHeading(label: String, direction: SortDirection, numeric: Bool = f
             size: 12dp,
             color: direction == .None ? $AppTokens.text.muted : $AppTokens.text.primary,
             a11y: .decorative,
-            hit: .none,
         )
     }
 }
@@ -568,8 +562,8 @@ export component DataTable(
                                     },
                                     a11y_label: column.label,
                                 ) as export part column: Skin<Paint, Typography> {
-                                    when .hover && !.disabled { bg: $AppTokens.surface.hover }
-                                    when .pressed && !.disabled {
+                                    when .hover { bg: $AppTokens.surface.hover }
+                                    when .pressed {
                                         bg: $AppTokens.surface.pressed
                                         @transition(prop: .bg, duration: 0ms, curve: .linear)
                                     }
@@ -598,7 +592,6 @@ export component DataTable(
                                     item_key: column.id,
                                     role: .columnheader,
                                     a11y_label: column.label,
-                                    selectable: false,
                                     truncate: true,
                                 ) as export part column: Skin<Paint, Typography>
                             }
@@ -626,16 +619,16 @@ export component DataTable(
                                         ),
                                         hit: .none,
                                         a11y: .decorative,
-                                    ) @visual_from(&resize_divider, .hover, .pressed) {
+                                    ) {
                                         when .high_contrast {
                                             w: 2dp
                                             bg: $AppTokens.border.strong
                                         }
-                                        when .hover {
+                                        when &resize_divider.hover {
                                             w: 2dp
                                             bg: $AppTokens.border.strong
                                         }
-                                        when .pressed {
+                                        when &resize_divider.pressed {
                                             w: 2dp
                                             bg: brand::solid_primary()
                                         }
@@ -668,7 +661,7 @@ export component DataTable(
                 }
             } else if is_empty {
                 slot empty {
-                    text(empty_label, color: $AppTokens.text.secondary, selectable: false)
+                    text(empty_label, color: $AppTokens.text.secondary)
                         as export part empty: Skin<Paint, Typography>
                 }
             } else {

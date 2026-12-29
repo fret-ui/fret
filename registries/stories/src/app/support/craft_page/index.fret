@@ -182,13 +182,12 @@ export component CraftPage() {
                 }
                 app::CardFrame &motion_lab(title: "Motion preview") {
                     row(w: 100%, gap: $app::AppTokens.space.md, align_y: .center) {
-                        text("Entrance and exit", w: 1fr, skin: GalleryNoteSkin, selectable: false)
+                        text("Entrance and exit", w: 1fr, skin: GalleryNoteSkin)
                         text &motion_time(
                             f"{motion_ms ?? 200} / 200 ms",
                             skin: GalleryMonoSkin,
                             role: .status,
                             a11y_label: f"Motion time: {motion_ms ?? 200} of 200 milliseconds",
-                            selectable: false,
                         )
                     }
                     stack(
@@ -242,7 +241,7 @@ export component CraftPage() {
 
 component DensitySample(size: app::ButtonSize, label: String) {
     col(w: clamp(6.5rem, 1fr, 100%), gap: $app::AppTokens.space.sm) {
-        text(label, skin: GalleryMonoSkin, selectable: false)
+        text(label, skin: GalleryMonoSkin)
         app::Button(size: size, label: "Solid", w: 100%)
         app::Button(size: size, label: "Outline", variant: .Outline, w: 100%)
         app::Button(size: size, label: "Unavailable", disabled: true, w: 100%)

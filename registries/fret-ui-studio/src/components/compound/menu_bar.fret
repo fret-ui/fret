@@ -58,7 +58,7 @@ export component MenuBarRoot(
             }
         }
         if let name = icon_name {
-            NamedIcon(name: name, color: $StudioTokens.text.primary, hit: .none, a11y: .decorative)
+            NamedIcon(name: name, color: $StudioTokens.text.primary, a11y: .decorative)
         }
         provide bar_group: group
         slot
@@ -138,8 +138,7 @@ export component MenuBarTrigger(
         a11y_label: label,
     ) as export part trigger: Skin<Paint> {
         slot {
-            text(label, selectable: false)
-                as export part studio_menu_bar_trigger: Skin<Paint, Typography>
+            text(label) as export part studio_menu_bar_trigger: Skin<Paint, Typography>
         }
     }
 }

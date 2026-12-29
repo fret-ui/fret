@@ -28,7 +28,7 @@ skin TransferSlotSkin(occupied: Bool = false, preview: Bool = false, conflict: B
         bg: $GameTokens.local_row
         border_color: $GameTokens.accent
     }
-    when .drop_target && !.disabled {
+    when .drop_target {
         when .invalid || conflict {
             @transition(prop: .border_color, duration: $GameTokens.motion.instant, curve: .linear)
             border_color: $GameTokens.signal.danger
@@ -72,7 +72,6 @@ component TransferCell(view: TransferCellView, cell_width: Size, cell_height: Si
                 truncate: true,
                 max_lines: 1,
                 text_align: .center,
-                selectable: false,
                 a11y: .decorative,
             )
         }
@@ -148,7 +147,6 @@ export component InventoryTransfer(
                                 truncate: true,
                                 max_lines: 1,
                                 text_align: .center,
-                                selectable: false,
                                 a11y: .decorative,
                             )
                         }
@@ -173,7 +171,6 @@ export component InventoryTransfer(
                                 truncate: true,
                                 max_lines: 1,
                                 text_align: .center,
-                                selectable: false,
                                 a11y: .decorative,
                             )
                         }

@@ -61,7 +61,6 @@ component TimelineToggle(label: String, inout checked: Bool = state(false)) wrap
                 args: { label: label },
             ),
             color: checked ? $StudioTokens.accent.text : $StudioTokens.text.secondary,
-            selectable: false,
         )
     }
 }
@@ -96,7 +95,6 @@ component TimelineModeControl(
                 text(
                     choice.label,
                     color: choice.id == mode ? $StudioTokens.accent.text : $StudioTokens.text.primary,
-                    selectable: false,
                 ) {
                     when .disabled { color: $StudioTokens.text.disabled }
                 }
@@ -283,7 +281,6 @@ export component TimelineEditor(
                             ),
                             key: "timeline-playhead",
                             color: $StudioTokens.text.primary,
-                            selectable: false,
                         )
                     }
                     row(skin: TimelineReadoutSkin, direction: .ltr) {
@@ -293,16 +290,11 @@ export component TimelineEditor(
                                 args: { label: f"{fps:.0}" },
                             ) : t("fret-ui-studio-fps", args: { label: f"{fps:.2}" }),
                             color: $StudioTokens.text.secondary,
-                            selectable: false,
                         )
                     }
                     if let current_zoom = zoom {
                         row(skin: TimelineReadoutSkin, direction: .ltr) {
-                            text(
-                                f"{current_zoom:.2}x",
-                                color: $StudioTokens.text.secondary,
-                                selectable: false,
-                            )
+                            text(f"{current_zoom:.2}x", color: $StudioTokens.text.secondary)
                         }
                     }
                 }
@@ -325,7 +317,6 @@ export component TimelineEditor(
                         text(
                             t("fret-ui-studio-selection", args: { count: round(selection_count) }),
                             color: $StudioTokens.text.secondary,
-                            selectable: false,
                         )
                     }
                     slot actions
@@ -394,11 +385,7 @@ export component TimelineEditor(
                     on loop_range_change(start, end) => emit self::loop_range_change(start, end)
                     fill channels {
                         slot channels {
-                            text(
-                                t("fret-ui-studio-value"),
-                                color: $StudioTokens.text.secondary,
-                                selectable: false,
-                            )
+                            text(t("fret-ui-studio-value"), color: $StudioTokens.text.secondary)
                         }
                     }
                     fill canvas {
