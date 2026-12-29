@@ -4,7 +4,6 @@ mod pipeline;
 use bitflags::bitflags;
 use fret_render::{Homography2d, Rect};
 
-use super::LayerStack;
 use crate::{
     AttrChannel, DirtyFlags, NodeId, UiTree,
     layout::{ArrowLayout, PlacementDependencies},
@@ -439,8 +438,7 @@ impl UiTree {
         };
         let panel_projection = panel.and_then(|panel| self.world_homography(panel));
         let panel_clip = self.portal_panel_clip(root);
-        let explicit =
-            LayerStack::explicit_placement_target(layer, entry.floating, panel.is_some());
+        let explicit = entry.target();
         let domain = self.portal_domain_hit(root).filter(|_| explicit.is_none());
         let target = explicit.or_else(|| anchor.map(PlacementTarget::Anchor));
         let unanchored =

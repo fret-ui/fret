@@ -158,7 +158,7 @@ fn read_dimension(value: &UiValue, read: impl FnOnce() -> Option<Length>) -> Opt
 }
 
 macro_rules! style_columns {
-    ($value:ident, $length:ident;
+    ($value:ident, $length:ident, $display_dirty:ident;
      flags { $($(#[$bdoc:meta])* $bfield:ident: $bit:ident [$bdirty:expr] => $bname:literal $(|| $bderived:ident)?,)+ }
      dense { $($column:ident: $row:ident as $storage:ident $([ $bits:ident $qdisplay:ident ])? {
         $($(#[$doc:meta])* $field:ident: $ty:ty [$dirty:expr] = $default:expr
@@ -470,6 +470,7 @@ macro_rules! style_columns {
             pub(super) fn replace(&mut self, id: NodeId, style: NodeStyle) -> Dirty {
                 self.nodes_with_topology_or_sizing += usize::from(style.topology.is_some() || style.w.is_some() || style.h.is_some());
                 self.nodes_with_topology_or_sizing -= usize::from(self.flags[id].topology.is_some() || self.sizing.get(id) != [None; 2]);
+                let $display_dirty = self.flags[id].authored_display_dirty();
                 let mut flags = self.write_bits(id, &style);
                 $(let current = &mut self.$column[id];
                     $(if update(&mut current.$field, style.$field) { flags |= $dirty; })+
@@ -524,6 +525,7 @@ macro_rules! style_columns {
             }
 
             fn apply_style_property(&mut self, id: NodeId, name: &str, $value: &UiValue, calcs: &mut CalcLengths) -> Option<Dirty> {
+                let $display_dirty = self.flags[id].authored_display_dirty();
                 let mut $length = || calcs.read($value);
                 let (changed, flags) = match name {
                     "focus-mode" | "focusable" => (self.flags[id].set_focus_mode(read_focus_mode($value)?), PAINT_A11Y),
@@ -728,7 +730,7 @@ type Column<T> = SparseSecondaryMap<NodeId, T>;
 
 bitflags! {
     #[derive(Debug, Clone, Copy)]
-    struct NodeBits: u8 {
+    pub(super) struct NodeBits: u16 {
         const CLIP = 1 << 0;
         const ARIA_HIDDEN = 1 << 1;
         const AUTOFOCUS = 1 << 2;
@@ -736,6 +738,8 @@ bitflags! {
         const SCROLL_DISABLED = 1 << 4;
         const STOP_SCROLL = 1 << 5;
         const FOCUS_MODE = 0b11 << 6;
+        const CONTROL_HIDDEN = 1 << 8;
+        const LAYER_HIDDEN = 1 << 9;
     }
 }
 
@@ -804,7 +808,7 @@ fn read_focus_mode(value: &UiValue) -> Option<FocusMode> {
 }
 
 style_columns! {
-    v, read_length;
+    v, read_length, display_dirty;
     flags {
         /// Clips descendants to the node's box on both axes.
         clip_children: CLIP [Dirty::ALL] => "clip-children",
@@ -818,12 +822,12 @@ style_columns! {
     dense {
       flags: NodeFlags as NodeMap [bits query_display] {
         /// Determines whether the node generates a box and how it lays out children.
-        display: Display [Dirty::ALL] = Display::default() => "display" =>
+        display: Display [display_dirty] = Display::default() => "display" =>
             parse_enum!(v, Display, "none" => None, "flex" => Flex, "grid" => Grid, "grid-lanes" => GridLanes, "contents" => Contents),
         /// Explicit container topology. When omitted, existing flex and grid styles retain their behavior.
         topology: Option<ContainerTopology> [STYLE_LAYOUT] = None,
         /// Box generation independently of the selected topology.
-        display_mode: DisplayMode [Dirty::ALL] = DisplayMode::Auto,
+        display_mode: DisplayMode [display_dirty] = DisplayMode::Auto,
         /// Clipping and scrolling policy along the horizontal axis.
         overflow_x: Overflow [Dirty::ALL] = Overflow::Visible => "overflow-x" => read_overflow(v)?,
         /// Clipping and scrolling policy along the vertical axis.
@@ -1183,12 +1187,41 @@ impl NodeStyle {
     }
 }
 
+const _: () = assert!(size_of::<NodeFlags>() <= 20);
+
 impl NodeFlags {
+    pub(super) fn set_hidden(&mut self, reason: NodeBits, hidden: bool) {
+        self.bits.set(reason, hidden);
+    }
+
+    pub(super) fn display_with_style(mut self, style: &NodeStyle) -> Display {
+        self.display = style.display;
+        self.display_mode = style.display_mode;
+        self.topology = style.topology;
+        self.display()
+    }
+
     pub(crate) fn display(self) -> Display {
         self.display_for_query(self.query_display)
     }
 
+    fn runtime_hidden(self) -> bool {
+        self.bits
+            .intersects(NodeBits::CONTROL_HIDDEN | NodeBits::LAYER_HIDDEN)
+    }
+
+    fn authored_display_dirty(self) -> Dirty {
+        if self.runtime_hidden() {
+            Dirty::empty()
+        } else {
+            Dirty::ALL
+        }
+    }
+
     pub(crate) fn display_for_query(self, query: Option<DisplayMode>) -> Display {
+        if self.runtime_hidden() {
+            return Display::None;
+        }
         effective_display(
             self.display,
             query.unwrap_or(self.display_mode),
@@ -1217,7 +1250,7 @@ impl NodeFlags {
 
     fn set_focus_mode(&mut self, mode: FocusMode) -> bool {
         let next =
-            (self.bits - NodeBits::FOCUS_MODE) | NodeBits::from_bits_retain((mode as u8) << 6);
+            (self.bits - NodeBits::FOCUS_MODE) | NodeBits::from_bits_retain((mode as u16) << 6);
         self.bits.bits() != next.bits() && {
             self.bits = next;
             true

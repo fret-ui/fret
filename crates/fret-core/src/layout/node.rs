@@ -264,12 +264,89 @@ pub(super) fn sanitize_output(output: &mut LayoutOutput) {
     output.baselines.last = output.baselines.last.filter(|value| value.is_finite());
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ResolvedAxisConstraint {
+    pub(super) preferred: Option<f32>,
+    min: f32,
+    max: Option<f32>,
+    pub(super) padding: f32,
+    pub(super) border: f32,
+}
+
+impl ResolvedAxisConstraint {
+    pub(super) fn new(
+        preferred: Option<f32>,
+        min: Option<f32>,
+        max: Option<f32>,
+        padding: f32,
+        border: f32,
+    ) -> Self {
+        let bounded = |n: f32| solver_length(n, true);
+        Self {
+            preferred: preferred.filter(|n| n.is_finite()),
+            min: min.map_or(0., bounded),
+            max: max.filter(|n| n.is_finite()).map(bounded),
+            padding: bounded(padding),
+            border: bounded(border),
+        }
+    }
+
+    fn insets(self) -> f32 {
+        self.padding + self.border
+    }
+
+    fn dimension(self, known: Option<f32>, available: Option<f32>) -> Option<f32> {
+        let known = known.filter(|n| n.is_finite());
+        let available = available.filter(|n| n.is_finite());
+        if known.or(self.preferred).or(available).is_none()
+            && self.max.is_none_or(|max| max > self.min)
+        {
+            return None;
+        }
+        Some(resolve_definite_border_box(
+            known,
+            self.preferred,
+            available.unwrap_or(f32::INFINITY),
+            self.min,
+            self.max.unwrap_or(f32::INFINITY),
+        ))
+    }
+
+    pub(super) fn resolve(self, known: Option<f32>, available: Option<f32>) -> Option<f32> {
+        self.dimension(known, available)
+            .map(|n| solver_length(n.max(self.insets()), true))
+    }
+
+    // A solver-supplied size may already include the inset floor. A self query
+    // must read the independent size before its own padding was applied.
+    pub(super) fn resolve_unfloored(
+        self,
+        known: Option<f32>,
+        available: Option<f32>,
+    ) -> Option<f32> {
+        if let (Some(k), Some(_)) = (known, self.preferred)
+            && (k - self.insets()).abs() <= 0.01
+        {
+            let preferred = solver_length(self.dimension(None, available)?, true);
+            if self.insets() > preferred {
+                return Some(preferred);
+            }
+        }
+        self.dimension(known, available)
+            .map(|n| solver_length(n, true))
+    }
+
+    // MaxContent ignores max_size. Incoming space already excludes margins.
+    pub(super) fn clamp_available(self, space: AvailableSpace) -> AvailableSpace {
+        match (space, self.max) {
+            (AvailableSpace::MaxContent, Some(max)) => AvailableSpace::Definite(max.max(self.min)),
+            _ => space,
+        }
+    }
+}
+
 pub(super) struct BorderBoxConstraints {
-    pub(super) preferred: [Option<f32>; 2],
-    pub(super) min: [f32; 2],
-    pub(super) max: [Option<f32>; 2],
-    pub(super) padding: [f32; 2],
-    pub(super) border: [f32; 2],
+    pub(super) axes: [ResolvedAxisConstraint; 2],
 }
 
 impl BorderBoxConstraints {
@@ -278,9 +355,7 @@ impl BorderBoxConstraints {
         input: LayoutInput,
         calc: impl Fn(CalcHandle, f32) -> f32,
     ) -> Self {
-        let array = |value: Size<Option<f32>>| {
-            [value.width, value.height].map(|dim| dim.filter(|value| value.is_finite()))
-        };
+        let array = |value: Size<Option<f32>>| [value.width, value.height];
         let preferred = array(style.size().maybe_resolve(input.parent_size, &calc));
         let min = array(style.min_size().maybe_resolve(input.parent_size, &calc));
         let max = array(style.max_size().maybe_resolve(input.parent_size, &calc));
@@ -293,81 +368,16 @@ impl BorderBoxConstraints {
             .resolve_or_zero(input.parent_size.width, &calc)
             .sum_axes();
         Self {
-            preferred,
-            min: min.map(|value| value.map_or(0.0, |value| solver_length(value, true))),
-            max: max.map(|value| value.map(|value| solver_length(value, true))),
-            padding: [padding.width, padding.height].map(|value| solver_length(value, true)),
-            border: [border.width, border.height].map(|value| solver_length(value, true)),
+            axes: std::array::from_fn(|axis| {
+                ResolvedAxisConstraint::new(
+                    preferred[axis],
+                    min[axis],
+                    max[axis],
+                    [padding.width, padding.height][axis],
+                    [border.width, border.height][axis],
+                )
+            }),
         }
-    }
-
-    pub(super) fn dimension(
-        &self,
-        axis: usize,
-        known: Option<f32>,
-        available: Option<f32>,
-    ) -> Option<f32> {
-        self.resolve_dimension(axis, known, available, true)
-    }
-
-    pub(super) fn query_dimension(
-        &self,
-        axis: usize,
-        known: Option<f32>,
-        available: Option<f32>,
-    ) -> Option<f32> {
-        let mut effective_known = known;
-        if let (Some(k), Some(_)) = (known, self.preferred[axis]) {
-            let unfloored = self.resolve_dimension(axis, None, available, false)?;
-            let pb = self.padding[axis] + self.border[axis];
-            if pb > unfloored && (k - pb).abs() <= 0.01 {
-                effective_known = None;
-            }
-        }
-        self.resolve_dimension(axis, effective_known, available, false)
-    }
-
-    fn resolve_dimension(
-        &self,
-        axis: usize,
-        known: Option<f32>,
-        available: Option<f32>,
-        floor_to_padding_border: bool,
-    ) -> Option<f32> {
-        let preferred = self.preferred[axis];
-        if known.or(preferred).or(available).is_none()
-            && self.max[axis].is_none_or(|max| max > self.min[axis])
-        {
-            return None;
-        }
-        let resolved = resolve_definite_border_box(
-            known,
-            preferred,
-            available.unwrap_or(f32::INFINITY),
-            self.min[axis],
-            self.max[axis].unwrap_or(f32::INFINITY),
-        );
-        Some(solver_length(
-            if floor_to_padding_border {
-                resolved.max(self.padding[axis] + self.border[axis])
-            } else {
-                resolved
-            },
-            true,
-        ))
-    }
-
-    // Taffy's MaxContent ignores max_size. The incoming space is already margin-exclusive.
-    pub(super) fn clamp_child_available_space(&self, input: &mut LayoutInput) {
-        let [width, height] = std::array::from_fn(|axis| {
-            let space = [input.available_space.width, input.available_space.height][axis];
-            if let (AvailableSpace::MaxContent, Some(max)) = (space, self.max[axis]) {
-                AvailableSpace::Definite(max.max(self.min[axis]))
-            } else {
-                space
-            }
-        });
-        input.available_space = Size { width, height };
     }
 
     pub(super) fn lock_aspect_ratio(
@@ -390,11 +400,11 @@ impl BorderBoxConstraints {
                     ratio: Some(ratio),
                     external_axis,
                     pending_flex_main_fraction: false,
-                    preferred_external: self.preferred[axis],
-                    min_external: self.min[axis],
-                    max_external: self.max[axis].unwrap_or(f32::INFINITY),
-                    padding_border_external: self.padding[axis] + self.border[axis],
-                    padding_border_auto: self.padding[other] + self.border[other],
+                    preferred_external: self.axes[axis].preferred,
+                    min_external: self.axes[axis].min,
+                    max_external: self.axes[axis].max.unwrap_or(f32::INFINITY),
+                    padding_border_external: self.axes[axis].insets(),
+                    padding_border_auto: self.axes[other].insets(),
                 },
                 available.map(AvailableSpace::into_option),
                 &mut dimensions,
@@ -410,5 +420,105 @@ impl BorderBoxConstraints {
             }
         }
         [false; 2]
+    }
+}
+
+#[cfg(test)]
+mod axis_tests {
+    use super::{AvailableSpace, Length, ResolvedAxisConstraint};
+
+    #[test]
+    fn unresolved_lengths_stay_intrinsic_until_space_or_bounds_determine_them() {
+        assert_eq!(Length::Percent(25.).resolve_px_or_percent(120.), Some(30.));
+        assert_eq!(Length::Px(-4.).resolve_px_or_percent(f32::NAN), Some(-4.));
+        assert_eq!(Length::Px(f32::INFINITY).resolve_px_or_percent(80.), None);
+        for value in [
+            Length::Auto,
+            Length::MinContent,
+            Length::MaxContent,
+            Length::Percent(50.),
+        ] {
+            assert_eq!(value.resolve_px_or_percent(f32::NAN), None);
+        }
+        let axis = ResolvedAxisConstraint {
+            min: 20.,
+            padding: 30.,
+            ..Default::default()
+        };
+        assert_eq!(axis.resolve(None, None), None);
+        assert_eq!(axis.resolve(Some(f32::NAN), Some(f32::INFINITY)), None);
+        assert_eq!(axis.resolve(None, Some(12.)), Some(30.));
+        let crossed = ResolvedAxisConstraint {
+            min: 60.,
+            max: Some(40.),
+            ..axis
+        };
+        assert_eq!(crossed.resolve(None, None), Some(60.));
+        assert_eq!(crossed.resolve(Some(f32::NAN), Some(75.)), Some(60.));
+        assert_eq!(crossed.resolve(Some(48.), Some(75.)), Some(48.));
+        assert_eq!(
+            crossed.clamp_available(AvailableSpace::MaxContent),
+            AvailableSpace::Definite(60.)
+        );
+        for space in [AvailableSpace::MinContent, AvailableSpace::Definite(5.)] {
+            assert_eq!(crossed.clamp_available(space), space);
+        }
+    }
+
+    #[test]
+    fn axis_constructor_sanitizes_bounds_and_insets_before_resolution() {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let axis = ResolvedAxisConstraint::new(
+                Some(invalid),
+                Some(invalid),
+                Some(invalid),
+                invalid,
+                invalid,
+            );
+            assert_eq!((axis.preferred, axis.min, axis.max), (None, 0., None));
+            assert_eq!((axis.padding, axis.border), (0., 0.));
+            assert_eq!(axis.resolve(None, Some(42.)), Some(42.));
+        }
+        let axis = ResolvedAxisConstraint::new(Some(-5.), Some(-4.), Some(-3.), -2., -1.);
+        assert_eq!(
+            (axis.min, axis.max, axis.padding, axis.border),
+            (0., Some(0.), 0., 0.)
+        );
+        assert_eq!(axis.resolve(None, None), Some(0.));
+    }
+
+    #[test]
+    fn context_dependent_lengths_require_their_own_resolver() -> Result<(), &'static str> {
+        assert_eq!(
+            Length::Percent(0.).resolve_px_or_percent(f32::INFINITY),
+            None
+        );
+        let calc = crate::NodeStyle::default()
+            .calc_length("calc(5% + 5px)")
+            .ok_or("expected a valid mixed-unit expression")?;
+        assert!(matches!(calc, Length::Calc(_)));
+        for value in [Length::Vw(25.), Length::Rem(2.), calc] {
+            assert_eq!(value.resolve_px_or_percent(120.), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_self_queries_remove_a_known_inset_floor() {
+        let axis = ResolvedAxisConstraint {
+            preferred: Some(20.),
+            min: 25.,
+            padding: 36.,
+            border: 4.,
+            ..Default::default()
+        };
+        assert_eq!(axis.resolve(None, None), Some(40.));
+        assert_eq!(axis.resolve_unfloored(Some(40.005), None), Some(25.));
+        assert_eq!(axis.resolve_unfloored(Some(42.), None), Some(42.));
+        let auto = ResolvedAxisConstraint {
+            preferred: None,
+            ..axis
+        };
+        assert_eq!(auto.resolve_unfloored(Some(40.), Some(20.)), Some(40.));
     }
 }

@@ -110,6 +110,7 @@ pub struct PortalSpec {
 
 #[derive(Debug)]
 pub(in crate::behaviors) struct DeclarativePortal {
+    revision: u64,
     owner: NodeId,
     root: OccupantId,
     managed: bool,
@@ -139,9 +140,24 @@ impl UiTree {
         safe_corridor: Option<bool>,
     ) {
         if let Some(root) = self.occupant_id(root) {
+            if self
+                .layers
+                .declarative_portals
+                .get(&root.node)
+                .is_some_and(|old| {
+                    old.root == root
+                        && old.owner == owner
+                        && old.managed == managed
+                        && old.spec == spec
+                        && old.safe_corridor == safe_corridor
+                })
+            {
+                return;
+            }
             self.layers.declarative_portals.insert(
                 root.node,
                 DeclarativePortal {
+                    revision: crate::tree::next_identity(),
                     owner,
                     root,
                     managed,
@@ -173,6 +189,12 @@ impl UiTree {
     pub fn controlled_portal(&self, root: NodeId) -> Option<Option<&PortalSpec>> {
         let portal = self.declarative_portal(root)?;
         portal.managed.then_some(portal.spec.as_ref())
+    }
+
+    /// Changes when a controller-managed declaration or its corridor policy changes.
+    pub fn controlled_portal_revision(&self, root: NodeId) -> Option<u64> {
+        let portal = self.declarative_portal(root)?;
+        portal.managed.then_some(portal.revision)
     }
 
     fn declarative_portal(&self, root: NodeId) -> Option<&DeclarativePortal> {

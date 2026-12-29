@@ -913,3 +913,74 @@ impl ModRuntimeLedger {
         }))
     }
 }
+
+#[cfg(test)]
+mod axis_tests {
+    use super::*;
+    use taffy::LengthPercentageAuto;
+
+    #[test]
+    fn intrinsic_and_fractional_axes_keep_distinct_flex_contracts() {
+        let projected = |sizing, main| {
+            let mut style = taffy::Style::default();
+            project_axis_to_taffy(
+                LayoutAxis::X,
+                sizing,
+                Some(main),
+                true,
+                |len| {
+                    LengthPercentageAuto::length(len.resolve_px_or_percent(0.).unwrap_or_default())
+                },
+                &mut style,
+            );
+            style
+        };
+        let shrink = AxisSizing::ShrinkableFit {
+            min: Length::Px(8.),
+        };
+        let main = projected(shrink, LayoutAxis::X);
+        assert!(main.max_size.width.is_auto());
+        assert_eq!(main.flex_shrink, 1.);
+        assert_eq!(main.min_size.width, LengthPercentageAuto::length(8.));
+        let cross = projected(shrink, LayoutAxis::Y);
+        assert_eq!(cross.max_size.width, LengthPercentageAuto::percent(1.));
+        assert_eq!(cross.align_self, Some(taffy::AlignSelf::START));
+        let fit = projected(AxisSizing::Fit, LayoutAxis::X);
+        assert!(fit.flex_basis.is_auto());
+        assert_eq!(fit.flex_shrink, 0.);
+        let fr = projected(AxisSizing::Fr(2.), LayoutAxis::X);
+        assert_eq!(fr.flex_grow, 2.);
+        assert_eq!(fr.flex_basis, taffy::Dimension::length(0.));
+        assert!(fr.size.width.is_auto());
+    }
+
+    #[test]
+    fn height_drives_ratio_only_after_fraction_assignment_and_respects_both_insets() {
+        let sizing = AspectRatioSizing {
+            ratio: Some(2.),
+            external_axis: LayoutAxis::Y,
+            pending_flex_main_fraction: true,
+            preferred_external: Some(80.),
+            min_external: 50.,
+            max_external: 20.,
+            padding_border_external: 16.,
+            padding_border_auto: 40.,
+        };
+        let mut known = [None; 2];
+        derive_aspect_ratio_known_dimensions(sizing, [None, Some(200.)], &mut known);
+        assert_eq!(known, [None, None]);
+        known[1] = Some(10.);
+        derive_aspect_ratio_known_dimensions(sizing, [None, Some(200.)], &mut known);
+        assert_eq!(known, [Some(40.), Some(16.)]);
+        let mut known = [None; 2];
+        derive_aspect_ratio_known_dimensions(
+            AspectRatioSizing {
+                pending_flex_main_fraction: false,
+                ..sizing
+            },
+            [None; 2],
+            &mut known,
+        );
+        assert_eq!(known, [Some(100.), Some(50.)]);
+    }
+}

@@ -1989,14 +1989,6 @@ fn absolute(tree: &mut UiTree, node: NodeId) {
     }
 }
 
-fn resolve_length(length: Length, extent: f32) -> f32 {
-    match length {
-        Length::Px(value) => value,
-        Length::Percent(value) => extent * (value / 100.0),
-        _ => 0.0,
-    }
-}
-
 fn area_track_bounds(
     tree: &UiTree,
     viewport_node: NodeId,
@@ -2014,11 +2006,10 @@ fn area_track_bounds(
     let style = tree.style(bar)?;
     let length = authored_axis_length(&style, cross);
     let measured = tree.bounds(bar).map_or(0.0, |rect| segment(rect, cross)[1]);
-    let thickness = match length {
-        Length::Px(_) | Length::Percent(_) => resolve_length(length, extent),
-        _ => measured,
-    }
-    .clamp(0.0, extent.max(0.0));
+    let thickness = length
+        .resolve_px_or_percent(extent)
+        .unwrap_or(measured)
+        .clamp(0.0, extent.max(0.0));
     let side = if axis == Orientation::Vertical && is_rtl(tree, viewport_node) {
         start
     } else {
@@ -2052,10 +2043,9 @@ fn place_thumb(
         && let Some(style) = tree.style(thumb)
     {
         let authored = authored_axis_length(&style, cross);
-        width = match authored {
-            Length::Px(_) | Length::Percent(_) => resolve_length(authored, cross_extent),
-            _ => cross_extent,
-        };
+        width = authored
+            .resolve_px_or_percent(cross_extent)
+            .unwrap_or(cross_extent);
     }
     rect = with_segment(
         rect,

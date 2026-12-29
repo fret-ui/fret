@@ -212,7 +212,8 @@ fn feedback_triggered_detachment_hides_the_popup_without_rearming_feedback() {
     tree.with_layout_feedback(|tree| move_node(tree, anchor, [300.0, 0.0]));
     tree.layout(full_pass());
     assert!(tree.opening_id(popup).is_none());
-    assert_eq!(tree.style(popup).unwrap().display, Display::None);
+    assert_eq!(tree.effective_layout_display(popup), Some(Display::None));
+    assert_eq!(tree.layout_display(popup), Some(Display::Flex));
     assert_eq!(tree.placement_metrics_revision(), metrics + 1);
     assert_eq!(tree.layout_feedback_revision(), revision);
     tree.layout(full_pass());

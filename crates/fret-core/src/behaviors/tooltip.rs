@@ -11,7 +11,6 @@ use super::{
 };
 use crate::{
     InputDeviceId, NodeId, PointerId, SeatId, SeatStamp, TreeError, UiTree,
-    layout::Display,
     machine::{Attempt, Effects, Seq},
 };
 
@@ -57,7 +56,6 @@ impl Tooltip {
 #[derive(Debug, Clone, Copy)]
 struct Provider {
     spec: Tooltip,
-    display: Display,
     owned: bool,
 }
 
@@ -512,12 +510,7 @@ impl UiTree {
     pub fn set_tooltip(&mut self, anchor: NodeId, spec: Option<Tooltip>) -> Result<(), TreeError> {
         let provider = if let Some(spec) = spec {
             self.kind(anchor).ok_or(TreeError::MissingNode)?;
-            let display = self
-                .styles
-                .flags
-                .get(spec.content)
-                .ok_or(TreeError::MissingNode)?
-                .display();
+            self.kind(spec.content).ok_or(TreeError::MissingNode)?;
             if self.is_within(anchor, spec.content)
                 || self
                     .tooltips
@@ -527,25 +520,21 @@ impl UiTree {
             {
                 return Err(TreeError::InvalidLayer);
             }
-            let display = if display == Display::None {
-                Display::Flex
-            } else {
-                display
-            };
-            Some(Provider {
-                spec,
-                display,
-                owned: false,
-            })
+            let owned = self
+                .tooltips
+                .providers
+                .get(&anchor)
+                .is_some_and(|old| old.spec.content == spec.content && old.owned);
+            Some(Provider { spec, owned })
         } else {
             None
         };
         if self.tooltips.providers.get(&anchor).map(|p| p.spec) == spec {
             return Ok(());
         }
-        self.remove_tooltip_provider(anchor);
+        self.remove_tooltip_provider(anchor, spec.map(|tip| tip.content));
         if let Some(provider) = provider {
-            self.style_mut(provider.spec.content, |style| style.display = Display::None)?;
+            self.set_layer_hidden(provider.spec.content, true);
             self.tooltips.anchors.insert(provider.spec.content, anchor);
             self.tooltips.providers.insert(anchor, provider);
             self.tooltips.rescan = true;
@@ -595,10 +584,10 @@ impl UiTree {
 
     pub(crate) fn remove_tooltip(&mut self, node: NodeId) {
         self.retire_tooltip_surface(node);
-        self.remove_tooltip_provider(node);
+        self.remove_tooltip_provider(node, None);
     }
 
-    fn remove_tooltip_provider(&mut self, node: NodeId) {
+    fn remove_tooltip_provider(&mut self, node: NodeId, retained: Option<NodeId>) {
         let anchor = self.tooltips.anchors.get(&node).copied().unwrap_or(node);
         if let Some(provider) = self.tooltips.providers.remove(&anchor) {
             self.tooltips.anchors.remove(&provider.spec.content);
@@ -612,8 +601,19 @@ impl UiTree {
             {
                 self.close_tooltip(root, shown);
             }
-            if provider.owned && node != provider.spec.content {
-                let _ = self.remove_subtree(provider.spec.content);
+            let content = provider.spec.content;
+            if retained != Some(content) && node != content {
+                if provider.owned {
+                    let _ = self.remove_subtree(content);
+                } else if self.layers.is_closed(content)
+                    || self.layers.layer(content).is_some_and(|layer| {
+                        layer.kind == LayerKind::Tooltip && layer.anchor == Some(anchor)
+                    })
+                {
+                    self.unregister_layer(content);
+                } else {
+                    self.set_layer_hidden(content, false);
+                }
             }
             if self.tooltips.providers.is_empty() {
                 self.tooltips.surfaces.clear();
@@ -902,13 +902,11 @@ impl UiTree {
         seat: SeatId,
     ) -> Option<Shown> {
         let spec = provider.spec;
-        let display = self.styles.flags.get(spec.content)?.display();
         if self.layers().contains(spec.content)
             || self.visible_anchor_bounds(root, anchor).is_none()
         {
             return None;
         }
-        let _ = self.style_mut(spec.content, |style| style.display = provider.display);
         if self
             .open_presentation(
                 crate::behaviors::OpenPresentation::surface(root, provider.layer(anchor))
@@ -916,7 +914,6 @@ impl UiTree {
             )
             .is_err()
         {
-            let _ = self.style_mut(spec.content, |style| style.display = display);
             return None;
         }
         let channel = self.intern_state_attr_channel("core-tooltip");

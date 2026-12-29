@@ -584,7 +584,7 @@ pub struct BaseRuntime {
     layer_authored_scratch: Vec<NodeId>,
     layer_pref_scratch: Vec<ControlId>,
     drawer_retreat_scratch: Vec<layers::DrawerStackEntry>,
-    pub(crate) floating: crate::overlay::FloatingTree,
+    pub(crate) floating: crate::overlay::OverlayRequests,
     tabs: tabs::TabRuntime,
     menus: menus::MenuRuntime,
     pub(crate) defer_typewriter_wakes: bool,
@@ -3242,7 +3242,7 @@ mod audit_tests {
 
     #[test]
     fn managed_portal_reanchored_to_surface_is_independent_of_old_parent() {
-        use crate::overlay::{FloatingRequest, FloatingTree, layer};
+        use crate::overlay::{FloatingRequest, OverlayRequests, layer};
         use fret_core::{
             NodeKind,
             behaviors::{LayerKind, PortalClip, PortalModal, PortalSpec},
@@ -3263,7 +3263,7 @@ mod audit_tests {
             .spawn_child(surface, NodeKind::Box, Default::default())
             .unwrap();
         let seat = tree.capture_presentation_seat(SeatId::PRIMARY);
-        let mut floating = FloatingTree::default();
+        let mut floating = OverlayRequests::default();
         floating
             .present(
                 &mut tree,
@@ -3311,6 +3311,70 @@ mod audit_tests {
         assert_eq!(tree.presentation_layer(new).unwrap().parent_layer, None);
         assert!(floating.close(&mut tree, parent));
         assert_eq!(floating.opening(&tree, child), Some(new));
+    }
+
+    #[test]
+    fn overlay_request_resumes_only_its_own_occupant_and_seat() {
+        use crate::overlay::{FloatingRequest, OverlayRequests, layer};
+        use fret_core::{
+            NodeKind,
+            behaviors::{LayerKind, OpenPresentation, PortalClip, PortalModal, PortalSpec},
+        };
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, Default::default());
+        let content = tree
+            .spawn_child(surface, NodeKind::Box, Default::default())
+            .unwrap();
+        let host = tree
+            .capture_portal_host(surface, surface, PortalClip::Panel, PortalModal::Local)
+            .unwrap();
+        let seat = tree.capture_presentation_seat(SeatId(7));
+        let policy = layer(content, LayerKind::Popover);
+        let request = FloatingRequest::new(surface, seat, policy);
+        let portal = PortalSpec {
+            host,
+            seat,
+            anchor: None,
+            floating: None,
+            kind: None,
+            initial_focus: None,
+            dismiss_on_escape: None,
+            dismiss_on_backdrop: None,
+            dismiss_on_blur: None,
+            dismiss_on_wheel: None,
+            command: None,
+        };
+        let mut requests = OverlayRequests::default();
+        tree.publish_declarative_portal(surface, content, true, Some(portal.clone()));
+        let original = requests.present(&mut tree, request.clone()).unwrap();
+        tree.publish_declarative_portal(surface, content, true, None);
+        requests.refresh(&mut tree);
+        assert!(requests.is_suspended(&tree, content));
+        assert!(tree.opening_id(content).is_none());
+        tree.publish_declarative_portal(surface, content, true, Some(portal.clone()));
+        requests.refresh(&mut tree);
+        let resumed = requests.opening(&tree, content).unwrap();
+        assert_ne!(original, resumed);
+        assert_eq!(tree.presentation_seat(content), Some(seat.stamp()));
+        tree.publish_declarative_portal(surface, content, true, None);
+        requests.refresh(&mut tree);
+        tree.retire_input_seat(seat.seat());
+        tree.publish_declarative_portal(surface, content, true, Some(portal));
+        requests.refresh(&mut tree);
+        assert!(!requests.is_suspended(&tree, content));
+        assert!(tree.opening_id(content).is_none());
+        let fresh = tree.capture_presentation_seat(seat.seat());
+        let next = requests
+            .present(&mut tree, FloatingRequest::new(surface, fresh, policy))
+            .unwrap();
+        assert_eq!(tree.presentation_seat(content), Some(fresh.stamp()));
+        let foreign = tree
+            .replace_presentation(next, OpenPresentation::surface(surface, policy))
+            .unwrap();
+        requests.refresh(&mut tree);
+        assert!(!requests.close(&mut tree, content));
+        requests.unregister(&mut tree, content);
+        assert_eq!(tree.opening_id(content), Some(foreign));
     }
 
     #[test]

@@ -67,13 +67,29 @@ fn reanchoring_a_menu_preserves_its_logical_opener_and_parent() {
     let logical_parent = tree.scope_record(scope).unwrap().logical_parent;
 
     layer.anchor = Some(anchor);
-    assert!(tree.update_open_layer(surface, layer).unwrap());
+    assert!(!tree.update_open_layer(surface, layer).unwrap());
+    let opening = tree.opening_id(menu).unwrap();
+    tree.update_presentation(
+        opening,
+        fret_core::behaviors::PresentationUpdate {
+            floating: Some(Some(fret_core::behaviors::FloatingSpec::new(
+                fret_core::behaviors::PlacementTarget::Anchor(anchor),
+                fret_core::layout::AnchorPlacement::BottomStart,
+            ))),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let layer = tree
         .layers()
         .paint_order()
         .find(|layer| layer.root == menu)
         .unwrap();
-    assert_eq!(layer.anchor, Some(anchor));
+    assert_eq!(layer.anchor, Some(opener));
+    assert_eq!(
+        layer.placement_target,
+        Some(fret_core::behaviors::PlacementTarget::Anchor(anchor))
+    );
     assert_eq!(layer.parent_layer, Some(parent));
     assert_eq!(tree.layer_open_generation(menu), Some(generation));
     assert_eq!(

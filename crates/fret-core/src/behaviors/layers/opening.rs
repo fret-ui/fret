@@ -4,8 +4,8 @@ use fret_render::Color;
 use smallvec::SmallVec;
 
 use super::{
-    DismissOpenBindings, DomainHit, Layer, LayerKind, LayerLinks, LayerStack, OpenLayer,
-    OutsidePressPolicy, PortalHost, ReturnFocus, authored_within, portal,
+    CommandOpener, DismissOpenBindings, DomainHit, Layer, LayerKind, LayerLinks, LayerStack,
+    OpenLayer, OutsidePressPolicy, PortalHost, ReturnFocus, authored_within, portal,
 };
 use crate::behaviors::{
     FocusCause, Interaction, MeasurementPolicy, Placement, PlacementPipeline, PlacementPolicy,
@@ -303,7 +303,7 @@ impl PresentationUpdate {
 enum EntryPoint {
     Typed,
     Restore,
-    Update { legacy_geometry: bool },
+    Update,
 }
 
 struct OpeningRequest {
@@ -312,10 +312,42 @@ struct OpeningRequest {
     portal: Option<portal::Presentation>,
     floating: Option<FloatingSpec>,
     seat: Option<SeatStamp>,
-    command: Option<Arc<CommandContext>>,
+    command: CommandOpener,
     retained_opener: Option<OccupantId>,
-    consumed_queued_opener: bool,
     entry_point: EntryPoint,
+}
+
+impl OpeningRequest {
+    // A custom reference supersedes the layer shorthand. Without a custom
+    // policy the placement engine supplies its native fitting and detach rules.
+    fn normalize_geometry(&mut self) {
+        if self.floating.is_some() {
+            self.layer.placement_target = None;
+        } else if self.portal.is_none()
+            && self.layer.placement.is_some()
+            && self.layer.placement_target.is_none()
+        {
+            self.layer.placement_target = self.layer.anchor.map(PlacementTarget::Anchor);
+        }
+    }
+}
+
+impl Layer {
+    fn resolved_target(self, floating: Option<FloatingSpec>) -> Option<PlacementTarget> {
+        floating.map(|spec| spec.target).or(self.placement_target)
+    }
+}
+
+impl OpenLayer {
+    pub(super) fn snapshot(&self) -> Layer {
+        self.layer.with(|layer| {
+            layer.placement_target = self.target();
+        })
+    }
+
+    pub(in crate::behaviors) fn target(&self) -> Option<PlacementTarget> {
+        self.layer.resolved_target(self.floating)
+    }
 }
 
 struct PreparedOpening {
@@ -419,6 +451,52 @@ impl UiTree {
         self.submit_opening(request, None)
     }
 
+    /// Reconciles a complete request with a live opening. Changes of owner, route,
+    /// parent or destination replace the opening after validating its successor.
+    pub fn reconcile_presentation(
+        &mut self,
+        opening: OpeningId,
+        request: OpenPresentation<'_>,
+    ) -> Result<OpeningId, TreeError> {
+        let root = self.require_opening(opening)?;
+        if request.layer.root != root {
+            return Err(TreeError::InvalidLayer);
+        }
+        let mut next = self.presentation_request(request.clone(), EntryPoint::Update)?;
+        next.normalize_geometry();
+        let entry = self.layers.entry(root).ok_or(TreeError::InvalidLayer)?;
+        // Outside input dispatch an unspecified seat retains the opening's owner.
+        if next.seat.is_none() && next.command == CommandOpener::None {
+            next.seat = entry.seat;
+        }
+        let stored = self.stored_layer_opener(root);
+        // A queued command belongs to the opening. The queue may already hold
+        // another invocation, so infer the parent from the captured opener.
+        if matches!(entry.command_opener, CommandOpener::Queued(_))
+            && next.command == CommandOpener::None
+            && entry.layer.anchor == next.layer.anchor
+            && entry.surface == next.surface
+        {
+            next.retained_opener = stored;
+        }
+        let opener = self.resolve_opening_route(&mut next)?;
+        if entry.surface != next.surface
+            || entry.seat != next.seat
+            || entry.layer.kind != next.layer.kind
+            || entry.layer.anchor != next.layer.anchor
+            || entry.layer.parent_layer != next.layer.parent_layer
+            || self.layer_mount(root) != self.layer_mount_owner(next.layer)
+            || self.layers.portals.get(&root) != next.portal.as_ref()
+            || entry.command_opener.requires_replacement(&next.command)
+            || stored != opener
+        {
+            return self.replace_presentation(opening, request);
+        }
+        next.retained_opener = opener;
+        self.publish_presentation_update(next)?;
+        Ok(opening)
+    }
+
     /// Atomically replaces a live opening. A failed request leaves the old opening intact.
     pub fn replace_presentation(
         &mut self,
@@ -461,17 +539,23 @@ impl UiTree {
         update: PresentationUpdate,
     ) -> Result<(), TreeError> {
         let root = self.require_opening(opening)?;
-        let mut request = self.retained_opening_request(
-            root,
-            EntryPoint::Update {
-                legacy_geometry: false,
-            },
-        )?;
+        let mut request = self.retained_opening_request(root, EntryPoint::Update)?;
         request.layer = update.apply(request.layer);
         if request.layer.root != root {
             return Err(TreeError::InvalidLayer);
         }
-        request.floating = update.floating.unwrap_or(request.floating);
+        if let Some(floating) = update.floating {
+            request.floating = floating;
+        } else if let Some(target) = update
+            .placement_target
+            .or_else(|| update.layer.map(|layer| layer.placement_target))
+        {
+            match (target, &mut request.floating) {
+                (Some(target), Some(spec)) => spec.target = target,
+                (None, _) if update.placement_target.is_some() => request.floating = None,
+                _ => {}
+            }
+        }
         self.submit_opening(request, None).map(|_| ())
     }
 
@@ -481,12 +565,7 @@ impl UiTree {
         root: NodeId,
         anchor: Option<AnchorPlacementSpec>,
     ) -> Result<(), TreeError> {
-        let mut request = self.retained_opening_request(
-            root,
-            EntryPoint::Update {
-                legacy_geometry: false,
-            },
-        )?;
+        let mut request = self.retained_opening_request(root, EntryPoint::Update)?;
         let portal = request.portal.as_mut().ok_or(TreeError::InvalidLayer)?;
         portal.overlay = true;
         request.floating = anchor.map(FloatingSpec::from_anchor);
@@ -494,7 +573,8 @@ impl UiTree {
     }
 
     /// Reconfigures a live layer without replacing it. Returns `false` when there is no matching
-    /// opening to update, including when a change of surface, kind or parent requires reopening.
+    /// opening to update. Use replacement for changes to surface, kind, parent or opener,
+    /// and a floating target to change only the geometric reference.
     pub fn update_open_layer(
         &mut self,
         surface: NodeId,
@@ -514,14 +594,17 @@ impl UiTree {
         if self.layers.portals.contains_key(&root) {
             layer.anchor = layer.anchor.or(entry.layer.anchor);
         }
-        let mut request = self.retained_opening_request(
-            root,
-            EntryPoint::Update {
-                legacy_geometry: true,
+        if layer.anchor != entry.layer.anchor {
+            return Ok(false);
+        }
+        let opening = self.opening_id(root).ok_or(TreeError::InvalidLayer)?;
+        self.update_presentation(
+            opening,
+            PresentationUpdate {
+                layer: Some(layer),
+                ..Default::default()
             },
         )?;
-        request.layer = layer;
-        self.submit_opening(request, None)?;
         Ok(true)
     }
 
@@ -539,7 +622,6 @@ impl UiTree {
             seat: entry.seat,
             command: entry.command_opener.clone(),
             retained_opener: self.stored_layer_opener(root),
-            consumed_queued_opener: false,
             entry_point,
         })
     }
@@ -604,25 +686,25 @@ impl UiTree {
         let seat = seat.map(PresentationSeat::stamp);
         let mut portal = portal;
         let command = match source {
-            PresentationSource::None => None,
+            PresentationSource::None => CommandOpener::None,
             PresentationSource::Anchor(anchor) => {
                 layer.anchor = Some(anchor);
                 if let Some(portal) = &mut portal {
                     portal.opener = Some(self.occupant_id(anchor).ok_or(TreeError::InvalidLayer)?);
                 }
-                None
+                CommandOpener::None
             }
             PresentationSource::CommandContext(command) => {
                 if let Some(portal) = &mut portal {
                     portal.explicit_command = true;
                 }
-                Some(command)
+                CommandOpener::Explicit(command)
             }
             PresentationSource::DomainHit(hit) => {
                 let portal = portal.as_mut().ok_or(TreeError::InvalidLayer)?;
                 layer.anchor = Some(hit.admitted_canvas(self, portal.host)?);
                 portal.hit = Some(hit.clone());
-                None
+                CommandOpener::None
             }
         };
         Ok(OpeningRequest {
@@ -633,7 +715,6 @@ impl UiTree {
             seat,
             command,
             retained_opener: None,
-            consumed_queued_opener: false,
             entry_point,
         })
     }
@@ -644,6 +725,7 @@ impl UiTree {
         request: &OpenPresentation<'_>,
     ) -> Result<Option<OpeningId>, TreeError> {
         let mut request = self.presentation_request(request.clone(), EntryPoint::Typed)?;
+        request.normalize_geometry();
         self.resolve_opening_route(&mut request)?;
         Ok(request
             .layer
@@ -657,17 +739,14 @@ impl UiTree {
     ) -> Result<Option<OccupantId>, TreeError> {
         let root = request.layer.root;
         let mount = self.layer_mount_owner(request.layer);
-        if request.entry_point != EntryPoint::Restore && request.command.is_none() {
-            request.command = self.queued_layer_command_context(root).cloned();
-            request.consumed_queued_opener = request.command.is_some();
-            if request.command.is_some()
-                && let Some(portal) = &mut request.portal
-            {
-                portal.explicit_command = true;
-            }
+        if request.entry_point == EntryPoint::Typed
+            && request.command == CommandOpener::None
+            && let Some(context) = self.queued_layer_command_context(root)
+        {
+            request.command = CommandOpener::Queued(Arc::clone(context));
         }
-        if request.command.is_none()
-            && request.entry_point != EntryPoint::Restore
+        if request.command == CommandOpener::None
+            && request.entry_point == EntryPoint::Typed
             && let Some(portal) = &request.portal
             && let Some(anchor) = request.layer.anchor
         {
@@ -678,9 +757,9 @@ impl UiTree {
             if let Some(hit) = &portal.hit {
                 context.set_domain_hit(self, hit.clone());
             }
-            request.command = Some(Arc::new(context));
+            request.command = CommandOpener::PortalAnchor(Arc::new(context));
         }
-        let opener = if let Some(command) = &request.command {
+        let opener = if let Some(command) = request.command.context() {
             let target = command.target();
             if command.surface_origin() != self.surface_origin(request.surface)
                 || !command.is_valid_in(self)
@@ -698,10 +777,12 @@ impl UiTree {
                     .target_occupant(self)
                     .ok_or(TreeError::InvalidLayer)?,
             )
-        } else if request.entry_point == EntryPoint::Restore {
+        } else if request.entry_point == EntryPoint::Restore || request.retained_opener.is_some() {
             request.retained_opener
         } else {
-            Self::overlay_anchor(request.layer)
+            request
+                .layer
+                .anchor
                 .map(|anchor| self.occupant_id(anchor).ok_or(TreeError::InvalidLayer))
                 .transpose()?
         };
@@ -727,9 +808,10 @@ impl UiTree {
         replacing: Option<NodeId>,
     ) -> Result<OpeningId, TreeError> {
         let root = request.layer.root;
-        if let EntryPoint::Update { legacy_geometry } = request.entry_point {
+        request.normalize_geometry();
+        if request.entry_point == EntryPoint::Update {
             let opening = self.opening_id(root).ok_or(TreeError::InvalidLayer)?;
-            self.publish_presentation_update(request, legacy_geometry)?;
+            self.publish_presentation_update(request)?;
             return Ok(opening);
         }
         if replacing.is_some_and(|old| old != root && self.layers.contains(root)) {
@@ -952,12 +1034,12 @@ impl UiTree {
             portal,
             floating,
             seat,
-            command: opener,
-            consumed_queued_opener,
+            command,
+            entry_point,
             ..
         } = request;
         let id = layer.root;
-        if consumed_queued_opener {
+        if entry_point == EntryPoint::Typed && matches!(command, CommandOpener::Queued(_)) {
             self.layers.next_command_openers.remove(&id);
         }
         let retained_routes = reopening.then(|| {
@@ -980,7 +1062,7 @@ impl UiTree {
         if menu_group != id {
             self.revalidate_layer_dismissal(menu_group);
         }
-        let positioned = portal.is_some() || floating.is_some() || layer.position().is_some();
+        let positioned = portal.is_some() || layer.resolved_target(floating).is_some();
         let opening_seat = seat.map(|seat| seat.seat);
         let prior_surface = opening_seat.and_then(|seat| self.focus_surface(seat));
         let switched_idle_surface = opening_seat.is_some_and(|seat| {
@@ -1041,9 +1123,9 @@ impl UiTree {
                 switched_idle_surface: opening_seat == Some(seat) && switched_idle_surface,
             })
             .collect();
-        let command_seat = opener.as_ref().map(|opener| opener.seat());
+        let command_seat = command.context().map(|opener| opener.seat());
         let mut command_openings = SmallVec::new();
-        if let Some(opener) = opener.as_ref() {
+        if let Some(opener) = command.context() {
             command_openings.push((
                 opener.seat(),
                 Arc::new(
@@ -1115,7 +1197,7 @@ impl UiTree {
             command_seat,
             command_openings,
             seat,
-            command_opener: opener,
+            command_opener: command,
             floating,
             measurement: None,
             placement: PlacementStatus::Pending,
@@ -1127,6 +1209,7 @@ impl UiTree {
             scope.overlays += 1;
         }
         self.layers.insert_open_layer(entry);
+        self.set_layer_hidden(id, false);
         self.layers.links.insert(
             id,
             LayerLinks {
@@ -1242,12 +1325,8 @@ impl UiTree {
         self.kind(surface).ok_or(TreeError::MissingNode)?;
         let mount = self.layer_mount_owner(layer);
         let valid_anchor = |anchor| self.layer_anchor_admitted(surface, layer.root, anchor, mount);
-        let geometry_layer = layer.with(|layer| {
-            if let Some(floating) = floating {
-                layer.placement_target = Some(floating.target);
-            }
-        });
-        let target = LayerStack::explicit_placement_target(layer, floating, portal.is_some());
+        let target = layer.resolved_target(floating);
+        let geometry_layer = layer.with(|layer| layer.placement_target = target);
         if !self.layer_stays_in_overlay_host(
             surface,
             geometry_layer,
@@ -1329,11 +1408,7 @@ impl UiTree {
         })
     }
 
-    fn publish_presentation_update(
-        &mut self,
-        request: OpeningRequest,
-        legacy_geometry: bool,
-    ) -> Result<(), TreeError> {
+    fn publish_presentation_update(&mut self, request: OpeningRequest) -> Result<(), TreeError> {
         let OpeningRequest {
             layer,
             surface,
@@ -1348,7 +1423,7 @@ impl UiTree {
         let mount = self.layer_mount(root);
         let previous_portal = self.layers.portals.get(&root);
         if layer.kind != old.kind
-            || layer.anchor != old.anchor && (!legacy_geometry || previous_portal.is_some())
+            || layer.anchor != old.anchor
             || layer.parent_layer != old.parent_layer
             || self.layer_mount_owner(layer) != mount
         {
@@ -1377,7 +1452,6 @@ impl UiTree {
         let previous = self.layers.is_positioned(root);
         let geometry_changed = old.arrow != layer.arrow
             || old.placement_target != layer.placement_target
-            || old.position() != layer.position()
             || old.placement != layer.placement
             || old.placement_size != layer.placement_size
             || entry.floating != floating
@@ -1416,9 +1490,7 @@ impl UiTree {
             self.revoke_layer_dismissal(root, crate::tree::next_identity());
         }
         if geometry_changed {
-            if legacy_geometry || !positioned {
-                self.clear_overlay_placement(root, PlacementStatus::Pending);
-            }
+            self.clear_overlay_placement(root, PlacementStatus::Pending);
             if !positioned && self.clear_layer_placement_metrics(root) {
                 self.publish_placement_metrics_change(surface);
             }
@@ -1500,20 +1572,6 @@ impl LayerStack {
         )
     }
 
-    pub(in crate::behaviors) fn explicit_placement_target(
-        layer: Layer,
-        floating: Option<FloatingSpec>,
-        portal: bool,
-    ) -> Option<PlacementTarget> {
-        floating.map(|spec| spec.target).or_else(|| {
-            if portal {
-                layer.placement_target
-            } else {
-                layer.position().map(|(target, _)| target)
-            }
-        })
-    }
-
     fn dependencies(
         surface: NodeId,
         layer: Layer,
@@ -1521,7 +1579,7 @@ impl LayerStack {
         portal: Option<&portal::Presentation>,
         mount: Option<NodeId>,
     ) -> PlacementDependencies {
-        let reference = Self::explicit_placement_target(layer, floating, portal.is_some());
+        let reference = layer.resolved_target(floating);
         let anchor = match reference {
             Some(PlacementTarget::Anchor(node)) => Some(node),
             None if portal.is_some_and(|portal| portal.hit.is_none()) => layer.anchor,

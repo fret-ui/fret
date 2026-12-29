@@ -322,3 +322,150 @@ fn explicit_command_context_wins_over_the_current_input_seat() {
         command_seat
     );
 }
+
+#[test]
+fn reconciliation_separates_reference_changes_from_opener_and_seat_changes() {
+    use fret_core::behaviors::{FloatingSpec, PlacementStatus};
+    let mut tree = UiTree::new();
+    let surface = surface(&mut tree);
+    let a = child(&mut tree, surface, [10., 15., 20., 10.]);
+    let b = child(&mut tree, surface, [80., 25., 20., 10.]);
+    let root = child(&mut tree, surface, [0., 0., 18., 12.]);
+    let seat = tree.capture_presentation_seat(SeatId(1));
+    let other = tree.capture_presentation_seat(SeatId(2));
+    let request = |owner, target, seat| {
+        let layer = Layer::new(root, LayerKind::Popover).with(|layer| {
+            layer.anchor = Some(owner);
+            // The typed reference must supersede even a cyclic shorthand target.
+            layer.placement_target = Some(PlacementTarget::Anchor(root));
+        });
+        OpenPresentation::surface(surface, layer)
+            .with_seat(seat)
+            .with_floating(FloatingSpec::new(
+                PlacementTarget::Anchor(target),
+                AnchorPlacement::BottomStart,
+            ))
+    };
+    let id = tree.open_presentation(request(a, a, seat)).unwrap();
+    tree.layout(pass(surface));
+    let before = tree.layer_placement(root).unwrap();
+    assert_eq!(tree.reconcile_presentation(id, request(a, b, seat)), Ok(id));
+    assert_eq!(tree.placement_status(root), Some(PlacementStatus::Pending));
+    assert_eq!(tree.layer_logical_opener(root), tree.occupant_id(a));
+    assert_eq!(
+        tree.presentation_layer(id).unwrap().placement_target,
+        Some(PlacementTarget::Anchor(b))
+    );
+    tree.layout(pass(surface));
+    let placed = tree.layer_placement(root).unwrap();
+    assert_eq!(placed.target, PlacementTarget::Anchor(b));
+    assert_ne!(placed.bounds, before.bounds);
+    assert_eq!(tree.reconcile_presentation(id, request(a, b, seat)), Ok(id));
+    assert_eq!(tree.layer_placement(root), Some(placed));
+    assert!(
+        tree.reconcile_presentation(id, request(a, root, seat))
+            .is_err()
+    );
+    assert_eq!(tree.layer_placement(root), Some(placed));
+    let replaced = tree
+        .reconcile_presentation(id, request(b, b, seat))
+        .unwrap();
+    assert_ne!(id, replaced);
+    assert_eq!(tree.layer_logical_opener(root), tree.occupant_id(b));
+    let rotated = tree
+        .reconcile_presentation(replaced, request(b, b, other))
+        .unwrap();
+    assert_ne!(replaced, rotated);
+    assert_eq!(tree.presentation_seat(root), Some(other.stamp()));
+    for stale in [id, replaced] {
+        assert!(
+            tree.reconcile_presentation(stale, request(a, a, seat))
+                .is_err()
+        );
+        assert!(
+            tree.update_presentation(stale, PresentationUpdate::default())
+                .is_err()
+        );
+        assert!(!tree.close_presentation(stale));
+    }
+    assert_eq!(tree.opening_id(root), Some(rotated));
+}
+
+#[test]
+fn reconciliation_keeps_the_consumed_command_and_leaves_the_next_invocation_queued() {
+    for portal in [false, true] {
+        let mut tree = UiTree::new();
+        let surface = surface(&mut tree);
+        let invoker = child(&mut tree, surface, [10., 10., 20., 12.]);
+        let anchor = child(&mut tree, surface, [60., 10., 20., 12.]);
+        let root = child(&mut tree, surface, [0., 0., 50., 20.]);
+        tree.layout(pass(surface));
+        let seat = SeatId::PRIMARY;
+        let command = Arc::new(
+            tree.capture_command_context(surface, seat, Some(invoker))
+                .unwrap(),
+        );
+        let next = Arc::new(
+            tree.capture_command_context(surface, seat, Some(anchor))
+                .unwrap(),
+        );
+        let layer = Layer::new(root, LayerKind::Popover).with(|layer| layer.anchor = Some(anchor));
+        let request = if portal {
+            overlay(&tree, host(&tree, surface, surface), layer)
+        } else {
+            OpenPresentation::surface(surface, layer)
+        };
+        assert!(tree.set_next_layer_command_context(root, command.clone()));
+        let id = tree.open_presentation(request.clone()).unwrap();
+        assert!(tree.queued_layer_command_context(root).is_none());
+        let retained = tree.layer_command_context(root, seat).unwrap().clone();
+        assert_eq!(retained.target(), invoker);
+        assert!(tree.set_next_layer_command_context(root, next.clone()));
+        assert_eq!(tree.reconcile_presentation(id, request.clone()), Ok(id));
+        assert_eq!(tree.layer_logical_opener(root), tree.occupant_id(invoker));
+        assert!(Arc::ptr_eq(
+            tree.layer_command_context(root, seat).unwrap(),
+            &retained
+        ));
+        assert!(Arc::ptr_eq(
+            tree.queued_layer_command_context(root).unwrap(),
+            &next
+        ));
+        assert!(tree.clear_next_command_opener(root));
+        let explicit = request
+            .clone()
+            .with_source(PresentationSource::CommandContext(command));
+        let replaced = tree.reconcile_presentation(id, explicit).unwrap();
+        assert_ne!(replaced, id);
+        let cleared = tree.reconcile_presentation(replaced, request).unwrap();
+        assert_ne!(cleared, replaced);
+        assert_eq!(tree.layer_logical_opener(root), tree.occupant_id(anchor));
+    }
+}
+
+#[test]
+fn reconciliation_outside_dispatch_keeps_the_implicit_input_seat() {
+    let mut tree = UiTree::new();
+    let surface = surface(&mut tree);
+    let root = child(&mut tree, surface, [0., 0., 50., 20.]);
+    let seat = SeatId(7);
+    let request = OpenPresentation::surface(surface, Layer::new(root, LayerKind::Popover));
+    let id = tree
+        .with_input_origin(surface, seat, |tree| {
+            tree.open_presentation(request.clone())
+        })
+        .unwrap();
+    tree.layout(pass(surface));
+    assert_eq!(tree.reconcile_presentation(id, request.clone()), Ok(id));
+    assert_eq!(
+        tree.presentation_seat(root),
+        Some(tree.capture_presentation_seat(seat).stamp())
+    );
+    let other = tree
+        .with_input_origin(surface, SeatId::PRIMARY, |tree| {
+            tree.reconcile_presentation(id, request)
+        })
+        .unwrap();
+    assert_ne!(id, other);
+    assert_eq!(tree.presentation_seat(root).unwrap().seat, SeatId::PRIMARY);
+}

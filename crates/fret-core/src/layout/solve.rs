@@ -1452,7 +1452,7 @@ impl Solve<'_> {
             let sizing = sizing[axis];
             let fractional = sizing.is_some_and(AxisSizing::is_fractional);
             if fractional && parent.is_none() && supplied && known[axis].is_none() {
-                let resolved = constraints.dimension(axis, None, available[axis]);
+                let resolved = constraints.axes[axis].resolve(None, available[axis]);
                 if axis == 0 {
                     input.known_dimensions.width = resolved;
                 } else {
@@ -1466,7 +1466,7 @@ impl Solve<'_> {
             // flex algorithm subsequently treats the assigned size as definite.
             let accepts_definite = main != Some(axis)
                 && sizing.is_none_or(|sizing| sizing == AxisSizing::Auto && supplied);
-            constraints.preferred[axis].is_some() && extrinsic
+            constraints.axes[axis].preferred.is_some() && extrinsic
                 || fractional && supplied
                 || accepts_definite && definite[axis] && known[axis].is_some()
         });
@@ -2202,7 +2202,7 @@ impl Solve<'_> {
                 .map(AvailableSpace::into_option);
             let size = std::array::from_fn(|axis| {
                 query_axes[axis]
-                    .then(|| constraints.query_dimension(axis, known[axis], available[axis]))
+                    .then(|| constraints.axes[axis].resolve_unfloored(known[axis], available[axis]))
                     .flatten()
             });
             // Self queries arrange children inside these same dimensions on every probe.
@@ -2276,7 +2276,13 @@ impl Solve<'_> {
                         || !super::horizontal(parent.flex_direction)
                         || !(style.flex_grow > 0.0 && !style.flex_basis.is_auto())
                 });
-                SplitFrame::enter(config, style, &constraints, &mut input, allow_available)
+                SplitFrame::enter(
+                    config,
+                    style,
+                    constraints.axes[0],
+                    &mut input,
+                    allow_available,
+                )
             } else {
                 self.active_split_frame
                     .map(|active| active.descend(style, calc))
@@ -2286,7 +2292,10 @@ impl Solve<'_> {
         } else {
             None
         };
-        constraints.clamp_child_available_space(&mut input);
+        input.available_space.width =
+            constraints.axes[0].clamp_available(input.available_space.width);
+        input.available_space.height =
+            constraints.axes[1].clamp_available(input.available_space.height);
         // A different speculative split can have changed a lead's projected width, even
         // when this probe's original solver inputs still have a cached result.
         if on_split_spine {

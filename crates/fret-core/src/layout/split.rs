@@ -7,11 +7,9 @@ use taffy::style::{CalcHandle, Overflow};
 use taffy::{CoreStyle, LayoutInput, ResolveOrZero};
 
 use super::Direction;
-use super::node::BorderBoxConstraints;
+use super::node::ResolvedAxisConstraint;
 use super::solve::{LayoutFlags, LayoutNode, LayoutNodes, style::SolverStyle};
-use crate::runtime::{
-    LayoutNodeFlags, SplitCachePool, SplitScopeConfig, SplitScopeFrame, css_clamp,
-};
+use crate::runtime::{LayoutNodeFlags, SplitCachePool, SplitScopeConfig, SplitScopeFrame};
 use crate::tree::{DenseColumn, NodeId, release_column};
 use taffy::geometry::Rect as Edges;
 
@@ -235,14 +233,14 @@ impl SplitFrame {
     pub(super) fn enter(
         config: SplitScopeConfig,
         style: &SolverStyle,
-        constraints: &BorderBoxConstraints,
+        axis: ResolvedAxisConstraint,
         input: &mut LayoutInput,
         allow_available: bool,
     ) -> Option<Self> {
         let available = allow_available
             .then(|| input.available_space.width.into_option())
             .flatten();
-        let width = constraints.dimension(0, input.known_dimensions.width, available)?;
+        let width = axis.resolve(input.known_dimensions.width, available)?;
         if input.known_dimensions.width.is_none() {
             input.known_dimensions.width = Some(width);
             input.known_dimensions_are_definite.width = true;
@@ -252,12 +250,8 @@ impl SplitFrame {
         } else {
             0.0
         };
-        let content = SplitScopeFrame::resolve_content_box_width(
-            width,
-            constraints.padding[0],
-            constraints.border[0],
-            gutter,
-        );
+        let content =
+            SplitScopeFrame::resolve_content_box_width(width, axis.padding, axis.border, gutter);
         Some(Self {
             frame: SplitScopeFrame::enter(content, config),
             direction: Direction::from_taffy(style.direction),
@@ -297,17 +291,9 @@ fn inline_start<T>(direction: Direction, edges: Edges<T>) -> T {
 
 pub(super) fn fixed_outer_width(style: &SolverStyle, calc: impl Fn(CalcHandle, f32) -> f32) -> f32 {
     // Authored fixed prefixes may contain viewport-relative calculations.
-    let width = style.size.width.resolve_or_zero(Some(0.0), &calc);
-    let min = style
-        .min_size
-        .width
-        .maybe_resolve(Some(0.0), &calc)
-        .unwrap_or(0.0);
-    let max = style
-        .max_size
-        .width
-        .maybe_resolve(Some(0.0), &calc)
-        .unwrap_or(f32::INFINITY);
+    let width = style.size.width.maybe_resolve(Some(0.0), &calc);
+    let min = style.min_size.width.maybe_resolve(Some(0.0), &calc);
+    let max = style.max_size.width.maybe_resolve(Some(0.0), &calc);
     let padding = style
         .padding()
         .resolve_or_zero(Some(0.0), &calc)
@@ -316,7 +302,9 @@ pub(super) fn fixed_outer_width(style: &SolverStyle, calc: impl Fn(CalcHandle, f
         .border()
         .resolve_or_zero(Some(0.0), &calc)
         .horizontal_axis_sum();
-    css_clamp(min, width, max).max(padding + border)
+    ResolvedAxisConstraint::new(width, min, max, padding, border)
+        .resolve(None, Some(0.))
+        .unwrap_or_default()
         + style
             .margin()
             .resolve_or_zero(Some(0.0), &calc)

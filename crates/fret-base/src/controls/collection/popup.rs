@@ -6,7 +6,7 @@ use fret_data::{frame::SettlementOutcome, patch::EventRoute};
 
 use crate::{
     DismissAttempt,
-    overlay::{self, FloatingRequest, FloatingTree, PendingDismiss},
+    overlay::{self, FloatingRequest, OverlayRequests, PendingDismiss},
     pending_intent::PendingIntent,
     port::WriteRoute,
     runtime::layers::{delegate_dismiss, has_deliverable_dismiss},
@@ -974,7 +974,7 @@ impl Collection {
         &mut self,
         tree: &mut UiTree,
         owners: &mut FxHashMap<NodeId, PartOwner>,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
     ) {
         self.clear_select_press(tree);
         if let Some(content) = self.content {

@@ -35,7 +35,7 @@ use crate::{
         Behavior,
         props::{TypedProps, pixel_property},
     },
-    overlay::{self, FloatingRequest, FloatingTree},
+    overlay::{self, FloatingRequest, OverlayRequests},
     projector::{Projection, activatable},
     registry::{action_port, project, schema_parts},
 };
@@ -405,7 +405,7 @@ impl Sortable {
     pub(in crate::runtime) fn clear_part_state(
         &mut self,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         node: NodeId,
         part: PartId,
     ) {
@@ -438,7 +438,11 @@ impl Sortable {
         }
     }
 
-    fn release_managed_layer(tree: &mut UiTree, floating: &mut FloatingTree, layer: ManagedLayer) {
+    fn release_managed_layer(
+        tree: &mut UiTree,
+        floating: &mut OverlayRequests,
+        layer: ManagedLayer,
+    ) {
         if !layer.occupant.is_live_in(tree) {
             return;
         }
@@ -460,7 +464,7 @@ impl Sortable {
     fn adopt_managed_layer(
         slot: &mut Option<ManagedLayer>,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         node: NodeId,
     ) -> Option<OccupantId> {
         let occupant = tree.occupant_id(node)?;
@@ -496,7 +500,7 @@ impl Sortable {
     pub(super) fn clear_active_visuals(
         &mut self,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         parts: &[PartBinding],
     ) {
         self.clear_displacement_transforms(tree);
@@ -543,7 +547,7 @@ impl Sortable {
     pub(in crate::runtime) fn reset(
         &mut self,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         parts: &[PartBinding],
     ) {
         if let Some(mut drag) = self.active.take() {
@@ -555,7 +559,7 @@ impl Sortable {
     pub(in crate::runtime) fn retire(
         &mut self,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         parts: &[PartBinding],
     ) {
         if let Some(mut drag) = self.active.take() {
@@ -582,7 +586,7 @@ impl Sortable {
         tree.set_control_semantics(node, Some(semantics));
     }
 
-    fn park_overlay(&mut self, tree: &mut UiTree, floating: &mut FloatingTree, overlay: NodeId) {
+    fn park_overlay(&mut self, tree: &mut UiTree, floating: &mut OverlayRequests, overlay: NodeId) {
         let Some(owner) =
             Self::adopt_managed_layer(&mut self.overlay_layer, tree, floating, overlay)
         else {
@@ -611,7 +615,7 @@ impl Sortable {
     fn park_indicator(
         &mut self,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         indicator: NodeId,
     ) {
         let Some(owner) =
@@ -676,7 +680,7 @@ impl Sortable {
     pub(super) fn sync_overlay_and_indicator(
         &mut self,
         tree: &mut UiTree,
-        floating: &mut FloatingTree,
+        floating: &mut OverlayRequests,
         parts: &[PartBinding],
         hit: Option<CollisionHit>,
     ) {

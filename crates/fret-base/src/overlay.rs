@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use fret_core::{
     CommandContext, NodeId, OccupantId, PointerId, SeatId, TreeError, UiTree,
     behaviors::{
-        Layer, LayerKind, OpenPresentation, OpeningId, PlacementTarget, PortalSpec,
+        Layer, LayerKind, OpenPresentation, OpeningId, PlacementTarget, PortalHost,
         PresentationDestination, PresentationSeat, PresentationSource, PresentationUpdate,
     },
     input::InputDeviceId,
@@ -197,17 +197,50 @@ pub(crate) fn layer(root: NodeId, kind: LayerKind) -> Layer {
 }
 
 #[derive(Debug)]
-struct FloatingOpening {
-    root: OccupantId,
-    id: Option<OpeningId>,
+struct OverlayRequest {
+    // Controller inputs before applying portal declarations and overrides.
     request: FloatingRequest,
     anchor_override: Option<AnchorSource>,
+    presented_surface: NodeId,
     surface_parent: Option<NodeId>,
-    parent: Option<OpeningId>,
-    portal: Option<PortalSpec>,
-    portal_corridor: Option<bool>,
-    placement: Option<AnchorPlacementOverrides>,
-    retired: bool,
+    state: RequestState,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RequestState {
+    Expected {
+        opening: OpeningId,
+        parent: Option<OpeningId>,
+        portal_host: Option<PortalHost>,
+        portal_revision: Option<u64>,
+        placement_dirty: bool,
+        last_point: Option<[f32; 2]>,
+    },
+    Suspended {
+        occupant: OccupantId,
+        parent: Option<OpeningId>,
+    },
+    Closed(Option<OpeningId>),
+}
+
+impl RequestState {
+    fn owner(&self) -> Option<(OccupantId, Option<OpeningId>)> {
+        match self {
+            Self::Expected {
+                opening, parent, ..
+            } => Some((opening.root(), *parent)),
+            Self::Suspended { occupant, parent } => Some((*occupant, *parent)),
+            Self::Closed(_) => None,
+        }
+    }
+
+    fn tracked(&self) -> Option<OpeningId> {
+        match self {
+            Self::Expected { opening, .. } => Some(*opening),
+            Self::Closed(id) => *id,
+            Self::Suspended { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -236,10 +269,10 @@ impl WarmHover {
     }
 }
 
-/// Owns the credentials for Base openings. Core owns their logical edges and retirement order.
+/// Retains controller intent across temporary loss of a presentation host.
 #[derive(Debug, Default)]
-pub(crate) struct FloatingTree {
-    openings: FxHashMap<NodeId, FloatingOpening>,
+pub(crate) struct OverlayRequests {
+    openings: FxHashMap<NodeId, OverlayRequest>,
     // Collection panels participate in anchor reconciliation but have no menu
     // direction to synchronize. Keep them out of the menu projection pass.
     pub(crate) collections: FxHashSet<crate::ControlId>,
@@ -247,13 +280,13 @@ pub(crate) struct FloatingTree {
     pub(crate) exiting_collections_scratch: Vec<crate::ControlId>,
     pub(crate) select_presses: SmallVec<[crate::ControlId; 2]>,
     pub(crate) announcements: crate::runtime::collection::AnnouncementFormatter,
-    changed: Vec<FloatingRequest>,
+    changed: Vec<NodeId>,
     authored_placement: FxHashMap<NodeId, (InstanceId, AnchorPlacementOverrides)>,
     placement_roots: FxHashMap<InstanceId, FxHashSet<NodeId>>,
     warm_hover: SmallVec<[WarmHover; 4]>,
 }
 
-impl FloatingTree {
+impl OverlayRequests {
     pub(crate) fn hover_is_warm(
         &self,
         tree: &UiTree,
@@ -308,7 +341,11 @@ impl FloatingTree {
         placement: Option<AnchorPlacementOverrides>,
     ) {
         if let Some(placement) = placement {
-            if let Some((owner, _)) = self.authored_placement.insert(node, (instance, placement))
+            let old = self.authored_placement.insert(node, (instance, placement));
+            if old.is_none_or(|(_, previous)| previous != placement) {
+                self.invalidate_placement(node);
+            }
+            if let Some((owner, _)) = old
                 && owner != instance
             {
                 self.unlink_placement(owner, node);
@@ -323,7 +360,23 @@ impl FloatingTree {
             .is_some_and(|(owner, _)| *owner == instance)
         {
             self.authored_placement.remove(&node);
+            self.invalidate_placement(node);
             self.unlink_placement(instance, node);
+        }
+    }
+
+    fn invalidate_placement(&mut self, node: NodeId) {
+        if let Some(OverlayRequest {
+            state:
+                RequestState::Expected {
+                    portal_host: Some(_),
+                    placement_dirty,
+                    ..
+                },
+            ..
+        }) = self.openings.get_mut(&node)
+        {
+            *placement_dirty = true;
         }
     }
 
@@ -342,6 +395,7 @@ impl FloatingTree {
         if let Some(roots) = self.placement_roots.remove(&instance) {
             for root in roots {
                 self.authored_placement.remove(&root);
+                self.invalidate_placement(root);
             }
         }
     }
@@ -352,12 +406,14 @@ impl FloatingTree {
     }
 
     pub(crate) fn tracked(&self, root: NodeId) -> Option<OpeningId> {
-        self.openings.get(&root)?.id
+        self.openings.get(&root)?.state.tracked()
     }
 
     pub(crate) fn expected_opening(&self, root: NodeId) -> Option<OpeningId> {
-        let entry = self.openings.get(&root)?;
-        (!entry.retired).then_some(entry.id).flatten()
+        match self.openings.get(&root)?.state {
+            RequestState::Expected { opening, .. } => Some(opening),
+            _ => None,
+        }
     }
 
     pub(crate) fn command_context(&self, root: NodeId) -> Option<Arc<CommandContext>> {
@@ -369,31 +425,21 @@ impl FloatingTree {
     }
 
     pub(crate) fn previous_surface(&self, root: NodeId) -> Option<NodeId> {
-        let entry = self.openings.get(&root)?;
-        Some(
-            entry
-                .portal
-                .as_ref()
-                .map_or(entry.request.surface, |spec| spec.host.surface()),
-        )
+        Some(self.openings.get(&root)?.presented_surface)
     }
 
     pub(crate) fn surface(&self, tree: &UiTree, root: NodeId, content: Option<NodeId>) -> NodeId {
-        let surface = tree.interaction_root(root);
-        let Some(entry) = content.and_then(|node| self.openings.get(&node)) else {
+        if let Some(content) = content
+            && self.opening(tree, content).is_some()
+            && let Some(surface) = tree.layer_surface(content)
+        {
             return surface;
-        };
-        let previous = entry
-            .portal
-            .as_ref()
-            .map_or(entry.request.surface, |spec| spec.host.surface());
-        if content.is_some_and(|node| self.opening(tree, node).is_some()) {
-            return previous;
         }
-        if surface == previous
-            && let Some(parent) = tree
-                .parent(surface)
-                .filter(|&parent| Some(parent) != entry.surface_parent)
+        let surface = tree.interaction_root(root);
+        if let Some(entry) = content.and_then(|node| self.openings.get(&node))
+            && entry.presented_surface == surface
+            && let Some(parent) = tree.parent(surface)
+            && Some(parent) != entry.surface_parent
         {
             return tree.interaction_root(parent);
         }
@@ -406,24 +452,40 @@ impl FloatingTree {
         root: NodeId,
         default: SeatId,
     ) -> PresentationSeat {
-        self.openings
-            .get(&root)
-            .filter(|entry| !entry.retired && entry.root.is_live_in(tree))
-            .map(|entry| entry.request.seat)
-            .or_else(|| tree.controlled_portal(root).flatten().map(|spec| spec.seat))
-            .unwrap_or_else(|| tree.capture_presentation_seat(default))
+        if self.opening(tree, root).is_some()
+            && let Some(seat) = tree.presentation_seat(root)
+        {
+            return tree.capture_presentation_seat(seat.seat);
+        }
+        if self.is_suspended(tree, root) {
+            return self.openings[&root].request.seat;
+        }
+        tree.controlled_portal(root)
+            .flatten()
+            .map_or_else(|| tree.capture_presentation_seat(default), |spec| spec.seat)
     }
 
     pub(crate) fn is_suspended(&self, tree: &UiTree, root: NodeId) -> bool {
-        self.openings.get(&root).is_some_and(|entry| {
-            !entry.retired
-                && entry.id.is_none()
-                && entry.root.is_live_in(tree)
-                && tree.is_presentation_seat_live(entry.request.seat)
-                && entry
-                    .parent
-                    .is_none_or(|parent| tree.opening_id(parent.root().node) == Some(parent))
-        })
+        let Some(entry) = self.openings.get(&root) else {
+            return false;
+        };
+        let Some((occupant, parent)) = entry.state.owner() else {
+            return false;
+        };
+        // Core can reap a portal before Base observes the missing host. A
+        // dismissal on an unchanged destination must stay closed.
+        if let RequestState::Expected { portal_host, .. } = entry.state {
+            let declaration = tree.controlled_portal(root);
+            let host_changed =
+                portal_host.is_some() && declaration.flatten().map(|spec| spec.host) != portal_host;
+            if declaration != Some(None) && !host_changed {
+                return false;
+            }
+        }
+        occupant.is_live_in(tree)
+            && tree.retained_opening_id(root).is_none()
+            && tree.is_presentation_seat_live(entry.request.seat)
+            && parent.is_none_or(|parent| tree.opening_id(parent.root().node) == Some(parent))
     }
 
     pub(crate) fn present(
@@ -436,29 +498,35 @@ impl FloatingTree {
         if !tree.is_presentation_seat_live(request.seat) {
             return Err(TreeError::InvalidLayer);
         }
-        let previous = self.openings.get(&root);
-        let anchor_override = previous
+        let live = self.opening(tree, root);
+        if tree
+            .retained_opening_id(root)
+            .is_some_and(|id| Some(id) != self.tracked(root))
+        {
+            return Err(TreeError::InvalidLayer);
+        }
+        let anchor_override = self
+            .openings
+            .get(&root)
             .filter(|entry| {
-                !entry.retired && entry.root == occupant && entry.request.seat == request.seat
+                entry.request.seat == request.seat
+                    && (live.is_some() || self.is_suspended(tree, root))
             })
             .and_then(|entry| entry.anchor_override);
         let declaration = tree.controlled_portal(root);
-        let portal = declaration.flatten().cloned();
+        let portal = declaration.flatten();
         if declaration == Some(None) {
             self.suspend(tree, occupant, request, anchor_override);
             return Err(TreeError::InvalidLayer);
         }
-        let live = self.opening(tree, root);
         let mut layer = request.layer;
-        let portal_corridor = portal
-            .as_ref()
-            .and_then(|_| tree.declarative_portal_safe_corridor(root));
+        let portal_corridor = portal.and_then(|_| tree.declarative_portal_safe_corridor(root));
         let mut floating = None;
         let placement = self
             .authored_placement
             .get(&root)
             .map(|(_, placement)| *placement);
-        let (destination, surface) = if let Some(spec) = &portal {
+        let (destination, surface) = if let Some(spec) = portal {
             if let Some(kind) = spec.kind {
                 layer.kind = kind;
             }
@@ -487,18 +555,18 @@ impl FloatingTree {
                 request.surface,
             )
         };
-        if let Some(anchor) = anchor_override
-            .or(request.anchor)
-            .and_then(|anchor| anchor.target(tree, surface))
-        {
+        let source = anchor_override.or(request.anchor);
+        let target = source.and_then(|anchor| anchor.target(tree, surface));
+        if let Some(anchor) = target {
             if let Some(floating) = &mut floating {
                 floating.target = anchor;
             } else {
                 layer.placement_target = Some(anchor);
             }
         }
+        let portal_host = portal.map(|spec| spec.host);
         let command = request.command.as_ref().or_else(|| {
-            portal.as_ref().and_then(|spec| {
+            portal.and_then(|spec| {
                 spec.command
                     .as_ref()
                     .filter(|command| command.seat() == request.seat.seat())
@@ -509,7 +577,7 @@ impl FloatingTree {
             .and_then(|node| tree.opening_id(node))
             .or_else(|| {
                 if layer.anchor.is_none() && command.is_none() {
-                    tree.containing_opening(surface, portal.as_ref()?.anchor?.node)
+                    tree.containing_opening(surface, portal?.anchor?.node)
                 } else {
                     None
                 }
@@ -531,39 +599,7 @@ impl FloatingTree {
             seat: Some(request.seat),
         };
         let opening = if let Some(live) = live {
-            let previous_command = previous.and_then(|entry| {
-                entry.request.command.as_ref().or_else(|| {
-                    entry.portal.as_ref().and_then(|spec| {
-                        spec.command
-                            .as_ref()
-                            .filter(|command| command.seat() == entry.request.seat.seat())
-                    })
-                })
-            });
-            let current = tree
-                .presentation_layer(live)
-                .ok_or(TreeError::InvalidLayer)?;
-            let current_parent = current.parent_layer.and_then(|node| tree.opening_id(node));
-            if tree.presentation_destination(root) == Some(destination)
-                && tree.presentation_seat(root) == Some(request.seat.stamp())
-                && command == previous_command
-                && current.kind == layer.kind
-                && current.anchor == layer.anchor
-                && current_parent == tree.resolved_presentation_parent(&typed)?
-            {
-                layer.parent_layer = current.parent_layer;
-                tree.update_presentation(
-                    live,
-                    PresentationUpdate {
-                        layer: Some(layer),
-                        floating: Some(floating),
-                        ..Default::default()
-                    },
-                )?;
-                live
-            } else {
-                tree.replace_presentation(live, typed)?
-            }
+            tree.reconcile_presentation(live, typed)?
         } else {
             match tree.open_presentation(typed) {
                 Ok(opening) => opening,
@@ -577,19 +613,24 @@ impl FloatingTree {
         };
         self.openings.insert(
             root,
-            FloatingOpening {
-                root: occupant,
-                id: Some(opening),
+            OverlayRequest {
                 request,
                 anchor_override,
+                presented_surface: surface,
                 surface_parent: tree.parent(surface),
-                parent: tree
-                    .presentation_layer(opening)
-                    .and_then(|layer| tree.opening_id(layer.parent_layer?)),
-                portal,
-                portal_corridor,
-                placement,
-                retired: false,
+                state: RequestState::Expected {
+                    opening,
+                    parent: tree
+                        .presentation_layer(opening)
+                        .and_then(|layer| tree.opening_id(layer.parent_layer?)),
+                    portal_host,
+                    portal_revision: tree.controlled_portal_revision(root),
+                    placement_dirty: false,
+                    last_point: match target {
+                        Some(PlacementTarget::Point(point)) => Some(point),
+                        _ => None,
+                    },
+                },
             },
         );
         Ok(opening)
@@ -603,28 +644,33 @@ impl FloatingTree {
         anchor_override: Option<AnchorSource>,
     ) {
         let root = occupant.node;
-        let parent = self
-            .openings
-            .get(&root)
-            .filter(|entry| !entry.retired && entry.root == occupant)
-            .and_then(|entry| entry.parent)
-            .or_else(|| tree.opening_id(request.layer.parent_layer?));
+        let (parent, presented_surface, surface_parent) = if let Some(entry) =
+            self.openings.get(&root)
+            && let Some((owner, parent)) = entry.state.owner()
+            && owner == occupant
+        {
+            (parent, entry.presented_surface, entry.surface_parent)
+        } else {
+            (
+                request
+                    .layer
+                    .parent_layer
+                    .and_then(|node| tree.opening_id(node)),
+                request.surface,
+                tree.parent(request.surface),
+            )
+        };
         if self.opening(tree, root).is_some() || tree.layer_surface(root).is_none() {
             let _ = tree.park_layer(root);
         }
         self.openings.insert(
             root,
-            FloatingOpening {
-                root: occupant,
-                id: None,
-                surface_parent: tree.parent(request.surface),
+            OverlayRequest {
                 request,
                 anchor_override,
-                parent,
-                portal: None,
-                portal_corridor: None,
-                placement: None,
-                retired: false,
+                presented_surface,
+                surface_parent,
+                state: RequestState::Suspended { occupant, parent },
             },
         );
     }
@@ -632,36 +678,45 @@ impl FloatingTree {
     pub(crate) fn refresh(&mut self, tree: &mut UiTree) {
         let mut changed = std::mem::take(&mut self.changed);
         changed.extend(self.openings.iter().filter_map(|(&root, entry)| {
-            let declared = tree.controlled_portal(root);
-            let portal = declared.flatten();
-            let moved_pointer = matches!(
-                entry.anchor_override.or(entry.request.anchor),
-                Some(AnchorSource::Pointer { .. })
-            );
-            let declaration_changed = entry.portal.as_ref() != portal
-                || entry.portal_corridor
-                    != portal.and_then(|_| tree.declarative_portal_safe_corridor(root))
-                || entry.placement
-                    != self
-                        .authored_placement
-                        .get(&root)
-                        .map(|(_, placement)| *placement)
-                || entry.id.is_none() && declared.is_none();
-            (!entry.retired
-                && entry.root.is_live_in(tree)
-                && tree.is_presentation_seat_live(entry.request.seat)
-                && (self.opening(tree, root).is_some()
-                    || self.is_suspended(tree, root)
-                    || entry.portal.is_some()
-                        && declaration_changed
-                        && entry.parent.is_none_or(|parent| {
-                            tree.opening_id(parent.root().node) == Some(parent)
-                        }))
-                && (declaration_changed || moved_pointer && declared != Some(None)))
-            .then(|| entry.request.clone())
+            let refresh = match entry.state {
+                RequestState::Closed(_) => false,
+                RequestState::Suspended { .. } => {
+                    tree.controlled_portal(root) != Some(None) && self.is_suspended(tree, root)
+                }
+                RequestState::Expected {
+                    opening,
+                    portal_revision,
+                    placement_dirty,
+                    last_point,
+                    ..
+                } => {
+                    if tree.opening_id(root) != Some(opening) {
+                        self.is_suspended(tree, root)
+                    } else {
+                        let moved = match entry.anchor_override.or(entry.request.anchor) {
+                            Some(AnchorSource::Pointer { device, pointer }) => {
+                                tree.pointer_position_in_for_device(
+                                    entry.presented_surface,
+                                    device,
+                                    pointer,
+                                ) != last_point
+                            }
+                            _ => false,
+                        };
+                        (placement_dirty
+                            || moved
+                            || portal_revision != tree.controlled_portal_revision(root))
+                            && tree.presentation_seat(root).is_some()
+                    }
+                }
+            };
+            refresh.then_some(root)
         }));
-        for request in changed.drain(..) {
-            let _ = self.present(tree, request);
+        for root in changed.drain(..) {
+            // An earlier replacement in this batch may have retired the parent.
+            if self.opening(tree, root).is_some() || self.is_suspended(tree, root) {
+                let _ = self.present(tree, self.openings[&root].request.clone());
+            }
         }
         self.changed = changed;
     }
@@ -675,6 +730,9 @@ impl FloatingTree {
         let Some(entry) = self.openings.get(&root) else {
             return;
         };
+        if self.opening(tree, root).is_none() && !self.is_suspended(tree, root) {
+            return;
+        }
         let mut request = entry.request.clone();
         configure(&mut request.layer);
         if request.layer != entry.request.layer {
@@ -689,7 +747,7 @@ impl FloatingTree {
     pub(crate) fn park(&mut self, tree: &mut UiTree, root: NodeId) {
         let owned = self.opening(tree, root).is_some();
         if let Some(entry) = self.openings.get_mut(&root) {
-            entry.retired = true;
+            entry.state = RequestState::Closed(entry.state.tracked());
         }
         if owned || tree.layer_surface(root).is_none() {
             let _ = tree.park_layer(root);
@@ -699,7 +757,7 @@ impl FloatingTree {
     pub(crate) fn retire(&mut self, tree: &mut UiTree, root: NodeId) -> bool {
         let live = self.opening(tree, root);
         if let Some(entry) = self.openings.get_mut(&root) {
-            entry.retired = true;
+            entry.state = RequestState::Closed(entry.state.tracked());
         }
         live.is_some_and(|opening| tree.retire_presentation(opening))
     }
@@ -707,7 +765,7 @@ impl FloatingTree {
     pub(crate) fn close(&mut self, tree: &mut UiTree, root: NodeId) -> bool {
         let live = self.opening(tree, root);
         if let Some(entry) = self.openings.get_mut(&root) {
-            entry.retired = true;
+            entry.state = RequestState::Closed(entry.state.tracked());
         }
         live.is_some_and(|opening| tree.close_presentation(opening))
     }
@@ -830,28 +888,192 @@ impl crate::BaseRuntime {
         else {
             return false;
         };
-        let floating = entry.portal.as_ref().and_then(|spec| spec.floating);
-        let update = match floating {
-            Some(mut floating) => {
-                floating.target = target;
-                if let Some(placement) = entry.placement {
-                    let mut layer = entry.request.layer;
-                    placement.apply(&mut layer, &mut floating);
-                }
-                PresentationUpdate {
-                    floating: Some(Some(floating)),
-                    ..Default::default()
-                }
-            }
-            None => PresentationUpdate {
-                placement_target: Some(Some(target)),
-                ..Default::default()
-            },
+        let update = PresentationUpdate {
+            placement_target: Some(Some(target)),
+            ..Default::default()
         };
         if tree.update_presentation(opening, update).is_err() {
             return false;
         }
+        if let RequestState::Expected { last_point, .. } = &mut entry.state
+            && let PlacementTarget::Point(point) = target
+        {
+            *last_point = Some(point);
+        }
         entry.anchor_override = Some(anchor);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fret_core::{
+        InputEvent, NodeKind,
+        behaviors::{PortalClip, PortalModal, PortalSpec},
+    };
+
+    fn child(tree: &mut UiTree, parent: NodeId) -> NodeId {
+        tree.spawn_child(parent, NodeKind::Box, Default::default())
+            .unwrap()
+    }
+
+    fn portal(tree: &UiTree, surface: NodeId, panel: NodeId) -> PortalSpec {
+        PortalSpec {
+            host: tree
+                .capture_portal_host(surface, panel, PortalClip::Panel, PortalModal::Local)
+                .unwrap(),
+            seat: tree.capture_presentation_seat(SeatId::PRIMARY),
+            anchor: None,
+            floating: None,
+            kind: None,
+            initial_focus: None,
+            dismiss_on_escape: None,
+            dismiss_on_backdrop: None,
+            dismiss_on_blur: None,
+            dismiss_on_wheel: None,
+            command: None,
+        }
+    }
+
+    #[test]
+    fn inferred_parent_must_survive_suspension_even_when_core_reaps_first() {
+        for reap_first in [false, true] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, Default::default());
+            let panel = child(&mut tree, surface);
+            let parent = child(&mut tree, surface);
+            let anchor = child(&mut tree, parent);
+            let content = child(&mut tree, surface);
+            let spec = portal(&tree, surface, panel);
+            let seat = spec.seat;
+            let mut requests = OverlayRequests::default();
+            let outer = FloatingRequest::new(surface, seat, layer(parent, LayerKind::Popover));
+            let original = requests.present(&mut tree, outer.clone()).unwrap();
+            tree.publish_declarative_portal(surface, content, true, Some(spec));
+            let mut inner = FloatingRequest::new(surface, seat, layer(content, LayerKind::Popover));
+            inner.layer.anchor = Some(anchor);
+            let opening = requests.present(&mut tree, inner).unwrap();
+            assert_eq!(
+                tree.presentation_layer(opening).unwrap().parent_layer,
+                Some(parent)
+            );
+            if reap_first {
+                assert!(tree.remove_subtree(panel));
+                assert!(tree.retained_opening_id(content).is_none());
+            }
+            tree.publish_declarative_portal(surface, content, true, None);
+            requests.refresh(&mut tree);
+            assert!(requests.is_suspended(&tree, content));
+            assert!(requests.close(&mut tree, parent));
+            assert!(!requests.is_suspended(&tree, content));
+            let replacement = portal(&tree, surface, surface);
+            tree.publish_declarative_portal(surface, content, true, Some(replacement));
+            requests.refresh(&mut tree);
+            assert!(tree.opening_id(content).is_none());
+            assert_ne!(requests.present(&mut tree, outer).unwrap(), original);
+            requests.refresh(&mut tree);
+            assert!(tree.opening_id(content).is_none());
+        }
+    }
+
+    #[test]
+    fn refresh_recovers_a_reaped_host_after_rebinding_or_removing_the_declaration() {
+        for rebind in [false, true] {
+            let mut tree = UiTree::new();
+            let surface = tree.spawn(NodeKind::Box, Default::default());
+            let panel = child(&mut tree, surface);
+            let content = child(&mut tree, surface);
+            let spec = portal(&tree, surface, panel);
+            let request =
+                FloatingRequest::new(surface, spec.seat, layer(content, LayerKind::Popover));
+            tree.publish_declarative_portal(surface, content, true, Some(spec));
+            let mut requests = OverlayRequests::default();
+            let original = requests.present(&mut tree, request).unwrap();
+            assert!(tree.remove_subtree(panel));
+            assert!(tree.retained_opening_id(content).is_none());
+            let replacement = portal(&tree, surface, surface);
+            if rebind {
+                tree.publish_declarative_portal(surface, content, true, Some(replacement.clone()));
+            } else {
+                tree.retain_declarative_portals(surface, |_| false);
+            }
+            requests.refresh(&mut tree);
+            let resumed = requests.opening(&tree, content).unwrap();
+            assert_ne!(resumed, original);
+            assert_eq!(
+                tree.portal_host(content),
+                rebind.then_some(replacement.host)
+            );
+            assert_eq!(tree.layer_surface(content), Some(surface));
+            assert!(tree.close_presentation(resumed));
+            requests.refresh(&mut tree);
+            assert!(tree.opening_id(content).is_none());
+        }
+    }
+
+    #[test]
+    fn closing_respects_the_original_nested_input_surface_and_portal_destination() {
+        let mut tree = UiTree::new();
+        let outer = tree.spawn(NodeKind::Box, Default::default());
+        let nested = child(&mut tree, outer);
+        let trigger = child(&mut tree, nested);
+        let content = child(&mut tree, nested);
+        let _ = tree.dispatch(nested, InputEvent::WindowFocus(true), Default::default());
+        assert_eq!(tree.interaction_root(trigger), nested);
+        let spec = portal(&tree, outer, outer);
+        let request = FloatingRequest::new(nested, spec.seat, layer(content, LayerKind::Popover));
+        let mut requests = OverlayRequests::default();
+        requests.present(&mut tree, request.clone()).unwrap();
+        assert!(requests.close(&mut tree, content));
+        assert_eq!(requests.surface(&tree, trigger, Some(content)), nested);
+        tree.publish_declarative_portal(outer, content, true, Some(spec));
+        requests.present(&mut tree, request).unwrap();
+        assert_eq!(requests.surface(&tree, trigger, Some(content)), outer);
+        assert!(requests.close(&mut tree, content));
+        assert_eq!(requests.previous_surface(content), Some(outer));
+        assert_eq!(requests.surface(&tree, trigger, Some(content)), nested);
+    }
+
+    #[test]
+    fn unchanged_portals_skip_refresh_until_the_corridor_or_spec_changes() {
+        let mut tree = UiTree::new();
+        let surface = tree.spawn(NodeKind::Box, Default::default());
+        let content = child(&mut tree, surface);
+        let mut spec = portal(&tree, surface, surface);
+        let request = FloatingRequest::new(surface, spec.seat, layer(content, LayerKind::Popover));
+        tree.publish_declarative_portal(surface, content, true, Some(spec.clone()));
+        let mut requests = OverlayRequests::default();
+        let opening = requests.present(&mut tree, request).unwrap();
+        tree.publish_declarative_portal(surface, content, true, Some(spec.clone()));
+        requests.refresh(&mut tree);
+        assert_eq!(requests.changed.capacity(), 0);
+        let corridor = !tree.presentation_layer(opening).unwrap().safe_corridor;
+        tree.publish_declarative_portal_with_corridor(
+            surface,
+            content,
+            true,
+            Some(spec.clone()),
+            Some(corridor),
+        );
+        requests.refresh(&mut tree);
+        assert_eq!(
+            tree.presentation_layer(opening).unwrap().safe_corridor,
+            corridor
+        );
+        let escape = !tree.presentation_layer(opening).unwrap().dismiss_on_escape;
+        spec.dismiss_on_escape = Some(escape);
+        tree.publish_declarative_portal_with_corridor(
+            surface,
+            content,
+            true,
+            Some(spec),
+            Some(corridor),
+        );
+        requests.refresh(&mut tree);
+        assert_eq!(
+            tree.presentation_layer(opening).unwrap().dismiss_on_escape,
+            escape
+        );
     }
 }

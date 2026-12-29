@@ -2,7 +2,7 @@ use super::common::mouse;
 
 use fret_core::behaviors::{FocusCause, Layer, LayerKind, Tooltip};
 use fret_core::input::PointerPhase;
-use fret_core::layout::{LayoutPass, Length, Position, ViewportMetrics};
+use fret_core::layout::{Display, LayoutPass, Length, Position, ViewportMetrics};
 use fret_core::{
     ActionId, EventKind, InputEvent, InputResponse, KeyCode, KeyStroke, Modifiers, NodeId,
     NodeKind, NodeStyle, PointerButton, PointerFilter, PointerId, PseudoState, UiAction, UiTree,
@@ -583,6 +583,10 @@ fn a_focused_tooltip_parks_until_its_mount_has_overlay_capacity() {
     let mut tree = UiTree::new();
     let root = box_at(&mut tree, None, Rect::new(0.0, 0.0, 240.0, 120.0), false);
     let (anchor, content) = tooltip(&mut tree, root, 60.0);
+    tree.node_mut(content)
+        .unwrap()
+        .edit_style(|s| s.display = Display::Grid)
+        .unwrap();
     let lifetime = Arc::new(());
     tree.set_mount_interaction_limits(root, Arc::downgrade(&lifetime), 0, 1)
         .unwrap();
@@ -597,6 +601,8 @@ fn a_focused_tooltip_parks_until_its_mount_has_overlay_capacity() {
     );
     assert!(!tree.has_active_animations());
 
+    assert_eq!(tree.layout_display(content), Some(Display::Grid));
+    assert_eq!(tree.effective_layout_display(content), Some(Display::None));
     tree.set_mount_interaction_limits(root, Arc::downgrade(&lifetime), 1, 1)
         .unwrap();
     assert_eq!(
@@ -605,6 +611,7 @@ fn a_focused_tooltip_parks_until_its_mount_has_overlay_capacity() {
     );
     assert!(tree.tick_tooltips(root, 0.0));
     assert!(tree.layers().contains(content));
+    assert_eq!(tree.effective_layout_display(content), Some(Display::Grid));
     assert_eq!(
         tree.surface_wake_demand(root, 30).demand,
         WakeDemand::Parked
@@ -680,4 +687,154 @@ fn focused_tooltip_and_anchored_popup_detach_in_the_round_corner() {
     translate(&mut tree, -9.0);
     assert!(tree.tick_tooltips(root, 0.0));
     assert!(tree.layers().contains(tip));
+}
+
+#[test]
+fn tooltip_registration_and_release_preserve_authored_box_generation() {
+    for display in [Display::None, Display::Contents, Display::Grid] {
+        let mut tree = UiTree::new();
+        let root = box_at(&mut tree, None, Rect::new(0., 0., 240., 120.), false);
+        let anchor = box_at(&mut tree, Some(root), Rect::new(10., 10., 30., 20.), true);
+        let content = box_at(&mut tree, None, Rect::new(0., 0., 50., 16.), false);
+        tree.node_mut(content)
+            .unwrap()
+            .edit_style(|s| s.display = display)
+            .unwrap();
+        let mut spec = Tooltip::new(content);
+        tree.set_tooltip(anchor, Some(spec)).unwrap();
+        assert_eq!(tree.layout_display(content), Some(display));
+        assert_eq!(tree.effective_layout_display(content), Some(Display::None));
+        spec.interactive = true;
+        tree.set_tooltip(anchor, Some(spec)).unwrap();
+        assert_eq!(tree.style(content).unwrap().display, display);
+        assert!(key(&mut tree, root, KeyCode::Tab, false).consumed);
+        assert!(tree.layers().contains(content));
+        assert_eq!(tree.effective_layout_display(content), Some(display));
+        let _ = key(&mut tree, root, KeyCode::Escape, false);
+        assert!(!tree.layers().contains(content));
+        assert_eq!(tree.effective_layout_display(content), Some(Display::None));
+        tree.set_tooltip(anchor, None).unwrap();
+        assert!(!tree.layers().is_layer_root(content));
+        assert_eq!(tree.effective_layout_display(content), Some(display));
+        assert_eq!(tree.style(content).unwrap().display, display);
+    }
+}
+
+#[test]
+fn layer_and_control_visibility_release_only_their_own_reason() {
+    let mut tree = UiTree::new();
+    let surface = box_at(&mut tree, None, Rect::new(0., 0., 240., 120.), false);
+    let content = box_at(&mut tree, Some(surface), Rect::new(0., 0., 80., 40.), true);
+    let layer = Layer::new(content, LayerKind::Persistent).with(|layer| layer.hide_on_close = true);
+    let request = || fret_core::behaviors::OpenPresentation::surface(surface, layer);
+    let id = tree.open_presentation(request()).unwrap();
+    assert!(tree.set_focus_in(surface, content));
+    tree.set_control_hidden(content, true);
+    assert_ne!(tree.focused(), Some(content));
+    // NodeHidden closes the layer synchronously, adding the second reason.
+    assert_eq!(tree.opening_id(content), None);
+    assert!(!tree.close_presentation(id));
+    tree.node_mut(content)
+        .unwrap()
+        .edit_style(|s| s.display = Display::Grid)
+        .unwrap();
+    tree.clear_dirty();
+    tree.set_control_hidden(content, false);
+    assert!(tree.dirty_nodes().is_empty());
+    assert_eq!(tree.effective_layout_display(content), Some(Display::None));
+    let second = tree.open_presentation(request()).unwrap();
+    assert_eq!(tree.effective_layout_display(content), Some(Display::Grid));
+    assert!(tree.close_presentation(second));
+    tree.set_control_hidden(content, true);
+    tree.open_presentation(request()).unwrap();
+    assert_eq!(tree.effective_layout_display(content), Some(Display::None));
+    assert_eq!(tree.layout_display(content), Some(Display::Grid));
+    tree.set_control_hidden(content, false);
+    assert_eq!(tree.effective_layout_display(content), Some(Display::Grid));
+}
+
+#[test]
+fn authored_display_edits_stay_clean_until_runtime_visibility_returns() {
+    for tooltip_hidden in [false, true] {
+        let mut tree = UiTree::new();
+        let anchor = tree.spawn(NodeKind::Box, NodeStyle::default());
+        let content = tree.spawn(NodeKind::Box, NodeStyle::default());
+        if tooltip_hidden {
+            tree.set_tooltip(anchor, Some(Tooltip::new(content)))
+                .unwrap();
+        } else {
+            tree.set_control_hidden(content, true);
+        }
+        tree.clear_dirty();
+        tree.node_mut(content)
+            .unwrap()
+            .edit_style(|style| style.display = Display::Grid)
+            .unwrap();
+        assert!(tree.dirty_nodes().is_empty());
+        assert_eq!(tree.layout_display(content), Some(Display::Grid));
+        assert!(
+            tree.node_mut(content)
+                .unwrap()
+                .apply_property("display", &fret_core::UiValue::from("flex"))
+        );
+        assert!(tree.dirty_nodes().is_empty());
+        assert_eq!(tree.layout_display(content), Some(Display::Flex));
+        assert_eq!(tree.effective_layout_display(content), Some(Display::None));
+        if tooltip_hidden {
+            assert!(tree.remove_subtree(anchor));
+        } else {
+            tree.set_control_hidden(content, false);
+        }
+        assert_eq!(tree.effective_layout_display(content), Some(Display::Flex));
+        assert!(!tree.dirty_nodes().is_empty());
+    }
+}
+
+#[test]
+fn removing_the_anchor_reveals_the_latest_query_display_of_borrowed_content() {
+    use fret_core::layout::{
+        ContainerBreakpoint, ContainerComparison, ContainerPredicate, ContainerQueryLayout,
+        ContainerQueryRule, ContainerQueryScope, DisplayMode, LayoutAxis,
+    };
+    let mut tree = UiTree::new();
+    let host = box_at(&mut tree, None, Rect::new(0., 0., 240., 120.), false);
+    let anchor = box_at(&mut tree, Some(host), Rect::new(10., 10., 30., 20.), true);
+    let content = box_at(&mut tree, Some(host), Rect::new(0., 0., 80., 40.), false);
+    tree.node_mut(content)
+        .unwrap()
+        .edit_style(|style| style.display_mode = DisplayMode::None)
+        .unwrap();
+    tree.set_tooltip(anchor, Some(Tooltip::new(content)))
+        .unwrap();
+    let mut layout = ContainerQueryLayout::default();
+    layout.display = Some(DisplayMode::Auto);
+    tree.set_container_query_scope(
+        host,
+        Some(ContainerQueryScope {
+            breakpoints: vec![ContainerBreakpoint {
+                predicate: ContainerPredicate {
+                    axis: LayoutAxis::X,
+                    comparison: ContainerComparison::AtLeast,
+                    threshold: 100.,
+                },
+                and: None,
+            }],
+            rules: vec![ContainerQueryRule {
+                target: content,
+                breakpoint: 0,
+                priority: 0,
+                layout,
+            }],
+        }),
+    )
+    .unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240., 120.])));
+    assert_eq!(tree.container_query_matches(host), Some(1));
+    assert_eq!(tree.effective_layout_display(content), Some(Display::None));
+    assert!(tree.remove_subtree(anchor));
+    assert_eq!(tree.effective_layout_display(content), Some(Display::Flex));
+    assert_eq!(tree.layout_display(content), Some(Display::Flex));
+    tree.set_container_query_scope(host, None).unwrap();
+    tree.layout(LayoutPass::new(ViewportMetrics::new([240., 120.])));
+    assert_eq!(tree.effective_layout_display(content), Some(Display::None));
 }

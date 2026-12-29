@@ -324,7 +324,16 @@ fn self_query_padding_does_not_oscillate_the_host_breakpoint() {
             )),
         )
         .unwrap();
-        for (width, active) in [(200., 1), (201., 1), (200., 1), (250., 0), (200., 1)] {
+        for (width, active) in [
+            (200., 1),
+            (201., 1),
+            (200., 1),
+            (250., 0),
+            (200., 1),
+            (240., 0),
+            (239., 1),
+            (240., 0),
+        ] {
             tree.layout(pass(width, 60.));
             assert_eq!(
                 tree.container_query_matches(host),

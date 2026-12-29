@@ -797,11 +797,10 @@ impl SplitPane {
                         }
                     }
                 }
-                let gap = tree.style(root).map_or(0.0, |style| match style.gap {
-                    Length::Px(value) => value,
-                    Length::Percent(value) => extent * (value / 100.0),
-                    _ => 0.0,
-                });
+                let gap = tree
+                    .style(root)
+                    .and_then(|style| style.gap.resolve_px_or_percent(extent))
+                    .unwrap_or(0.0);
                 (f64::from(extent) - handles - f64::from(gap) * tracks.saturating_sub(1) as f64)
                     .max(0.0)
             });

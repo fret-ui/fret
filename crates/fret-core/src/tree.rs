@@ -784,7 +784,6 @@ tree_columns! {
         pub(crate) inline_text_alt: SparseSecondaryMap<NodeId, crate::text::RichInlineAlt>,
         pub(crate) control_semantics: SparseSecondaryMap<NodeId, crate::semantics::ControlSemantics>,
         pub(crate) control_semantic_feedback: SparseSecondaryMap<NodeId, crate::semantics::SemanticFeedback>,
-        control_display: SparseSecondaryMap<NodeId, Display>,
         pub(crate) parked_panels: SparseSecondaryMap<NodeId, crate::OccupantEpoch>,
         pub(crate) text_edits: SparseSecondaryMap<NodeId, TextEditState>,
         pub(crate) text_decorations: SparseSecondaryMap<NodeId, crate::text::TextDecorationOverlay>,
@@ -1067,25 +1066,16 @@ impl UiTree {
                 crate::layout::ContainerTopology::Flow => Some(self.styles.layout[id].flow_axis),
                 _ => None,
             };
-        /// Returns the node's raw `display` field (excluding `set_control_hidden` masking)
-        /// without cloning its full style snapshot.
+        /// Returns authored display before runtime visibility and query overrides.
         pub fn layout_display(&self, id: NodeId) -> Option<Display> =
-            self.links.contains_key(id).then(|| {
-                self.control_display
-                    .get(id)
-                    .copied()
-                    .unwrap_or(self.styles.flags[id].display)
-            });
+            self.styles.flags.get(id).map(|flags| flags.display);
         /// Returns the display mode used by layout, including controller visibility.
         pub fn effective_layout_display(&self, id: NodeId) -> Option<Display> =
             self.styles.flags.get(id).map(|flags| flags.display());
         /// Borrows the key stored on this node, if a key was assigned.
         pub fn key(&self, id: NodeId) -> Option<&str> = self.keys.get(id).map(|key| key.name.as_str());
         /// Copies an authored style value from the retained columns.
-        pub fn style(&self, id: NodeId) -> Option<NodeStyle> = {
-            let style = self.styles.snapshot(id)?;
-            Some(self.restore_control_display(id, style))
-        };
+        pub fn style(&self, id: NodeId) -> Option<NodeStyle> = self.styles.snapshot(id);
         /// Returns the default layout direction inherited by presenting roots.
         pub fn root_direction(&self) -> Direction = self.root_direction;
         /// Returns the default locale used to resolve inherited text language.
@@ -1228,7 +1218,7 @@ impl UiTree {
         };
         /// Applies a style edit with the same invalidation as [`Self::set_style`].
         pub(crate) fn style_mut(&mut self, id: NodeId, edit: impl FnOnce(&mut NodeStyle)) -> Result<(), TreeError> = {
-            let mut style = self.authored_style_for_edit(id).ok_or(TreeError::MissingNode)?;
+            let mut style = self.styles.style_for_edit(id).ok_or(TreeError::MissingNode)?;
             let authored_focus = style.focus_mode;
             let previous_focus = self.focus_mode(id);
             style.focus_mode = previous_focus;
@@ -2180,16 +2170,8 @@ impl UiTree {
         previous_focus: FocusMode,
     ) -> Result<(), TreeError> {
         self.kind(id).ok_or(TreeError::MissingNode)?;
-        if let Some(display) = self.control_display.get_mut(id) {
-            *display = std::mem::replace(&mut style.display, Display::None);
-        }
         let old_effective = self.styles.flags[id].display();
-        let query_display = self.styles.flags[id].query_display;
-        let new_effective = style::effective_display(
-            style.display,
-            query_display.unwrap_or(style.display_mode),
-            style.topology,
-        );
+        let new_effective = self.styles.flags[id].display_with_style(&style);
         let starting = self.pseudo_state(id).contains(PseudoState::STARTING);
         let mut snap = self.transition_snap_for(id);
         if new_effective == Display::None {
@@ -2215,32 +2197,27 @@ impl UiTree {
         Ok(())
     }
 
-    fn restore_control_display(&self, id: NodeId, mut style: NodeStyle) -> NodeStyle {
-        if let Some(&display) = self.control_display.get(id) {
-            style.display = display;
-        }
-        style
-    }
-
-    fn authored_style_for_edit(&mut self, id: NodeId) -> Option<NodeStyle> {
-        let style = self.styles.style_for_edit(id)?;
-        Some(self.restore_control_display(id, style))
-    }
-
     /// Suspends a controller-owned subtree while retaining its authored display and retained state.
     pub fn set_control_hidden(&mut self, id: NodeId, hidden: bool) {
-        if hidden == self.control_display.contains_key(id) {
-            return;
-        }
-        let Some(style) = self.authored_style_for_edit(id) else {
+        self.set_runtime_hidden(id, style::NodeBits::CONTROL_HIDDEN, hidden);
+    }
+
+    pub(crate) fn set_layer_hidden(&mut self, id: NodeId, hidden: bool) {
+        self.set_runtime_hidden(id, style::NodeBits::LAYER_HIDDEN, hidden);
+    }
+
+    fn set_runtime_hidden(&mut self, id: NodeId, reason: style::NodeBits, hidden: bool) {
+        let Some(mut next) = self.styles.flags.get(id).copied() else {
             return;
         };
-        if hidden {
-            self.control_display.insert(id, style.display);
-        } else {
-            self.control_display.remove(id);
+        next.set_hidden(reason, hidden);
+        if next.display() == self.styles.flags[id].display() {
+            self.styles.flags[id] = next;
+            return;
         }
-        let _ = self.write_style(id, style, false, self.focus_mode(id));
+        let old = self.styles.keys(id, self.layout.direction(id));
+        self.styles.flags[id] = next;
+        self.finish_display_change(id, old, Dirty::ALL);
     }
 
     /// Projects a controller-owned fraction of the available width onto a live part.
@@ -2299,19 +2276,27 @@ impl UiTree {
             return;
         }
         let old = self.styles.keys(id, self.layout.direction(id));
-        let old_effective = self.styles.flags[id].display();
         if self.styles.set_query_display(id, display) {
-            let new_effective = self.styles.flags[id].display();
-            if old_effective == Display::None
-                && new_effective != Display::None
-                && !self.pseudo_state(id).contains(PseudoState::STARTING)
-            {
-                self.note_subtree_reveal_snap(id);
-            } else if old_effective != Display::None && new_effective == Display::None {
-                self.settle_node_transitions(id);
-            }
-            self.finish_style_change(id, old, PAINT_A11Y | DirtyFlags::HIT);
+            self.finish_display_change(id, old, PAINT_A11Y | DirtyFlags::HIT);
         }
+    }
+
+    fn finish_display_change(
+        &mut self,
+        id: NodeId,
+        old: style::StyleKeys,
+        flags: DirtyFlags,
+    ) -> bool {
+        let new = self.styles.flags[id].display();
+        if old.order.0 == Display::None
+            && new != Display::None
+            && !self.pseudo_state(id).contains(PseudoState::STARTING)
+        {
+            self.note_subtree_reveal_snap(id);
+        } else if old.order.0 != Display::None && new == Display::None {
+            self.settle_node_transitions(id);
+        }
+        self.finish_style_change(id, old, flags)
     }
 
     fn finish_style_change(
@@ -2382,16 +2367,6 @@ impl UiTree {
     /// Applies a declarative property with exact invalidation and respects deferred text edits.
     #[must_use]
     pub(crate) fn apply_property(&mut self, id: NodeId, prop: &str, value: &UiValue) -> bool {
-        if prop == "display" && self.control_display.contains_key(id) {
-            let Some(mut style) = self.style(id) else {
-                return false;
-            };
-            if !style.apply_property(prop, value) || style.display == self.control_display[id] {
-                return false;
-            }
-            self.control_display[id] = style.display;
-            return true;
-        }
         if prop == "stretch-shrink" {
             let factor = if *value == UiValue::Null {
                 Some(1.0)
@@ -2493,28 +2468,19 @@ impl UiTree {
             }
         }
         let old = self.styles.keys(id, self.layout.direction(id));
-        let old_effective = self.styles.flags[id].display();
         let previous_focus = self.focus_mode(id);
         let old_outset = self.band_ink_key(id);
+        let authored_display = self.styles.flags[id].display;
         if let Some(flags) = self.styles.apply_property(id, prop, value) {
             if self.band_ink_key(id) != old_outset {
                 self.ink_extent_changed(id);
             }
-            let new_effective = self.styles.flags[id].display();
-            if old_effective == Display::None
-                && new_effective != Display::None
-                && !self.pseudo_state(id).contains(PseudoState::STARTING)
-            {
-                self.note_subtree_reveal_snap(id);
-            } else if old_effective != Display::None && new_effective == Display::None {
-                self.settle_node_transitions(id);
-            }
             if prop == "clip-path" && !flags.is_empty() {
                 self.request_placement_refresh(id);
             }
-            let changed = self.finish_style_change(id, old, flags);
+            let changed = self.finish_display_change(id, old, flags);
             self.effective_focus_policy_changed(id, previous_focus);
-            return changed;
+            return changed || authored_display != self.styles.flags[id].display;
         }
         if self.kinds[id].text_content().is_none() {
             return false;

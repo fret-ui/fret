@@ -30,7 +30,6 @@ use crate::{
     AttrChannel, ChangeSource, CommandContext, CommitPolicy, CueTrigger, DirtyFlags, EditMode,
     EditPhase, NodeId, OccupantId, OverlayHostScope, PseudoState, SeatId, SeatStamp, TreeError,
     UiTree, UiValue, ValueEdit, WriteBinding,
-    layout::Display,
     lifecycle::{LayerClose, Transition},
     observe::InvalidationCause,
     semantics::SemanticsFlags as F,
@@ -225,6 +224,32 @@ struct DismissOpenBindings {
     settled_root: Option<DismissOpenBinding>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+enum CommandOpener {
+    None,
+    Explicit(Arc<CommandContext>),
+    Queued(Arc<CommandContext>),
+    PortalAnchor(Arc<CommandContext>),
+}
+
+impl CommandOpener {
+    fn requires_replacement(&self, requested: &Self) -> bool {
+        match requested {
+            Self::None => matches!(self, Self::Explicit(_)),
+            _ => self != requested,
+        }
+    }
+
+    fn context(&self) -> Option<&Arc<CommandContext>> {
+        match self {
+            Self::None => None,
+            Self::Explicit(context) | Self::Queued(context) | Self::PortalAnchor(context) => {
+                Some(context)
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct OpenLayer {
     pub(super) layer: Layer,
@@ -238,7 +263,7 @@ pub(super) struct OpenLayer {
     command_seat: Option<SeatId>,
     command_openings: SmallVec<[(SeatId, Arc<CommandContext>); 1]>,
     seat: Option<SeatStamp>,
-    command_opener: Option<Arc<CommandContext>>,
+    command_opener: CommandOpener,
     pub(super) floating: Option<FloatingSpec>,
     pub(super) measurement: Option<PlacementMeasurement>,
     pub(super) placement: PlacementStatus,
@@ -412,14 +437,6 @@ impl Layer {
         }
     }
 
-    pub(crate) fn position(self) -> Option<(PlacementTarget, Placement)> {
-        let target = self.placement_target.or_else(|| {
-            self.placement?;
-            self.anchor.map(PlacementTarget::Anchor)
-        })?;
-        Some((target, self.placement.unwrap_or_default()))
-    }
-
     pub(crate) fn placement_anchor(self) -> Option<NodeId> {
         match self.placement_target {
             Some(PlacementTarget::Anchor(anchor)) => Some(anchor),
@@ -502,7 +519,7 @@ impl LayerStack {
             let index = self.open_index(root)?;
             self.open.get_mut(index)
         };
-        pub(crate) fn layer(&self, root: NodeId) -> Option<Layer> = self.entry(root).map(|entry| entry.layer);
+        pub(crate) fn layer(&self, root: NodeId) -> Option<Layer> = self.entry(root).map(OpenLayer::snapshot);
         pub(crate) fn entrance_slide_px(&self, root: NodeId) -> f32 = self.entry(root).map_or(0.0, |entry| entry.layer.entrance_slide_px);
         pub(crate) fn placed_side(&self, root: NodeId) -> Option<super::PlacementSide> = match self.entry(root)?.placement {
             PlacementStatus::Placed(placed) => Some(placed.side),
@@ -516,10 +533,10 @@ impl LayerStack {
             self.open.iter().any(|entry| entry.layer.kind == LayerKind::Menu && entry.menu_group == group && entry.layer.anchor == Some(id))
         });
         /// Iterates open layers across all surfaces in paint order.
-        pub fn paint_order(&self) -> impl DoubleEndedIterator<Item = Layer> + '_ = self.open.iter().map(|entry| entry.layer);
+        pub fn paint_order(&self) -> impl DoubleEndedIterator<Item = Layer> + '_ = self.open.iter().map(OpenLayer::snapshot);
         /// Iterates open layers for the specified surface in paint order.
         pub fn paint_order_in(&self, surface: NodeId) -> impl DoubleEndedIterator<Item = Layer> + '_ =
-            self.open.iter().filter(move |entry| entry.surface == surface).map(|entry| entry.layer);
+            self.open.iter().filter(move |entry| entry.surface == surface).map(OpenLayer::snapshot);
         /// Reports whether this root is registered with a presenting surface.
         pub fn contains(&self, root: NodeId) -> bool = self.surface(root).is_some();
         /// Counts the currently open direct child layers of this layer.
@@ -534,9 +551,9 @@ impl LayerStack {
         pub(crate) fn separates_layout(&self, root: NodeId) -> bool =
             self.is_closed(root) || self.is_positioned(root);
         pub(crate) fn is_positioned(&self, root: NodeId) -> bool = self.portals.contains_key(&root)
-            || self.entry(root).is_some_and(|entry| entry.layer.position().is_some() || entry.floating.is_some());
+            || self.entry(root).is_some_and(|entry| entry.target().is_some());
         pub(super) fn entry_is_positioned(&self, entry: &OpenLayer) -> bool =
-            entry.floating.is_some() || entry.layer.position().is_some() || self.portals.contains_key(&entry.layer.root);
+            entry.target().is_some() || self.portals.contains_key(&entry.layer.root);
         pub(crate) fn overlay_panel(&self, root: NodeId) -> Option<NodeId> = {
             let portal = self.portals.get(&root)?;
             portal.overlay.then_some(portal.host.panel())
@@ -930,6 +947,7 @@ impl UiTree {
     /// Stops routing a retained node as a layer and restores ordinary tree participation.
     pub fn unregister_layer(&mut self, root: NodeId) {
         let _ = self.close_layer(root);
+        self.set_layer_hidden(root, false);
         self.layers.next_command_openers.remove(&root);
         self.scope_tree.close_presentation(root);
         if self.layers.roots.remove(&root).is_some() {
@@ -1218,7 +1236,7 @@ impl UiTree {
         }
         self.layers_changed(root);
         if layer.hide_on_close && !keep_visible {
-            let _ = self.style_mut(root, |style| style.display = Display::None);
+            self.set_layer_hidden(root, true);
         }
     }
     fn restore_layer_focus(
@@ -2014,10 +2032,10 @@ impl UiTree {
             }
             if entry
                 .command_opener
-                .as_ref()
+                .context()
                 .is_some_and(|opener| opener.seat() == seat)
             {
-                entry.command_opener = None;
+                entry.command_opener = CommandOpener::None;
             }
             if entry.seat.is_some_and(|owner| owner.seat == seat)
                 && !self.layers.portals.contains_key(&entry.layer.root)
@@ -2382,10 +2400,7 @@ impl UiTree {
         layer.kind == LayerKind::Modal
             && !layer.hide_when_detached
             && matches!(
-                entry
-                    .floating
-                    .map(|spec| spec.target)
-                    .or(layer.placement_target),
+                entry.target(),
                 Some(
                     PlacementTarget::ViewportCenter
                         | PlacementTarget::ViewportTop(_)

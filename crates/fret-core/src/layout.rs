@@ -868,6 +868,16 @@ bitflags! {
 }
 
 impl Length {
+    /// Resolves pixels or percentages against a finite basis without a layout context.
+    pub fn resolve_px_or_percent(self, basis: f32) -> Option<f32> {
+        let value = match self {
+            Self::Px(value) => value,
+            Self::Percent(percent) => basis * (percent / 100.0),
+            _ => return None,
+        };
+        value.is_finite().then_some(value)
+    }
+
     pub(crate) fn is_finite(self) -> bool {
         match self {
             Self::Auto | Self::MinContent | Self::MaxContent | Self::Calc(_) => true,
