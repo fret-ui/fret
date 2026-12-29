@@ -401,6 +401,7 @@ const TY_KEY_PAIR: u16 = 57;
 const TY_KEY_LABELS: u16 = 58;
 const TY_KEY_LOCALE: u16 = 59;
 const TY_LIST_ACCOUNT: u16 = 60;
+const TY_TABLE: u16 = 61;
 
 fn fixture_unwrap_secret(ty: u16) -> Option<u16> {
     if (ty & NULLABLE_TYPE_BIT) != 0 {
@@ -432,6 +433,7 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
         return None;
     }
     match ty {
+        TY_TABLE => Some(NominalTypeKind::KeyedTable),
         TY_POINT | TY_ACCOUNT => Some(NominalTypeKind::Struct),
         TY_LIST_RICH_SPAN
         | TY_LIST_SEC_RICH_SPAN
@@ -463,8 +465,10 @@ fn fixture_nominal_kind(ty: u16) -> Option<NominalTypeKind> {
 
 fn fixture_nominal_taint(base_ty: u16) -> Option<u8> {
     match base_ty {
-        TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOP | TY_GRADIENT_STOPS
-        | TY_CENTER | TY_KEY_PAIR | TY_KEY_LABELS | TY_KEY_LOCALE => Some(TAINT_PUBLIC),
+        TY_TABLE | TY_POINT | TY_LIST_RICH_SPAN | TY_LIST_INT | TY_GRADIENT_STOP
+        | TY_GRADIENT_STOPS | TY_CENTER | TY_KEY_PAIR | TY_KEY_LABELS | TY_KEY_LOCALE => {
+            Some(TAINT_PUBLIC)
+        }
         TY_ACCOUNT | TY_LIST_ACCOUNT | TY_LIST_SEC_RICH_SPAN | TY_AUTH_EVENT => {
             Some(TAINT_CONTAINS_SECRET)
         }
@@ -499,7 +503,10 @@ fn fixture_coarse_ty(ty: u16) -> Option<u8> {
     } else {
         match fixture_nominal_kind(base)? {
             NominalTypeKind::Enum => Some(11),
-            NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List => Some(14),
+            NominalTypeKind::Struct
+            | NominalTypeKind::Tuple
+            | NominalTypeKind::List
+            | NominalTypeKind::KeyedTable => Some(14),
             NominalTypeKind::SecretWrap => None,
         }
     }
@@ -533,7 +540,9 @@ impl DagTypeTable for FixtureTypes {
 
     fn slot_count(&self, ty: u16) -> Option<u16> {
         match ty {
-            TY_POINT | TY_GRADIENT_STOP | TY_CENTER | TY_KEY_PAIR | TY_KEY_LOCALE => Some(2),
+            TY_TABLE | TY_POINT | TY_GRADIENT_STOP | TY_CENTER | TY_KEY_PAIR | TY_KEY_LOCALE => {
+                Some(2)
+            }
             TY_ACCOUNT => Some(4),
             TY_AUTH_EVENT => Some(302),
             _ => (self.kind(ty)? == NominalTypeKind::List).then_some(1),
@@ -547,6 +556,8 @@ impl DagTypeTable for FixtureTypes {
             return Some(inner);
         }
         match (ty, slot) {
+            (TY_TABLE, 0) => Some(TY_U64_ID),
+            (TY_TABLE, 1) => Some(TY_STRING_ID),
             (TY_POINT, 0 | 1) => Some(TY_NUMBER_ID),
             (TY_KEY_PAIR, 0 | 1) | (TY_KEY_LOCALE, 0) => Some(TY_STRING_ID),
             (TY_KEY_LOCALE, 1) => Some(TY_KEY_LABELS),
@@ -2479,6 +2490,96 @@ fn security_and_budget_helpers_are_monotonic() {
         let hdr = verify_static_rgba_slot(rgba, BundleRole::Mod, true);
         if sdr.is_ok() {
             assert!(hdr.is_ok());
+        }
+    }
+}
+
+#[test]
+fn keyed_table_verifies_layout_taint_and_unit_variants() {
+    use NominalTypeKind::*;
+    let header = |kind, declared_taint, child_offset, child_count| NominalTypeHeader {
+        kind,
+        declared_taint,
+        child_offset,
+        child_count,
+    };
+    let table = header(KeyedTable, TAINT_PUBLIC, 0, 2);
+    for key in [TY_U64_ID, TY_INT_ID, TY_STRING_ID] {
+        verify_type_table(&[table], &[key, TY_STRING_ID], BundleRole::Mod).unwrap();
+    }
+    for key in [
+        TY_NUMBER_ID,
+        TY_BOOL_ID,
+        TY_INT_ID | NULLABLE_TYPE_BIT,
+        32,
+        33,
+    ] {
+        assert!(verify_type_table(&[table], &[key, TY_STRING_ID], BundleRole::App).is_err());
+    }
+    assert!(
+        verify_type_table(
+            &[table, header(Tuple, 0, 2, 1)],
+            &[TY_INT_ID, 33, TY_INT_ID],
+            BundleRole::App
+        )
+        .is_err()
+    );
+    let en = [header(Enum, 0, 0, 1), header(KeyedTable, 0, 1, 2)];
+    let children = [TY_BOOL_ID, 32, TY_INT_ID];
+    verify_type_table_with_units(&en, &children, BundleRole::App, |i, j| (i, j) == (0, 0)).unwrap();
+    assert!(verify_type_table_with_units(&en, &children, BundleRole::App, |_, _| false).is_err());
+    let secret = [
+        header(SecretWrap, TAINT_OUTER_SECRET, 0, 1),
+        header(KeyedTable, TAINT_CONTAINS_SECRET, 1, 2),
+    ];
+    let children = [TY_STRING_ID, TY_U64_ID, 32];
+    verify_type_table(&secret, &children, BundleRole::App).unwrap();
+    assert_eq!(
+        verify_type_table(&secret, &children, BundleRole::Mod),
+        Err(LoadError::ModForbiddenBinarySection)
+    );
+    assert!(verify_type_table(&secret, &[TY_STRING_ID, 32, TY_U64_ID], BundleRole::App).is_err());
+    assert!(verify_type_table(&[secret[0], en[1]], &children, BundleRole::App).is_err());
+}
+
+#[test]
+fn keyed_lookup_is_pure_and_requires_exact_operands() {
+    let constant = |ty| enc_op(OP_CONST_SCALAR, false, false, false, ty, ty, 0, 0);
+    let result = TY_STRING_ID | NULLABLE_TYPE_BIT;
+    for (role, owner_kind) in [
+        (BundleRole::Mod, DagOwnerKind::ModOverride),
+        (BundleRole::Mod, DagOwnerKind::ModSkin),
+        (BundleRole::App, DagOwnerKind::AppSkin),
+        (BundleRole::App, DagOwnerKind::AppComponent),
+    ] {
+        for table in [TY_TABLE, TY_TABLE | NULLABLE_TYPE_BIT] {
+            for (key, out, b, valid) in [
+                (TY_U64_ID, result, 0, true),
+                (TY_INT_ID, result, 0, false),
+                (TY_U64_ID, TY_STRING_ID, 0, false),
+                (TY_U64_ID, TY_BOOL_ID | NULLABLE_TYPE_BIT, 0, false),
+                (TY_U64_ID, result, 1, false),
+            ] {
+                let ops = [
+                    constant(table),
+                    constant(key),
+                    enc_op(OP_KEYED_LOOKUP, true, false, true, out, 0, b, 1),
+                ];
+                let actual = verify_single_flat_expr_dag(
+                    ops.as_flattened(),
+                    DagVerification {
+                        role,
+                        owner_kind,
+                        allow_mod_hdr_headroom: false,
+                        expected_result_ty_id: out,
+                        expected_result_taint: TAINT_PUBLIC,
+                    },
+                    &FixtureTypes,
+                    fixture_source_ty,
+                    |_, _, _, _| None,
+                );
+                assert_eq!(actual.is_ok(), valid, "{actual:?}");
+            }
         }
     }
 }

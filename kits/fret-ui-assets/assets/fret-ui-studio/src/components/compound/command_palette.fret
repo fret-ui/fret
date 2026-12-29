@@ -25,6 +25,8 @@ const no_strokes: List<String> = []
 
 context command_sequences: List<CommandStrokes> = []
 
+context command_sequence_table: KeyedTable<RowKey, CommandStrokes>? = null
+
 skin CommandOptionSkin {
     ...StudioSelectionSkin
     gap: $StudioTokens.space.sm
@@ -84,6 +86,7 @@ export component CommandPaletteRoot(
     inout query: String = state(""),
     commands: List<CommandItem>? = null,
     sequences: List<CommandStrokes> = [],
+    sequence_table: KeyedTable<RowKey, CommandStrokes>? = null,
     groups: List<CommandGroupSection>? = null,
     pages: List<String> = [],
     loading: Bool = false,
@@ -123,6 +126,7 @@ export component CommandPaletteRoot(
         presentation: embedded ? .embedded : .modal,
     ) as export part studio_command_palette_root: Skin<Paint> {
         provide command_sequences: sequences
+        provide command_sequence_table: sequence_table
         when results_revision != null { results_revision: results_revision }
         when groups != null { item_metadata: groups }
         when groups == null { item_metadata: flat_commands }
@@ -331,7 +335,7 @@ export component CommandPaletteResults(
     virtualized: Bool = false,
     adapter: VirtualAdapter<CommandItem>? = null,
 ) wraps headless::CommandPalette::Results {
-    consume command_sequences as sequences
+    consume command_sequence_table as sequence_table
     consume active_chord_prefix as pending
     let active_adapters: List<VirtualAdapter<CommandItem>?> = virtualized && adapter != null ? [
         adapter,
@@ -351,7 +355,8 @@ export component CommandPaletteResults(
                     capacity: 64,
                     overscan: 4,
                 ) {
-                    let pair = len((find_key(sequences, .id, command.id)?.strokes ?? no_strokes)) > 1
+                    let strokes: List<String> = lookup(sequence_table, command.id)?.strokes ?? no_strokes
+                    let pair = len(strokes) > 1
                     // Keep the recyclable window body in one frame, including the keycaps.
                     row(
                         w: 1fr,
@@ -379,17 +384,15 @@ export component CommandPaletteResults(
                             color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
                         ) @wire(headless::CommandPalette::OptionLabel)
                         text(
-                            pair ? (find_key(sequences, .id, command.id)?.strokes ?? no_strokes)[0] : command.shortcut ?? "",
+                            pair ? strokes[0] : command.shortcut ?? "",
                             direction: .ltr,
                             hit: .none,
                             selectable: false,
                             color: command.disabled ? $StudioTokens.text.disabled : $StudioTokens.text.primary,
-                            bg: pair && pending == (
-                                find_key(sequences, .id, command.id)?.strokes ?? no_strokes
-                            )[0] ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
+                            bg: pair && pending == strokes[0] ? $StudioTokens.accent.subtle : $StudioTokens.surface.input,
                         ) @wire(headless::CommandPalette::Shortcut)
                         text(
-                            pair ? (find_key(sequences, .id, command.id)?.strokes ?? no_strokes)[1] : "",
+                            pair ? strokes[1] : "",
                             direction: .ltr,
                             hit: .none,
                             selectable: false,
@@ -437,7 +440,12 @@ export component CommandPaletteGroup(
 
 export component CommandPaletteOption(command: CommandItem, ...root: Props<Layout, Paint, A11y>) wraps headless::CommandPalette::Option {
     consume command_sequences as sequences
-    let strokes: List<String> = find_key(sequences, .id, command.id)?.strokes ?? no_strokes
+    consume command_sequence_table as sequence_table
+    let strokes: List<String> = lookup(sequence_table, command.id)?.strokes ?? find_key(
+        sequences,
+        .id,
+        command.id,
+    )?.strokes ?? no_strokes
     row &option(
         w: 1fr,
         align_y: .center,

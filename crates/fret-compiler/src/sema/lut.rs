@@ -65,7 +65,7 @@ pub struct StateTable<M = u32> {
     pub patterns: Vec<Option<Handle<HirPattern>>>,
     /// Terminal else guards have no expression of their own.
     pub otherwise: BTreeSet<usize>,
-    /// Discrete parameter cardinalities, including the trailing nullable case.
+    /// One entry per parameter. Runtime inputs have cardinality one.
     pub axes: Vec<u16>,
     /// Guards in lexical preorder, with parent indices.
     pub guards: Vec<(ExprId, Option<usize>)>,
@@ -1388,6 +1388,7 @@ fn states(
     remaining: &mut usize,
 ) -> Result<(), String> {
     let mut axes = Vec::new();
+    s.axes.clear();
     let mut param_types = BTreeMap::new();
     let mut variants = 1u64;
     for p in b.params().values() {
@@ -1427,8 +1428,12 @@ fn states(
                     })
                     .collect()
             }
-            // Continuous parameters feed property expressions without adding a LUT dimension.
-            TypeKind::Primitive(_) => continue,
+            // Keep every slot in declaration order. Only discrete inputs
+            // participate in specialization and contribute to the product.
+            TypeKind::Primitive(_) | TypeKind::KeyedTable(..) => {
+                s.axes.push(1);
+                continue;
+            }
             _ => return Err(format!("unresolved discrete skin parameter {pname}")),
         };
         if nullable {
@@ -1438,6 +1443,7 @@ fn states(
             return Err("empty skin parameter domain".into());
         }
         variants = variants.saturating_mul(values.len() as u64);
+        s.axes.push(values.len() as u16);
         axes.push((pname.to_owned(), values));
     }
     if variants > 64 {
@@ -1499,7 +1505,6 @@ fn states(
             variants << full.count_ones()
         )
     };
-    s.axes = axes.iter().map(|(_, v)| v.len() as u16).collect();
     let mut unique = BTreeMap::new();
     let mut active = vec![Some(false); s.guards.len()];
     let mut matched = active.clone();

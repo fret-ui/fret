@@ -705,3 +705,75 @@ export component App(value: Number, gain: Ratio, counter: u64) {
         Err(VmFault::Scratch)
     ));
 }
+
+#[test]
+fn keyed_lookup_decodes_present_null_against_the_entry_type() {
+    struct Table(UiValue);
+    impl VmInputs for Table {
+        fn load(&self, source: Source) -> Option<InputValue<'_>> {
+            Some(InputValue {
+                ty: source.ty,
+                value: Input::Ui(&self.0),
+            })
+        }
+        fn keyed_entry(
+            &self,
+            _: crate::KeyedTableId,
+            _: crate::store::keyed::KeyRef<'_>,
+        ) -> Option<&UiValue> {
+            Some(&UiValue::Null)
+        }
+    }
+    let inputs = Table(UiValue::U64(1));
+    for (ty, expected) in [
+        ("Secret<String?>", Ok(true)),
+        ("String?", Ok(false)),
+        ("String", Err(VmFault::Type)),
+    ] {
+        let source = format!(
+            "@fret(1)\nexport component Main(t: KeyedTable<Int, {ty}>) {{ if lookup(t, 1) != null {{ row }} }}"
+        );
+        let bundle = FretBundle::compile_single_module(&source).unwrap();
+        let dag = dag_id(&bundle, OP_KEYED_LOOKUP, |_| true);
+        assert_eq!(
+            evaluate(&bundle, dag, &inputs, &mut UiTree::new())
+                .map(|v| v.value().as_bool().unwrap()),
+            expected,
+            "{ty}"
+        );
+    }
+}
+
+#[test]
+fn viewport_length_equality_and_division_use_the_current_width() {
+    struct Width(f32);
+    impl VmInputs for Width {
+        fn load(&self, _: Source) -> Option<InputValue<'_>> {
+            None
+        }
+        fn viewport(&self) -> Option<ViewportMetrics> {
+            Some(ViewportMetrics::new([self.0, 100.]))
+        }
+    }
+    let bundle = FretBundle::compile_single_module(
+        "@fret(1)\nexport component Main() { row(opacity: 10vw / 20vw, focusable: 10vw == 20vw) }",
+    )
+    .unwrap();
+    let eq = dag_id(&bundle, OP_EQ_NE_CMP, |_| true);
+    let div = dag_id(&bundle, OP_PURE_ARITH, |_| true);
+    let mut tree = UiTree::new();
+    for (width, equal, quotient) in [(0., true, Err(VmFault::NonFinite)), (100., false, Ok(0.5))] {
+        let inputs = Width(width);
+        assert_eq!(
+            evaluate(&bundle, eq, &inputs, &mut tree)
+                .unwrap()
+                .value()
+                .as_bool(),
+            Some(equal)
+        );
+        assert_eq!(
+            evaluate(&bundle, div, &inputs, &mut tree).map(|v| v.value().as_f64().unwrap()),
+            quotient
+        );
+    }
+}

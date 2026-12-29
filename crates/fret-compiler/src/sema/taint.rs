@@ -46,7 +46,7 @@ pub enum TaintSink<'a> {
     DiscriminantOrNullCheck(&'a str),
     /// `for x in iterable`, list/record spread, list receiver (`OuterSecret` rejected).
     CollectionStructure(&'a str),
-    /// `for ... key k`, `list[i]`, `find_key`/`contains` key (`ContainsSecret` and `OuterSecret` rejected).
+    /// `for ... key k`, `list[i]`, `find_key`/`contains`/`lookup` key (`ContainsSecret` and `OuterSecret` rejected).
     KeyOrIndex(&'a str),
     /// Built-in layout, geometry, paint, typography, or style property (`ContainsSecret` and `OuterSecret` rejected).
     StyleOrGeometryProp(&'a str),

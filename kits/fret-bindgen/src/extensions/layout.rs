@@ -67,7 +67,9 @@ fn layout(source: &UiBlueprint, id: u16) -> Option<(usize, usize, &'static str)>
         6 | 10 | 15 | 20..=31 => (8, 8, "u64"),
         _ => {
             let node = source.host_types()?.nominal.get(&plain)?;
-            if node.kind == Kind::List || node.name == "VirtualAdapter" {
+            if node.kind == Kind::KeyedTable {
+                (8, 8, "u64")
+            } else if node.kind == Kind::List || node.name == "VirtualAdapter" {
                 (16, 8, "")
             } else {
                 let mut size = 0usize;
@@ -269,4 +271,17 @@ pub(super) fn tokens(
         }
     }
     Ok(())
+}
+
+#[test]
+fn keyed_table_layout_is_a_handle_even_for_struct_values() {
+    let source = fret_data::parse_blueprint("@fret(1)\nstruct CommandStrokes { id: RowKey, strokes: List<String> }\nextern readonly sequences: KeyedTable<RowKey, CommandStrokes>?\nexport component Main() { row }").unwrap();
+    let (&id, _) = source
+        .host_types()
+        .unwrap()
+        .nominal
+        .iter()
+        .find(|(_, ty)| ty.kind == Kind::KeyedTable)
+        .unwrap();
+    assert_eq!(layout(&source, id), Some((8, 8, "u64")));
 }

@@ -327,6 +327,12 @@ impl LintRuleSpec {
                 good: "@fret(1)\nexport component Demo(inout open: Bool = state(false)) {\n    row(visible: open)\n}",
                 fix: "Remove the duplicate state. Read the defaulted inout directly, forward it as a single <=>? target, and send writes through emit write_intent. Keep presence guards for behavior that should run only when the caller omits the channel.",
             },
+            "virtual_linear_lookup" => LintExplanation {
+                rationale: "Each projected row scans the list again.",
+                bad: "@fret(1)\ncomponent Rows() { for item in @virtual(rows, extent: 2rem) { text(find_key(items, .id, item.id)?.label ?? item.label) } }",
+                good: "@fret(1)\ncomponent Rows() { for item in @virtual(rows, extent: 2rem) { text(lookup(table, item.id)?.label ?? item.label) } }",
+                fix: "Index the values in a KeyedTable<K, V> and call lookup(table, key).",
+            },
             "fixed_virtual_row_extent" => LintExplanation {
                 rationale: "Fixed rows can clip text after accessibility scaling.",
                 bad: "@fret(1)\nexport component Demo() {\n    for item in @virtual(items, extent: 32dp) { Card(item: item) }\n}",

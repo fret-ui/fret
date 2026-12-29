@@ -87,7 +87,7 @@ impl Parser<'_> {
                 "@max_depth requires a component declaration",
             );
         }
-        if public && matches!(kind, K::Extern | K::Action | K::BusDecl) {
+        if public && matches!(kind, K::Action | K::BusDecl) {
             self.error(
                 D::PublicExportHostBinding,
                 "host bindings require export(package)",
@@ -370,7 +370,15 @@ impl Parser<'_> {
 
     pub(super) fn value_decl(&mut self, kind: K, public: bool) {
         self.bump();
-        if kind != K::Extern || !self.extern_name_or_modifier() {
+        let readonly = self.at("readonly");
+        let named = kind == K::Extern && self.extern_name_or_modifier();
+        if public && kind == K::Extern && (!readonly || named) {
+            self.error(
+                D::PublicExportHostBinding,
+                "public externs must be read-only",
+            );
+        }
+        if !named {
             self.decl_value_name(public);
         }
         self.expect_cont(K::Colon);
@@ -554,7 +562,7 @@ impl Parser<'_> {
                 p.node(K::SkinParam, |p| {
                     p.decl_value_name(true);
                     p.expect_cont(K::Colon);
-                    p.typed_expr(false);
+                    p.typed_expr(p.at("KeyedTable"));
                     p.default_value();
                     p.decl_suffixes();
                 });

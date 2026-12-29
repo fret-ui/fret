@@ -113,9 +113,7 @@ impl Image {
                 }
             }
         }
-        if role == BundleRole::App {
-            self.external_types(i, projection.0, projection.1)?;
-        }
+        self.external_types(i, projection.0, projection.1, role)?;
         self.declarations(i, projection.0, projection.1)?;
 
         // Register owned schemas and Mod host-schema metadata.

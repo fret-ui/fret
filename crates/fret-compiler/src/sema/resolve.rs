@@ -1054,6 +1054,13 @@ impl<'a> HirResolver<'a> {
                                 walk(ctx, elem_hir, elem_val, bound, depth + 1);
                             }
                         }
+                        ("KeyedTable", &[k, v]) => {
+                            if let TypeKind::KeyedTable(key, value) = *resolver.types.get(inner_val)
+                            {
+                                walk(ctx, k, key, bound, depth + 1);
+                                walk(ctx, v, value, bound, depth + 1);
+                            }
+                        }
                         ("VirtualAdapter", &[elem_hir]) => {
                             if let TypeKind::VirtualAdapter(elem_val) =
                                 *resolver.types.get(inner_val)
@@ -1154,6 +1161,9 @@ impl<'a> HirResolver<'a> {
         match (name, args) {
             ("List", &[elem]) => return Ok(NameResolution::Ready(self.types.list(elem))),
             ("Secret", &[inner]) => return self.types.secret(inner).map(NameResolution::Ready),
+            ("KeyedTable", &[k, v]) => {
+                return self.types.keyed_table(k, v).map(NameResolution::Ready);
+            }
             ("VirtualAdapter", &[elem]) => {
                 return Ok(NameResolution::Ready(self.types.virtual_adapter(elem)));
             }
@@ -2548,7 +2558,28 @@ impl<'a> HirResolver<'a> {
                     table.mod_overrides.insert(owner, target);
                 }
                 ItemKind::Extern => {
-                    let m = self.resolve_extern_summary(owner, None, body, body.root().fields);
+                    let (m, ty) =
+                        self.resolve_extern_summary(owner, None, body, body.root().fields);
+                    if header.visibility == Visibility::Public
+                        && (!m.readonly
+                            || !matches!(
+                                self.types.get(self.types.strip_option(ty)),
+                                TypeKind::KeyedTable(..)
+                            ))
+                    {
+                        self.error_owner(
+                            owner,
+                            "E109",
+                            "only read-only keyed tables may be exported publicly",
+                        );
+                    }
+                    if header.visibility == Visibility::Public && m.taint != Taint::Public {
+                        self.error_owner(
+                            owner,
+                            "E501",
+                            "an exported table must contain public values",
+                        );
+                    }
                     table.externs.insert(owner, m);
                 }
                 ItemKind::Action => {
@@ -2563,7 +2594,7 @@ impl<'a> HirResolver<'a> {
                     for stmt in body.block(body.root().fields).unwrap_or_default() {
                         match *stmt {
                             HirStmt::Declare(Declaration::Extern, b) => {
-                                let m =
+                                let (m, _) =
                                     self.resolve_extern_summary(owner, Some(&bus_name), body, b);
                                 if table
                                     .bus_members
@@ -3123,7 +3154,7 @@ impl<'a> HirResolver<'a> {
         bus_name: Option<&str>,
         body: &BodyHir,
         block: crate::hir::Block,
-    ) -> BusMemberSummary {
+    ) -> (BusMemberSummary, TypeId) {
         let stmts = body.block(block).unwrap_or_default();
         let name = stmts
             .iter()
@@ -3162,14 +3193,17 @@ impl<'a> HirResolver<'a> {
             ty
         };
         let host_key = explicit_host.unwrap_or_else(|| canonical_bus_wire_key(bus_name, &name));
-        BusMemberSummary {
-            name,
-            is_action: false,
-            host_key,
-            ty_label: Some(self.types.label(ty)),
-            taint: self.types.taint(ty),
-            readonly,
-        }
+        (
+            BusMemberSummary {
+                name,
+                is_action: false,
+                host_key,
+                ty_label: Some(self.types.label(ty)),
+                taint: self.types.taint(ty),
+                readonly,
+            },
+            ty,
+        )
     }
 
     fn resolve_action_summary(

@@ -410,6 +410,14 @@ was inspired by Aadi Chowdhury. [Run or capture the example](../crates/fret-host
   `KeyedVecAdapter<K, T>`. Hostless domain kits derive `#[derive(UiCodec)]`
   with `TYPE_LAYOUT_HASH` layout verification (replacing retired
   `#[derive(UiViewModel)]`).
+- Keyed tables belong to one DataStore. Bind a live local handle with `set_keyed_table` (returns `Result<bool, StoreError>`)
+  or pass `UiValue::U64(id.get())` through a typed parameter or context. Use `ValueKey::U64`
+  for unit enum ordinals and RowKey. Reads borrow the entry and watch its hash bucket
+  on hits and misses. Equal writes leave both revision and epoch unchanged. An idle
+  flush skips table readers. Each reader retains two tables inline and compares its
+  mask against at most 64 changes. Clear, drop and history overflow invalidate older
+  readers. Recycled rows discard watches before projecting the next occupant.
+  Existing scalar writes, steady flushes and warmed row recycling allocate zero bytes.
 - A one-way `:` binding supplies a value. `inout x: T` requires `<=>` and a
   writable place (`= expr` emits `E414`). `inout? x: T` is a zero-slot optional
   pure relay forwarded with `<=>?` (`= expr` emits `E414`; `Bool?` does not

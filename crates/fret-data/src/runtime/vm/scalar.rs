@@ -972,7 +972,7 @@ fn binary<'a>(
                 Payload::Length(a.combine(b, mode == ARITH_SUB)?),
             ),
             ARITH_DIV => {
-                let (a, b) = a.commensurable(b)?;
+                let (a, b) = x.read.compare_lengths(a, b)?;
                 floating(x, TY_NUMBER_ID, a / b)
             }
             _ => Err(VmFault::Type),

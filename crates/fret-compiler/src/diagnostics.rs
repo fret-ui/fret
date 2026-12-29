@@ -459,6 +459,12 @@ pub const BUILTIN_LINT_RULES: &[LintRuleSpec] = &[
     },
     // Perf group (120Hz HUD, multi-@theme & Mod quotas)
     LintRuleSpec {
+        name: "virtual_linear_lookup",
+        group: LintGroup::Perf,
+        default_level: LintLevel::Warn,
+        summary: "a virtual row performs a linear list lookup",
+    },
+    LintRuleSpec {
         name: "theme_geom_invalidation_hotspot",
         group: LintGroup::Perf,
         default_level: LintLevel::Warn,
@@ -776,6 +782,10 @@ pub fn find_lint_rule(name: &str) -> Option<&'static LintRuleSpec> {
 }
 
 fn canonical_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let name = match name {
+        "perf/virtual-linear-lookup" | "perf/virtual_linear_lookup" => "virtual_linear_lookup",
+        name => name,
+    };
     if name.contains('-') {
         name.replace('-', "_").into()
     } else {

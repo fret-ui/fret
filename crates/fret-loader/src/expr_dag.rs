@@ -98,6 +98,7 @@ crate::fingerprint::abi_constants! { VM_CONSTANTS;
     pub const OP_KEY_CHORD: u8 = 0x23;
     /// Shares the wire byte with `OP_KEY_CHORD` and uses a distinct register mask.
     pub const OP_BOUNDED_LOOKUP: u8 = 0x23;
+    pub const OP_KEYED_LOOKUP: u8 = 0x24;
     pub const LOOKUP_REG_MASK: u8 = 0b101;
     /// Immediate B selects a struct field ordinal or membership in a scalar list.
     pub const LOOKUP_CONTAINS: u16 = u16::MAX;
@@ -198,6 +199,20 @@ pub fn infer_operator_type(
     operands: [Option<u16>; 3],
     [_, b, c]: [u16; 3],
 ) -> Option<u16> {
+    if opcode == OP_KEYED_LOOKUP {
+        let [Some(table), None, Some(key)] = operands else {
+            return None;
+        };
+        let table = table & !NULLABLE_TYPE_BIT;
+        if b != 0
+            || types.kind(table) != Some(NominalTypeKind::KeyedTable)
+            || types.child(table, 0)? != key
+            || !public_discrete_key(types, key)
+        {
+            return None;
+        }
+        return Some(types.child(table, 1)? | NULLABLE_TYPE_BIT);
+    }
     if opcode == OP_BOUNDED_LOOKUP
         && let [Some(list), None, Some(key)] = operands
     {
@@ -422,21 +437,22 @@ fn key_chord_type(types: &impl DagTypeTable, operands: [Option<u16>; 3], mode: u
     Some(TY_STRING_ID | NULLABLE_TYPE_BIT)
 }
 
+fn public_discrete_key(types: &impl DagTypeTable, key: u16) -> bool {
+    matches!(key, TY_INT_ID | TY_U64_ID | TY_STRING_ID)
+        || (key & NULLABLE_TYPE_BIT == 0
+            && types.kind(key) == Some(NominalTypeKind::Enum)
+            && types.inherent(key) == Some(TAINT_PUBLIC)
+            && types.slot_count(key).is_some_and(|count| {
+                count != 0 && (0..count).all(|slot| types.child(key, slot).is_none())
+            }))
+}
+
 fn bounded_lookup_type(types: &impl DagTypeTable, list: u16, key: u16, field: u16) -> Option<u16> {
     if list & NULLABLE_TYPE_BIT != 0
         || types.kind(list) != Some(NominalTypeKind::List)
         || taint_of_type_id(list, &|ty| types.inherent(ty))? == TAINT_OUTER_SECRET
-        || key & NULLABLE_TYPE_BIT != 0
-        || taint_of_type_id(key, &|ty| types.inherent(ty))? != TAINT_PUBLIC
+        || !public_discrete_key(types, key)
     {
-        return None;
-    }
-    let discrete = matches!(key, TY_INT_ID | TY_U64_ID | TY_STRING_ID)
-        || (types.kind(key) == Some(NominalTypeKind::Enum)
-            && types.slot_count(key).is_some_and(|count| {
-                count != 0 && (0..count).all(|slot| types.child(key, slot).is_none())
-            }));
-    if !discrete {
         return None;
     }
     let element = types.child(list, 0)?;
@@ -776,7 +792,8 @@ pub fn verify_single_flat_expr_dag(
             .u16_le(base + 6)
             .ok_or(LoadError::InvalidExprDagTopology)?;
 
-        let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
+        let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode)
+            || opcode == OP_KEYED_LOOKUP;
         let is_app_op = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
@@ -1432,7 +1449,7 @@ pub fn verify_single_flat_expr_dag(
                     .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_PURE_ARITH | OP_PURE_CLAMP | OP_PURE_COLOR_OP | OP_BUILD_GRADIENT
-            | OP_CONSTRUCT_SIZE | OP_KEY_CHORD => {
+            | OP_CONSTRUCT_SIZE | OP_KEY_CHORD | OP_KEYED_LOOKUP => {
                 infer_operator_type(types, opcode, [ty_a, ty_b, ty_c], [arg_a, arg_b, arg_c])
                     .ok_or(LoadError::InvalidExprDagTopology)?
             }

@@ -2,6 +2,7 @@
 
 use super::super::{
     BundleError, DataStore, FretBundle, MountedBundle, NodeId, UiTree, UiValue, WriteTarget, rom,
+    same_type,
 };
 use super::commit::{ExitingNode, ProjectionOwnership, RowExit, resets_portal};
 #[cfg(test)]
@@ -867,42 +868,4 @@ pub(super) fn compatible_slot(
     #[cfg(test)]
     SLOT_COMPARISONS.with(|count| count.set(count.get() + 1));
     old.key == new.key && same_type(&prior.bundle, old.slot_type, next, new.slot_type)
-}
-
-fn same_type(old: &FretBundle, old_ty: u16, new: &FretBundle, new_ty: u16) -> bool {
-    use fret_loader::{FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT};
-    if old_ty & !NULLABLE_TYPE_BIT < FIRST_NOMINAL_TYPE_ID {
-        return old_ty == new_ty && old.taint(old_ty) == new.taint(new_ty);
-    }
-    let mut checked = BTreeSet::new();
-    let mut pending = vec![(old_ty, new_ty)];
-    while let Some((left, right)) = pending.pop() {
-        if !checked.insert((left, right)) {
-            continue;
-        }
-        let left_base = left & !NULLABLE_TYPE_BIT;
-        let right_base = right & !NULLABLE_TYPE_BIT;
-        if (left ^ right) & NULLABLE_TYPE_BIT != 0 || old.taint(left) != new.taint(right) {
-            return false;
-        }
-        if left_base < FIRST_NOMINAL_TYPE_ID || right_base < FIRST_NOMINAL_TYPE_ID {
-            if left != right {
-                return false;
-            }
-            continue;
-        }
-        if old.nominal_kind(left) != new.nominal_kind(right)
-            || old.child_count(left) != new.child_count(right)
-        {
-            return false;
-        }
-        for field in 0..old.child_count(left).unwrap_or_default() {
-            match (old.child_type(left, field), new.child_type(right, field)) {
-                (Some(left), Some(right)) => pending.push((left, right)),
-                (None, None) => (),
-                _ => return false,
-            }
-        }
-    }
-    true
 }

@@ -2286,6 +2286,25 @@ const SPRITE_PROPERTIES: &[&str] = props![
 ];
 
 impl AuthoringSchema {
+    /// Expression lookup intrinsics (source spelling, signature, wire opcode).
+    pub const LOOKUP_INTRINSICS: &'static [(&'static str, &'static str, u8)] = &[
+        (
+            "lookup",
+            "(table: KeyedTable<K, V>?, key: K) -> V?",
+            crate::OP_KEYED_LOOKUP,
+        ),
+        (
+            "find_key",
+            "(list: List<V>, field: .field, key: K) -> V?",
+            crate::OP_BOUNDED_LOOKUP,
+        ),
+        (
+            "contains",
+            "(list: List<K>, key: K) -> Bool",
+            crate::OP_BOUNDED_LOOKUP,
+        ),
+    ];
+
     /// All intrinsic properties, including element-specific bindings.
     pub const INTRINSICS: &'static [BuiltinProp] = BuiltinProp::ALL;
 

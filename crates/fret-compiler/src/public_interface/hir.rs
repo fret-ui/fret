@@ -468,6 +468,11 @@ impl<'a> Builder<'a> {
                 TypeKind::Primitive(p) => primitive_ty(p.label())?,
                 TypeKind::TypeParam { name, .. } => *generic_tys.get(&name)?,
                 TypeKind::Option(inner) => nullable(frame.child((inner, depth + 1)).await?),
+                TypeKind::KeyedTable(key, value) => {
+                    let k = frame.child((key, depth + 1)).await?;
+                    let v = frame.child((value, depth + 1)).await?;
+                    frame.types.keyed_table(k, v).ok()?
+                }
                 TypeKind::VirtualAdapter(inner) => {
                     let t = frame.child((inner, depth + 1)).await?;
                     frame.types.virtual_adapter(t).ok()?
@@ -671,6 +676,17 @@ impl<'a> Builder<'a> {
                         self.resolve_label_ty(file, inner, sema_subst, generic_tys, depth + 1)?;
                     return Some((self.types.secret(elem).ok()?, false));
                 }
+                "KeyedTable" => {
+                    let parts = split_top_level_label(inner, ',');
+                    let [k, v] = parts.as_slice() else {
+                        return None;
+                    };
+                    let (k, _) =
+                        self.resolve_label_ty(file, k, sema_subst, generic_tys, depth + 1)?;
+                    let (v, _) =
+                        self.resolve_label_ty(file, v, sema_subst, generic_tys, depth + 1)?;
+                    return Some((self.types.keyed_table(k, v).ok()?, false));
+                }
                 "VirtualAdapter" => {
                     let (elem, _) =
                         self.resolve_label_ty(file, inner, sema_subst, generic_tys, depth + 1)?;
@@ -719,6 +735,25 @@ impl<'a> Builder<'a> {
         if let Some(&tid) = sema_subst.get(label) {
             return Some(tid);
         }
+        if let Some(inner) = label.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            let elements = split_top_level_label(inner, ',')
+                .into_iter()
+                .map(|part| self.resolve_label_sema_ty(file, part, sema_subst, depth + 1))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(self.resolver.types.tuple(elements));
+        }
+        if let Some(inner) = label.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            let mut fields = Vec::new();
+            for entry in split_top_level_label(inner, ',') {
+                let (name, value) = entry.split_once(':')?;
+                fields.push((
+                    name.trim().to_owned(),
+                    self.resolve_label_sema_ty(file, value, sema_subst, depth + 1)?,
+                ));
+            }
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+            return Some(self.resolver.types.record(fields));
+        }
         if let Some(open) = label.find('<')
             && label.ends_with('>')
         {
@@ -732,6 +767,15 @@ impl<'a> Builder<'a> {
                 "Secret" => {
                     let t = self.resolve_label_sema_ty(file, inner, sema_subst, depth + 1)?;
                     return self.resolver.types.secret(t).ok();
+                }
+                "KeyedTable" => {
+                    let parts = split_top_level_label(inner, ',');
+                    let [k, v] = parts.as_slice() else {
+                        return None;
+                    };
+                    let k = self.resolve_label_sema_ty(file, k, sema_subst, depth + 1)?;
+                    let v = self.resolve_label_sema_ty(file, v, sema_subst, depth + 1)?;
+                    return self.resolver.types.keyed_table(k, v).ok();
                 }
                 "VirtualAdapter" => {
                     let t = self.resolve_label_sema_ty(file, inner, sema_subst, depth + 1)?;
@@ -4228,5 +4272,39 @@ export component Outer(...root: Props<Surface>) { Parent(...root) }"#,
             assert_eq!(builder.dependency_facades(&mut budget).is_some(), complete);
         }
         Ok(())
+    }
+}
+
+#[test]
+fn keyed_table_projects_nested_public_labels() {
+    let mut fs = crate::MemoryPackageFs::new();
+    fs.insert_text(
+        "app/fret.toml",
+        "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+    );
+    fs.insert_text("app/main.fret", "@fret(1)\nexport component Main() { row }");
+    let (inputs, root) = QueryDb::editor_inputs(&fs, "app").unwrap();
+    let file = *inputs.paths.keys().next().unwrap();
+    let universe = inputs.universe();
+    let mut builder = Builder::new(&inputs, root, HirResolver::new(&universe));
+    let subst = BTreeMap::new();
+    for label in [
+        "KeyedTable<RowKey, (Int, String)>",
+        "KeyedTable<RowKey, { x: Int }>",
+    ] {
+        let direct = builder
+            .resolve_label_ty(file, label, &subst, &BTreeMap::new(), 0)
+            .unwrap();
+        let ty = builder
+            .resolve_label_sema_ty(file, label, &subst, 0)
+            .unwrap();
+        assert!(matches!(
+            builder.resolver.types.get(ty),
+            TypeKind::KeyedTable(..)
+        ));
+        assert_eq!(
+            builder.project_sema_type(ty, &BTreeMap::new(), 0),
+            Some(direct.0)
+        );
     }
 }

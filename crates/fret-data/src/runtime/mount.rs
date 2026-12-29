@@ -310,6 +310,57 @@ impl PartialEq for ExternType {
 
 impl Eq for ExternType {}
 
+// Compare the verified type graphs independently of bundle-local ordinals.
+// Reload and Mod imports both cross this boundary.
+fn same_type(old: &FretBundle, old_ty: u16, new: &FretBundle, new_ty: u16) -> bool {
+    match_type_graph(old, old_ty, new, new_ty, |_, _| true)
+}
+
+fn match_type_graph(
+    old: &FretBundle,
+    old_ty: u16,
+    new: &FretBundle,
+    new_ty: u16,
+    mut pair: impl FnMut(u16, u16) -> bool,
+) -> bool {
+    use fret_loader::{FIRST_NOMINAL_TYPE_ID, NULLABLE_TYPE_BIT};
+    if old_ty & !NULLABLE_TYPE_BIT < FIRST_NOMINAL_TYPE_ID {
+        return old_ty == new_ty && old.taint(old_ty) == new.taint(new_ty);
+    }
+    let mut checked = BTreeSet::new();
+    let mut pending = vec![(old_ty, new_ty)];
+    while let Some((left, right)) = pending.pop() {
+        if !checked.insert((left, right)) {
+            continue;
+        }
+        let left_base = left & !NULLABLE_TYPE_BIT;
+        let right_base = right & !NULLABLE_TYPE_BIT;
+        if (left ^ right) & NULLABLE_TYPE_BIT != 0 || old.taint(left) != new.taint(right) {
+            return false;
+        }
+        if left_base < FIRST_NOMINAL_TYPE_ID || right_base < FIRST_NOMINAL_TYPE_ID {
+            if left != right {
+                return false;
+            }
+            continue;
+        }
+        if old.nominal_kind(left) != new.nominal_kind(right)
+            || !pair(left_base, right_base)
+            || old.child_count(left) != new.child_count(right)
+        {
+            return false;
+        }
+        for field in 0..old.child_count(left).unwrap_or_default() {
+            match (old.child_type(left, field), new.child_type(right, field)) {
+                (Some(left), Some(right)) => pending.push((left, right)),
+                (None, None) => (),
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
 impl ExternType {
     fn secret_inner(&self) -> Option<u16> {
         (self.bundle.nominal_kind(self.ty) == Some(fret_loader::NominalTypeKind::SecretWrap))
@@ -327,6 +378,9 @@ impl ExternType {
         match self.underlying_type() {
             TY_BOOL_ID => Some(ValueKind::Bool),
             TY_INT_ID => Some(ValueKind::I64),
+            ty if self.bundle.nominal_kind(ty) == Some(NominalTypeKind::KeyedTable) => {
+                Some(ValueKind::U64)
+            }
             TY_U64_ID => Some(ValueKind::U64),
             TY_NUMBER_ID | TY_RATIO_ID | TY_RATIO_SCALE_ID | TY_ANGLE_ID | TY_DURATION_ID => {
                 Some(ValueKind::F64)
@@ -1143,6 +1197,8 @@ struct ModLayer {
     rom: Templates,
     pools: Pools,
     imports: BTreeMap<u16, (u16, u16)>,
+    table_imports: BTreeMap<u16, u16>,
+    mod_to_host_types: BTreeMap<u16, u16>,
     overrides: Vec<rom::Override>,
     counts: PoolRelocationBase,
     summary: StaticAdmissionSummary,
@@ -1204,6 +1260,7 @@ pub struct MountedBundle {
     property_scratch: Vec<inspection::PropertySample>,
     preview_paint: Vec<fret_core::MotionSampleLease>,
     control_changes: controls::ControlChanges,
+    keyed_capture: dirty::KeyedCapture,
     invalidation: Option<dirty::Invalidation>,
     presentation_sites: presentation_reload::Sites,
     focus_sites: Vec<u32>,
@@ -1739,6 +1796,7 @@ impl FretBundle {
             property_scratch: Vec::new(),
             preview_paint: Vec::new(),
             control_changes: controls::ControlChanges::default(),
+            keyed_capture: Default::default(),
             invalidation: None,
             presentation_sites: Default::default(),
             focus_sites: Vec::new(),
@@ -3025,6 +3083,8 @@ impl MountedBundle {
         let rom = Templates::read(bundle)?;
         let mut pools = Pools::read(bundle, &rom, &[], self.profile.allow_mod_hdr_headroom)?;
         let imports = pools.relocate_imports(&self.pools, bundle)?;
+        let mut mod_to_host_types = BTreeMap::new();
+        let table_imports = pools.table_imports(&self.bus, bundle, &mut mod_to_host_types)?;
         let mut overrides = rom::overrides(bundle)?;
         let mut stale_parts = 0;
         for entry in &overrides {
@@ -3087,6 +3147,8 @@ impl MountedBundle {
             rom,
             counts: pools.counts,
             pools,
+            table_imports,
+            mod_to_host_types,
             imports,
             overrides,
             summary: declared,

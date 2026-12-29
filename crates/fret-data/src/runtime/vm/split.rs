@@ -99,6 +99,14 @@ impl<T> Inputs<'_, T> {
 }
 
 impl<T: VmInputs> VmInputs for Inputs<'_, T> {
+    fn keyed_entry(
+        &self,
+        table: crate::KeyedTableId,
+        key: crate::store::keyed::KeyRef<'_>,
+    ) -> Option<&UiValue> {
+        self.parent.keyed_entry(table, key)
+    }
+
     fn defer_state(&self, slot: u16) -> bool {
         if let Some(index) = self.index(slot)
             && self.values.get(index).is_some_and(Option::is_none)

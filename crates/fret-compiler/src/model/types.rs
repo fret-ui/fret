@@ -158,6 +158,13 @@ impl Types {
                     };
                     match entry.kind {
                         NominalTypeKind::Enum => Type::Atom(entry.name.clone()),
+                        NominalTypeKind::KeyedTable => Type::KeyedTable(
+                            element(),
+                            entry
+                                .members
+                                .get(1)
+                                .map_or_else(String::new, |(_, ty)| link(*ty)),
+                        ),
                         NominalTypeKind::List => Type::List(element()),
                         NominalTypeKind::SecretWrap => Type::Secret(element()),
                         NominalTypeKind::Tuple => {
@@ -220,6 +227,7 @@ impl Types {
         } else if let Some(nominal) = self.get(ty) {
             let enum_layout = expand_layout && nominal.kind == NominalTypeKind::Enum;
             let (prefix, suffix) = match nominal.kind {
+                NominalTypeKind::KeyedTable => ("KeyedTable<", ">"),
                 NominalTypeKind::List => ("List<", ">"),
                 NominalTypeKind::SecretWrap => ("Secret<", ">"),
                 NominalTypeKind::Tuple => ("(", ")"),
@@ -373,6 +381,13 @@ impl Types {
                 adapter: false,
                 arguments: Vec::new(),
             },
+        )
+    }
+
+    pub(crate) fn keyed_table(&mut self, key: Ty, value: Ty) -> Result<Ty, TypeError> {
+        self.anonymous(
+            NominalTypeKind::KeyedTable,
+            vec![(String::new(), key), (String::new(), value)],
         )
     }
 
@@ -772,7 +787,12 @@ impl Types {
             encoded.children.extend(children);
             encoded.units.push(entry.units.clone());
         }
-        verify_type_table(&encoded.headers, &encoded.children, role)?;
+        verify_type_table_with_units(&encoded.headers, &encoded.children, role, |idx, slot| {
+            encoded
+                .units
+                .get(idx)
+                .is_some_and(|units| units.contains(&slot))
+        })?;
         Ok(encoded)
     }
 }

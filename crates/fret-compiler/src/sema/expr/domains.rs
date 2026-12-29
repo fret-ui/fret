@@ -6,6 +6,21 @@ use crate::model::nodes::{
 };
 use fret_loader::schema::{BuiltinProp, PropertyDomain as D};
 
+impl PropertyTarget {
+    /// Rest props carry identity and input policy. A delegated native root can
+    /// additionally receive its own descriptor options, never implicit state.
+    pub(super) fn accepts_non_visual(&self, key: &str, controller: Option<&str>) -> bool {
+        match key {
+            "item_key" | "disabled" | "readonly" | "read_only" | "drag_effect" => true,
+            _ => controller
+                .into_iter()
+                .chain([self.tag.as_str(), self.element.as_str()])
+                .filter_map(Controller::for_tag)
+                .any(|c| c.is_configuration(key)),
+        }
+    }
+}
+
 pub(in crate::sema) fn number(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
     let mut id = unwrap_group(b, e);
     let mut negative = false;

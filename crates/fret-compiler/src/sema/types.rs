@@ -135,7 +135,7 @@ impl PrimitiveType {
         Some(match name {
             "Bool" => Self::Bool,
             "Int" => Self::Int,
-            "u64" | "RowKey" => Self::U64,
+            "u64" | "U64" | "RowKey" => Self::U64,
             "Number" | "f32" => Self::Number,
             "Ratio" => Self::Ratio,
             "RatioScale" => Self::RatioScale,
@@ -218,6 +218,8 @@ pub enum TypeKind {
     Secret(TypeId),
     /// `VirtualAdapter<T>`.
     VirtualAdapter(TypeId),
+    /// A host-owned table indexed by an exact public discrete key.
+    KeyedTable(TypeId, TypeId),
     /// Tuple `(T0, T1, ...)`.
     Tuple(Vec<TypeId>),
     /// Anonymous structural record `{ k0: T0, ... }`.
@@ -235,6 +237,10 @@ pub enum TypeError {
     Unknown,
     /// Nested `Secret<Secret<T>>` (`E506`).
     NestedSecret,
+    /// Non-public key.
+    SecretKey,
+    /// Nullable or non-discrete key.
+    InvalidKey,
     /// Cyclic type alias or infinite generic recursion (`E216`).
     Cycle,
 }
@@ -243,6 +249,8 @@ impl TypeError {
     /// Canonical diagnostic code for this type error.
     pub const fn code(self) -> &'static str {
         match self {
+            Self::SecretKey => "E501",
+            Self::InvalidKey => "E205",
             Self::Unknown => "E201",
             Self::NestedSecret => "E506",
             Self::Cycle => "E216",
@@ -252,6 +260,10 @@ impl TypeError {
     /// Canonical diagnostic message for this type error.
     pub const fn message(self) -> &'static str {
         match self {
+            Self::SecretKey => "table key must be public",
+            Self::InvalidKey => {
+                "table key must be a non-null Int, U64, RowKey, String or unit enum"
+            }
             Self::Unknown => "unknown type or invalid number of type arguments",
             Self::NestedSecret => "a Secret cannot directly wrap another Secret",
             Self::Cycle => "type alias or generic specialization is recursive",
@@ -394,6 +406,25 @@ impl TypeArena {
             return elem;
         }
         self.intern(TypeKind::List(elem))
+    }
+
+    /// Interns a table after checking the key domain.
+    pub fn keyed_table(&mut self, key: TypeId, value: TypeId) -> Result<TypeId, TypeError> {
+        if self.taint(key) != Taint::Public {
+            return Err(TypeError::SecretKey);
+        }
+        if !self.is_discrete_key(key) {
+            return Err(TypeError::InvalidKey);
+        }
+        Ok(self.intern(TypeKind::KeyedTable(key, value)))
+    }
+
+    pub(super) fn is_discrete_key(&self, ty: TypeId) -> bool {
+        !self.is_option(ty)
+            && (matches!(
+                self.as_primitive(ty),
+                Some(PrimitiveType::Int | PrimitiveType::U64 | PrimitiveType::String)
+            ) || self.is_unit_enum(ty))
     }
 
     /// Constructs `VirtualAdapter<elem>`.
@@ -645,6 +676,7 @@ impl TypeArena {
                 TypeKind::Option(inner)
                 | TypeKind::List(inner)
                 | TypeKind::VirtualAdapter(inner) => work.push(*inner),
+                TypeKind::KeyedTable(_, value) => work.push(*value),
                 TypeKind::Tuple(items) => work.extend(items.iter().copied()),
                 TypeKind::Record(fields) => work.extend(fields.iter().map(|(_, t)| *t)),
                 TypeKind::Nominal(def) => {
@@ -761,6 +793,13 @@ impl TypeArena {
                 self.write_label(*inner, out, depth + 1);
                 out.push('>');
             }
+            TypeKind::KeyedTable(key, value) => {
+                out.push_str("KeyedTable<");
+                self.write_label(*key, out, depth + 1);
+                out.push_str(", ");
+                self.write_label(*value, out, depth + 1);
+                out.push('>');
+            }
             TypeKind::VirtualAdapter(elem) => {
                 out.push_str("VirtualAdapter<");
                 self.write_label(*elem, out, depth + 1);
@@ -826,6 +865,9 @@ impl TypeArena {
                     | TypeKind::List(inner)
                     | TypeKind::Secret(inner)
                     | TypeKind::VirtualAdapter(inner) => stack.push((*inner, false)),
+                    TypeKind::KeyedTable(key, value) => {
+                        stack.extend([(*key, false), (*value, false)])
+                    }
                     TypeKind::Tuple(items) => {
                         stack.extend(items.iter().copied().map(|t| (t, false)));
                     }
@@ -851,6 +893,9 @@ impl TypeArena {
                 TypeKind::Option(inner) => PublicType::Option(link(*inner)),
                 TypeKind::List(elem) => PublicType::List(link(*elem)),
                 TypeKind::Secret(inner) => PublicType::Secret(link(*inner)),
+                TypeKind::KeyedTable(key, value) => {
+                    PublicType::KeyedTable(link(*key), link(*value))
+                }
                 TypeKind::VirtualAdapter(elem) => PublicType::VirtualAdapter(link(*elem)),
                 TypeKind::Tuple(items) => {
                     PublicType::Tuple(items.iter().copied().map(link).collect())
@@ -983,6 +1028,20 @@ impl TypeArena {
                                 bound,
                                 resolve_nominal,
                             );
+                        }
+                    }
+                    ("KeyedTable", &[k, v]) => {
+                        if let TypeKind::KeyedTable(key, value) = *self.get(inner_val) {
+                            for (h, t) in [(k, key), (v, value)] {
+                                self.infer_from_hir_type(
+                                    body,
+                                    h,
+                                    t,
+                                    type_params,
+                                    bound,
+                                    resolve_nominal,
+                                );
+                            }
                         }
                     }
                     ("VirtualAdapter", &[elem_hir]) => {

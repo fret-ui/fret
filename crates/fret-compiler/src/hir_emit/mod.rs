@@ -906,6 +906,48 @@ fn bundle(pkg: PackageId, i: &Inputs, lut: &ThemeSkinLut, image: &mut Image) -> 
             crate::model::Taint::ContainsSecret => EXTERN_FLAG_CONTAINS_SECRET,
             crate::model::Taint::Public => 0,
         };
+        let exported_table = readonly
+            && flags == 0
+            && member.is_none()
+            && image
+                .types
+                .get(ty)
+                .is_some_and(|n| n.kind == NominalTypeKind::KeyedTable)
+            && i.scopes
+                .get(&origin.file)
+                .and_then(|scope| scope.resolve_public(&name))
+                .is_some_and(|s| s.owner == origin);
+        if role == BundleRole::Mod {
+            // Host data is never part of a Mod bus. Only explicitly exported,
+            // read-only tables may enter the sparse schema import tape.
+            if exported_table && !spec.files.contains_key(&origin.file) {
+                let b = short(image.imported_tokens.len())?;
+                image.imported_tokens.push(tokens::ImportedToken {
+                    path: key,
+                    ty,
+                    slot_type_tag: SLOT_TYPE_TAG_KEYED_TABLE,
+                    type_abi_hash: hash,
+                });
+                image.globals.insert(
+                    (origin, member),
+                    Expr::new(
+                        ty,
+                        E::Load {
+                            opcode: OP_LOAD_TOKEN,
+                            a: 2,
+                            b,
+                        },
+                    ),
+                );
+            }
+            continue;
+        }
+        let flags = flags
+            | if exported_table {
+                EXTERN_FLAG_EXPORTED_TABLE
+            } else {
+                0
+            };
         let id = short(globals.len())?;
         let desc = ExternSlotDesc {
             key_hash: 0,

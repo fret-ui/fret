@@ -311,6 +311,13 @@ impl<'a> Codecs<'a> {
             self.compare(&codec, "left.expose_secret() == right.expose_secret()", []);
             return Ok(codec);
         }
+        if view.kind() == Some(fret_data::blueprint::type_table::NominalTypeKind::KeyedTable) {
+            let codec = self.emit(id, "::fret_data::KeyedTableId".into(), "KeyedTable".into(), false,
+                &format!("{OPTION}::Some({VALUE}::U64(value.get()))"),
+                &format!("let {VALUE}::U64(id) = value else {{ return {OPTION}::None }};\n::fret_data::KeyedTableId::from_raw(*id)"));
+            self.compare(&codec, "left == right", []);
+            return Ok(codec);
+        }
         if let Some(kind) = self.scalar_kind(id) {
             let rust = scalar_rust(kind);
             let signature = primitive_name(id);

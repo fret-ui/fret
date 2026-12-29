@@ -1130,6 +1130,115 @@ export component ModHost() {
     }
 
     #[test]
+    fn mod_lookup_reads_exported_table_and_wakes_on_insert() -> Result<(), BundleError> {
+        let host = MOD_HOST.replace(
+            "export enum Tone",
+            r#"export extern readonly public_table: KeyedTable<RowKey, Number> = "levels"
+export enum Tone"#,
+        );
+        let source = r#"import { public_table } from "mod_host"
+@mod override ModHost { part card { opacity: lookup(public_table, 7) ?? 0.75 } }"#;
+        let profile = MountProfile::default();
+        let archive = ModArchive::from_fretpak(&mod_pack_for(&host, source, None)?, &profile)?;
+        let bundle = FretBundle::compile_package(
+            &mod_host_fs(&host),
+            "host",
+            None,
+            &CompileOptions::default(),
+        )?;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let path = store.path("levels");
+        let table = store.create_keyed_table();
+        store.set_keyed_table(path, table).unwrap();
+        let mut mount = bundle.mount(
+            "ModHost",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with(|o| o.package = Some("mod_host"))
+                .with_schema_names(&["ModPalette"])
+                .with_extern_paths(&[path]),
+        )?;
+        mount.mount_mod(&archive, &mut tree, &mut store)?;
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.75);
+        store
+            .upsert_keyed_entry(
+                table,
+                fret_data::ValueKey::U64(7),
+                fret_data::UiValue::F64(0.25),
+            )
+            .unwrap();
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.25);
+        Ok(())
+    }
+
+    #[test]
+    fn mod_lookup_translates_host_record_fields() -> Result<(), BundleError> {
+        use fret_data::UiValue;
+        let host = MOD_HOST.replace(
+            "export enum Tone",
+            r#"struct Padding { ignored: Int }
+extern readonly earlier: Padding? = "earlier"
+export struct Reading { amount: Number }
+export extern readonly public_table: KeyedTable<RowKey, Reading> = "levels"
+export enum Tone"#,
+        );
+        let source = r#"import { public_table } from "mod_host"
+@mod override ModHost { part card { opacity: lookup(public_table, 7)?.amount ?? 0.75 } }"#;
+        let profile = MountProfile::default();
+        let archive = ModArchive::from_fretpak(&mod_pack_for(&host, source, None)?, &profile)?;
+        let bundle = FretBundle::compile_package(
+            &mod_host_fs(&host),
+            "host",
+            None,
+            &CompileOptions::default(),
+        )?;
+        let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+        let reading_id = |image: &FretBundle| {
+            let table = (fret_loader::FIRST_NOMINAL_TYPE_ID..fret_loader::NULLABLE_TYPE_BIT)
+                .find(|&ty| {
+                    image.nominal_kind(ty) == Some(fret_loader::NominalTypeKind::KeyedTable)
+                })
+                .unwrap();
+            image.child_type(table, 1).unwrap()
+        };
+        assert_ne!(reading_id(&bundle), reading_id(archive.bundle()));
+        let earlier = store.path("earlier");
+        let _ = store.set(earlier, UiValue::Null);
+        let path = store.path("levels");
+        let table = store.create_keyed_table();
+        store.set_keyed_table(path, table).unwrap();
+        let mut mount = bundle.mount(
+            "ModHost",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with(|o| o.package = Some("mod_host"))
+                .with_schema_names(&["ModPalette"])
+                .with_record_fields(&[(reading_id(&bundle), &["amount"])])
+                .with_extern_paths(&[earlier, path]),
+        )?;
+        mount.mount_mod(&archive, &mut tree, &mut store)?;
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.75);
+        store
+            .upsert_keyed_entry(
+                table,
+                fret_data::ValueKey::U64(7),
+                UiValue::Object(
+                    std::collections::BTreeMap::from([("amount".into(), UiValue::F64(0.25))])
+                        .into(),
+                ),
+            )
+            .unwrap();
+        mount.flush(&mut tree, &mut store)?;
+        assert_eq!(mod_opacity(&tree, &mount, "card")?, 0.25);
+        Ok(())
+    }
+
+    #[test]
     fn mod_allowlist_and_pseudo_guards_project_per_part() -> Result<(), BundleError> {
         let profile = MountProfile::default();
         let archive = mod_archive(

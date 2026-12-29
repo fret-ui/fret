@@ -1190,3 +1190,27 @@ async fn layout_bounds_never_recover_controller_docs() {
         assert!(items.as_array().unwrap().iter().all(|item| item["label"]!="min"),"{items}");
     }
 }
+
+#[tokio::test]
+async fn keyed_lookup_completion_respects_dag_owner() {
+    let (_directory, root) = temp_workspace();
+    let file = uri(&root.join("lookups.fret"));
+    let mut lsp = Session::new(&root).await;
+    lsp.open(&file, 1, "").await;
+    let mut version = 1;
+    for (body, scans) in [
+        ("export component App() { row(opacity: candidate) }", true),
+        ("skin Tone { opacity: candidate }", false),
+        ("@mod override App { part panel { opacity: candidate } }", false),
+    ] {
+        for label in ["lookup", "find_key", "contains"] {
+            let source = format!("@fret(1)\n{body}\n").replace("candidate", label);
+            let cursor = source.find(label).unwrap() + 3;
+            version += 1;
+            lsp.replace_text(&file, version, &source).await;
+            let result = lsp.request_at("textDocument/completion", &file, &source, cursor).await;
+            let offered = result.as_array().unwrap().iter().any(|item| item["label"] == label);
+            assert_eq!(offered, scans || label == "lookup", "{source}: {result}");
+        }
+    }
+}

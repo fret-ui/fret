@@ -45,6 +45,7 @@ pub(super) struct ControlChanges {
     removed_host_attachments: BTreeSet<NodeId>,
     pub(super) structure: StructureChanges,
     authored_ranks: FxHashMap<usize, usize>,
+    reorder_scratch: Vec<(usize, usize)>,
 }
 
 const LIVE: u32 = 1 << 31;
@@ -211,6 +212,7 @@ impl Default for ControlChanges {
             removed_host_attachments: BTreeSet::new(),
             structure: StructureChanges::default(),
             authored_ranks: FxHashMap::default(),
+            reorder_scratch: Vec::new(),
         }
     }
 }
@@ -447,24 +449,27 @@ impl MountedBundle {
             before.iter().copied().filter(authored),
             after.iter().copied().filter(authored),
         );
-        let ranks: SmallVec<[_; 32]> = before
-            .iter()
-            .zip(after)
-            .filter(|(old, new)| old != new)
-            .filter_map(|(&old, &new)| {
-                let old = changes.node_index(old)?;
-                let new = changes.node_index(new)?;
-                let rank = changes.authored_ranks.get(&old).copied().unwrap_or(old);
-                Some((new, rank))
-            })
-            .collect();
-        for (index, rank) in ranks {
+        let mut ranks = std::mem::take(&mut changes.reorder_scratch);
+        ranks.extend(
+            before
+                .iter()
+                .zip(after)
+                .filter(|(old, new)| old != new)
+                .filter_map(|(&old, &new)| {
+                    let old = changes.node_index(old)?;
+                    let new = changes.node_index(new)?;
+                    let rank = changes.authored_ranks.get(&old).copied().unwrap_or(old);
+                    Some((new, rank))
+                }),
+        );
+        for (index, rank) in ranks.drain(..) {
             if index == rank {
                 changes.authored_ranks.remove(&index);
             } else {
                 changes.authored_ranks.insert(index, rank);
             }
         }
+        changes.reorder_scratch = ranks;
     }
 
     pub(super) fn has_authored_reorder(&self) -> bool {

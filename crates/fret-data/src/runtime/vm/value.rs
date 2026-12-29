@@ -364,6 +364,11 @@ impl<'a> Scope<'a> {
             }
             UiValue::Bool(value) if inner == TY_BOOL_ID => Ok(Payload::Bool(*value)),
             UiValue::I64(value) if inner == TY_INT_ID => Ok(Payload::Int(*value)),
+            UiValue::U64(value)
+                if *value != 0 && self.is_kind(inner, NominalTypeKind::KeyedTable) =>
+            {
+                Ok(Payload::Uint(*value))
+            }
             UiValue::U64(value) if inner == TY_U64_ID => Ok(Payload::Uint(*value)),
             UiValue::U64(bits) if self.is_kind(inner, NominalTypeKind::Enum) => {
                 self.bits(ty, *bits)

@@ -343,6 +343,7 @@ impl MountedBundle {
             || !self.same_mount_options(options)
             || !self.same_linkage(bundle)
             || !self.same_global_provenance(bundle)
+            || dirty.keyed_pending(store)
             || dirty.paths_changed(self)
             || self.has_structure && dirty.structure_inputs_changed(self, tree)
             || !self.tables.pseudo_previews.is_empty()
@@ -483,7 +484,12 @@ impl MountedBundle {
         if dirty.has_missing_nodes(self, tree) {
             return None;
         }
-        let relink = expressions_changed || styles_changed || metrics_changed;
+        let relink = expressions_changed
+            || styles_changed
+            || metrics_changed
+            || changed
+                .iter()
+                .any(|&dag| rom_view.reads_keyed_table(bundle, dag));
         let reverse_dags = (!relink
             && rom.is_none()
             && pools.is_none()

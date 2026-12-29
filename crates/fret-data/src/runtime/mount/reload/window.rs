@@ -665,6 +665,34 @@ impl MountedBundle {
         result
     }
 
+    fn rollback_virtual_update(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        scratch: &mut VirtualUpdateScratch,
+    ) -> Result<(), BundleError> {
+        for (index, hash) in scratch.undo_text_hashes.drain(..) {
+            self.nodes[index].projected_text_hash = Some(hash);
+        }
+        for (frame, slot, value) in scratch.undo.drain(..).rev() {
+            self.instances[frame].parameters.insert(slot, value);
+            self.refresh_event_value(Some(frame), fret_loader::OP_LOAD_PARAM, slot);
+        }
+        for order in scratch.orders.iter().rev() {
+            tree.reorder_children(order.parent, &order.before)
+                .map_err(tree_error)?;
+        }
+        let _ = self.refresh(tree, store);
+        // Failed projection may already have captured the replacement's
+        // keys. Relink against restored parameters on this cold error path.
+        if let Some(previous) = self.invalidation.take() {
+            let mut restored = super::super::dirty::Invalidation::build(self, tree, store);
+            restored.inherit_pending(previous);
+            self.invalidation = Some(restored);
+        }
+        Ok(())
+    }
+
     fn publish_virtual_update_with_scratch(
         &mut self,
         tree: &mut UiTree,
@@ -712,6 +740,9 @@ impl MountedBundle {
                 return Err(tree_error(error));
             }
         }
+        for row in &scratch.recycled {
+            self.reset_virtual_watches(row.frame);
+        }
         scratch.undo.clear();
         for (frame, slot, value) in scratch.writes.drain(..) {
             if let Some(parameter) = self.instances[frame].parameters.get_mut(&slot) {
@@ -745,17 +776,7 @@ impl MountedBundle {
             Ok(())
         });
         if let Err(error) = projected {
-            for (index, hash) in scratch.undo_text_hashes.drain(..) {
-                self.nodes[index].projected_text_hash = Some(hash);
-            }
-            for (frame, slot, value) in scratch.undo.drain(..).rev() {
-                self.instances[frame].parameters.insert(slot, value);
-            }
-            for order in scratch.orders.iter().rev() {
-                tree.reorder_children(order.parent, &order.before)
-                    .map_err(tree_error)?;
-            }
-            let _ = self.refresh(tree, store);
+            self.rollback_virtual_update(tree, store, scratch)?;
             return Err(error);
         }
         tree.reset_virtual_subtrees(
@@ -976,4 +997,78 @@ impl MountedBundle {
         nodes.dedup();
         nodes
     }
+}
+
+#[test]
+#[cfg(feature = "source")]
+fn keyed_rollback_restores_watches_after_replacement_projection() {
+    use crate::{
+        patch::{KeyedVecAdapter, VirtualRowSize},
+        runtime::{BundleMountOptions, FretBundle},
+    };
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: VirtualAdapter<Int>
+extern readonly levels: KeyedTable<Int, Number>
+export component Main() {
+    scroll_view(w: 100px, h: 20px) {
+        for item in @virtual(rows, extent: 20px, capacity: 1, overscan: 0) {
+            row(opacity: lookup(levels, item) ?? 1.0, h: 20px)
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("levels");
+    let table = store.create_keyed_table();
+    store.set_keyed_table(path, table).unwrap();
+    let mut adapter = KeyedVecAdapter::new(
+        1,
+        vec![1i64, 2],
+        VirtualRowSize::Fixed(20.),
+        |&i| i,
+        |&i| Some(UiValue::I64(i)),
+    );
+    adapter.set_visible(0..1).unwrap();
+    let mut adapters = VirtualAdapters::default();
+    adapters
+        .insert("rows", adapter.snapshot().unwrap())
+        .unwrap();
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default()
+                .with_extern_paths(&[path])
+                .with_virtual_adapters(&adapters),
+        )
+        .unwrap();
+    let row = &mount.virtual_windows["rows"][0].rows[0];
+    let node = mount.nodes[row.nodes.start].node;
+    let frame = row.frames.start;
+    let slot = mount.instances[frame].loop_inputs.unwrap().item.unwrap();
+    // Simulate failure after the replacement has already captured its key.
+    let mut scratch = VirtualUpdateScratch::default();
+    mount.reset_virtual_watches(frame);
+    let old = mount.instances[frame]
+        .parameters
+        .insert(slot, UiValue::I64(2))
+        .unwrap();
+    scratch.undo.push((frame, slot, old));
+    store
+        .upsert_keyed_entry(table, 2i64.into(), UiValue::F64(0.5))
+        .unwrap();
+    mount.flush_admitted(&mut tree, &mut store, None).unwrap();
+    assert_eq!(tree.style(node).unwrap().opacity, 0.5);
+    mount
+        .rollback_virtual_update(&mut tree, &mut store, &mut scratch)
+        .unwrap();
+    store
+        .upsert_keyed_entry(table, 1i64.into(), UiValue::F64(0.25))
+        .unwrap();
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.style(node).unwrap().opacity, 0.25);
 }

@@ -120,6 +120,118 @@ impl OrderedBits {
     }
 }
 
+type Watches = SmallVec<[(crate::KeyedTableId, u64, u64); 2]>;
+
+fn watch(watches: &mut Watches, id: crate::KeyedTableId, revision: u64, bucket: u64) {
+    if let Some((_, _, mask)) = watches.iter_mut().find(|w| w.0 == id) {
+        *mask |= bucket;
+    } else {
+        watches.push((id, revision, bucket));
+    }
+}
+
+/// VM inputs borrow the mount. Move the inline buffer into the active scope
+/// while a step or node runs, retaining any overflow storage across flushes.
+#[derive(Default)]
+pub(super) struct KeyedCapture(Mutex<Option<Watches>>);
+impl KeyedCapture {
+    fn begin(&self, watches: &mut Watches) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::mem::take(watches));
+    }
+    pub(super) fn record(&self, id: crate::KeyedTableId, revision: u64, bucket: u64) {
+        if let Some(watches) = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            watch(watches, id, revision, bucket);
+        }
+    }
+    fn finish(&self, watches: &mut Watches) {
+        *watches = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+    }
+}
+
+#[derive(Default)]
+struct KeyedReaders {
+    epoch: u64,
+    unseeded: Edges,
+    targets: FxHashMap<Target, Watches>,
+    // Each slot owns its target buffers through stable ordinals. The same
+    // inline watches serve both ordinary invalidation and row recycling.
+    rows: FxHashMap<usize, Edges>,
+}
+impl KeyedReaders {
+    fn index_rows(&mut self, mount: &MountedBundle, steps: &[ports::ValueStep]) {
+        if self.targets.is_empty() || mount.virtual_windows.is_empty() {
+            return;
+        }
+        for &target in self.targets.keys() {
+            let index = target as usize;
+            let frame = if let Some(step) = steps.get(index) {
+                step.target.0
+            } else {
+                // Query definitions use the same node ordinals after the style targets.
+                let ordinal = index - steps.len();
+                let node = ordinal.checked_sub(mount.nodes.len()).unwrap_or(ordinal);
+                mount.nodes.get(node).map(|node| node.instance)
+            };
+            if let Some(frame) = frame
+                && mount.instances[frame].loop_inputs.is_some()
+            {
+                self.rows.entry(frame).or_default().push(target);
+            }
+        }
+    }
+    fn collect(&mut self, store: &DataStore, mut mark: impl FnMut(Target)) {
+        for target in self.unseeded.drain(..) {
+            mark(target);
+        }
+        if self.epoch == store.keyed_table_epoch() {
+            return;
+        }
+        self.epoch = store.keyed_table_epoch();
+        for (&target, watches) in &mut self.targets {
+            for (table, synced, mask) in watches {
+                if store.keyed_table_dirty_buckets_since(*table, *synced) & *mask != 0 {
+                    mark(target);
+                    break;
+                }
+                if let Some(revision) = store.keyed_table_revision(*table) {
+                    *synced = revision;
+                }
+            }
+        }
+    }
+    fn begin(&mut self, mount: &MountedBundle, target: Target) -> bool {
+        let Some(watches) = self.targets.get_mut(&target) else {
+            return false;
+        };
+        watches.clear();
+        mount.keyed_capture.begin(watches);
+        true
+    }
+    fn finish(&mut self, mount: &MountedBundle, target: Target) {
+        if let Some(watches) = self.targets.get_mut(&target) {
+            mount.keyed_capture.finish(watches);
+        }
+    }
+}
+
+// Return the buffer even when a query definition fails validation.
+pub(super) struct QueryCapture<'a>(&'a KeyedCapture, &'a mut Watches);
+impl Drop for QueryCapture<'_> {
+    fn drop(&mut self) {
+        self.0.finish(self.1);
+    }
+}
+
 type Target = u32;
 type Edges = SmallVec<[Target; 2]>;
 
@@ -131,6 +243,7 @@ struct TokenReader {
 
 #[derive(Default)]
 struct Readers {
+    keyed: KeyedReaders,
     paths: FxHashMap<PathId, Edges>,
     env: Edges,
     units: [Edges; 4],
@@ -256,6 +369,7 @@ fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
 }
 
 struct Link<'a> {
+    store: Option<&'a DataStore>,
     mount: &'a MountedBundle,
     tree: Option<&'a UiTree>,
     slots: FxHashMap<ports::ProbeSlot, usize>,
@@ -330,31 +444,35 @@ impl Link<'_> {
                 continue;
             }
             self.dag(dag, frame, node, target);
-            let Some(dag) = self.mount.bundle.dag(dag) else {
-                continue;
-            };
-            for source in dag.sources() {
-                if !matches!(
-                    source.opcode,
-                    OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT
-                ) {
-                    continue;
-                }
-                let key = self.mount.value_slot(frame, source.opcode, source.a);
-                let mut next = self.slots.get(&key).copied();
-                while let Some(index) = next {
-                    if linked.contains(&index) {
-                        break;
+            let bundle = &self.mount.bundle;
+            let chunks = self.mount.rom.split_lets(bundle, dag);
+            for dag in std::iter::once(dag)
+                .chain(chunks.iter().map(|c| c.dag))
+                .filter_map(|id| bundle.dag(id))
+            {
+                for source in dag.sources() {
+                    if !matches!(
+                        source.opcode,
+                        OP_LOAD_PARAM | OP_LOAD_STATE | OP_LOAD_CONTEXT
+                    ) {
+                        continue;
                     }
-                    linked.push(index);
-                    let step = steps[index];
-                    pending.extend(step.inputs(self.mount));
-                    for path in step.native_paths(self.mount) {
-                        self.path(Some(path), target);
+                    let key = self.mount.value_slot(frame, source.opcode, source.a);
+                    let mut next = self.slots.get(&key).copied();
+                    while let Some(index) = next {
+                        if linked.contains(&index) {
+                            break;
+                        }
+                        linked.push(index);
+                        let step = steps[index];
+                        pending.extend(step.inputs(self.mount));
+                        for path in step.native_paths(self.mount) {
+                            self.path(Some(path), target);
+                        }
+                        next = step
+                            .output_slot(self.mount)
+                            .and_then(|slot| self.slots.get(&slot).copied());
                     }
-                    next = step
-                        .output_slot(self.mount)
-                        .and_then(|slot| self.slots.get(&slot).copied());
                 }
             }
         }
@@ -736,149 +854,194 @@ impl Link<'_> {
         (scope, subject): (Option<usize>, Option<usize>),
         target: Target,
     ) {
-        let Some(dag) = bundle.dag(dag) else {
-            return;
-        };
-        for (op, &ty) in dag.ops.as_chunks::<8>().0.iter().zip(dag.reg_types) {
-            if !matches!(
-                ty & !fret_loader::NULLABLE_TYPE_BIT,
-                TY_LENGTH_ID | TY_SIZE_SPEC_ID
-            ) {
-                continue;
-            }
-            let mask = match op[0] {
-                fret_loader::OP_CONST_SCALAR => {
-                    let constant = dag.const_base + u32::from(u16::from_le_bytes([op[2], op[3]]));
-                    match bundle.constant(constant).map(|value| value.value) {
-                        Some(crate::runtime::bundle::ConstantValue::Bits(bits)) => {
-                            if ty == TY_SIZE_SPEC_ID && matches!(bits >> 32, 0..=2 | 7 | 8) {
-                                0
-                            } else {
-                                length_units(bits)
-                            }
-                        }
-                        _ => ALL_UNITS,
-                    }
-                }
-                fret_loader::OP_PURE_ARITH
-                    if u16::from_le_bytes([op[6], op[7]]) == fret_loader::ARITH_PCT =>
+        let id = dag;
+        let Some(root) = bundle.dag(id) else { return };
+        let rom = layer.map_or(self.mount.rom.as_ref(), |l| &l.rom);
+        if rom.reads_keyed_table(bundle, id) {
+            let keyed = &mut self.readers.keyed;
+            let watches = keyed.targets.entry(target).or_default();
+            if let (Some(tree), Some(store)) = (self.tree, self.store) {
+                // Skin arguments and caller projection context exist only during
+                // real projection. Queue one pass instead of guessing their values.
+                if scope != subject
+                    || matches!(
+                        root.kind,
+                        fret_loader::DagOwnerKind::AppSkin | fret_loader::DagOwnerKind::ModSkin
+                    )
                 {
-                    FONT
-                }
-                fret_loader::OP_CONSTRUCT_SIZE
-                | fret_loader::OP_PURE_ARITH
-                | fret_loader::OP_PHI_MERGE
-                | fret_loader::OP_SELECT
-                | fret_loader::OP_PURE_CLAMP
-                | fret_loader::OP_UNWRAP_OPT
-                | OP_LOAD_CONTAINER => 0,
-                OP_LOAD_TOKEN if u16::from_le_bytes([op[2], op[3]]) < 2 => 0,
-                _ => ALL_UNITS,
-            };
-            self.readers.add_units(mask, target);
-        }
-        for source in dag.sources() {
-            match source.opcode {
-                OP_LOAD_EXTERN | OP_LOAD_PARAM | OP_LOAD_STATE => {
-                    self.path(
-                        self.mount
-                            .diagnostic_input_path(frame, source.opcode, source.a),
-                        target,
-                    );
-                }
-                OP_LOAD_TOKEN if source.a == 0 && matches!(source.b, 4 | 5 | 8) => {
-                    self.direction(scope, target);
-                    if source.b != 8 {
-                        push(
-                            self.readers
-                                .environment_tokens
-                                .entry((source.a, source.b))
-                                .or_default(),
-                            target,
-                        );
-                    }
-                }
-                OP_LOAD_TOKEN if (source.a, source.b) == (1, 2) => {
-                    push(&mut self.readers.motion_preference, target);
-                }
-                OP_LOAD_TOKEN if (source.a, source.b) == (1, 3) => {
-                    push(&mut self.readers.contrast_preference, target);
-                }
-                OP_LOAD_TOKEN if (source.a, source.b) == (1, 6) => {
-                    push(&mut self.readers.transparency_preference, target);
-                }
-                OP_LOAD_TOKEN if source.a < 2 => push(
-                    self.readers
-                        .environment_tokens
-                        .entry((source.a, source.b))
-                        .or_default(),
-                    target,
-                ),
-                OP_LOAD_TOKEN => {
-                    let address = match layer {
-                        Some(layer) if source.a == 2 => layer.imports.get(&source.b).copied(),
-                        Some(_) => None,
-                        None => Some((source.a, source.b)),
+                    push(&mut keyed.unseeded, target);
+                } else {
+                    let mut inputs =
+                        style::Inputs::app(self.mount, store, frame, scope, Some(tree));
+                    inputs.layer = layer;
+                    self.mount.keyed_capture.begin(watches);
+                    let mut scratch = fret_core::runtime::FrameScratchBytes::default();
+                    let mut detached = vm::Scratch::Detached(tree, &mut scratch);
+                    let seeded = if rom.split_lets(bundle, id).is_empty() {
+                        vm::evaluate_in_with(bundle, id, &inputs, &mut detached, |_, _| ()).is_ok()
+                    } else {
+                        style::owned_result(bundle, id, &inputs, &mut detached).is_ok()
                     };
-                    if let Some(address) = address {
-                        self.token(address, scope, target);
+                    self.mount.keyed_capture.finish(watches);
+                    if !seeded {
+                        push(&mut keyed.unseeded, target);
                     }
                 }
-                OP_LOAD_CONTAINER => {
-                    if let Some(node) = scope {
-                        push(self.readers.layout.entry(node).or_default(), target);
-                    }
-                }
-                OP_LOAD_I18N => {
-                    push(&mut self.readers.locale, target);
-                    if source.a == u16::MAX {
-                        push(&mut self.readers.prompts, target);
-                    }
-                }
-                _ => {}
             }
-            match source.opcode {
-                OP_LOAD_STATE | OP_LOAD_CONTEXT => {
-                    self.slot(
-                        self.mount.value_slot(frame, source.opcode, source.a),
-                        target,
-                    );
+        }
+        for dag in std::iter::once(root).chain(
+            rom.split_lets(bundle, id)
+                .iter()
+                .filter_map(|chunk| bundle.dag(chunk.dag)),
+        ) {
+            for (op, &ty) in dag.ops.as_chunks::<8>().0.iter().zip(dag.reg_types) {
+                if !matches!(
+                    ty & !fret_loader::NULLABLE_TYPE_BIT,
+                    TY_LENGTH_ID | TY_SIZE_SPEC_ID
+                ) {
+                    continue;
                 }
-                OP_LOAD_PARAM => {
-                    let key = self.mount.value_slot(frame, source.opcode, source.a);
-                    self.slot(key, target);
-                    if let Some(frame) = key.0
-                        && self.mount.instances[frame]
-                            .loop_inputs
-                            .is_some_and(|inputs| {
-                                [inputs.item, inputs.index].contains(&Some(source.a))
-                            })
+                let mask = match op[0] {
+                    fret_loader::OP_CONST_SCALAR => {
+                        let constant =
+                            dag.const_base + u32::from(u16::from_le_bytes([op[2], op[3]]));
+                        match bundle.constant(constant).map(|value| value.value) {
+                            Some(crate::runtime::bundle::ConstantValue::Bits(bits)) => {
+                                if ty == TY_SIZE_SPEC_ID && matches!(bits >> 32, 0..=2 | 7 | 8) {
+                                    0
+                                } else {
+                                    length_units(bits)
+                                }
+                            }
+                            _ => ALL_UNITS,
+                        }
+                    }
+                    fret_loader::OP_PURE_ARITH
+                        if u16::from_le_bytes([op[6], op[7]]) == fret_loader::ARITH_PCT =>
                     {
-                        push(
-                            self.readers
-                                .parameters
-                                .entry((frame, source.a))
-                                .or_default(),
+                        FONT
+                    }
+                    fret_loader::OP_CONSTRUCT_SIZE
+                    | fret_loader::OP_PURE_ARITH
+                    | fret_loader::OP_PHI_MERGE
+                    | fret_loader::OP_SELECT
+                    | fret_loader::OP_PURE_CLAMP
+                    | fret_loader::OP_UNWRAP_OPT
+                    | OP_LOAD_CONTAINER => 0,
+                    OP_LOAD_TOKEN if u16::from_le_bytes([op[2], op[3]]) < 2 => 0,
+                    _ => ALL_UNITS,
+                };
+                self.readers.add_units(mask, target);
+            }
+            for source in dag.sources() {
+                match source.opcode {
+                    OP_LOAD_EXTERN | OP_LOAD_PARAM | OP_LOAD_STATE => {
+                        self.path(
+                            self.mount
+                                .diagnostic_input_path(frame, source.opcode, source.a),
                             target,
                         );
                     }
+                    OP_LOAD_TOKEN if source.a == 0 && matches!(source.b, 4 | 5 | 8) => {
+                        self.direction(scope, target);
+                        if source.b != 8 {
+                            push(
+                                self.readers
+                                    .environment_tokens
+                                    .entry((source.a, source.b))
+                                    .or_default(),
+                                target,
+                            );
+                        }
+                    }
+                    OP_LOAD_TOKEN if (source.a, source.b) == (1, 2) => {
+                        push(&mut self.readers.motion_preference, target);
+                    }
+                    OP_LOAD_TOKEN if (source.a, source.b) == (1, 3) => {
+                        push(&mut self.readers.contrast_preference, target);
+                    }
+                    OP_LOAD_TOKEN if (source.a, source.b) == (1, 6) => {
+                        push(&mut self.readers.transparency_preference, target);
+                    }
+                    OP_LOAD_TOKEN if source.a < 2 => push(
+                        self.readers
+                            .environment_tokens
+                            .entry((source.a, source.b))
+                            .or_default(),
+                        target,
+                    ),
+                    OP_LOAD_TOKEN => {
+                        if source.a == 2
+                            && let Some(&slot) = layer.and_then(|l| l.table_imports.get(&source.b))
+                        {
+                            self.path(self.mount.extern_path(slot), target);
+                            continue;
+                        }
+                        let address = match layer {
+                            Some(layer) if source.a == 2 => layer.imports.get(&source.b).copied(),
+                            Some(_) => None,
+                            None => Some((source.a, source.b)),
+                        };
+                        if let Some(address) = address {
+                            self.token(address, scope, target);
+                        }
+                    }
+                    OP_LOAD_CONTAINER => {
+                        if let Some(node) = scope {
+                            push(self.readers.layout.entry(node).or_default(), target);
+                        }
+                    }
+                    OP_LOAD_I18N => {
+                        push(&mut self.readers.locale, target);
+                        if source.a == u16::MAX {
+                            push(&mut self.readers.prompts, target);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+                match source.opcode {
+                    OP_LOAD_STATE | OP_LOAD_CONTEXT => {
+                        self.slot(
+                            self.mount.value_slot(frame, source.opcode, source.a),
+                            target,
+                        );
+                    }
+                    OP_LOAD_PARAM => {
+                        let key = self.mount.value_slot(frame, source.opcode, source.a);
+                        self.slot(key, target);
+                        if let Some(frame) = key.0
+                            && self.mount.instances[frame]
+                                .loop_inputs
+                                .is_some_and(|inputs| {
+                                    [inputs.item, inputs.index].contains(&Some(source.a))
+                                })
+                        {
+                            push(
+                                self.readers
+                                    .parameters
+                                    .entry((frame, source.a))
+                                    .or_default(),
+                                target,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
             }
-        }
-        // Pseudo-state operands are intrinsic and have no source tape entry.
-        if let Some(node) = subject {
-            for &[opcode, _, lo, hi, ..] in dag.ops.as_chunks::<8>().0 {
-                if opcode == OP_LOAD_PSEUDO_STATE {
-                    self.pseudo(node, target, true);
-                    if u16::from_le_bytes([lo, hi]) & (1 << 6) != 0 {
-                        self.direction(Some(node), target);
-                        for source in &self.mount.nodes[node].visual_sources {
-                            if source.mask & (1 << 6) != 0
-                                && let Some(id) =
-                                    self.mount.scoped_handle(source.instance, source.target)
-                            {
-                                push(self.readers.direction.entry(id).or_default(), target);
+            // Pseudo-state operands are intrinsic and have no source tape entry.
+            if let Some(node) = subject {
+                for &[opcode, _, lo, hi, ..] in dag.ops.as_chunks::<8>().0 {
+                    if opcode == OP_LOAD_PSEUDO_STATE {
+                        self.pseudo(node, target, true);
+                        if u16::from_le_bytes([lo, hi]) & (1 << 6) != 0 {
+                            self.direction(Some(node), target);
+                            for source in &self.mount.nodes[node].visual_sources {
+                                if source.mask & (1 << 6) != 0
+                                    && let Some(id) =
+                                        self.mount.scoped_handle(source.instance, source.target)
+                                {
+                                    push(self.readers.direction.entry(id).or_default(), target);
+                                }
                             }
                         }
                     }
@@ -1163,6 +1326,7 @@ impl BranchInputs {
     ) -> Self {
         let mut link = Link {
             mount,
+            store: Some(store),
             tree: Some(tree),
             slots: steps
                 .iter()
@@ -1170,6 +1334,10 @@ impl BranchInputs {
                 .map(|(index, step)| (step.target, index))
                 .collect(),
             readers: Readers {
+                keyed: KeyedReaders {
+                    epoch: store.keyed_table_epoch(),
+                    ..Default::default()
+                },
                 outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
@@ -1238,6 +1406,9 @@ impl BranchInputs {
         subscription: Option<&Subscription>,
         environment: Option<SurfaceEnvironment>,
     ) -> bool {
+        self.readers
+            .keyed
+            .collect(store, |target| self.queue.insert(target as usize));
         let mut mark = |readers: &[Target]| {
             for &index in readers {
                 self.queue.insert(index as usize);
@@ -1330,6 +1501,7 @@ impl BranchInputs {
             };
             let branch = mount.branches[index];
             let selection = &mut probes[index];
+            self.readers.keyed.begin(mount, index as Target);
             selection.selected = selection.probe.with_values(
                 mount,
                 store,
@@ -1341,6 +1513,7 @@ impl BranchInputs {
                         .ok()
                 },
             );
+            self.readers.keyed.finish(mount, index as Target);
             if selection.selected != Some(branch.selected) {
                 self.queue.insert(index);
             }
@@ -1652,6 +1825,7 @@ enum AdmissionProjection {
 }
 
 struct AdmissionInputs {
+    keyed: bool,
     paths: FxHashSet<PathId>,
     pseudo: FxHashSet<NodeId>,
     tokens: FxHashSet<Address>,
@@ -1675,6 +1849,7 @@ impl AdmissionInputs {
     ) -> Self {
         let mut link = Link {
             mount,
+            store: None,
             tree: None,
             slots: slots.clone(),
             readers: Readers {
@@ -1788,6 +1963,7 @@ impl AdmissionInputs {
         link.theme_selectors(steps, 0);
         virtual_rows.append(&mut link.virtual_rows);
         Self {
+            keyed: !link.readers.keyed.targets.is_empty(),
             environment: link.readers.has_environment() || !link.readers.direction.is_empty(),
             paths: link.readers.paths.into_keys().collect(),
             pseudo: link.readers.pseudo.into_keys().collect(),
@@ -1867,6 +2043,7 @@ impl Invalidation {
         let steps = mount.value_steps();
         let mut link = Link {
             mount,
+            store: Some(store),
             tree: Some(tree),
             slots: steps
                 .iter()
@@ -1874,6 +2051,10 @@ impl Invalidation {
                 .map(|(index, step)| (step.target, index))
                 .collect(),
             readers: Readers {
+                keyed: KeyedReaders {
+                    epoch: store.keyed_table_epoch(),
+                    ..Default::default()
+                },
                 outputs: vec![Edges::new(); steps.len()],
                 ..Readers::default()
             },
@@ -2035,6 +2216,7 @@ impl Invalidation {
         let portal_projection =
             (!mount.portal_sites.is_empty()).then(|| admission(AdmissionProjection::Portals));
         let mut readers = link.readers;
+        readers.keyed.index_rows(mount, &steps);
         for admission in [&sandbox_projection, &portal_projection]
             .into_iter()
             .flatten()
@@ -2414,12 +2596,13 @@ impl Invalidation {
         let environment = environment.or(mount.host_environment);
         let (before_motion, next_motion) =
             (reduced_motion(self.view.0), reduced_motion(environment));
-        (!inputs.paths.is_empty()
-            && (store.staged_paths_since(0).any(includes)
-                || self
-                    .subscription
-                    .as_ref()
-                    .is_some_and(|sub| sub.any_pending(includes))))
+        (inputs.keyed && self.readers.keyed.epoch != store.keyed_table_epoch())
+            || (!inputs.paths.is_empty()
+                && (store.staged_paths_since(0).any(includes)
+                    || self
+                        .subscription
+                        .as_ref()
+                        .is_some_and(|sub| sub.any_pending(includes))))
             || inputs.environment
                 && (environment_without_preferences(environment)
                     != environment_without_preferences(self.view.0)
@@ -2488,8 +2671,23 @@ impl Invalidation {
             .is_some_and(|subscription| subscription.reads(path))
     }
 
+    pub(super) fn keyed_pending(&self, store: &DataStore) -> bool {
+        let pending =
+            |k: &KeyedReaders| !k.unseeded.is_empty() || k.epoch != store.keyed_table_epoch();
+        pending(&self.readers.keyed)
+            || self.branches.as_ref().is_some_and(|b| {
+                pending(
+                    &b.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .readers
+                        .keyed,
+                )
+            })
+    }
+
     pub(super) fn has_pending_values(&self, mount: &MountedBundle, store: &DataStore) -> bool {
-        self.paths_changed(mount)
+        self.keyed_pending(store)
+            || self.paths_changed(mount)
             || self
                 .locale
                 .is_some_and(|locale| locale != LocaleKey::sample(store))
@@ -2521,6 +2719,9 @@ impl Invalidation {
     }
 
     pub(super) fn collect(&mut self, mount: &MountedBundle, store: &DataStore, tree: &mut UiTree) {
+        self.readers
+            .keyed
+            .collect(store, |target| self.work.mark(target));
         // Structural admission samples the context before binding publication.
         // A scope switched during this flush must be probed on the next one.
         self.theme_generation = mount.motion_generation;
@@ -2661,7 +2862,9 @@ impl Invalidation {
     ) {
         let mut next = 0;
         while let Some(index) = self.work.values.pop_from(next) {
+            self.readers.keyed.begin(mount, index as Target);
             self.steps[index].refresh(mount, store, tree);
+            self.readers.keyed.finish(mount, index as Target);
             self.work.extend(&self.readers.outputs[index]);
             next = index + 1;
         }
@@ -2714,6 +2917,40 @@ impl Invalidation {
         }
         for &index in &mount.focus_sites {
             self.effects.focus_queue.insert(index as usize);
+        }
+    }
+
+    pub(super) fn query_capture<'a>(
+        &'a mut self,
+        mount: &'a MountedBundle,
+        index: usize,
+    ) -> Option<QueryCapture<'a>> {
+        let target = (self.steps.len() + mount.nodes.len() + index) as Target;
+        let watches = self.readers.keyed.targets.get_mut(&target)?;
+        watches.clear();
+        mount.keyed_capture.begin(watches);
+        Some(QueryCapture(&mount.keyed_capture, watches))
+    }
+
+    pub(super) fn begin_node(&mut self, mount: &MountedBundle, index: usize) -> bool {
+        self.readers
+            .keyed
+            .begin(mount, (self.steps.len() + index) as Target)
+    }
+    pub(super) fn finish_node(&mut self, mount: &MountedBundle, index: usize) {
+        self.readers
+            .keyed
+            .finish(mount, (self.steps.len() + index) as Target);
+    }
+    pub(super) fn recycle_keyed_row(&mut self, frame: usize) {
+        let keyed = &mut self.readers.keyed;
+        if let Some(targets) = keyed.rows.get(&frame) {
+            for &target in targets {
+                if let Some(keyed_watches) = keyed.targets.get_mut(&target) {
+                    keyed_watches.clear();
+                }
+                self.work.mark(target);
+            }
         }
     }
 

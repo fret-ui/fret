@@ -755,14 +755,38 @@ impl Walk<'_> {
                 }
             }
         }
-        let mut stack = vec![(b.root().fields, layout::Context::default())];
-        while let Some((block, parent)) = stack.pop() {
+        let mut stack = vec![(b.root().fields, layout::Context::default(), false)];
+        while let Some((block, parent, in_row)) = stack.pop() {
             for &stmt in b.block(block).unwrap_or_default() {
+                if in_row {
+                    let expr = match stmt {
+                        HirStmt::Expr(e) => Some(e),
+                        HirStmt::Attr(id) => match b.attrs().get(id) {
+                            Some(HirAttr::Property(_, e)) => Some(*e),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(expr) = expr {
+                        sema::expr::visit_expr(b, expr, |id, value| {
+                            if let HirExpr::Call { callee, .. } = value
+                                && matches!(
+                                    sema::body_path_string(b, callee).as_deref(),
+                                    Some("find_key" | "contains")
+                                )
+                            {
+                                self.lint(id, "virtual_linear_lookup",
+                                    "Use KeyedTable<K, V> and lookup(table, key) to avoid a list scan per virtual row");
+                            }
+                            false
+                        });
+                    }
+                }
                 match stmt {
                     HirStmt::Node(id) => {
                         if let Some(node) = b.nodes().get(id) {
                             let child = self.node(id, node, resolver, parent);
-                            stack.push((node.children, child));
+                            stack.push((node.children, child, in_row));
                         }
                     }
                     HirStmt::Control(Control::For, body) => {
@@ -776,27 +800,31 @@ impl Walk<'_> {
                             b.block(src)
                                 .unwrap_or_default()
                                 .iter()
-                                .any(|x| matches!(x, HirStmt::Attach(_)))
+                                .any(|x| matches!(*x, HirStmt::Attach(id) if b.attachments().get(id).is_some_and(|a| a.kind == AttachmentKind::Directive(fret_syntax::BuiltinDirective::Virtual))))
                         });
                         if virtualized {
                             child.scroll = [false; 2];
                         }
-                        stack.push((body, child));
+                        stack.push((body, child, in_row || virtualized));
                     }
                     HirStmt::Forward(h) => {
                         if let Some(f) = b.forwards().get(h) {
-                            stack.push((f.payload, parent));
+                            stack.push((f.payload, parent, in_row));
                         }
                     }
                     HirStmt::Control(Control::Fill(_), a) => {
-                        stack.push((a, self.fill_context(parent, a, resolver)))
+                        stack.push((a, self.fill_context(parent, a, resolver), in_row))
                     }
-                    HirStmt::Control(_, block) | HirStmt::ValueArm(block) => {
-                        stack.push((block, parent))
-                    }
+                    HirStmt::Control(
+                        Control::On(_) | Control::Handler | Control::Source,
+                        block,
+                    ) => stack.push((block, parent, false)),
+                    HirStmt::Control(_, block)
+                    | HirStmt::ValueArm(block)
+                    | HirStmt::Declare(_, block) => stack.push((block, parent, in_row)),
                     HirStmt::Slot(id) => {
                         if let Some(s) = b.slots().get(id) {
-                            stack.push((s.contract, parent));
+                            stack.push((s.contract, parent, in_row));
                         }
                     }
                     _ => {}

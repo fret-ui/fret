@@ -129,6 +129,14 @@ impl EditPin {
 pub(crate) type EditPins = FxHashMap<u64, SmallVec<[EditPin; 1]>>;
 
 impl MountedBundle {
+    /// A recycled slot keeps its frame and target ordinals, but the previous
+    /// occupant's key set must not participate in the next dirty collection.
+    pub(super) fn reset_virtual_watches(&mut self, frame: usize) {
+        if let Some(dirty) = &mut self.invalidation {
+            dirty.recycle_keyed_row(frame);
+        }
+    }
+
     pub(super) fn edit_pins_expired(&self, tree: &UiTree) -> bool {
         self.virtual_windows
             .values()

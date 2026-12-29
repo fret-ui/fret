@@ -87,7 +87,7 @@ impl Inputs {
                 &std::array::from_fn::<_, { crate::BUILTIN_TYPE_LIMIT as usize }, _>(|index| {
                     u32::from(crate::builtin_coarse_ty(index as u16).unwrap_or(u8::MAX))
                 }),
-                tags!(NominalTypeKind: Struct, Tuple, Enum, List, SecretWrap),
+                tags!(NominalTypeKind: Struct, Tuple, Enum, List, SecretWrap, KeyedTable),
             ]),
             wire: tables(&[
                 WIRE_CONSTANTS,
@@ -317,6 +317,11 @@ fn schema_digest(
     }
     // Include directive-only domains (including animation), inline keywords
     // and aliases without incorporating documentation or examples.
+    for (name, signature, opcode) in AuthoringSchema::LOOKUP_INTRINSICS {
+        hash.update(name.as_bytes());
+        hash.update(signature.as_bytes());
+        hash.update(&[*opcode]);
+    }
     let domains = AuthoringSchema::DIRECTIVE_SCHEMAS
         .iter()
         .flat_map(|directive| {

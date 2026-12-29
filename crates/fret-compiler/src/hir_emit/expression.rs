@@ -2280,6 +2280,31 @@ impl EmitFrame<'_, '_, '_, '_> {
         args: &[HirArg],
         want: Option<u16>,
     ) -> Result<Option<Expr>> {
+        if name == "lookup" {
+            let [HirArg::Value(table), HirArg::Value(key)] = args else {
+                return Err(INVALID);
+            };
+            let table = self.expr(*table, None).await?;
+            let nominal = self
+                .image
+                .types
+                .get(table.ty)
+                .filter(|n| n.kind == NominalTypeKind::KeyedTable)
+                .ok_or(INVALID)?;
+            let [(_, k), (_, v)] = nominal.members.as_slice() else {
+                return Err(INVALID);
+            };
+            let ty = *v | NULLABLE_TYPE_BIT;
+            let key = self.expr(*key, Some(*k)).await?;
+            return Ok(Some(Expr::new(
+                ty,
+                E::Apply {
+                    opcode: OP_KEYED_LOOKUP,
+                    mode: 0,
+                    args: vec![table, key],
+                },
+            )));
+        }
         if matches!(name, "contains" | "find_key") {
             let (list, field, target) = match args {
                 [HirArg::Value(list), HirArg::Value(target)] if name == "contains" => {

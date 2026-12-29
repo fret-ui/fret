@@ -18,11 +18,12 @@ import {
 
 export(package) component TimelineHitTarget(
     focusable: Bool = false,
+    selected: Bool = false,
     ...root: Props<Layout, Paint, A11y, Hit>,
 ) wraps headless::Button {
     event activate()
 
-    frame(...root, focusable: focusable)
+    frame(...root, focusable: focusable, selected: selected)
         @wire(headless::Button::Trigger)
         as export part trigger: Skin<Paint> {
         on press => emit self::activate()

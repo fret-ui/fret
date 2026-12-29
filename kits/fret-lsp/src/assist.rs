@@ -754,7 +754,13 @@ impl Assist<'_> {
             return Some((replace, choices));
         }
         if ctx(K::TypeExpr).is_some() {
-            return Some((replace, self.choices(byte, SymbolKind::is_type)));
+            let mut choices = self.choices(byte, SymbolKind::is_type);
+            choices.push(Candidate::new(
+                "KeyedTable",
+                Item::CLASS,
+                "KeyedTable<K, V>",
+            ));
+            return Some((replace, choices));
         }
         if let Some(target) = ctx(K::ModOverride)
             && after_word_before_body(target, byte, "override")
@@ -1202,9 +1208,20 @@ impl Assist<'_> {
             return Some((replace, candidates));
         }
         if ctx(K::NameExpr).is_some() || ctx(K::CallExpr).is_some() {
+            let component = ctx(K::Skin).is_none() && ctx(K::ModOverride).is_none();
             return Some((
                 replace,
-                self.choices(byte, |kind| kind.is_value() || kind == SymbolKind::Function),
+                self.choices(byte, |kind| kind.is_value() || kind == SymbolKind::Function)
+                    .into_iter()
+                    .chain(
+                        AuthoringSchema::LOOKUP_INTRINSICS
+                            .iter()
+                            .filter(|(name, _, _)| component || *name == "lookup")
+                            .map(|&(name, signature, _)| {
+                                Candidate::new(name, Item::FUNCTION, format!("{name}{signature}"))
+                            }),
+                    )
+                    .collect(),
             ));
         }
         None

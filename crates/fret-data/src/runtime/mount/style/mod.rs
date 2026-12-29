@@ -548,6 +548,16 @@ impl Inputs<'_> {
 }
 
 impl vm::VmInputs for Inputs<'_> {
+    fn keyed_entry(
+        &self,
+        table: crate::KeyedTableId,
+        key: crate::store::keyed::KeyRef<'_>,
+    ) -> Option<&UiValue> {
+        self.store.keyed_entry(table, key, |revision, bucket| {
+            self.mount.keyed_capture.record(table, revision, bucket)
+        })
+    }
+
     fn source_fault(&self, source: vm::Source) -> Option<vm::VmFault> {
         if self.propagate_computed_faults && source.opcode == OP_LOAD_STATE {
             return self.mount.computed_faults.get(&source.a).copied();
@@ -698,6 +708,21 @@ impl vm::VmInputs for Inputs<'_> {
                 self.rtl,
                 self.reduced_motion,
             )?,
+            OP_LOAD_TOKEN
+                if a == 2
+                    && self
+                        .layer
+                        .is_some_and(|layer| layer.table_imports.contains_key(&b)) =>
+            {
+                let layer = self.layer?;
+                let external = self.mount.bus.externs.get(layer.table_imports.get(&b)?)?;
+                if layer.pools.imports.get(&b)?.local_type_id != ty
+                    || self.store.privacy(external.path) != Some(PathPrivacy::Public)
+                {
+                    return None;
+                }
+                vm::Input::Ui(self.store.get(external.path)?)
+            }
             OP_LOAD_TOKEN => {
                 let (token, bundle, pools) = self.token(a, b)?;
                 match token.tag {
@@ -741,11 +766,12 @@ impl vm::VmInputs for Inputs<'_> {
     }
 
     fn record_field<'v>(&self, ty: u16, value: &'v UiValue, ordinal: usize) -> Option<&'v UiValue> {
-        let key = self
-            .mount
-            .record_fields
-            .get(&(ty & !fret_loader::NULLABLE_TYPE_BIT))?
-            .get(ordinal)?;
+        let local = ty & !fret_loader::NULLABLE_TYPE_BIT;
+        let host = match self.layer {
+            Some(layer) => *layer.mod_to_host_types.get(&local)?,
+            None => local,
+        };
+        let key = self.mount.record_fields.get(&host)?.get(ordinal)?;
         let UiValue::Object(record) = value else {
             return None;
         };

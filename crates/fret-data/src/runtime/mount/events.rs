@@ -2709,6 +2709,14 @@ impl<'a> Inputs<'a> {
 }
 
 impl vm::VmInputs for Inputs<'_> {
+    fn keyed_entry(
+        &self,
+        table: crate::KeyedTableId,
+        key: crate::store::keyed::KeyRef<'_>,
+    ) -> Option<&UiValue> {
+        self.store.keyed_entry(table, key, |_, _| {})
+    }
+
     fn load(&self, source: vm::Source) -> Option<vm::InputValue<'_>> {
         let vm::Source {
             opcode, a, b, ty, ..

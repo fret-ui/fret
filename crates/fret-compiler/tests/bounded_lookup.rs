@@ -117,3 +117,183 @@ fn rejects_app_skin_and_mod_override_lookup() {
         "E610",
     );
 }
+
+#[test]
+fn table_projection_checks_key_and_value_types() {
+    let output = app(r#"
+enum Id { A, B }
+extern readonly table: KeyedTable<Id, String>?
+export component App() { text(lookup(table, .A) ?? "missing") }
+"#);
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    expect_error(
+        app(
+            "export extern readonly t: KeyedTable<RowKey, Secret<String>>\nexport component App() { row }",
+        ),
+        "E501",
+    );
+    for (key, code) in [
+        ("Secret<Int>", "E501"),
+        ("Int?", "E205"),
+        ("Bool", "E205"),
+        ("Number", "E205"),
+    ] {
+        expect_error(
+            app(&format!(
+                "extern readonly t: KeyedTable<{key}, String>\nexport component App() {{ row }}"
+            )),
+            code,
+        );
+    }
+    for (key, code) in [
+        ("Secret<Int>", "E501"),
+        ("Int?", "E205"),
+        ("String", "E205"),
+    ] {
+        expect_error(
+            app(&format!(
+                r#"export component App(t: KeyedTable<Int, String>, k: {key}) {{ text(lookup(t,k) ?? "") }}"#
+            )),
+            code,
+        );
+    }
+}
+
+#[test]
+fn rest_props_do_not_grant_control_bindings() {
+    for (arg, code) in [
+        ("selected <=> choice", "E205"),
+        ("selected: true", "E412"),
+        ("checked: true", "E412"),
+        ("open: true", "E412"),
+        ("label <=> choice", "E205"),
+    ] {
+        expect_error(
+            app(&format!(
+                r#"
+component Select(label: Bool = false, ...root: Props<Layout, Paint, A11y>) {{ row(...root) }}
+export component App() {{
+    state choice: Bool = false
+    Select({arg})
+}}
+"#
+            )),
+            code,
+        );
+    }
+}
+
+#[test]
+fn virtual_linear_lookup_warning_is_scoped_to_row_body() {
+    let output = app(r#"
+extern readonly rows: VirtualAdapter<Int>
+export component App(keys: List<Int>) {
+    let outside = contains(keys, 1)
+    scroll_view(w: 240dp, h: 240dp) {
+        for item in @virtual(rows, extent: 24dp, capacity: 16) {
+            let found = contains(keys, item)
+            row(visible: found || outside)
+        }
+    }
+}
+"#);
+    assert!(output.fretb.is_some(), "{:#?}", output.diagnostics);
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "virtual_linear_lookup" && d.severity == Severity::Warning)
+            .count(),
+        1,
+        "{:#?}",
+        output.diagnostics
+    );
+}
+
+#[test]
+fn keyed_table_exports_require_a_resolved_readonly_table() {
+    for source in [
+        "export extern readonly: KeyedTable<Int, String>",
+        "struct KeyedTable { id: Int }\nexport extern readonly t: KeyedTable",
+        "export extern readonly t: String",
+    ] {
+        expect_error(
+            app(&format!("{source}\nexport component App() {{ row }}")),
+            "E109",
+        );
+    }
+    let output = app(
+        "type MyTable = KeyedTable<Int, String>\nexport extern readonly t: MyTable\nexport component App() { row }",
+    );
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+}
+
+#[test]
+fn root_properties_respect_input_and_typography_grants_on_every_spread() {
+    for (caps, arg) in [
+        ("A11y", "autofocus: true"),
+        ("A11y", "focus_mode: .all"),
+        ("A11y", "test_id: \"probe\""),
+        ("A11y", "focusable: .all"),
+        ("Hit", "stop_propagation: true"),
+        ("Typography", "typography_boundary: .reset"),
+    ] {
+        let source = |caps| {
+            app(&format!(
+                "component Surface(...root: Props<{caps}>) {{ row(...root) }}\nexport component App() {{ Surface({arg}) }}"
+            ))
+        };
+        let valid = source(caps);
+        assert!(valid.fretb.is_some(), "{arg}: {:?}", valid.diagnostics);
+        expect_error(source("Layout"), "E412");
+    }
+    for body in [
+        "col { frame(...root) }",
+        "col(...root<Layout>) { frame(...root<Paint>) }",
+    ] {
+        for arg in [
+            "selected: true",
+            "test_id: \"probe\"",
+            "unknown_state: true",
+        ] {
+            expect_error(
+                app(&format!(
+                    "component Surface(...root: Props<Layout, Paint>) {{ {body} }}\nexport component App() {{ Surface({arg}) }}"
+                )),
+                "E412",
+            );
+        }
+    }
+}
+
+#[test]
+fn virtual_linear_lookup_names_and_handler_scope() {
+    for name in [
+        "virtual_linear_lookup",
+        "virtual-linear-lookup",
+        "perf/virtual-linear-lookup",
+    ] {
+        let rule = fret_compiler::find_lint_rule(name).unwrap();
+        assert_eq!(rule.name, "virtual_linear_lookup");
+        assert_eq!(rule.group, fret_compiler::LintGroup::Perf);
+    }
+    let output = app(r#"
+extern readonly rows: VirtualAdapter<Int>
+export component App(keys: List<Int>) {
+    event picked(Bool)
+    scroll_view(w: 240dp, h: 240dp) {
+        for item in @virtual(rows, extent: 24dp, capacity: 16) {
+            button(visible: contains(keys,item)) { on press => emit self::picked(contains(keys,item)) }
+        }
+    }
+}"#);
+    assert!(output.fretb.is_some(), "{:?}", output.diagnostics);
+    assert_eq!(
+        output
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "virtual_linear_lookup")
+            .count(),
+        1
+    );
+}

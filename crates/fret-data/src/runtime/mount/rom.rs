@@ -1006,6 +1006,7 @@ pub(super) struct SkinParameter {
     pub(super) slot: u16,
     pub(super) ty: u16,
     cases: u16,
+    discrete: bool,
 }
 
 impl Skin {
@@ -1021,6 +1022,9 @@ impl Skin {
         let mut stride = 1;
         for parameter in &self.parameters {
             let (_, value) = values.iter().find(|(slot, _)| *slot == parameter.slot)?;
+            if !parameter.discrete {
+                continue;
+            }
             let ordinal = match value {
                 crate::UiValue::Bool(value) => u16::from(*value),
                 crate::UiValue::U64(value) => u16::try_from(*value).ok()?,
@@ -1087,6 +1091,20 @@ pub(super) struct Templates {
 }
 
 impl Templates {
+    pub(super) fn reads_keyed_table(&self, bundle: &FretBundle, root: u32) -> bool {
+        std::iter::once(root)
+            .chain(self.split_lets(bundle, root).iter().map(|chunk| chunk.dag))
+            .any(|id| {
+                bundle.dag(id).is_some_and(|dag| {
+                    dag.ops
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .any(|op| op[0] == fret_loader::OP_KEYED_LOOKUP)
+                })
+            })
+    }
+
     pub(super) fn split_lets(&self, bundle: &FretBundle, dag: u32) -> &[super::vm::SplitLet] {
         bundle
             .dag(dag)
@@ -1403,8 +1421,8 @@ impl Templates {
                     let ty = parameter.short(2)?;
                     let cases = parameter.short(4)?;
                     let base = ty & !fret_loader::NULLABLE_TYPE_BIT;
-                    let present = if base == fret_loader::TY_BOOL_ID {
-                        2
+                    let discrete_cases = if base == fret_loader::TY_BOOL_ID {
+                        Some(2)
                     } else if bundle.nominal_kind(base) == Some(fret_loader::NominalTypeKind::Enum)
                     {
                         let count = bundle
@@ -1414,12 +1432,18 @@ impl Templates {
                         if (0..count).any(|index| bundle.child_type(base, index).is_some()) {
                             return Err(INVALID);
                         }
-                        count
+                        Some(count)
+                    } else if (base < fret_loader::FIRST_NOMINAL_TYPE_ID
+                        || bundle.nominal_kind(base)
+                            == Some(fret_loader::NominalTypeKind::KeyedTable))
+                        && bundle.taint(ty) == Some(TAINT_PUBLIC)
+                    {
+                        None
                     } else {
                         return Err(INVALID);
                     };
-                    if present == 0
-                        || cases != present + u16::from(base != ty)
+                    if discrete_cases == Some(0)
+                        || cases != discrete_cases.map_or(1, |n| n + u16::from(base != ty))
                         || parameter.short(6)? != 0
                     {
                         return Err(INVALID);
@@ -1428,7 +1452,12 @@ impl Templates {
                         .checked_mul(cases)
                         .filter(|&n| n <= variants)
                         .ok_or(INVALID)?;
-                    parameters.push(SkinParameter { slot, ty, cases });
+                    parameters.push(SkinParameter {
+                        slot,
+                        ty,
+                        cases,
+                        discrete: discrete_cases.is_some(),
+                    });
                 }
                 if product != variants {
                     return Err(INVALID);

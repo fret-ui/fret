@@ -317,6 +317,16 @@ pub(crate) fn fold_binary(
 
     let (a, b) = (scalar(left)?, scalar(right)?);
     if opcode == OP_EQ_NE_CMP {
+        if left.ty == TY_LENGTH_ID && right.ty == TY_LENGTH_ID {
+            let (unit, x) = length_parts(a);
+            let (other, y) = length_parts(b);
+            if unit != other || matches!(unit, LEN_TAG_VW..=LEN_TAG_VMAX) {
+                return None;
+            }
+            return Some(u64::from(
+                (f32::from_bits(x) == f32::from_bits(y)) != (mode == 1),
+            ));
+        }
         return Some(u64::from((a == b) != (mode == 1)));
     }
     if opcode != OP_PURE_ARITH {
@@ -359,6 +369,11 @@ pub(crate) fn fold_binary(
         let (atag, ax) = length_parts(a);
         let (btag, bx) = length_parts(b);
         if atag != btag {
+            return None;
+        }
+        // A viewport axis can be zero, making unequal coefficients resolve
+        // to equal pixel lengths. Keep the comparison and its unit dependency.
+        if (out == TY_BOOL_ID || mode == ARITH_DIV) && matches!(atag, LEN_TAG_VW..=LEN_TAG_VMAX) {
             return None;
         }
         let (x, y) = (f32::from_bits(ax), f32::from_bits(bx));
@@ -495,3 +510,43 @@ macro_rules! frozen_token_tag {
     };
 }
 pub(crate) use frozen_token_tag;
+
+#[test]
+fn viewport_length_comparisons_and_division_retain_runtime_units() {
+    let fold = |opcode, mode, a, b| {
+        fold_binary(
+            if opcode == OP_EQ_NE_CMP {
+                TY_BOOL_ID
+            } else {
+                TY_NUMBER_ID
+            },
+            opcode,
+            mode,
+            &constant(TY_LENGTH_ID, a),
+            &constant(TY_LENGTH_ID, b),
+        )
+    };
+    for unit in LEN_TAG_VW..=LEN_TAG_VMAX {
+        let (a, b) = (length_bits(unit, 10.0), length_bits(unit, 20.0));
+        assert_eq!(fold(OP_EQ_NE_CMP, 0, a, b), None);
+        assert_eq!(fold(OP_PURE_ARITH, crate::emit::dag::ARITH_DIV, a, b), None);
+    }
+    assert_eq!(
+        fold(
+            OP_EQ_NE_CMP,
+            0,
+            length_bits(LEN_TAG_PX, -0.0),
+            length_bits(LEN_TAG_PX, 0.0)
+        ),
+        Some(1)
+    );
+    assert_eq!(
+        fold(
+            OP_EQ_NE_CMP,
+            0,
+            length_bits(LEN_TAG_DP, 1.0),
+            length_bits(LEN_TAG_PX, 1.0)
+        ),
+        None
+    );
+}

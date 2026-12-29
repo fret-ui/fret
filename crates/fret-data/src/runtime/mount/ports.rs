@@ -505,9 +505,15 @@ impl ValueStep {
         self,
         mount: &MountedBundle,
     ) -> impl Iterator<Item = (Option<usize>, Option<usize>, u32)> {
-        self.value
-            .inputs(mount, self.target.0, self.read(mount))
-            .into_iter()
+        // The invalidation linker walks prefix dependencies from each root.
+        // A prefix cannot be independently evaluated without its earlier slots.
+        let inputs = if let Value::Live(live) = self.value {
+            let (source, theme_parent, binding) = live.input(self.target.0);
+            smallvec::smallvec![(source, theme_parent, binding.dag)]
+        } else {
+            self.value.inputs(mount, self.target.0, self.read(mount))
+        };
+        inputs.into_iter()
     }
 
     fn read(self, mount: &MountedBundle) -> Option<&Read> {

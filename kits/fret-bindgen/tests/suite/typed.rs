@@ -1048,3 +1048,20 @@ fn typed_view_model_and_live_action_use_the_same_record_codec() {
         Action::HudUpdate(report)
     );
 }
+
+#[test]
+fn keyed_table_uses_nonzero_handle_codec() {
+    let blueprint = parse_blueprint(
+        r#"@fret(1)
+struct CommandStrokes { id: RowKey, strokes: List<String> }
+extern readonly sequences: KeyedTable<RowKey, CommandStrokes>?
+export component Main() { row }
+"#,
+    )
+    .unwrap();
+    let code = generate(&blueprint, &Options::default()).unwrap().code;
+    assert!(code.contains("::fret_data::KeyedTableId"), "{code}");
+    assert!(code.contains("KeyedTableId::from_raw(*id)"));
+    assert!(code.contains("::U64(value.get())"));
+    assert!(!code.contains("(u64, CommandStrokes)"));
+}

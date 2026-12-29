@@ -87,8 +87,8 @@ pub use settle::{
     ValueTaint, WriteContext, WriteLens, WriteReceipt, WriteRejection,
 };
 pub use store::{
-    DataSnapshot, DataStore, PublicWrite, PublicWriteCursor, PublicWriteKind, SharedReadStore,
-    ValueStep,
+    DataSnapshot, DataStore, KeyedTableId, PublicWrite, PublicWriteCursor, PublicWriteKind,
+    SharedReadStore, StoreError, ValueStep,
 };
 pub use value::{
     MountId, PathId, PathInterner, PathKey, PathOrigin, PathPrivacy, UiCodecLayout, UiValue,

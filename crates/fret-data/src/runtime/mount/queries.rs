@@ -462,9 +462,9 @@ impl Queries {
         mount: &MountedBundle,
         tree: &mut UiTree,
         store: &DataStore,
-        host: NodeId,
-        scope: &Scope,
+        (host, scope): (NodeId, &Scope),
         next: &mut Definition,
+        mut dirty: Option<&mut dirty::Invalidation>,
     ) -> Result<(), BundleError> {
         next.scope.breakpoints.clear();
         next.scope.rules.clear();
@@ -473,6 +473,9 @@ impl Queries {
         let (view, density) = query_units(mount.environment);
         for subscription in &scope.subscribers {
             let index = subscription.node;
+            let _capture = dirty
+                .as_deref_mut()
+                .and_then(|d| d.query_capture(mount, index));
             let node = &mount.nodes[index];
             let subscriber = self.subscribers.get(&index).ok_or(rom::INVALID)?;
             let present = tree.kind(node.node).is_some() && !tree.is_exiting_snapshot(node.node);
@@ -980,14 +983,14 @@ impl MountedBundle {
         }
         queries.staged_extents = std::mem::take(&mut self.queries.staged_extents);
         self.queries = queries;
-        self.refresh_query_scopes(tree, store, |_| {})
+        self.refresh_query_scopes(tree, store, None)
     }
 
     pub(super) fn refresh_query_scopes(
         &mut self,
         tree: &mut UiTree,
         store: &DataStore,
-        mut mark: impl FnMut(usize),
+        mut dirty: Option<&mut dirty::Invalidation>,
     ) -> Result<(), BundleError> {
         if !self.queries.needs_refresh {
             return Ok(());
@@ -999,8 +1002,14 @@ impl MountedBundle {
                 if tree.kind(host).is_none() {
                     continue;
                 }
-                self.queries
-                    .define_scope(self, tree, store, host, scope, &mut definition)?;
+                self.queries.define_scope(
+                    self,
+                    tree,
+                    store,
+                    (host, scope),
+                    &mut definition,
+                    dirty.as_deref_mut(),
+                )?;
                 if scope.definition.as_ref() != Some(&definition.scope) {
                     let retained = match &mut scope.definition {
                         Some(previous)
@@ -1038,7 +1047,9 @@ impl MountedBundle {
                             .clone_from(&definition.scope.breakpoints);
                         scope.mask = None;
                         for subscriber in &scope.subscribers {
-                            mark(subscriber.node);
+                            if let Some(dirty) = dirty.as_deref_mut() {
+                                dirty.mark_node(subscriber.node);
+                            }
                         }
                     }
                 }
@@ -1063,7 +1074,9 @@ impl MountedBundle {
                         && declaration.projection != projection
                     {
                         declaration.projection = projection;
-                        mark(index);
+                        if let Some(dirty) = dirty.as_deref_mut() {
+                            dirty.mark_node(index);
+                        }
                     }
                 }
                 scope.needs_refresh = false;

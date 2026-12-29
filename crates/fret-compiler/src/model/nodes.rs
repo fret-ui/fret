@@ -392,6 +392,24 @@ impl Controller {
         Some(NativeOutput::Scalar(ty))
     }
 
+    /// Only descriptor configuration can flow through root props. Outputs and
+    /// write channels require a declared component port, even for one-way reads.
+    pub(crate) fn is_configuration(self, key: &str) -> bool {
+        use Controller::*;
+        self.property(key).is_some()
+            && self.output_type(key).is_none()
+            && !matches!(
+                (self, key),
+                (_, "value")
+                    | (ResizablePanelGroup, "panels")
+                    | (Tabs, "dirty")
+                    | (Select | CommandPalette, "query")
+                    | (TextEdit, "text" | "content")
+                    | (EdgeOverlay, "active_snap_point")
+                    | (Sortable | SlotTransfer, "preview_target")
+            )
+    }
+
     pub(crate) fn property(self, property: &str) -> Option<NativeProperty> {
         // Authored types for the Base control descriptors. Unit-bearing forms
         // follow the authoring coercions applied before the controller reads them.
@@ -683,4 +701,27 @@ fn keyword_leaf(value: Expr, cases: &[&str], editor: bool) -> Option<Expr> {
         );
     }
     Some(result)
+}
+
+#[test]
+fn forwarded_configuration_excludes_controller_state() {
+    use Controller::*;
+    for (controller, key) in [
+        (Select, "open"),
+        (Select, "query"),
+        (Slider, "value"),
+        (ToastViewport, "expanded"),
+        (Carousel, "page"),
+        (ResizablePanelGroup, "panels"),
+        (TextEdit, "content"),
+        (TextEdit, "text"),
+        (EdgeOverlay, "active_snap_point"),
+        (Tabs, "dirty"),
+        (Select, "selected"),
+        (Checkbox, "checked"),
+    ] {
+        assert!(!controller.is_configuration(key), "{key}");
+    }
+    assert!(Slider.is_configuration("min"));
+    assert!(Carousel.is_configuration("default_page"));
 }

@@ -149,6 +149,12 @@ impl SecretSlot {
 #[non_exhaustive]
 /// A reactive graph update was rejected before publication.
 pub enum StoreError {
+    /// The keyed table was dropped or belongs to another store.
+    #[error("unknown keyed table")]
+    UnknownTable,
+    /// The key is outside the table key domain.
+    #[error("expected a discrete table key")]
+    InvalidTableKey,
     #[error("invalid computed path {0:?}")]
     /// The path is outside this store's interner.
     InvalidPath(PathId),

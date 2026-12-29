@@ -40,6 +40,7 @@ crate::fingerprint::abi_constants! { TYPE_CONSTANTS;
     pub(crate) const NOMINAL_TYPE_HEADER_LEN: usize = 12;
     pub(crate) const TYPE_CHILD_LEN: usize = 2;
     pub const SLOT_TYPE_TAG_DISCRETE_ENUM: u8 = 11;
+    pub const SLOT_TYPE_TAG_KEYED_TABLE: u8 = 13;
     pub const IMPORTED_TOKEN_SLOT_DESC_LEN: usize = 24;
 }
 
@@ -154,6 +155,7 @@ pub enum NominalTypeKind {
     Enum = 2,
     List = 3,
     SecretWrap = 4,
+    KeyedTable = 5,
 }
 
 impl NominalTypeKind {
@@ -165,6 +167,7 @@ impl NominalTypeKind {
             2 => Some(Self::Enum),
             3 => Some(Self::List),
             4 => Some(Self::SecretWrap),
+            5 => Some(Self::KeyedTable),
             _ => None,
         }
     }
@@ -186,6 +189,16 @@ pub fn verify_type_table(
     headers: &[NominalTypeHeader],
     children: &[u16],
     role: BundleRole,
+) -> Result<(), LoadError> {
+    verify_type_table_with_units(headers, children, role, |_, _| false)
+}
+
+/// Checks enum keys against unit metadata. Bool payloads share the same type lane.
+pub fn verify_type_table_with_units(
+    headers: &[NominalTypeHeader],
+    children: &[u16],
+    role: BundleRole,
+    is_unit: impl Fn(usize, u16) -> bool,
 ) -> Result<(), LoadError> {
     let total_nominal = headers.len();
     let max_nominal = (NULLABLE_TYPE_BIT as usize) - (FIRST_NOMINAL_TYPE_ID as usize);
@@ -244,7 +257,36 @@ pub fn verify_type_table(
                     }
                 }
             }
-            NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::Enum => {
+            NominalTypeKind::Struct
+            | NominalTypeKind::Tuple
+            | NominalTypeKind::Enum
+            | NominalTypeKind::KeyedTable => {
+                if h.kind == NominalTypeKind::KeyedTable {
+                    let &[key, _] = kids else {
+                        return Err(LoadError::InvalidHeaderOrDigest);
+                    };
+                    if !matches!(key, TY_INT_ID | TY_U64_ID | TY_STRING_ID) {
+                        let idx = usize::from(
+                            key.checked_sub(FIRST_NOMINAL_TYPE_ID)
+                                .ok_or(LoadError::InvalidHeaderOrDigest)?,
+                        );
+                        let en = headers
+                            .get(..k)
+                            .and_then(|prior| prior.get(idx))
+                            .ok_or(LoadError::InvalidHeaderOrDigest)?;
+                        if en.kind != NominalTypeKind::Enum
+                            || en.declared_taint != TAINT_PUBLIC
+                            || en.child_count == 0
+                            || !(0..en.child_count).all(|i| {
+                                is_unit(idx, i)
+                                    && children.get(en.child_offset as usize + usize::from(i))
+                                        == Some(&TY_BOOL_ID)
+                            })
+                        {
+                            return Err(LoadError::InvalidHeaderOrDigest);
+                        }
+                    }
+                }
                 if h.declared_taint > TAINT_CONTAINS_SECRET {
                     return Err(LoadError::InvalidHeaderOrDigest);
                 }
@@ -397,7 +439,14 @@ pub fn verify_imported_token_slot(
     if imp.flags != 0 || imp.reserved != 0 || imp.expected_type_tag != host_slot_type_tag {
         return Err(LoadError::TokenAbiMismatch);
     }
-    if imp.expected_type_tag == SLOT_TYPE_TAG_DISCRETE_ENUM {
+    if imp.expected_type_tag == SLOT_TYPE_TAG_KEYED_TABLE {
+        if imp.type_abi_hash == 0
+            || imp.type_abi_hash != host_type_abi_hash
+            || (imp.local_type_id & !NULLABLE_TYPE_BIT) < FIRST_NOMINAL_TYPE_ID
+        {
+            return Err(LoadError::TokenAbiMismatch);
+        }
+    } else if imp.expected_type_tag == SLOT_TYPE_TAG_DISCRETE_ENUM {
         if imp.type_abi_hash == 0
             || imp.type_abi_hash != host_type_abi_hash
             || imp.local_type_id < FIRST_NOMINAL_TYPE_ID

@@ -13,6 +13,8 @@ mod gpu;
 mod ingress;
 mod inputs;
 mod journal;
+pub(crate) mod keyed;
+pub use keyed::KeyedTableId;
 mod mounts;
 mod patch_value;
 mod projections;
@@ -116,6 +118,7 @@ use std::{
 use thiserror::Error;
 #[derive(Default)]
 struct StoreState {
+    keyed: keyed::Tables,
     interner: PathInterner,
     actions: ActionInterner,
     values: ValueColumns,

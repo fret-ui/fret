@@ -315,11 +315,24 @@ pub(crate) fn root_keys(key: &str) -> &[&str] {
 }
 /// Computes the capability mask required by a property assignment over HIR.
 pub(crate) fn property_caps_hir(body: &BodyHir, prop_name: &str, expr: Option<ExprId>) -> u8 {
+    property_caps(body, prop_name, expr, BuiltinProp::mod_caps)
+}
+
+pub(crate) fn root_property_caps(body: &BodyHir, prop_name: &str, expr: ExprId) -> u8 {
+    property_caps(body, prop_name, Some(expr), BuiltinProp::root_caps)
+}
+
+fn property_caps(
+    body: &BodyHir,
+    prop_name: &str,
+    expr: Option<ExprId>,
+    caps_of: fn(BuiltinProp) -> u8,
+) -> u8 {
     if crate::model::nodes::radius(prop_name) {
         return CAP_PAINT;
     }
     let prop = BuiltinProp::from_name(prop_name);
-    let caps = prop.map_or(0, BuiltinProp::mod_caps);
+    let caps = prop.map_or(0, caps_of);
     if matches!(
         prop,
         Some(

@@ -19,8 +19,7 @@ use crate::{
     CompilerDiagnostic,
     hir::{
         BindOp, Block, BodyHir, Control, Declaration, ExprId, ForwardKind, Handle, HirArg, HirAttr,
-        HirExpr, HirNode, HirPattern, HirStmt, HirType, ItemKind, Literal, ModuleSnapshot, NodeId,
-        OwnerId,
+        HirExpr, HirNode, HirPattern, HirStmt, ItemKind, Literal, ModuleSnapshot, NodeId, OwnerId,
     },
     sema::{
         body_path_string, checked_span,
@@ -1288,8 +1287,7 @@ impl<'a> ExprChecker<'a> {
         }
         self.forwarded_modes(nid, node, contract, env);
         // Prepare callee parameter info & generic substitution.
-        let mut callee_params: BTreeMap<String, (Option<Handle<HirType>>, bool, bool)> =
-            BTreeMap::new();
+        let mut callee_params = BTreeMap::new();
         let mut callee_generics = Vec::new();
         let mut callee_subst = TypeSubst::new();
         let mut callee_body_ref: Option<&BodyHir> = None;
@@ -1313,7 +1311,7 @@ impl<'a> ExprChecker<'a> {
                     continue;
                 }
                 let pname = c_body.text(p.name).unwrap_or_default().to_owned();
-                callee_params.insert(pname, (p.ty, p.inout.is_some(), p.default.is_some()));
+                callee_params.insert(pname, (p.ty, p.inout));
             }
         }
 
@@ -1426,85 +1424,99 @@ impl<'a> ExprChecker<'a> {
                                 .or_else(|| control?.positional.as_deref())
                                 .unwrap_or_else(|| positional_prop_name(&tag))
                                 .to_owned();
-                            let ty =
-                                if let (Some(c_owner), Some(c_body), Some(&(param_ty_h, _, _))) =
-                                    (callee_owner, callee_body_ref, callee_params.get(&k))
+                            let ty = if let (Some(c_owner), Some(c_body), Some(&(param_ty_h, _))) =
+                                (callee_owner, callee_body_ref, callee_params.get(&k))
+                            {
+                                if let Some(th) = param_ty_h
+                                    && !callee_generics.is_empty()
                                 {
-                                    if let Some(th) = param_ty_h
-                                        && !callee_generics.is_empty()
-                                    {
-                                        let hint = self
-                                            .resolver
-                                            .resolve_hir_type(c_owner, c_body, th, &callee_subst)
-                                            .ok();
-                                        let inferred = self.check_expr(eid, env, hint);
-                                        self.resolver.infer_hir_type_args(
-                                            c_owner.file,
-                                            c_body,
-                                            th,
-                                            inferred,
-                                            &callee_generics,
-                                            &mut callee_subst,
-                                        );
-                                        if let Ok(expected) = self.resolver.resolve_hir_type(
-                                            c_owner,
-                                            c_body,
-                                            th,
-                                            &callee_subst,
-                                        ) {
-                                            self.assign_value(eid, inferred, expected)
-                                        } else {
-                                            inferred
-                                        }
-                                    } else if let Some(th) = param_ty_h {
-                                        if let Ok(expected) = self.resolver.resolve_hir_type(
-                                            c_owner,
-                                            c_body,
-                                            th,
-                                            &callee_subst,
-                                        ) {
-                                            self.check_expr_assigned(eid, env, expected)
-                                        } else {
-                                            self.check_expr(eid, env, None)
-                                        }
+                                    let hint = self
+                                        .resolver
+                                        .resolve_hir_type(c_owner, c_body, th, &callee_subst)
+                                        .ok();
+                                    let inferred = self.check_expr(eid, env, hint);
+                                    self.resolver.infer_hir_type_args(
+                                        c_owner.file,
+                                        c_body,
+                                        th,
+                                        inferred,
+                                        &callee_generics,
+                                        &mut callee_subst,
+                                    );
+                                    if let Ok(expected) = self.resolver.resolve_hir_type(
+                                        c_owner,
+                                        c_body,
+                                        th,
+                                        &callee_subst,
+                                    ) {
+                                        self.assign_value(eid, inferred, expected)
+                                    } else {
+                                        inferred
+                                    }
+                                } else if let Some(th) = param_ty_h {
+                                    if let Ok(expected) = self.resolver.resolve_hir_type(
+                                        c_owner,
+                                        c_body,
+                                        th,
+                                        &callee_subst,
+                                    ) {
+                                        self.check_expr_assigned(eid, env, expected)
                                     } else {
                                         self.check_expr(eid, env, None)
                                     }
-                                } else if let Some(sink_ty) = secret_sink_node.and_then(|n| {
-                                    secret_sink_type_for(n, &k, &mut self.resolver.types)
-                                }) {
-                                    self.reject_scroll(eid, env);
-                                    let ty = self.check_expr(eid, env, Some(sink_ty));
-                                    self.check_secret_sink_type(eid, ty, sink_ty);
-                                    if self.resolver.types.taint(ty) == Taint::OuterSecret {
-                                        saw_secret_text_prop = true;
-                                    }
-                                    ty
-                                } else if k == "skin" {
-                                    self.check_skin_prop_expr(eid, env)
                                 } else {
-                                    let ty = if let Some(control) = control {
-                                        self.catalog_property(control, aid, &k, eid, env)
-                                    } else {
-                                        self.check_domain(Some(&target), aid, &k, eid, env, false)
-                                    };
-                                    TaintFirewall::check_sink(
-                                        &self.resolver.types,
-                                        ty,
-                                        TaintSink::StyleOrGeometryProp(&k),
-                                        self.universe.path(self.owner.file),
-                                        checked_span(self.snapshot, self.owner, eid),
-                                        &mut self.resolver.diagnostics,
-                                    );
-                                    ty
+                                    self.check_expr(eid, env, None)
+                                }
+                            } else if let Some(sink_ty) = secret_sink_node
+                                .and_then(|n| secret_sink_type_for(n, &k, &mut self.resolver.types))
+                            {
+                                self.reject_scroll(eid, env);
+                                let ty = self.check_expr(eid, env, Some(sink_ty));
+                                self.check_secret_sink_type(eid, ty, sink_ty);
+                                if self.resolver.types.taint(ty) == Taint::OuterSecret {
+                                    saw_secret_text_prop = true;
+                                }
+                                ty
+                            } else if k == "skin" {
+                                self.check_skin_prop_expr(eid, env)
+                            } else {
+                                let ty = if let Some(control) = control {
+                                    self.catalog_property(control, aid, &k, eid, env)
+                                } else {
+                                    self.check_domain(Some(&target), aid, &k, eid, env, false)
                                 };
-                            if let Some(root) = contract.and_then(|c| c.forwarded_root.as_ref())
+                                TaintFirewall::check_sink(
+                                    &self.resolver.types,
+                                    ty,
+                                    TaintSink::StyleOrGeometryProp(&k),
+                                    self.universe.path(self.owner.file),
+                                    checked_span(self.snapshot, self.owner, eid),
+                                    &mut self.resolver.diagnostics,
+                                );
+                                ty
+                            };
+                            if let Some(root) = contract
+                                && let Some(mask) = root.root_capability_mask
                                 && !callee_params.contains_key(&k)
-                                && k != "key"
-                                && k != "skin"
-                                && crate::sema::property_caps_hir(self.body, &k, Some(eid))
-                                    & !root.capability_mask
-                                    != 0
+                                && !matches!(k.as_str(), "key" | "skin")
+                                && {
+                                    let caps = crate::sema::root_property_caps(self.body, &k, eid);
+                                    if caps != 0 {
+                                        caps & !root
+                                            .forwarded_root
+                                            .as_ref()
+                                            .map_or(mask, |r| r.capability_mask & mask)
+                                            != 0
+                                    } else {
+                                        !target.accepts_non_visual(
+                                            &k,
+                                            root.forwarded_root
+                                                .as_ref()
+                                                .and_then(|r| r.controller.as_ref())
+                                                .map(|c| c.0.as_str()),
+                                        )
+                                    }
+                                }
                             {
                                 self.resolver.error_at(
                                     self.owner,
@@ -1526,6 +1538,26 @@ impl<'a> ExprChecker<'a> {
                         }
                         HirAttr::Binding(key_sym, op, bblock) => {
                             let k = self.body.text(key_sym).unwrap_or_default().to_owned();
+                            if callee_owner.is_some()
+                                && !matches!(
+                                    (callee_params.get(&k).and_then(|p| p.1), op),
+                                    (Some(_), BindOp::Writable)
+                                        | (
+                                            Some(
+                                                crate::hir::InoutMode::PureRelay
+                                                    | crate::hir::InoutMode::LocalState(_)
+                                            ),
+                                            BindOp::Forward
+                                        )
+                                )
+                            {
+                                self.resolver.error_at(
+                                    self.owner,
+                                    aid,
+                                    "E205",
+                                    format!("{k} requires a compatible inout parameter"),
+                                );
+                            }
                             if tag == "render_slot" && k == "id" {
                                 self.resolver.error_at(
                                     self.owner,
@@ -1547,7 +1579,7 @@ impl<'a> ExprChecker<'a> {
                                 );
                             }
                             let expected =
-                                if let (Some(c_owner), Some(c_body), Some(&(Some(th), _, _))) =
+                                if let (Some(c_owner), Some(c_body), Some(&(Some(th), _))) =
                                     (callee_owner, callee_body_ref, callee_params.get(&k))
                                 {
                                     if !callee_generics.is_empty() {
@@ -5026,6 +5058,25 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
                 return target;
             }
+            "lookup" => {
+                let [HirArg::Value(table), HirArg::Value(key)] = arg_slice.as_slice() else {
+                    self.expr_error(expr_id, "E205", "lookup expects a table and a key");
+                    return self.resolver.types.unknown();
+                };
+                let table_ty = self.check_expr(*table, env, None).await;
+                let types = &self.resolver.types;
+                let TypeKind::KeyedTable(k, v) = *types.get(types.strip_option(table_ty)) else {
+                    self.expr_error(*table, "E205", "lookup expects a KeyedTable");
+                    return self.resolver.types.unknown();
+                };
+                let actual = self.check_expr(*key, env, Some(k)).await;
+                if self.check_sink(*key, actual, TaintSink::KeyOrIndex("lookup")) && actual != k {
+                    self.expr_error(*key, "E205", "lookup key must match the table key type");
+                }
+                self.binding_targets
+                    .insert(expr_id.index(), BindingTarget::Builtin(name));
+                return self.resolver.types.option(v);
+            }
             "find_key" | "contains" => {
                 return self
                     .check_bounded_lookup(expr_id, &name, &arg_slice, env, want)
@@ -5264,13 +5315,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             || self.resolver.types.taint(actual) != Taint::Public
         {
             self.push_error(span, "E501", "a bounded lookup key must be public");
-        } else if actual != key
-            || self.resolver.types.is_option(key)
-            || !(matches!(
-                self.resolver.types.as_primitive(key),
-                Some(PrimitiveType::Int | PrimitiveType::U64 | PrimitiveType::String)
-            ) || self.resolver.types.is_unit_enum(key))
-        {
+        } else if actual != key || !self.resolver.types.is_discrete_key(key) {
             self.push_error(
                 span,
                 "E205",
@@ -6303,6 +6348,11 @@ fn copy_type_between(src: &TypeArena, ty: TypeId, dst: &mut TypeArena) -> TypeId
         TypeKind::List(elem) => {
             let e = dst.child(elem).await;
             dst.list(e)
+        }
+        TypeKind::KeyedTable(k, v) => {
+            let k = dst.child(k).await;
+            let v = dst.child(v).await;
+            dst.keyed_table(k, v).unwrap_or_else(|_| dst.unknown())
         }
         TypeKind::VirtualAdapter(elem) => {
             let e = dst.child(elem).await;

@@ -574,6 +574,10 @@ impl Diff<'_> {
                 | (List(a), List(b))
                 | (Secret(a), Secret(b))
                 | (VirtualAdapter(a), VirtualAdapter(b)) => pending.push((a, b)),
+                (KeyedTable(k, v), KeyedTable(nk, nv)) => {
+                    pending.push((k, nk));
+                    pending.push((v, nv));
+                }
                 (Tuple(a), Tuple(b)) if a.len() == b.len() => {
                     pending.extend(a.iter().zip(b).rev().map(|(a, b)| (a.as_str(), b.as_str())));
                 }

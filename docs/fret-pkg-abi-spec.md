@@ -267,7 +267,7 @@ Single-pass verification on `0x06`/`0x08` enforces: (1) unset payloads all zero,
 In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15 bits partition as:
 - **`0..=21`**: 22 frozen primitive base IDs (`15 = TY_NULL_BASE_ID` is legal solely when ORed with `0x8000` as `TY_NULL_LITERAL = 0x800F`);
 - **`22..=31`**: ABI v1 reserved dead zone (`taint_of_type_id` always returns `None`);
-- **`32..=32767`**: `0x04 TypeTable` nominal types (`Struct`/`Tuple`/`Enum`/`List<T>`/`SecretWrap`), relocated by `reloc.type_base`.
+- **`32..=32767`**: `0x04 TypeTable` nominal types (`Struct`/`Tuple`/`Enum`/`List<T>`/`SecretWrap`/`KeyedTable<K, V>`), relocated by `reloc.type_base`.
 
 | Base `TypeId` | Built-In Language Type | `out_coarse_ty` (4-bit) | Notes |
 | --- | --- | --- | --- |
@@ -285,7 +285,7 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
 | `13` | `RichText` | `13` (`COARSE_RICH_TEXT`) | Multi-span rich text |
 | `14`, `16..=19` | `AssetRef<Icon\|Image\|Cue\|Font\|Cursor>` | `10` (`COARSE_ASSET_REF`) | Five typed asset handles |
 | `15` | `NullBase` (only `0x800F` legal) | `15` (`COARSE_NULL`) | Untyped `null` literal |
-| `32..=32767` | Nominal `Enum` / Nominal `Struct\|Tuple\|List` | `11` (`COARSE_ENUM`) / `14` (`COARSE_COMPOSITE`) | `SecretWrap(inner)` forwards `coarse_ty_of(inner)` |
+| `32..=32767` | Nominal `Enum` / Nominal `Struct\|Tuple\|List\|KeyedTable` | `11` (`COARSE_ENUM`) / `14` (`COARSE_COMPOSITE`) | `SecretWrap(inner)` forwards `coarse_ty_of(inner)` |
 
 #### 2. Section Layout, Zero-Orphan Directory, and Four-State `DagOwnerKind`
 
@@ -304,6 +304,7 @@ In `TypeId(u16)`, `bit 15 = NULLABLE_TYPE_BIT (0x8000)` (`(T?)? ≡ T?`). Low 15
     and the verifier rejects them in layout, text-measurement, and control-flow
     sinks. They do not add a section or change the v1 DAG header.
   - **`OP_KEY_CHORD = 0x23`** is legal only in `AppComponent` DAGs. All operands must be public and non-nullable. A is a `String` hint register and B is a `Bool` register selecting Command (true) or Control (false). With register mask `0b011`, immediate C is `0` for `key_chord_caption` or `1` for `key_chord_aria`. With mask `0b111`, C is a register of type `(String, List<(String, String)>)` for `key_chord_spoken`. Its elements are a sequence separator and logical-name/translation pairs. The result is public `String?` in all three forms.
+  - **`OP_KEYED_LOOKUP = 0x24`** is pure in all four DAG owners. Register mask `0b101` selects table A (optionally nullable) and exact key C. B must be zero. The result is `V | 0x8000`, including on null and miss paths. Nominal kind `5` (`KeyedTable`, coarse `14`) has exactly two backward references `[K, V]`. K is non-null public Int, U64, String or a nonempty enum with every unit bit set. The declared taint is public for public V and contains-secret otherwise. Mods reject non-public tables. The runtime lane carries a nonzero 64-bit handle. An exported public read-only table sets extern flag `0x08`. A Mod references it through sparse schema 2, tag `13`, matching host key and type layout hashes. This grants no general extern load.
   - **`OP_BOUNDED_LOOKUP = 0x23`** shares wire byte `0x23` with `OP_KEY_CHORD` under the disjoint register mask `LOOKUP_REG_MASK = 0b101` (`a_is_reg && !b_is_reg && c_is_reg`, `AppComponent` only; `E610` in Skin/Mod). A is a non-null `List<T>` register, C is a non-null public discrete key register (`E501` on `Secret`), and immediate B is either a public struct field ordinal (`find_key`, returning `T?`, permitting `ContainsSecret` list elements when the projected field is public) or `LOOKUP_CONTAINS = u16::MAX` (`contains`, returning public `Bool`). All other register masks or immediate modes on `0x23` are invalid. Runtime scans are strictly capped at `256` elements (lists with `len > 256` emit a single-slot VM `Fault`).
   - **`AppComponent` `let` DAG auto-split**: long pure `let` chains in `AppComponent` bodies are partitioned by the compiler into sequenced `<= 256`-op `0x0D` DAGs so the binary verifier keeps its fixed `1 <= op_len <= 256` and `[u64; 4]` `live_mask` invariants unchanged (`AppSkin`, `ModOverride`, and `ModSkin` remain unsplit and hard-capped).
   - **`@max_depth(N)` Mod broadcast**: `@mod override` rules targeting a `@max_depth`-specialized component broadcast cleanly across all top-down `#0..N` specialized clones at mount time with zero extra binary sections.
@@ -1108,6 +1109,7 @@ pub const TAINT_CONTAINS_SECRET: u8 = 0b01;
 pub const TAINT_OUTER_SECRET: u8    = 0b10;
 
 pub const SLOT_TYPE_TAG_DISCRETE_ENUM: u8 = 11;
+pub const SLOT_TYPE_TAG_KEYED_TABLE: u8 = 13;
 
 #[inline]
 pub const fn is_valid_builtin_base(base_ty: u16) -> bool {
@@ -1179,6 +1181,7 @@ pub enum NominalTypeKind {
     Enum       = 2,
     List       = 3,
     SecretWrap = 4,
+    KeyedTable = 5,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1190,13 +1193,14 @@ pub struct NominalTypeHeader {
 }
 
 /// 0x04 TypeTable non-recursive single-pass verification:
-/// 1) Struct/Tuple/Enum/SecretWrap enforce strict backward refs child_base < self_id (eliminates value-type cycles and nested SecretWrap);
+/// 1) Struct/Tuple/Enum/SecretWrap/KeyedTable enforce strict backward refs child_base < self_id (eliminates value-type cycles and nested SecretWrap);
 /// 2) Only boxed List permits forward refs elem_base < total_types (with elem_base != self_id), supporting recursive trees like SceneNode;
 /// 3) Single-pass check that each declared taint equals the fixed-point disjunction of children, zero recursion and sound against taint under-reporting.
-pub fn verify_type_table(
+pub fn verify_type_table_with_units(
     headers: &[NominalTypeHeader],
     children: &[u16],
     role: BundleRole,
+    is_unit: impl Fn(usize, u16) -> bool,
 ) -> Result<(), LoadError> {
     let total_nominal = headers.len();
     let max_nominal = (NULLABLE_TYPE_BIT as usize) - (FIRST_NOMINAL_TYPE_ID as usize);
@@ -1247,7 +1251,21 @@ pub fn verify_type_table(
                     }
                 }
             }
-            NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::Enum => {
+            NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::Enum
+            | NominalTypeKind::KeyedTable => {
+                if h.kind == NominalTypeKind::KeyedTable {
+                    let &[key, _] = kids else { return Err(LoadError::InvalidHeaderOrDigest) };
+                    if !matches!(key, TY_INT_ID | TY_U64_ID | TY_STRING_ID) {
+                        let i = key.wrapping_sub(FIRST_NOMINAL_TYPE_ID) as usize;
+                        let en = headers[..k].get(i).ok_or(LoadError::InvalidHeaderOrDigest)?;
+                        if en.kind != NominalTypeKind::Enum || en.declared_taint != TAINT_PUBLIC
+                            || en.child_count == 0 || !(0..en.child_count).all(|s| is_unit(i, s)
+                                && children[en.child_offset as usize + s as usize] == TY_BOOL_ID)
+                        {
+                            return Err(LoadError::InvalidHeaderOrDigest);
+                        }
+                    }
+                }
                 if h.declared_taint > TAINT_CONTAINS_SECRET {
                     return Err(LoadError::InvalidHeaderOrDigest);
                 }
@@ -1350,7 +1368,8 @@ pub fn relocate_type_id(
 /// hash from those names after checking the row's kind and unit-variant count.
 ///
 /// 0x04 ImportedSchemas sparse imported slot (24 B aligned):
-/// Non-enum slots require type_abi_hash == 0 and a valid built-in base local_type_id (0 for TextStyle/Bool);
+/// KeyedTable imports require the host layout hash and matching verified type graphs at mount.
+/// Built-in slots require type_abi_hash == 0 and a valid built-in base local_type_id (0 for TextStyle/Bool);
 /// DiscreteEnum slots require type_abi_hash to match both host and local TypeTable[local_type_id] discriminant hash (E612 on mismatch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportedTokenSlotDesc {
@@ -1373,7 +1392,13 @@ pub fn verify_imported_token_slot(
     if imp.flags != 0 || imp.reserved != 0 || imp.expected_type_tag != host_slot_type_tag {
         return Err(LoadError::TokenAbiMismatch);
     }
-    if imp.expected_type_tag == SLOT_TYPE_TAG_DISCRETE_ENUM {
+    if imp.expected_type_tag == SLOT_TYPE_TAG_KEYED_TABLE {
+        if imp.type_abi_hash == 0 || imp.type_abi_hash != host_type_abi_hash
+            || (imp.local_type_id & !NULLABLE_TYPE_BIT) < FIRST_NOMINAL_TYPE_ID
+        {
+            return Err(LoadError::TokenAbiMismatch);
+        }
+    } else if imp.expected_type_tag == SLOT_TYPE_TAG_DISCRETE_ENUM {
         if imp.type_abi_hash == 0
             || imp.type_abi_hash != host_type_abi_hash
             || imp.local_type_id < FIRST_NOMINAL_TYPE_ID
@@ -1475,6 +1500,7 @@ pub const OP_FORMAT: u8              = 0x20; // Format string f"..." (E210 6-sca
 pub const OP_LOAD_SCROLL_PROGRESS: u8 = 0x21; // AppComponent, immediate axis 0 = X or 1 = Y, zero B and C, public Ratio
 pub const OP_LOAD_SCROLL_CAN_SCROLL: u8 = 0x22;
 pub const OP_KEY_CHORD: u8 = 0x23;
+pub const OP_KEYED_LOOKUP: u8 = 0x24;
 pub const OP_BOUNDED_LOOKUP: u8 = 0x23; // Distinct reg mask LOOKUP_REG_MASK = 0b101
 pub const LOOKUP_REG_MASK: u8 = 0b101;
 pub const LOOKUP_CONTAINS: u16 = u16::MAX;
@@ -1597,7 +1623,8 @@ pub fn verify_single_flat_expr_dag(
         let arg_b  = reader.u16_le(base + 4).ok_or(LoadError::InvalidExprDagTopology)?;
         let arg_c  = reader.u16_le(base + 6).ok_or(LoadError::InvalidExprDagTopology)?;
 
-        let is_pure_op = (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
+        let is_pure_op = opcode == OP_KEYED_LOOKUP
+            || (OP_CONST_SCALAR..=OP_VARIANT_PAYLOAD_GET).contains(&opcode);
         let is_app_op  = (OP_LOAD_PARAM..=OP_KEY_CHORD).contains(&opcode);
         match owner_kind {
             DagOwnerKind::ModOverride => {
@@ -2199,6 +2226,14 @@ pub fn verify_single_flat_expr_dag(
                 } else {
                     TY_STRING_ID
                 }
+            }
+            OP_KEYED_LOOKUP => {
+                // The type resolver checks the exact table key and returns the nullable value type.
+                if flags & 7 != LOOKUP_REG_MASK || arg_b != 0 {
+                    return Err(LoadError::InvalidExprDagTopology);
+                }
+                infer_opcode_ty(opcode, out_coarse_ty, out_nullable, ty_a, ty_b, ty_c, arg_a, arg_b, arg_c)
+                    .ok_or(LoadError::InvalidExprDagTopology)?
             }
             OP_KEY_CHORD => {
                 // The type resolver checks the exact nested tuple and list shape for speech.

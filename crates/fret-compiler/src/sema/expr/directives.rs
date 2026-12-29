@@ -786,7 +786,8 @@ impl ExprChecker<'_> {
                                 .get(self.resolver.types.strip_option(t))
                             {
                                 TypeKind::Nominal(d) => d.members.len(),
-                                _ => 2,
+                                TypeKind::Primitive(crate::sema::types::PrimitiveType::Bool) => 2,
+                                _ => continue,
                             };
                             variants = variants.saturating_mul(
                                 size + usize::from(self.resolver.types.is_option(t)),

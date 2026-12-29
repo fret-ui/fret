@@ -386,6 +386,11 @@ impl Image {
             let ty = match arena.get(id) {
                 TypeKind::Primitive(p) => expression::ty(p.label())?,
                 TypeKind::Option(t) => frame.child((*t, depth + 1)).await? | NULLABLE_TYPE_BIT,
+                TypeKind::KeyedTable(key, value) => {
+                    let k = frame.child((*key, depth + 1)).await?;
+                    let v = frame.child((*value, depth + 1)).await?;
+                    frame.types.keyed_table(k, v).map_err(|_| CAP)?
+                }
                 TypeKind::VirtualAdapter(t) => {
                     let t = frame.child((*t, depth + 1)).await?;
                     frame.types.virtual_adapter(t).map_err(|_| CAP)?
@@ -1479,6 +1484,7 @@ impl Image {
         i: &Inputs,
         r: &mut HirResolver<'_>,
         all: &[OwnerId],
+        role: BundleRole,
     ) -> Result<()> {
         let mut slots = BTreeMap::new();
         for &origin in all {
@@ -1494,6 +1500,17 @@ impl Image {
                     tab.externs.get(&origin)
                 }
                 .ok_or(INVALID)?;
+                // Private host types, including secrets, must never enter a Mod image.
+                if role == BundleRole::Mod
+                    && (member.is_some()
+                        || !i
+                            .scopes
+                            .get(&origin.file)
+                            .and_then(|scope| scope.resolve_public(&m.name))
+                            .is_some_and(|s| s.owner == origin))
+                {
+                    continue;
+                }
                 if slots
                     .insert(m.host_key.clone(), (origin, member, m, b, stmts))
                     .is_some()

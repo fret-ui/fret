@@ -38,6 +38,14 @@ struct ContrastInputs<'a, 'b> {
 }
 
 impl vm::VmInputs for ContrastInputs<'_, '_> {
+    fn keyed_entry(
+        &self,
+        table: crate::KeyedTableId,
+        key: crate::store::keyed::KeyRef<'_>,
+    ) -> Option<&UiValue> {
+        self.inputs.keyed_entry(table, key)
+    }
+
     fn watched_pseudo(&self, slot: u16, mask: u32, tree: &UiTree) -> Option<bool> {
         self.inputs.watched_pseudo(slot, mask, tree)
     }
@@ -735,7 +743,7 @@ impl MountedBundle {
             self.publish_projection(tree, store, Some(&mut dirty), refresh)?;
             if refresh == Refresh::Frame {
                 dirty.collect_query_definitions(&mut self.queries);
-                self.refresh_query_scopes(tree, store, |index| dirty.mark_node(index))?;
+                self.refresh_query_scopes(tree, store, Some(&mut dirty))?;
             }
             Ok(())
         })();
@@ -781,16 +789,29 @@ impl MountedBundle {
         let mut reads = PropertyReads::new();
         pending.sort_unstable();
         pending.dedup();
+        let mut dirty = self.invalidation.take();
         let result = pending.iter().try_for_each(|&index| {
             self.last_flush_nodes += 1;
-            self.refresh_one_node(
+            // Cached samples contain values but no key dependencies. Re-read
+            // all bindings on keyed nodes to replace the entire watch set.
+            let capturing = dirty.as_mut().is_some_and(|d| d.begin_node(self, index));
+            let result = self.refresh_one_node(
                 index,
                 tree,
                 store,
                 (&mut usage, &mut computed, &mut reads),
-                Refresh::Scroll,
-            )
+                if capturing {
+                    Refresh::Bindings
+                } else {
+                    Refresh::Scroll
+                },
+            );
+            if let Some(d) = &mut dirty {
+                d.finish_node(self, index);
+            }
+            result
         });
+        self.invalidation = dirty;
         if result.is_ok() {
             pending.clear();
         }
@@ -846,7 +867,15 @@ impl MountedBundle {
             let previous_direction = tree.authored_layout_direction(previous.node);
             let exiting =
                 previous.features.has(Features::PORTAL) && tree.is_exiting_snapshot(previous.node);
-            self.refresh_one_node(index, tree, store, (usage, computed, &mut reads), refresh)?;
+            if let Some(dirty) = &mut dirty {
+                dirty.begin_node(self, index);
+            }
+            let result =
+                self.refresh_one_node(index, tree, store, (usage, computed, &mut reads), refresh);
+            if let Some(dirty) = &mut dirty {
+                dirty.finish_node(self, index);
+            }
+            result?;
             if let Some(dirty) = &mut dirty {
                 let node = &self.nodes[index];
                 dirty.mark_effects(node, index);
@@ -875,13 +904,16 @@ impl MountedBundle {
                 dirty.collect_pseudo(self, tree);
                 dirty.update_values(self, store, tree);
                 for reader in dirty.take_editor_readers(updated, index) {
-                    self.refresh_one_node(
+                    dirty.begin_node(self, reader);
+                    let result = self.refresh_one_node(
                         reader,
                         tree,
                         store,
                         (usage, computed, &mut reads),
                         refresh,
-                    )?;
+                    );
+                    dirty.finish_node(self, reader);
+                    result?;
                     self.last_flush_nodes += 1;
                     dirty.mark_effects(&self.nodes[reader], reader);
                 }

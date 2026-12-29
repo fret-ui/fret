@@ -101,6 +101,14 @@ pub(super) struct Source {
 /// Supplies runtime values in the verified DAG's lexical scope.
 /// The adapter must honor the source's privacy and return its actual ABI type.
 pub(super) trait VmInputs {
+    fn keyed_entry(
+        &self,
+        _table: crate::KeyedTableId,
+        _key: crate::store::keyed::KeyRef<'_>,
+    ) -> Option<&UiValue> {
+        None
+    }
+
     fn load(&self, source: Source) -> Option<InputValue<'_>>;
     fn watched_pseudo(&self, _slot: u16, _mask: u32, _tree: &UiTree) -> Option<bool> {
         None
@@ -411,9 +419,10 @@ impl Op {
         let coarse = builtin_coarse_ty(base(ty.inner)).or_else(|| {
             match scope.bundle.nominal_kind(ty.inner)? {
                 NominalTypeKind::Enum => Some(11),
-                NominalTypeKind::Struct | NominalTypeKind::Tuple | NominalTypeKind::List => {
-                    Some(14)
-                }
+                NominalTypeKind::Struct
+                | NominalTypeKind::Tuple
+                | NominalTypeKind::List
+                | NominalTypeKind::KeyedTable => Some(14),
                 NominalTypeKind::SecretWrap => None,
             }
         });
@@ -432,7 +441,7 @@ impl Op {
             DagOwnerKind::AppSkin | DagOwnerKind::ModSkin => OP_LOAD_PARAM,
             DagOwnerKind::ModOverride => OP_VARIANT_PAYLOAD_GET,
         };
-        (OP_CONST_SCALAR..=max).contains(&self.code)
+        self.code == OP_KEYED_LOOKUP || (OP_CONST_SCALAR..=max).contains(&self.code)
     }
 }
 
@@ -1030,9 +1039,57 @@ fn execute<'a>(
             Ok(value.get()?.lift_null())
         }
         OP_FORMAT => format_part(x, tree),
+        OP_KEYED_LOOKUP => keyed_lookup(x, tree),
         OP_BOUNDED_LOOKUP if x.op.regs() == LOOKUP_REG_MASK => bounded_lookup(x, b, tree),
         OP_KEY_CHORD => key_chord(x, tree),
         _ => Err(VmFault::InvalidDag),
+    }
+}
+
+fn keyed_lookup<'a>(x: Operands<'_, 'a>, tree: &Scratch<'_>) -> VmResult<Payload<'a>> {
+    use crate::{KeyedTableId, ValueKey, store::keyed::KeyRef};
+    x.shape(LOOKUP_REG_MASK, 2)?;
+    let (table, key) = (x.arg(0)?, x.arg(2)?);
+    let scope = x.read.scope;
+    if !scope.is_kind(table.ty.id, NominalTypeKind::KeyedTable)
+        || scope.child(table.ty.id, 0)?.id != key.ty.id
+        || key.ty.taint != TAINT_PUBLIC
+    {
+        return Err(VmFault::Type);
+    }
+    let value_ty = scope.child(table.ty.id, 1)?;
+    x.exact(value_ty.id | NULLABLE_TYPE_BIT)?;
+    let handle = match table.get()? {
+        Payload::Null if is_nullable(table.ty.id) => return Ok(Payload::Null),
+        Payload::Uint(id) => KeyedTableId::from_raw(id).ok_or(VmFault::Type)?,
+        _ => return Err(VmFault::Type),
+    };
+    let number;
+    let key = match key.get()? {
+        Payload::Int(v) => {
+            number = ValueKey::I64(v);
+            KeyRef::Number(&number)
+        }
+        Payload::Uint(v) => {
+            number = ValueKey::U64(v);
+            KeyRef::Number(&number)
+        }
+        Payload::Enum {
+            variant,
+            payload: value::EnumPayload::Unit,
+        } => {
+            number = ValueKey::U64(u64::from(variant));
+            KeyRef::Number(&number)
+        }
+        Payload::Text(t) => KeyRef::Text(
+            t.resolve(tree, scope.bundle.text_bytes())
+                .ok_or(VmFault::Type)?,
+        ),
+        _ => return Err(VmFault::Type),
+    };
+    match scope.inputs.keyed_entry(handle, key) {
+        Some(value) => scope.ui(value_ty, value),
+        None => Ok(Payload::Null),
     }
 }
 

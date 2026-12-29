@@ -499,6 +499,8 @@ pub enum PublicType {
     Secret(String),
     /// A virtual adapter over rows of one type.
     VirtualAdapter(String),
+    /// Public key and value type links.
+    KeyedTable(String, String),
 }
 
 impl PublicType {
@@ -532,6 +534,7 @@ impl PublicType {
             Self::List(item) => (b"list", vec![item]),
             Self::Option(item) => (b"option", vec![item]),
             Self::Secret(item) => (b"secret", vec![item]),
+            Self::KeyedTable(k, v) => (b"keyed_table", vec![k, v]),
             Self::VirtualAdapter(item) => (b"virtual_adapter", vec![item]),
         };
         let mut hash = crate::Blake3Hasher::new();

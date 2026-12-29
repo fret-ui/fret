@@ -152,7 +152,8 @@ fn qualify_slot_type_label(
         if head == "AssetRef" {
             return s.to_owned();
         }
-        let qualified_head = if matches!(head, "List" | "Secret" | "VirtualAdapter") {
+        let qualified_head = if matches!(head, "List" | "Secret" | "VirtualAdapter" | "KeyedTable")
+        {
             head.to_owned()
         } else {
             qualify_nominal_head(inputs, file, head)

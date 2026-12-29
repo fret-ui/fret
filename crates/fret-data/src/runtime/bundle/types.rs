@@ -1,7 +1,7 @@
 use fret_loader::{
     BundleRole, FIRST_NOMINAL_TYPE_ID, LoadError, NULLABLE_TYPE_BIT, NominalTypeHeader,
     NominalTypeKind, SafeBytes, TAINT_CONTAINS_SECRET, TAINT_PUBLIC, TY_BOOL_ID, builtin_coarse_ty,
-    discrete_enum_abi_hash, taint_of_type_id, verify_type_table,
+    discrete_enum_abi_hash, taint_of_type_id, verify_type_table_with_units,
 };
 
 use super::{CAPACITY, INVALID, take};
@@ -78,7 +78,11 @@ impl TypeTable {
             table.children.push(u16::from_le_bytes(child));
         }
         table.units.extend_from_slice(raw_units);
-        verify_type_table(&table.headers, &table.children, role)?;
+        verify_type_table_with_units(&table.headers, &table.children, role, |idx, slot| {
+            table.headers.get(idx).is_some_and(|header| {
+                table.is_unit(header.child_offset as usize + usize::from(slot))
+            })
+        })?;
         table.verify_secret_reachability()?;
 
         for (index, (header, raw)) in table
