@@ -9,7 +9,7 @@ use super::*;
 
 fn assert_matches_rebuild(mount: &MountedBundle, bundle: &FretBundle) {
     assert_eq!(mount.rom.as_ref(), &rom::Templates::read(bundle).unwrap());
-    let actual = &mount.presentation_sites;
+    let actual = &mount.lifecycle.presentation_sites;
     let fresh = Sites::build(mount);
     assert_eq!(actual.slots, fresh.slots);
     assert_eq!(actual.shared, fresh.shared);
@@ -297,6 +297,7 @@ export component Main() {
         .unwrap();
     assert!(
         mount
+            .lifecycle
             .presentation_sites
             .reverse_ink_edit
             .as_ref()

@@ -287,7 +287,8 @@ impl DataStore {
         dependents.dedup();
         let dropped = self.dropped_mounts.pending_tokens();
         let mut subscribers = Vec::new();
-        for (&tree, partition) in &self.trees {
+        for &tree in self.binding_trees.get(&path).into_iter().flatten() {
+            let partition = &self.trees[&tree];
             if !partition.removed.is_live() {
                 continue;
             }

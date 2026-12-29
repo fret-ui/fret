@@ -685,10 +685,10 @@ impl MountedBundle {
         let _ = self.refresh(tree, store);
         // Failed projection may already have captured the replacement's
         // keys. Relink against restored parameters on this cold error path.
-        if let Some(previous) = self.invalidation.take() {
+        if let Some(previous) = self.lifecycle.invalidation.take() {
             let mut restored = super::super::dirty::Invalidation::build(self, tree, store);
-            restored.inherit_pending(previous);
-            self.invalidation = Some(restored);
+            restored.inherit_pending(store, previous);
+            self.lifecycle.invalidation = Some(restored);
         }
         Ok(())
     }
@@ -741,7 +741,7 @@ impl MountedBundle {
             }
         }
         for row in &scratch.recycled {
-            self.reset_virtual_watches(row.frame);
+            self.prepare_row_recycle(row.frame);
         }
         scratch.undo.clear();
         for (frame, slot, value) in scratch.writes.drain(..) {
@@ -749,7 +749,7 @@ impl MountedBundle {
                 scratch
                     .undo
                     .push((frame, slot, std::mem::replace(parameter, value)));
-                if let Some(dirty) = &mut self.invalidation {
+                if let Some(dirty) = &mut self.lifecycle.invalidation {
                     dirty.parameter_changed(frame, slot);
                 }
                 self.refresh_event_value(Some(frame), fret_loader::OP_LOAD_PARAM, slot);
@@ -793,10 +793,7 @@ impl MountedBundle {
             }
             for &(index, identity) in &scratch.recycled_nodes[row.nodes] {
                 self.nodes[index].identity = identity;
-                if self.capture_properties {
-                    self.reset_sessions.insert(self.nodes[index].node);
-                }
-                self.renew_row_events(tree, store, &self.nodes[index]);
+                self.recycle_node(tree, store, index);
             }
         }
         for (node, text) in scratch.editors.drain(..) {
@@ -882,7 +879,7 @@ impl MountedBundle {
                     }
                 }
                 if let Some(parent) = window.parent.map(|index| self.nodes[index].node)
-                    && let Some(reveal) = self.tables.scroll_reveals.get_mut(&parent)
+                    && let Some(reveal) = self.lifecycle.tables.scroll_reveals.get_mut(&parent)
                 {
                     reveal.adapter_changed();
                 }
@@ -902,7 +899,8 @@ impl MountedBundle {
             self.refresh_dirty(tree, store)?;
         }
         for order in &scratch.orders {
-            self.record_loop_reorder(order.parent, &order.before, &order.after);
+            self.lifecycle
+                .reorder(order.parent, &order.before, &order.after);
         }
         Ok(())
     }
@@ -918,17 +916,15 @@ impl MountedBundle {
             return;
         }
         let owner = (self.tree, self.root);
-        let mut retired = Vec::new();
-        self.row_exits.retain(|exit| {
+        let mut exits = std::mem::take(&mut self.row_exits);
+        exits.retain(|exit| {
             if exit.is_running(tree, store, owner) {
-                true
-            } else {
-                retired.extend(exit.nodes.iter().map(|node| node.node));
-                retire_subtree(tree, store, exit.root);
-                false
+                return true;
             }
+            self.finish_exit(tree, store, exit);
+            false
         });
-        self.remove_node_tables(retired.iter().copied(), tree);
+        self.row_exits = exits;
     }
 
     pub(in crate::runtime::mount) fn reap_exit_removals(
@@ -936,16 +932,27 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        self.exit_removals.retain(|&node| {
+        if self.exit_removals.is_empty() {
+            return;
+        }
+        let mut removals = std::mem::take(&mut self.exit_removals);
+        removals.retain(|&node| {
             if tree.is_exiting_snapshot(node)
                 || crate::store::in_closing_layer(tree, node, store.closing_layers())
             {
                 true
             } else {
+                self.retire_nodes(
+                    tree,
+                    store,
+                    [(node, super::super::RetireMode::FinishExit)],
+                    &Default::default(),
+                );
                 retire_subtree(tree, store, node);
                 false
             }
         });
+        self.exit_removals = removals;
     }
 }
 
@@ -1052,7 +1059,7 @@ export component Main() {
     let slot = mount.instances[frame].loop_inputs.unwrap().item.unwrap();
     // Simulate failure after the replacement has already captured its key.
     let mut scratch = VirtualUpdateScratch::default();
-    mount.reset_virtual_watches(frame);
+    mount.prepare_row_recycle(frame);
     let old = mount.instances[frame]
         .parameters
         .insert(slot, UiValue::I64(2))

@@ -163,15 +163,6 @@ impl MountedBundle {
         std::iter::successors(start, |&index| self.nodes[index].theme_parent)
             .find(|&index| self.nodes[index].theme_scope.is_some())
     }
-
-    pub(super) fn sync_theme_parent(&self, index: usize, tree: &mut UiTree) {
-        let node = &self.nodes[index];
-        let lexical = node
-            .theme_parent
-            .map_or(self.root, |index| self.nodes[index].node);
-        let parent = (tree.parent(node.node) != Some(lexical)).then_some(lexical);
-        tree.set_node_theme_parent(node.node, parent);
-    }
 }
 
 #[derive(Clone, Copy)]

@@ -64,7 +64,7 @@ impl RankedWork {
         }
     }
 
-    /// A cursor skips parked work without removing it or revisiting it during the sweep.
+    /// Find the next occupied bit in rank order.
     pub(super) fn next(&self, mut bit: usize) -> Option<(usize, PathId)> {
         if self.is_empty() || bit >= self.paths.len() {
             return None;

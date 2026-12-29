@@ -72,6 +72,9 @@ fn equal_nested_write_immediately_shadows_fallback_waker_and_respects_transactio
     assert!(store.unset(rows));
     assert_eq!(store.get(rows), Some(&UiValue::from(vec![row(1, 20)])));
 
+    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(store.sync_fallback(), 0);
+
     // Equal write inside a rolled-back transaction must NOT shadow the fallback inbox.
     let mut batch = store.begin_publication().unwrap();
     batch
@@ -84,7 +87,7 @@ fn equal_nested_write_immediately_shadows_fallback_waker_and_respects_transactio
     drop(batch);
     assert!(!store.has_local_value(rows));
     assert!(publisher.set("rows", UiValue::from(vec![row(1, 30)])));
-    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
     assert_eq!(store.sync_fallback(), 1);
     assert_eq!(store.get(rows), Some(&UiValue::from(vec![row(1, 30)])));
 
@@ -102,6 +105,6 @@ fn equal_nested_write_immediately_shadows_fallback_waker_and_respects_transactio
     drop(batch);
     assert!(store.has_local_value(rows));
     assert!(publisher.set("rows", UiValue::from(vec![row(1, 40)])));
-    assert_eq!(wakes.load(Ordering::Relaxed), 1);
+    assert_eq!(wakes.load(Ordering::Relaxed), 2);
     assert!(!store.has_pending_fallback());
 }

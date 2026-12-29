@@ -33,37 +33,15 @@ macro_rules! node_tables {
         }
 
         impl MountNodeTables {
-            pub(super) fn remove_node(&mut self, node: NodeId, tree: &mut UiTree, owner: &Arc<()>) {
+            pub(super) fn remove_node(&mut self, node: NodeId, tree: &mut UiTree, owner: &Arc<()>, keep_portal: bool) {
                 $(self.$name.remove(&node);)+
                 self.frozen_bindings.remove(&node);
-                self.portal_bindings.remove(&node);
+                if !keep_portal { self.portal_bindings.remove(&node); }
                 self.pseudo_previews.remove(&node);
                 self.inspected_node = self.inspected_node.filter(|id| id.node != node);
                 if let Some(config) = self.drag.remove(&node) {
                     DragConfig::default().apply(tree, node, &config, Arc::downgrade(owner));
                 }
-            }
-
-            pub(super) fn retain_live(
-                &mut self,
-                tree: &mut UiTree,
-                owner: &Arc<()>,
-                live: impl Fn(NodeId) -> bool,
-                exit_portal: impl Fn(NodeId) -> bool,
-            ) {
-                $(self.$name.retain(|&id, _| live(id));)+
-                self.frozen_bindings.retain(|&id| live(id));
-                // Row exit reversal still needs to recognize its own presentation opening.
-                self.portal_bindings.retain(|&id, _| live(id) || exit_portal(id));
-                self.pseudo_previews.retain(|&id, (occupant, _)| live(id) && occupant.is_live_in(tree));
-                self.inspected_node = self.inspected_node.filter(|id| live(id.node) && id.is_live_in(tree));
-                self.drag.retain(|&id, config| {
-                    if live(id) {
-                        return true;
-                    }
-                    DragConfig::default().apply(tree, id, config, Arc::downgrade(owner));
-                    false
-                });
             }
 
             pub(super) fn clear_for_initial_publish(&mut self) {
@@ -131,15 +109,16 @@ impl MountNodeTables {
         }
     }
 
-    pub(super) fn remove_nodes(
-        &mut self,
-        nodes: impl IntoIterator<Item = NodeId>,
-        tree: &mut UiTree,
-        owner: &Arc<()>,
-    ) {
-        for node in nodes {
-            self.remove_node(node, tree, owner);
-        }
+    // The row was already projected against its new parameters. Only discard
+    // state belonging to the previous occupant, keeping the new visual values.
+    pub(super) fn recycle(&mut self, node: NodeId) {
+        self.pseudo_previews.remove(&node);
+        self.inspected_node = self.inspected_node.filter(|id| id.node != node);
+        self.preview_properties.remove(&node);
+        self.focus_observations.remove(&node);
+        self.frozen_bindings.remove(&node);
+        self.scroll_reveals.remove(&node);
+        self.transition_values.remove(&node);
     }
 
     pub(super) fn inherit_reload(
@@ -178,35 +157,8 @@ impl MountNodeTables {
 }
 
 impl MountedBundle {
-    pub(super) fn remove_node_tables(
-        &mut self,
-        nodes: impl Iterator<Item = NodeId> + Clone,
-        tree: &mut UiTree,
-    ) {
-        self.tables
-            .remove_nodes(nodes.clone(), tree, &self.lifetime);
-        for node in nodes {
-            self.changed_properties.remove(&node);
-            self.changed_parts.remove(&node);
-            self.reset_sessions.remove(&node);
-        }
-    }
-
-    pub(super) fn retain_node_tables(
-        &mut self,
-        tree: &mut UiTree,
-        live: impl Fn(NodeId) -> bool,
-        exit_portal: impl Fn(NodeId) -> bool,
-    ) {
-        self.tables
-            .retain_live(tree, &self.lifetime, &live, exit_portal);
-        self.changed_properties.retain(|&node| live(node));
-        self.changed_parts.retain(|&node| live(node));
-        self.reset_sessions.retain(|&node| live(node));
-    }
-
     pub(super) fn clear_staged_node_tables(&mut self) {
-        self.tables.clear_for_initial_publish();
+        self.lifecycle.tables.clear_for_initial_publish();
         self.changed_properties.clear();
         self.changed_parts.clear();
         self.reset_sessions.clear();

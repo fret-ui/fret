@@ -158,7 +158,14 @@ impl ScrollQueries {
                     reads |= fields(guard.dag);
                 }
             }
-            for caller in mount.caller_styles.get(&index).into_iter().flatten() {
+            for caller in mount
+                .lifecycle
+                .structure
+                .caller_styles
+                .get(&index)
+                .into_iter()
+                .flatten()
+            {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     if record.tag == super::rom::WHEN
@@ -200,6 +207,12 @@ impl ScrollQueries {
     pub(super) fn inputs(&self, index: usize, tree: &UiTree) -> Option<(ScrollSample, &Values)> {
         let reader = self.readers.get(&index)?;
         Some((ScrollSample::read(tree, reader.host), &reader.values))
+    }
+
+    pub(super) fn recycle(&self, index: usize) {
+        if let Some(reader) = self.readers.get(&index) {
+            reader.values.begin(false);
+        }
     }
 
     pub(super) fn invalidate_style_values(&self) {

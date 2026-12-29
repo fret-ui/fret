@@ -426,6 +426,8 @@ impl MountedBundle {
             return Ok(());
         }
         let attached: FxHashMap<_, _> = self
+            .lifecycle
+            .structure
             .decorators
             .iter()
             .map(|edge| (edge.decorator, edge.route.as_deref()))
@@ -439,7 +441,9 @@ impl MountedBundle {
                 .copied()
                 .map(Attachment::Admitted)
                 .or_else(|| {
-                    self.decorator_sites
+                    self.lifecycle
+                        .structure
+                        .decorator_sites
                         .binary_search(&index)
                         .is_ok()
                         .then_some(Attachment::Deferred)
@@ -458,7 +462,7 @@ impl MountedBundle {
         let key = |index: usize| {
             let node = self.nodes[index].node;
             let property = |name| {
-                if self.event_scope.is_some() {
+                if self.lifecycle.events.event_scope.is_some() {
                     self.active_property(store, node, name)
                 } else {
                     self.candidate_property(

@@ -274,6 +274,12 @@ pub(in crate::runtime::mount) struct IconInputs {
 }
 
 impl IconInputs {
+    pub(in crate::runtime::mount) fn renew(&self, node: NodeId, occupant: fret_core::OccupantId) {
+        if let Some(binding) = lock(&self.work).bindings.get_mut(&node) {
+            binding.occupant = occupant;
+        }
+    }
+
     pub(in crate::runtime::mount) fn new(
         mount: &MountedBundle,
         tree: &UiTree,
@@ -291,12 +297,12 @@ impl IconInputs {
         let mounts = registry.trees.entry(tree.id()).or_default();
         mounts.retain(|mount| mount.strong_count() != 0);
         mounts.push(Arc::downgrade(&inputs.work));
-        for (&node, sample) in &mount.tables.published_icons {
+        for (&node, sample) in &mount.lifecycle.tables.published_icons {
             if let Some(index) = mount.node_index(node) {
                 inputs.update(mount, tree, index, Some(sample));
             }
         }
-        if let Some(previous) = &mount.icon_inputs {
+        if let Some(previous) = &mount.lifecycle.resources.icon_inputs {
             let mut work = lock(&inputs.work);
             for node in &lock(&previous.work).pending {
                 if work.bindings.contains_key(node) {
@@ -392,16 +398,16 @@ impl MountedBundle {
         sample: Option<IconSample>,
     ) {
         let node = self.nodes[index].node;
-        if sample.is_none() && !self.tables.published_icons.contains_key(&node) {
+        if sample.is_none() && !self.lifecycle.tables.published_icons.contains_key(&node) {
             return;
         }
-        if let Some(inputs) = &self.icon_inputs {
+        if let Some(inputs) = &self.lifecycle.resources.icon_inputs {
             inputs.update(self, tree, index, sample.as_ref());
         }
         if let Some(sample) = sample {
-            self.tables.published_icons.insert(node, sample);
+            self.lifecycle.tables.published_icons.insert(node, sample);
         } else {
-            self.tables.published_icons.remove(&node);
+            self.lifecycle.tables.published_icons.remove(&node);
         }
     }
 }

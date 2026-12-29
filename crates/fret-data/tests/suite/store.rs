@@ -1602,3 +1602,50 @@ export component Main() { text &heading(title) }"#,
         assert_eq!(store.get(title), Some(&UiValue::I64(3)));
     }
 }
+
+#[test]
+fn disjoint_and_shared_paths_survive_tree_removal_and_binding_replacement() {
+    let mut store = DataStore::new();
+    let shared = store.path("shared");
+    assert!(store.set(shared, false.into()));
+    let mut views: Vec<_> = (0..32)
+        .map(|i| {
+            let mut tree = UiTree::new();
+            let node = tree.spawn(NodeKind::Box, NodeStyle::default());
+            let path = store.path(&format!("only.{i}"));
+            assert!(store.set(path, false.into()));
+            store.replace_bindings(
+                &tree,
+                node,
+                [
+                    ("focusable".into(), path, None),
+                    ("disabled".into(), shared, None),
+                ],
+            );
+            assert_eq!(store.flush(&mut tree).bindings_evaluated, 2);
+            (tree, node, path)
+        })
+        .collect();
+    let (gone, _, _) = views.pop().unwrap();
+    drop(gone);
+    let isolated = views[1].2;
+    let (tree, node, _) = &views[0];
+    store.replace_bindings(tree, *node, [("focusable".into(), isolated, None)]);
+    store.unsubscribe_node(views[2].0.id(), views[2].1);
+    store.remove_tree(views[3].0.id());
+    assert!(store.set(shared, true.into()));
+    assert!(store.set(isolated, true.into()));
+    for (i, (tree, _, _)) in views.iter_mut().enumerate() {
+        let expected = match i {
+            1 => 2,
+            2 | 3 => 0,
+            _ => 1,
+        };
+        assert_eq!(store.flush(tree).bindings_evaluated, expected);
+    }
+    assert_eq!(store.inspect_path(isolated).unwrap().subscribers.len(), 2);
+    assert_eq!(
+        store.inspect_path(shared).unwrap().subscribers.len(),
+        views.len() - 3
+    );
+}

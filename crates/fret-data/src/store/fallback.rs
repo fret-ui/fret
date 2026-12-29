@@ -26,7 +26,7 @@ struct PendingInputs {
 
 struct LocalInput {
     path: PathId,
-    writes: bundle_changes::Subscription,
+    writes: Arc<AtomicBool>,
     shadowed: bool,
 }
 
@@ -34,19 +34,18 @@ impl PendingInputs {
     fn shadowed(&self, name: &str) -> bool {
         self.overrides
             .get(name)
-            .is_some_and(|local| local.shadowed || local.writes.any_pending(|_| true))
+            .is_some_and(|local| local.shadowed || local.writes.load(Ordering::Acquire))
     }
 
     fn watch(
         &mut self,
-        changes: &mut bundle_changes::BundleChanges,
+        signals: &mut FxHashMap<PathId, Arc<AtomicBool>>,
         name: SmolStr,
         path: PathId,
         shadowed: bool,
     ) {
-        if let Entry::Vacant(entry) = self.overrides.entry(name)
-            && let Some(writes) = changes.subscribe(vec![path])
-        {
+        if let Entry::Vacant(entry) = self.overrides.entry(name) {
+            let writes = signals.entry(path).or_default().clone();
             entry.insert(LocalInput {
                 path,
                 writes,
@@ -57,7 +56,7 @@ impl PendingInputs {
 
     fn refresh(&mut self, name: &str, shadowed: bool) {
         if let Some(local) = self.overrides.get_mut(name) {
-            local.writes.drain(|_| {});
+            local.writes.store(false, Ordering::Release);
             local.shadowed = shadowed;
         }
     }
@@ -152,6 +151,7 @@ pub(super) struct Fallback {
     publisher: SharedReadStore,
     reader: StoreId,
     inbox: Arc<Inbox>,
+    signals: FxHashMap<PathId, Arc<AtomicBool>>,
     subscriptions: FxHashSet<SmolStr>,
     staged: Vec<(PathId, Option<Arc<UiValue>>)>,
 }
@@ -165,6 +165,22 @@ impl SharedReadStore {
                 sources.remove(name);
             }
         }
+    }
+}
+
+impl Fallback {
+    pub(super) fn signal_write(&self, path: PathId) {
+        if let Some(signal) = self.signals.get(&path) {
+            signal.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl StoreState {
+    fn has_local_value(&self, path: PathId) -> bool {
+        self.interner.index(path).is_some_and(|index| {
+            self.paths[index].initialized && self.values.shared(index).is_none()
+        })
     }
 }
 
@@ -192,6 +208,7 @@ impl DataStore {
                 publisher: publisher.clone(),
                 reader: self.id,
                 inbox: Arc::default(),
+                signals: FxHashMap::default(),
                 subscriptions: FxHashSet::default(),
                 staged: Vec::new(),
             })
@@ -210,16 +227,16 @@ impl DataStore {
     /// Installs a host wake callback for this subscription. Only the first publication
     /// before a drain wakes the reader. Replacing the fallback drops its callback.
     pub fn set_fallback_waker(&mut self, wake: impl Fn() + Send + Sync + 'static) {
-        if let Some(fallback) = &self.fallback {
+        if let Some(fallback) = &mut self.fallback {
             let wake: Wake = Arc::new(wake);
             let mut pending = fallback
                 .inbox
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             for name in &fallback.subscriptions {
-                if let Some(path) = self.find_path(name) {
-                    let local = self.has_local_value(path);
-                    pending.watch(&mut self.bundle_changes, name.clone(), path, local);
+                if let Some(path) = self.state.interner.id(name) {
+                    let local = self.state.has_local_value(path);
+                    pending.watch(&mut fallback.signals, name.clone(), path, local);
                     if local {
                         pending.names.remove(name);
                     }
@@ -241,7 +258,6 @@ impl DataStore {
                 && slot.computed.is_none()
                 && !slot.bundle_readback
         }) && self.state.projection_parent(path).is_none()
-            && !self.value_lenses.contains_key(&path)
     }
 
     pub(super) fn subscribe_fallback(&mut self, path: PathId) {
@@ -267,7 +283,7 @@ impl DataStore {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if pending.wake.is_some() {
-                    pending.watch(&mut self.bundle_changes, key, path, local);
+                    pending.watch(&mut fallback.signals, key, path, local);
                 }
                 source
                     .readers
@@ -340,15 +356,11 @@ impl DataStore {
             .inbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if let Some(local) = pending.overrides.get_mut(name) {
-            local.shadowed = shadowed;
-        }
+        pending.refresh(name, shadowed);
     }
 
     pub(super) fn has_local_value(&self, path: PathId) -> bool {
-        self.state.interner.index(path).is_some_and(|index| {
-            self.state.paths[index].initialized && self.state.values.shared(index).is_none()
-        })
+        self.state.has_local_value(path)
     }
 
     pub(super) fn unsubscribe_fallback(&mut self, path: PathId) {
@@ -368,6 +380,7 @@ impl DataStore {
             .unwrap_or_else(PoisonError::into_inner);
         pending.names.remove(name);
         pending.overrides.remove(name);
+        fallback.signals.remove(&path);
         if pending.names.is_empty() {
             pending.notified = false;
         }
@@ -396,10 +409,8 @@ impl DataStore {
                 .unwrap_or_else(PoisonError::into_inner);
             // Equal writes (including explicit null) claim a slot without a revision.
             for local in pending.overrides.values_mut() {
-                if let Some(index) = self.state.interner.index(local.path) {
-                    local.shadowed = self.state.paths[index].initialized
-                        && self.state.values.shared(index).is_none();
-                }
+                local.writes.store(false, Ordering::Release);
+                local.shadowed = self.state.has_local_value(local.path);
             }
             pending.notified = false;
             staged.extend(pending.names.drain().filter_map(|name| {
@@ -458,11 +469,21 @@ impl DataStore {
         if let Some(fallback) = &self.fallback
             && let Some(name) = self.resolve_path(path)
         {
-            fallback
+            let mut pending = fallback
                 .inbox
                 .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .refresh(name, false);
+                .unwrap_or_else(PoisonError::into_inner);
+            pending.refresh(name, false);
+            // A publication between the snapshot read and unshadowing retained its
+            // name but suppressed the wake. Hand it off once, outside both locks.
+            if !pending.notified
+                && !pending.names.is_empty()
+                && let Some(wake) = pending.wake.clone()
+            {
+                pending.notified = true;
+                drop(pending);
+                wake();
+            }
         }
         changed
     }
@@ -473,6 +494,57 @@ mod tests {
     use super::*;
 
     use fret_core::NodeStyle;
+    use std::sync::atomic::AtomicUsize;
+
+    fn watched_input() -> (SharedReadStore, DataStore, PathId, Arc<AtomicUsize>) {
+        let publisher = SharedReadStore::new();
+        assert!(publisher.set("input", I64(1)));
+        let mut store = DataStore::with_fallback(&publisher);
+        let path = store.path("input");
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        store.set_fallback_waker(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        (publisher, store, path, wakes)
+    }
+
+    #[test]
+    fn committed_unset_and_inherited_fault_leave_the_publisher_unshadowed() {
+        for fault in [false, true] {
+            let (publisher, mut store, path, wakes) = watched_input();
+            if fault {
+                assert!(store.set_path_fault(path, Some(EvalFault::MissingInput)));
+            } else {
+                store
+                    .transaction(MountToken::default(), |store| {
+                        assert!(store.set(path, I64(2)));
+                        assert!(store.unset(path));
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            assert!(!store.has_local_value(path));
+            assert!(publisher.set("input", I64(3)));
+            assert_eq!(wakes.load(Ordering::Relaxed), 1);
+            assert_eq!(store.sync_fallback(), 1);
+            assert_eq!(store.get(path), Some(&I64(3)));
+        }
+    }
+
+    #[test]
+    fn unset_wakes_for_a_suppressed_publication_and_coalesces_until_drain() {
+        let (publisher, mut store, path, wakes) = watched_input();
+        assert!(store.set(path, I64(2)));
+        assert!(publisher.set("input", I64(3)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        assert!(store.unset(path));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert!(publisher.set("input", I64(4)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(store.sync_fallback(), 1);
+        assert_eq!(store.get(path), Some(&I64(4)));
+    }
 
     #[test]
     fn panes_resolve_names_and_only_settle_effective_changes() {

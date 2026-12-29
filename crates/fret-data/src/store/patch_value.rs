@@ -87,7 +87,7 @@ impl DataStore {
             }
             return false;
         }
-        if self.state.projection_parent(path).is_some() || self.value_lenses.contains_key(&path) {
+        if self.state.projection_parent(path).is_some() {
             let mut candidate = root.clone();
             return replace_leaf(&mut candidate, steps, value).is_some()
                 && self.set(path, candidate);

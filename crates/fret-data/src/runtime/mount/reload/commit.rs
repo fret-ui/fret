@@ -220,14 +220,17 @@ impl MountedBundle {
         if let super::ReloadPayload::KeyedLoops(plan) = prepared.payload {
             return self.commit_keyed(plan, tree, store);
         }
-        if prepared.plan.scoped.is_some() {
-            if let Some(dirty) = &mut self.invalidation {
+        let result = if prepared.plan.scoped.is_some() {
+            if let Some(dirty) = &mut self.lifecycle.invalidation {
                 dirty.scoped_handles_changed();
             }
             self.commit_scoped(prepared, tree, store)
         } else {
             self.commit_reload(prepared, tree, store)
-        }
+        };
+        // The previous graph stays live until pending deliveries are transferred.
+        store.bundle_changes.reap();
+        result
     }
 }
 
@@ -270,7 +273,7 @@ impl MountedBundle {
             tree.close_layers_for_mount_replacement(&plan.removed_openings);
         }
         candidate.install_sandbox_scope(tree)?;
-        for &parent in self.tables.virtual_scrolls.keys() {
+        for &parent in self.lifecycle.tables.virtual_scrolls.keys() {
             if tree.kind(parent).is_none() {
                 continue;
             }
@@ -306,7 +309,7 @@ impl MountedBundle {
         if plan.mode == ReconcileMode::Reload {
             self.retire_positional_drags(tree);
             let owner = std::sync::Arc::downgrade(&self.lifetime);
-            for (&node, config) in &self.tables.drag {
+            for (&node, config) in &self.lifecycle.tables.drag {
                 config.renew_source(tree, node, owner.clone());
             }
         }
@@ -367,7 +370,9 @@ impl MountedBundle {
                 reopened_motion.append(&mut exit.motion);
             } else if tree.kind(exit.root).is_some() {
                 candidate.row_exits.push(exit);
+                continue;
             }
+            self.retire_exit_nodes(tree, store, &exit, &managed);
         }
         for id in &plan.retiring_scopes {
             tree.unmount_theme_scope(*id);
@@ -417,7 +422,7 @@ impl MountedBundle {
                 managed.contains(&id)
             })?;
         }
-        for attachment in &mut candidate.decorators {
+        for attachment in &mut candidate.lifecycle.structure.decorators {
             attachment.decorator = ids[&attachment.decorator];
             attachment.primary = ids[&attachment.primary];
         }
@@ -449,8 +454,8 @@ impl MountedBundle {
             &plan,
             reopened_motion,
         );
-        candidate.tables.inherit_reload(
-            &mut self.tables,
+        candidate.lifecycle.tables.inherit_reload(
+            &mut self.lifecycle.tables,
             tree,
             self.bundle.same_image(&candidate.bundle),
             plan.window_nodes.is_some(),
@@ -469,12 +474,14 @@ impl MountedBundle {
         MountCommitPipeline::controls(
             &mut candidate,
             tree,
+            store,
             structure,
             std::mem::take(&mut plan.retiring_host_attachments),
             ControlUpdate::Full {
                 previous: self,
                 managed: &managed,
                 exiting_portals: &exiting_portals,
+                plan: &plan,
             },
         );
 
@@ -514,7 +521,7 @@ impl MountedBundle {
             &mut candidate,
             tree,
             &ids,
-            &self.queries,
+            &self.lifecycle.queries,
             &mut self.lower_faults,
             None,
         )?;
@@ -588,9 +595,11 @@ impl MountedBundle {
                 if !plan.reset
                     && !plan.reset_sessions.contains(&old.node)
                     && old.input_role == node.input_role
-                    && let Some(observation) = self.tables.focus_observations.remove(&old.node)
+                    && let Some(observation) =
+                        self.lifecycle.tables.focus_observations.remove(&old.node)
                 {
                     candidate
+                        .lifecycle
                         .tables
                         .focus_observations
                         .insert(node.node, observation);
@@ -617,6 +626,7 @@ impl MountedBundle {
                     node,
                     plan.reset || plan.reset_sessions.contains(&old.node),
                 ) && self
+                    .lifecycle
                     .tables
                     .portal_bindings
                     .remove(&old.node)
@@ -626,6 +636,29 @@ impl MountedBundle {
                 }
             }
         }
+    }
+
+    pub(super) fn retire_exit_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        exit: &RowExit,
+        reopened: &FxHashSet<NodeId>,
+    ) {
+        self.retire_nodes(
+            tree,
+            store,
+            exit.nodes
+                .iter()
+                .filter(|node| !reopened.contains(&node.node))
+                .map(|node| (node.node, super::super::RetireMode::FinishExit)),
+            &BTreeSet::new(),
+        );
+    }
+
+    pub(super) fn finish_exit(&mut self, tree: &mut UiTree, store: &mut DataStore, exit: &RowExit) {
+        self.retire_exit_nodes(tree, store, exit, &FxHashSet::default());
+        retire_subtree(tree, store, exit.root);
     }
 
     pub(super) fn start_closing_rows(
@@ -655,8 +688,7 @@ impl MountedBundle {
             if exit.start(tree, held) {
                 self.row_exits.push(exit);
             } else {
-                self.remove_node_tables(exit.nodes.iter().map(|node| node.node), tree);
-                retire_subtree(tree, store, exit.root);
+                self.finish_exit(tree, store, &exit);
             }
         }
     }
@@ -747,8 +779,8 @@ pub(super) fn resets_portal(
 }
 
 pub(super) fn retire_subtree(tree: &mut UiTree, store: &mut DataStore, root: NodeId) {
-    let mut pending = vec![root];
-    let mut mounts = Vec::new();
+    let mut pending = smallvec::SmallVec::<[_; 16]>::from_slice(&[root]);
+    let mut mounts = smallvec::SmallVec::<[_; 2]>::new();
     while let Some(node) = pending.pop() {
         if let Some(token) = store.mount_at_root(tree.id(), node) {
             mounts.push((node, token));

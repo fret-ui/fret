@@ -1,0 +1,502 @@
+//! Ownership and publication of retained node sidecars.
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct NodeLifecycle {
+    pub(super) tables: tables::MountNodeTables,
+    pub(super) control_changes: controls::ControlChanges,
+    pub(super) attachments: attachments::Mounted,
+    pub(super) presentation_sites: presentation_reload::Sites,
+    pub(super) queries: queries::Queries,
+    pub(super) scroll_queries: scroll_queries::ScrollQueries,
+    pub(super) invalidation: Option<dirty::Invalidation>,
+    pub(super) events: EventSites,
+    pub(super) resources: ResourceInputs,
+    pub(super) structure: StructuralSites,
+}
+
+#[derive(Default)]
+pub(super) struct EventSites {
+    pub(super) event_sites: Vec<events::Site>,
+    pub(super) event_positions: FxHashMap<usize, SmallVec<[usize; 1]>>,
+    pub(super) event_scope: Option<events::Scope>,
+    pub(super) retired_frames: SmallVec<[usize; 16]>,
+}
+
+#[derive(Default)]
+pub(super) struct ResourceInputs {
+    pub(super) texture_inputs: Option<Arc<resources::TextureInputs>>,
+    pub(super) icon_inputs: Option<resources::IconInputs>,
+}
+
+#[derive(Default)]
+pub(super) struct StructuralSites {
+    pub(super) focus_sites: Vec<u32>,
+    pub(super) focus_policy_sites: Vec<u32>,
+    pub(super) portal_sites: Vec<usize>,
+    pub(super) decorator_sites: Vec<usize>,
+    pub(super) decorators: Vec<crate::patch::DecoratorAttachment>,
+    pub(super) caller_styles: FxHashMap<usize, Vec<build::CallerStyle>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AttachMode {
+    Fresh,
+    Survivor,
+    Reparented,
+    Recycled,
+    Reopened,
+}
+
+impl AttachMode {
+    pub(super) fn reconcile(prior: Option<NodeId>, parent: NodeId, reopening: bool) -> Self {
+        match prior {
+            Some(old) if old != parent => Self::Reparented,
+            Some(_) => Self::Survivor,
+            None if reopening => Self::Reopened,
+            None => Self::Fresh,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RetireMode {
+    Remove,
+    Recycle,
+    BeginExit,
+    FinishExit,
+}
+
+// These queues are drained directly by the patch layer. Borrow them separately
+// so a transition never needs a second mutable borrow of the mount.
+struct LifecycleContext<'a> {
+    tree: &'a mut UiTree,
+    store: &'a mut DataStore,
+    owner: &'a Arc<()>,
+    binding_mount: Option<MountToken>,
+    changed_properties: &'a mut FxHashSet<NodeId>,
+    changed_parts: &'a mut BTreeSet<NodeId>,
+    reset_sessions: &'a mut BTreeSet<NodeId>,
+    capture_properties: bool,
+}
+
+impl EventSites {
+    pub(super) fn merge_scope(
+        &mut self,
+        staged: Self,
+        old_nodes: &[Option<usize>],
+        new_nodes: &[usize],
+        old_frames: &[Option<usize>],
+        new_frames: &[usize],
+    ) {
+        let old_node = |i: usize| old_nodes[i].unwrap_or(i);
+        let old_frame = |i: usize| old_frames[i].unwrap_or(i);
+        let next_node = |i: usize| new_nodes[i];
+        let next_frame = |i: usize| new_frames[i];
+        self.event_sites.retain_mut(|site| {
+            let Some(node) = old_nodes[site.node] else {
+                return false;
+            };
+            site.node = node;
+            site.frame = old_frame(site.frame);
+            site.theme_parent = site.theme_parent.map(old_node);
+            true
+        });
+        self.event_sites
+            .extend(staged.event_sites.into_iter().map(|mut site| {
+                site.frame = next_frame(site.frame);
+                site.theme_parent = site.theme_parent.map(next_node);
+                site.node = next_node(site.node);
+                site
+            }));
+    }
+}
+
+impl NodeLifecycle {
+    // Extract the affected query hosts before the controller ordinals change.
+    // Portal and decorator sites cannot cross an admitted scope boundary.
+    pub(super) fn rebase_scope(&mut self, nodes: &[Option<usize>]) -> queries::Queries {
+        let Self {
+            control_changes,
+            queries,
+            structure,
+            tables: _,
+            attachments: _,
+            presentation_sites: _,
+            scroll_queries: _,
+            invalidation: _,
+            events: _,
+            resources: _,
+        } = self;
+        let old_node = |i: usize| nodes[i].unwrap_or(i);
+        let affected = |index: usize| nodes[index].is_none();
+        let previous_queries = queries.extract_scope(affected, |host| {
+            control_changes.node_index(host).is_some_and(affected)
+        });
+        queries.rebase(old_node);
+        for index in structure
+            .portal_sites
+            .iter_mut()
+            .chain(&mut structure.decorator_sites)
+        {
+            *index = old_node(*index);
+        }
+        previous_queries
+    }
+
+    fn attach_node(
+        &mut self,
+        ctx: &mut LifecycleContext<'_>,
+        index: usize,
+        node: &Retained,
+        lexical: NodeId,
+        mode: AttachMode,
+    ) {
+        // Scope indices are linked together once the final frame and node
+        // ordinals are known. Recycling keeps those ordinals and reader edges.
+        let Self {
+            tables,
+            control_changes,
+            events,
+            resources,
+            scroll_queries,
+            attachments: _,
+            presentation_sites: _,
+            queries: _,
+            invalidation: _,
+            structure: _,
+        } = self;
+        let id = node.node;
+        match mode {
+            AttachMode::Recycled => {
+                if ctx.capture_properties {
+                    ctx.reset_sessions.insert(id);
+                }
+                if let Some(scope) = &events.event_scope {
+                    scope.renew(ctx.tree, ctx.store, ctx.binding_mount, node);
+                }
+                if let Some(occupant) = ctx.tree.occupant_id(id) {
+                    if let Some(textures) = &resources.texture_inputs {
+                        textures.renew(id, occupant);
+                    }
+                    if let Some(icons) = &resources.icon_inputs {
+                        icons.renew(id, occupant);
+                    }
+                }
+                scroll_queries.recycle(index);
+                return;
+            }
+            AttachMode::Reparented => {
+                tables.scroll_reveals.remove(&id);
+            }
+            AttachMode::Reopened => {
+                tables.frozen_bindings.remove(&id);
+            }
+            AttachMode::Fresh | AttachMode::Survivor => {}
+        }
+        if tables
+            .pseudo_previews
+            .get(&id)
+            .is_some_and(|(stamp, _)| !stamp.is_live_in(ctx.tree))
+        {
+            tables.pseudo_previews.remove(&id);
+        }
+        if tables
+            .inspected_node
+            .is_some_and(|stamp| stamp.node == id && !stamp.is_live_in(ctx.tree))
+        {
+            tables.inspected_node = None;
+        }
+        control_changes.attach(id, index);
+        if !node.captures_control_properties() {
+            tables.control_properties.remove(&id);
+        }
+        let parent = (ctx.tree.parent(id) != Some(lexical)).then_some(lexical);
+        ctx.tree.set_node_theme_parent(id, parent);
+    }
+
+    fn retire_nodes(
+        &mut self,
+        ctx: &mut LifecycleContext<'_>,
+        nodes: impl IntoIterator<Item = (NodeId, RetireMode)>,
+        host_children: &BTreeSet<NodeId>,
+    ) {
+        // Frame-indexed data is either unlinked in a keyed batch or replaced
+        // as a scope. Never delete a new occupant's edges by a stale ordinal.
+        let Self {
+            tables,
+            control_changes,
+            attachments: _,
+            events: _,
+            presentation_sites: _,
+            queries: _,
+            scroll_queries: _,
+            resources: _,
+            invalidation: _,
+            structure: _,
+        } = self;
+        for (id, mode) in nodes {
+            ctx.store.cancel_focus_request(ctx.tree.id(), id);
+            match mode {
+                RetireMode::Recycle => {
+                    tables.recycle(id);
+                    continue;
+                }
+                RetireMode::BeginExit | RetireMode::Remove => {
+                    control_changes.retire_node(id, host_children.contains(&id));
+                }
+                RetireMode::FinishExit => {} // Already absent from the live controller index.
+            }
+            // A reversed exit must recognize its own presentation opening.
+            tables.remove_node(
+                id,
+                ctx.tree,
+                ctx.owner,
+                matches!(mode, RetireMode::BeginExit),
+            );
+            ctx.changed_properties.remove(&id);
+            ctx.changed_parts.remove(&id);
+            ctx.reset_sessions.remove(&id);
+        }
+    }
+
+    fn clear(&mut self) {
+        let Self {
+            tables,
+            control_changes,
+            attachments,
+            events,
+            presentation_sites,
+            queries,
+            scroll_queries,
+            resources,
+            invalidation,
+            structure,
+        } = self;
+        control_changes.clear_index();
+        *tables = Default::default();
+        *attachments = Default::default();
+        *events = Default::default();
+        *presentation_sites = Default::default();
+        *queries = Default::default();
+        *scroll_queries = Default::default();
+        *resources = Default::default();
+        *invalidation = None;
+        *structure = Default::default();
+    }
+
+    pub(super) fn reorder(&mut self, parent: NodeId, before: &[NodeId], after: &[NodeId]) {
+        // A sibling permutation changes only authored ranks. All slot-indexed
+        // readers, controller membership and occupant bindings survive in place.
+        let Self {
+            control_changes,
+            tables: _,
+            attachments: _,
+            events: _,
+            presentation_sites: _,
+            queries: _,
+            scroll_queries: _,
+            resources: _,
+            invalidation: _,
+            structure: _,
+        } = self;
+        control_changes.record_loop_reorder(parent, before, after);
+    }
+}
+
+impl MountedBundle {
+    fn lifecycle_parts<'a>(
+        &'a mut self,
+        tree: &'a mut UiTree,
+        store: &'a mut DataStore,
+    ) -> (
+        &'a mut NodeLifecycle,
+        LifecycleContext<'a>,
+        &'a Slots<Retained>,
+    ) {
+        (
+            &mut self.lifecycle,
+            LifecycleContext {
+                tree,
+                store,
+                owner: &self.lifetime,
+                binding_mount: self.binding_mount,
+                changed_properties: &mut self.changed_properties,
+                changed_parts: &mut self.changed_parts,
+                reset_sessions: &mut self.reset_sessions,
+                capture_properties: self.capture_properties,
+            },
+            &self.nodes,
+        )
+    }
+
+    pub(super) fn attach_node(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        index: usize,
+        mode: AttachMode,
+    ) {
+        let node = &self.nodes[index];
+        #[cfg(feature = "source")]
+        if !matches!(mode, AttachMode::Recycled) {
+            self.bind_source(
+                tree,
+                node.node,
+                self.instances[node.instance].owner,
+                node.record,
+            );
+        }
+        let lexical = node.theme_parent.map_or(self.root, |i| self.nodes[i].node);
+        let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
+        lifecycle.attach_node(&mut ctx, index, &nodes[index], lexical, mode);
+    }
+
+    pub(super) fn retire_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        nodes: impl IntoIterator<Item = (NodeId, RetireMode)>,
+        host_children: &BTreeSet<NodeId>,
+    ) {
+        let (lifecycle, mut ctx, _) = self.lifecycle_parts(tree, store);
+        lifecycle.retire_nodes(&mut ctx, nodes, host_children);
+    }
+
+    pub(super) fn suspend_row_nodes(&mut self, tree: &mut UiTree, store: &mut DataStore) {
+        self.preserve_event_edit_paths(tree, store);
+        self.clear_event_routes(tree, store);
+        let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
+        for &i in &lifecycle.structure.portal_sites {
+            let _ = ctx.tree.close_layer(nodes[i].node);
+        }
+        lifecycle.tables.portal_bindings.clear();
+        for node in nodes.iter() {
+            ctx.tree.set_write_bindings(node.node, &[]);
+        }
+        lifecycle.retire_nodes(
+            &mut ctx,
+            nodes.iter().map(|n| (n.node, RetireMode::Recycle)),
+            &BTreeSet::new(),
+        );
+    }
+
+    pub(super) fn clear_staging(&mut self) {
+        self.lifecycle.clear();
+        self.changed_properties.clear();
+        self.changed_parts.clear();
+        self.reset_sessions.clear();
+    }
+
+    pub(super) fn retire_mount_nodes(&mut self, tree: &mut UiTree, store: &mut DataStore) {
+        self.deactivate_events(tree, store);
+        let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
+        lifecycle.retire_nodes(
+            &mut ctx,
+            nodes.iter().map(|node| (node.node, RetireMode::Remove)),
+            &BTreeSet::new(),
+        );
+        lifecycle.clear();
+        store.bundle_changes.reap();
+    }
+
+    pub(super) fn attach_keyed_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        nodes: &[usize],
+        events: events::RowEvents,
+    ) -> Result<(), BundleError> {
+        for &index in nodes {
+            let id = self.nodes[index].node;
+            self.lifecycle
+                .control_changes
+                .structure
+                .record_parent(id, None, tree.parent(id));
+            self.attach_node(tree, store, index, AttachMode::Fresh);
+        }
+        self.add_row_events(events, tree, store)?;
+        let mut sites = std::mem::take(&mut self.lifecycle.presentation_sites);
+        sites.add_nodes(self, nodes.iter().copied());
+        self.lifecycle.presentation_sites = sites;
+        let mut dirty = self.lifecycle.invalidation.take().ok_or(rom::INVALID)?;
+        dirty.link_nodes(self, tree, store, nodes);
+        self.lifecycle.invalidation = Some(dirty);
+        Ok(())
+    }
+
+    pub(super) fn retire_keyed_nodes(
+        &mut self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        removed: &[usize],
+    ) -> Result<(), BundleError> {
+        let mut dirty = self.lifecycle.invalidation.take().ok_or(rom::INVALID)?;
+        dirty.unlink_nodes(self, tree, removed);
+        self.lifecycle.invalidation = Some(dirty);
+        let mut sites = std::mem::take(&mut self.lifecycle.presentation_sites);
+        sites.remove_nodes(self, removed);
+        self.lifecycle.presentation_sites = sites;
+        self.remove_row_events(removed, tree, store);
+        let (lifecycle, mut ctx, nodes) = self.lifecycle_parts(tree, store);
+        lifecycle
+            .control_changes
+            .structure
+            .reserve_parent_changes(removed.len());
+        for &i in removed {
+            let id = nodes[i].node;
+            lifecycle
+                .control_changes
+                .structure
+                .record_parent(id, ctx.tree.parent(id), None);
+            let mode = if ctx.tree.is_exiting_snapshot(id) {
+                RetireMode::BeginExit
+            } else {
+                RetireMode::Remove
+            };
+            lifecycle.retire_nodes(&mut ctx, [(id, mode)], &BTreeSet::new());
+        }
+        Ok(())
+    }
+}
+
+impl MountedBundle {
+    pub(super) fn bind_invalidation(&mut self, tree: &mut UiTree, store: &mut DataStore) {
+        let has_icons = self.sync_visual_links(tree);
+        self.lifecycle.resources.icon_inputs =
+            has_icons.then(|| resources::IconInputs::new(self, tree, store));
+        let textures = resources::TextureInputs::new(self, tree, store);
+        if let (Some(next), Some(previous)) = (&textures, &self.lifecycle.resources.texture_inputs)
+        {
+            next.inherit_pending(store, previous);
+        }
+        self.lifecycle.resources.texture_inputs = textures;
+        self.bind_structure_reads(store);
+        let invalidation = dirty::Invalidation::build(self, tree, store);
+        invalidation.extend_structural_paths(&mut self.structural_paths);
+        self.watch_structure_reads(store);
+        invalidation.watch_state_attrs(tree);
+        self.lifecycle.scroll_queries = scroll_queries::ScrollQueries::link(self, tree);
+        self.lifecycle.invalidation = Some(invalidation);
+        self.lifecycle.presentation_sites = presentation_reload::Sites::build(self);
+    }
+
+    /// A recycled slot keeps its frame and target ordinals, but the previous
+    /// occupant's key set must not participate in the next dirty collection.
+    pub(super) fn prepare_row_recycle(&mut self, frame: usize) {
+        if let Some(dirty) = &mut self.lifecycle.invalidation {
+            dirty.recycle_keyed_row(frame);
+        }
+    }
+
+    pub(super) fn recycle_node(&mut self, tree: &mut UiTree, store: &mut DataStore, index: usize) {
+        self.retire_nodes(
+            tree,
+            store,
+            [(self.nodes[index].node, RetireMode::Recycle)],
+            &BTreeSet::new(),
+        );
+        self.attach_node(tree, store, index, AttachMode::Recycled);
+    }
+}

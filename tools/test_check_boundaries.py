@@ -18,6 +18,80 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
 
 
+class NodeLifecycleTests(unittest.TestCase):
+    def check(self, name, text):
+        path = check_boundaries.ROOT / "crates/fret-data/src/runtime/mount" / name
+        errors = []
+        check_boundaries.check_node_lifecycle({path: text}, errors)
+        return errors
+
+    def test_reload_cannot_unlink_individual_tables(self):
+        for module, call in [("keyed_loop", "dirty. /* note */ unlink_nodes"),
+                             ("scoped", "self.lifecycle.presentation_sites\n.remove_nodes"),
+                             ("window", "mount.remove_node_tables"),
+                             ("commit", "MountedBundle::remove_row_events"),
+                             ("commit", "remove_node_tables")]:
+            with self.subTest(module=module):
+                path = f"reload/{module}.rs"
+                self.assertIn("bypasses NodeLifecycle", self.check(path, f"{call}(nodes);")[0])
+                self.assertEqual(self.check(path, f'// {call.splitlines()[0]}\nself.retire_nodes(nodes);'), [])
+
+    def test_reload_scans_nested_production_files_only(self):
+        for module in ("reload/mod.rs", "reload/pipeline.rs", "reload/new/transition.rs"):
+            with self.subTest(module=module):
+                source = """
+                    #[cfg(test)] mod tests { fn helper() { dirty.unlink_nodes(); } }
+                    #[test] fn helper() { mount.remove_row_events(); }
+                    fn publish() {
+                        #[cfg(all(test, feature = "source"))] { sites.remove_nodes(); }
+                        mount.attach_node();
+                    }
+                """
+                self.assertEqual(self.check(module, source), [])
+                self.assertEqual(len(self.check(module, source + "sites.remove_nodes();")), 1)
+        self.assertEqual(self.check("reload/tests.rs", "sites.remove_nodes();"), [])
+        self.assertEqual(self.check("lifecycle.rs", "sites.remove_nodes();"), [])
+
+    def test_rest_patterns_cannot_escape_the_lifecycle_module(self):
+        for module in ("dirty.rs", "style/pass.rs", "reload/other.rs"):
+            with self.subTest(module=module):
+                self.assertEqual(len(self.check(module, "let NodeLifecycle { .. } = sidecars;")), 1)
+                self.assertEqual(self.check(module, "#[cfg(test)] fn helper() { let NodeLifecycle { .. } = sidecars; }"), [])
+
+    def test_individual_transitions_must_destructure_the_receiver(self):
+        source = """
+            impl NodeLifecycle {
+                fn attach_node(&mut self) { let Self { tables } = self; }
+                fn retire_nodes(&mut self) { self.tables.clear(); }
+                fn rebase_scope(&mut self) { #[cfg(test)] let Self { tables } = self; }
+                #[cfg(test)] fn test_only(&self) {}
+            }
+            impl NodeLifecycle {
+                fn reorder(&mut self) { let Self { tables } = other; }
+            }
+        """
+        errors = self.check("nested.rs", source)
+        self.assertEqual(len(errors), 3)
+        for name, error in zip(("retire_nodes", "rebase_scope", "reorder"), errors):
+            self.assertIn(name, error)
+
+    def test_sidecar_patterns_must_name_every_field(self):
+        for pattern in ["NodeLifecycle { tables, .. }", "Self { tables, /* gap */ .. }"]:
+            with self.subTest(pattern=pattern):
+                source = "impl NodeLifecycle { fn retire_nodes(&mut self) { let " + pattern + " = self; } }"
+                self.assertEqual(len(self.check("lifecycle.rs", source)), 1)
+        self.assertEqual(self.check("lifecycle.rs", """
+            impl Other { fn foo(self) { let Self { .. } = self; } }
+            impl NodeLifecycle {
+                fn attach_node(&mut self) {
+                    let Self { tables: Tables { .. }, queries } = self;
+                    let _ = "Self { .. }";
+                    sites.remove_nodes(mount, indices);
+                }
+            }
+        """), [])
+
+
 class DiffArtifactTests(unittest.TestCase):
     def test_gpu_diff_saves_before_pixel_probes(self):
         source = (check_boundaries.ROOT / "kits/fret-editor-diff/tests/render.rs").read_text()

@@ -383,7 +383,12 @@ impl MountedBundle {
         };
         match next {
             Some(next) => {
-                let values = self.tables.transition_values.entry(node).or_default();
+                let values = self
+                    .lifecycle
+                    .tables
+                    .transition_values
+                    .entry(node)
+                    .or_default();
                 if let Some(current) = values.iter_mut().find(|(key, _, _)| *key == prop) {
                     if *current == next {
                         return false;
@@ -395,7 +400,9 @@ impl MountedBundle {
             }
             None => {
                 use std::collections::hash_map::Entry;
-                let Entry::Occupied(mut entry) = self.tables.transition_values.entry(node) else {
+                let Entry::Occupied(mut entry) =
+                    self.lifecycle.tables.transition_values.entry(node)
+                else {
                     return false;
                 };
                 let values = entry.get_mut();
@@ -417,7 +424,9 @@ impl MountedBundle {
         include: impl FnMut(NodeId, &str) -> bool,
         visit: impl FnMut(NodeId),
     ) {
-        if let Some(dirty) = &self.invalidation {
+        if self.store == store.id()
+            && let Some(dirty) = &self.lifecycle.invalidation
+        {
             dirty.pending_controls(store, include, visit);
         }
     }
@@ -455,6 +464,7 @@ impl MountedBundle {
                 register(style::property_key(&node.tag, name), reads);
             }
             for property in self
+                .lifecycle
                 .tables
                 .control_properties
                 .get(&node.node)
@@ -488,8 +498,9 @@ impl MountedBundle {
     }
 
     pub(crate) fn control_property_names(&self, id: NodeId) -> impl Iterator<Item = &str> + '_ {
-        let captured = self.tables.properties.get(&id);
+        let captured = self.lifecycle.tables.properties.get(&id);
         let control = self
+            .lifecycle
             .tables
             .control_properties
             .get(&id)
@@ -664,14 +675,14 @@ impl MountedBundle {
         let occupant = node
             .filter(|&id| self.tag(id).is_some())
             .and_then(|id| tree.occupant_id(id));
-        if self.tables.inspected_node == occupant {
+        if self.lifecycle.tables.inspected_node == occupant {
             return Ok(());
         }
-        let previous = std::mem::replace(&mut self.tables.inspected_node, occupant);
+        let previous = std::mem::replace(&mut self.lifecycle.tables.inspected_node, occupant);
         if !self.capture_properties
             && let Some(previous) = previous
         {
-            self.tables.properties.remove(&previous.node);
+            self.lifecycle.tables.properties.remove(&previous.node);
         }
         if let Some(occupant) = occupant {
             self.capture_inspected_node(tree, store, occupant.node)?;
@@ -764,18 +775,23 @@ impl MountedBundle {
     }
 
     pub(crate) fn a11y_wins_hidden(&self, id: NodeId) -> bool {
-        self.tables.properties.get(&id).is_some_and(|samples| {
-            samples
-                .iter()
-                .rev()
-                .find(|sample| matches!(sample.key.as_str(), "a11y" | "aria-hidden"))
-                .is_some_and(|sample| sample.key == "a11y")
-        })
+        self.lifecycle
+            .tables
+            .properties
+            .get(&id)
+            .is_some_and(|samples| {
+                samples
+                    .iter()
+                    .rev()
+                    .find(|sample| matches!(sample.key.as_str(), "a11y" | "aria-hidden"))
+                    .is_some_and(|sample| sample.key == "a11y")
+            })
     }
 
     fn active_sample(&self, id: NodeId, name: &str) -> Option<&PublishedValue> {
         let tag = self.tag(id)?;
-        self.tables
+        self.lifecycle
+            .tables
             .properties
             .get(&id)
             .and_then(|samples| {
@@ -785,7 +801,8 @@ impl MountedBundle {
             })
             .map(|sample| &sample.published)
             .or_else(|| {
-                self.tables
+                self.lifecycle
+                    .tables
                     .control_properties
                     .get(&id)?
                     .iter()
@@ -801,19 +818,25 @@ impl MountedBundle {
         let Some(tag) = self.tag(id) else {
             return false;
         };
-        self.tables.properties.get(&id).is_some_and(|samples| {
-            samples
-                .iter()
-                .any(|sample| style::property_matches(tag, name, &sample.key))
-        }) || self
+        self.lifecycle
             .tables
-            .control_properties
+            .properties
             .get(&id)
-            .is_some_and(|properties| {
-                properties.iter().any(|property| {
-                    property.active && style::property_matches(tag, name, &property.key)
-                })
+            .is_some_and(|samples| {
+                samples
+                    .iter()
+                    .any(|sample| style::property_matches(tag, name, &sample.key))
             })
+            || self
+                .lifecycle
+                .tables
+                .control_properties
+                .get(&id)
+                .is_some_and(|properties| {
+                    properties.iter().any(|property| {
+                        property.active && style::property_matches(tag, name, &property.key)
+                    })
+                })
     }
 
     /// Returns the last evaluated property name, value, origin and reactive reads.
@@ -832,10 +855,11 @@ impl MountedBundle {
             return None;
         }
         let samples = self
+            .lifecycle
             .tables
             .preview_properties
             .get(&node)
-            .or_else(|| self.tables.properties.get(&node))?;
+            .or_else(|| self.lifecycle.tables.properties.get(&node))?;
         Some(samples.iter().map(|sample| {
             let (known, dependencies) = self.property_reads(&sample.published.reads);
             let value = sample.published.public(store, known, &dependencies);
@@ -1111,15 +1135,17 @@ impl MountedBundle {
         let next = mask
             .filter(|mask| !mask.is_empty())
             .map(|mask| (occupant, mask));
-        let previous = self.tables.pseudo_previews.remove(&node);
-        self.tables
+        let previous = self.lifecycle.tables.pseudo_previews.remove(&node);
+        self.lifecycle
+            .tables
             .pseudo_previews
             .extend(next.map(|preview| (node, preview)));
         if previous != next
             && let Err(error) = self.refresh_pseudo_preview(tree, store)
         {
-            self.tables.pseudo_previews.remove(&node);
-            self.tables
+            self.lifecycle.tables.pseudo_previews.remove(&node);
+            self.lifecycle
+                .tables
                 .pseudo_previews
                 .extend(previous.map(|preview| (node, preview)));
             return Err(error);
@@ -1128,7 +1154,8 @@ impl MountedBundle {
     }
 
     pub(super) fn preview_pseudo(&self, tree: &UiTree, node: NodeId) -> PseudoState {
-        self.tables
+        self.lifecycle
+            .tables
             .pseudo_previews
             .get(&node)
             .filter(|(occupant, _)| occupant.is_live_in(tree))

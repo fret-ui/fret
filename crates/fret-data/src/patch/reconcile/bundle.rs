@@ -399,7 +399,7 @@ impl MountedBlueprint {
                 self.publish_bundle_update(tree, &mut publication, replacement, prepared)?;
             publication.commit_publication_inputs();
             if let Some(bundle) = &self.mounted_bundle {
-                bundle.clear_consumed_bundle_changes();
+                bundle.clear_consumed_bundle_changes(&publication);
             }
             let stats = publication
                 .flush_bindings(tree, derived, Some(self.token))

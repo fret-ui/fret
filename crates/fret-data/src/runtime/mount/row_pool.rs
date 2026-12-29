@@ -126,7 +126,7 @@ pub(crate) struct PreparedRowMount {
     defaults: SmallVec<[(WriteTarget, UiValue); 4]>,
 }
 
-pub(super) struct RowProjection {
+pub(super) struct RowAdmissionState {
     inputs: RowInputs,
     fields_need_admission: bool,
 }
@@ -275,7 +275,7 @@ impl PreparedRowMount {
         let result = (|| {
             tree.append_child(parent, mount.root).map_err(tree_error)?;
             mount.install_sandbox_scope(tree)?;
-            mount.publish_initial_nodes(&staging, tree)?;
+            mount.publish_initial_nodes(&staging, tree, store)?;
             mount.refresh(tree, store)?;
             mount.install_shortcuts(tree, store)?;
             mount.link_choreography(tree, store)?;
@@ -302,7 +302,7 @@ impl PreparedRowMount {
                 reset[index].1 = default;
             }
             mount.publish_sandbox_gpu(None, store, mount.sandbox_presentation_surface(tree));
-            mount.record_row_projection(tree, store);
+            mount.record_row_admission(tree, store);
             Ok((fields.into_boxed_slice(), reset.into_boxed_slice()))
         })();
         match result {
@@ -334,8 +334,9 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        !self.portal_sites.is_empty()
+        !self.lifecycle.structure.portal_sites.is_empty()
             && self
+                .lifecycle
                 .invalidation
                 .as_ref()
                 .is_none_or(|dirty| dirty.needs_portal_admission(self, tree, store, environment))
@@ -347,14 +348,15 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        self.row_projection.as_ref().is_none_or(|projection| {
+        self.row_admission.as_ref().is_none_or(|projection| {
             projection.inputs != RowInputs::capture(tree, store, environment)
         }) || self
+            .lifecycle
             .invalidation
             .as_ref()
             .is_none_or(|dirty| dirty.has_pending_values(self, store))
             || tree.has_pending_selector_changes(|node| self.node_index(*node).is_some())
-            || !self.portal_sites.is_empty()
+            || !self.lifecycle.structure.portal_sites.is_empty()
             || !self.mods.is_empty()
             || !self.choreography.is_empty()
             || self.nodes.iter().any(|node| {
@@ -371,25 +373,26 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        self.row_projection.as_ref().is_none_or(|projection| {
+        self.row_admission.as_ref().is_none_or(|projection| {
             projection.fields_need_admission
                 || projection.inputs != RowInputs::capture(tree, store, environment)
         }) || !self.mods.is_empty()
-            || !self.tables.pseudo_previews.is_empty()
+            || !self.lifecycle.tables.pseudo_previews.is_empty()
             || self
+                .lifecycle
                 .invalidation
                 .as_ref()
                 .is_none_or(|dirty| dirty.has_missing_nodes(self, tree))
     }
 
-    fn record_row_projection(&mut self, tree: &UiTree, store: &DataStore) {
+    fn record_row_admission(&mut self, tree: &UiTree, store: &DataStore) {
         let inputs = RowInputs::capture(tree, store, self.environment);
-        if let Some(projection) = &mut self.row_projection {
+        if let Some(projection) = &mut self.row_admission {
             projection.inputs = inputs;
         } else {
             // Classify the admitted template once. Field-only publication uses
             // the dirty projector and keeps its state and buffers in place.
-            self.row_projection = Some(RowProjection {
+            self.row_admission = Some(RowAdmissionState {
                 inputs,
                 fields_need_admission: self.row_has_admission_sites(),
             });
@@ -400,11 +403,11 @@ impl MountedBundle {
         // A candidate is needed when new data can change identity, writeback
         // targets, registrations, or the resources admitted for the row.
         self.sandbox.is_some()
-            || !self.portal_sites.is_empty()
-            || !self.decorator_sites.is_empty()
+            || !self.lifecycle.structure.portal_sites.is_empty()
+            || !self.lifecycle.structure.decorator_sites.is_empty()
             || !self.choreography.is_empty()
-            || !self.caller_styles.is_empty()
-            || self.queries.has_subscribers()
+            || !self.lifecycle.structure.caller_styles.is_empty()
+            || self.lifecycle.queries.has_subscribers()
             || self
                 .instances
                 .iter()
@@ -463,9 +466,13 @@ impl MountedBundle {
         &mut self,
         staging: &UiTree,
         tree: &mut UiTree,
+        store: &mut DataStore,
     ) -> Result<(), BundleError> {
         let mut ids = rustc_hash::FxHashMap::default();
         ids.reserve(self.nodes.len());
+        self.clear_staged_node_tables();
+        self.lifecycle.queries.clear_staged_extents();
+        self.clear_control_nodes();
         for index in 0..self.nodes.len() {
             let parent = self.nodes[index]
                 .parent
@@ -479,7 +486,7 @@ impl MountedBundle {
                 Some(parent),
                 staging.key(staged),
             )?;
-            self.sync_theme_parent(index, tree);
+            self.attach_node(tree, store, index, super::AttachMode::Fresh);
             let node = &mut self.nodes[index];
             if node.theme_scope.is_some() {
                 node.theme_scope = Some(super::build::initial_theme_scope(tree, node.node)?);
@@ -495,10 +502,6 @@ impl MountedBundle {
             &ids,
             super::reload::MissingHandle::Error,
         )?;
-        self.clear_staged_node_tables();
-        self.queries.clear_staged_extents();
-        self.clear_control_nodes();
-        self.reindex_nodes();
         Ok(())
     }
 
@@ -616,7 +619,9 @@ impl MountedBundle {
         token: MountToken,
     ) -> Box<[(PathId, UiValue)]> {
         self.bind_event_input(tree, store, token);
-        self.event_scope
+        self.lifecycle
+            .events
+            .event_scope
             .as_ref()
             .and_then(|scope| store.pool_defaults(scope.token()))
             .unwrap_or_default()
@@ -844,25 +849,15 @@ impl MountedBundle {
     }
 
     pub(crate) fn suspend_row(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        self.row_projection = None;
-        self.preserve_event_edit_paths(tree, store);
-        self.clear_event_routes(tree, store);
+        self.row_admission = None;
+        self.suspend_row_nodes(tree, store);
         tree.uninstall_keymap(self.root);
-        for node in self.nodes.iter() {
-            tree.set_write_bindings(node.node, &[]);
-            store.cancel_focus_request(self.tree, node.node);
-        }
-        for &index in &self.portal_sites {
-            let _ = tree.close_layer(self.nodes[index].node);
-        }
-        self.tables.focus_observations.clear();
-        self.tables.portal_bindings.clear();
         self.forget_choreography(store);
     }
 
     pub(crate) fn rebase_row_effects(&mut self, tree: &mut UiTree) {
         let owner = std::sync::Arc::downgrade(&self.lifetime);
-        for (&node, config) in &self.tables.drag {
+        for (&node, config) in &self.lifecycle.tables.drag {
             config.renew_source(tree, node, owner.clone());
         }
     }
@@ -882,7 +877,7 @@ impl MountedBundle {
             self.refresh_dirty_effects(tree, store)?;
             self.publish_motion_faults(store);
         }
-        self.record_row_projection(tree, store);
+        self.record_row_admission(tree, store);
         Ok(())
     }
 }

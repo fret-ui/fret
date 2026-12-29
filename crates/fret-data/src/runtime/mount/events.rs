@@ -56,6 +56,18 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn renew(
+        &self,
+        tree: &mut UiTree,
+        store: &mut DataStore,
+        owner: Option<MountToken>,
+        node: &super::Retained,
+    ) {
+        let input =
+            owner.and_then(|owner| store.bundle_input_route(owner, node.input_role.as_deref()));
+        store.renew_bundle_events(tree, node.node, &self._lifetime, input);
+    }
+
     pub(super) fn token(&self) -> MountToken {
         self.registration.token
     }
@@ -122,7 +134,7 @@ impl<'a> EventSurvivors<'a> {
         prior: super::reload::PriorState<'a>,
     ) -> Option<Self> {
         Some(Self {
-            scope: previous.event_scope.as_ref()?,
+            scope: previous.lifecycle.events.event_scope.as_ref()?,
             frames: SurvivingFrames::Reload(prior),
         })
     }
@@ -689,7 +701,7 @@ pub(super) struct Site {
 
 impl MountedBundle {
     pub(crate) fn publication_owner(&self) -> Option<MountToken> {
-        self.event_scope.as_ref().map(Scope::token)
+        self.lifecycle.events.event_scope.as_ref().map(Scope::token)
     }
     pub(crate) fn state_path(
         &self,
@@ -708,7 +720,7 @@ impl MountedBundle {
             .filter(|record| record.tag == rom::STATE)
             .flat_map(|record| owner.refs(record))
             .find(|binding| self.bundle.string(binding.name) == Some(name));
-        let image = &self.event_scope.as_ref()?.image;
+        let image = &self.lifecycle.events.event_scope.as_ref()?.image;
         if let Some(binding) = binding {
             (binding.taint == TAINT_PUBLIC).then_some(())?;
             return image
@@ -755,7 +767,12 @@ impl MountedBundle {
         let path = self.public_binding_path(node, name)?;
         self.direct_binding_exprs
             .get_or_init(|| {
-                let image = self.event_scope.as_ref().map(|scope| &scope.image);
+                let image = self
+                    .lifecycle
+                    .events
+                    .event_scope
+                    .as_ref()
+                    .map(|scope| &scope.image);
                 self.bus
                     .externs
                     .values()
@@ -777,7 +794,13 @@ impl MountedBundle {
     pub(super) fn diagnostic_target_path(&self, target: WriteTarget) -> Option<PathId> {
         match target {
             WriteTarget::Extern(path) => Some(path),
-            _ => self.event_scope.as_ref()?.image.path(target),
+            _ => self
+                .lifecycle
+                .events
+                .event_scope
+                .as_ref()?
+                .image
+                .path(target),
         }
     }
 
@@ -786,7 +809,7 @@ impl MountedBundle {
         base: PathId,
         fields: &[crate::store::ValueField],
     ) -> Option<PathId> {
-        let image = &self.event_scope.as_ref()?.image;
+        let image = &self.lifecycle.events.event_scope.as_ref()?.image;
         // Activation retains lenses by base path and field projection.
         image
             .lenses
@@ -805,7 +828,7 @@ impl MountedBundle {
         if opcode == OP_LOAD_EXTERN {
             return self.extern_path(slot);
         }
-        let image = &self.event_scope.as_ref()?.image;
+        let image = &self.lifecycle.events.event_scope.as_ref()?.image;
         let scope = instance.and_then(|index| self.instances.get(index).map(|f| f.state_scope));
         match opcode {
             OP_LOAD_PARAM => image.backing.get(&(scope?, slot)).copied(),
@@ -852,16 +875,16 @@ impl MountedBundle {
         input_mount: MountToken,
     ) {
         self.binding_mount = Some(input_mount);
-        if let Some(icons) = &self.icon_inputs {
+        if let Some(icons) = &self.lifecycle.resources.icon_inputs {
             icons.set_binding_owner(input_mount);
         }
-        if let Some(textures) = &self.texture_inputs {
+        if let Some(textures) = &self.lifecycle.resources.texture_inputs {
             textures.set_binding_owner(input_mount);
         }
-        if let Some(scope) = &self.event_scope {
+        if let Some(scope) = &self.lifecycle.events.event_scope {
             store.watch(scope.token(), FxHashSet::default());
             store.link_bundle_mount(scope.token(), input_mount);
-            for site in &self.event_sites {
+            for site in &self.lifecycle.events.event_sites {
                 let node = &self.nodes[site.node];
                 store.bind_bundle_event_input(
                     tree,
@@ -871,20 +894,6 @@ impl MountedBundle {
                     &scope._lifetime,
                 );
             }
-        }
-    }
-
-    pub(super) fn renew_row_events(
-        &self,
-        tree: &mut UiTree,
-        store: &mut DataStore,
-        node: &super::Retained,
-    ) {
-        if let Some(scope) = &self.event_scope {
-            let input = self
-                .binding_mount
-                .and_then(|owner| store.bundle_input_route(owner, node.input_role.as_deref()));
-            store.renew_bundle_events(tree, node.node, &scope._lifetime, input);
         }
     }
 
@@ -908,7 +917,7 @@ impl MountedBundle {
         nodes: (impl Fn(usize) -> Option<usize>, impl Fn(usize) -> usize),
         frames: (impl Fn(usize) -> Option<usize>, impl Fn(usize) -> usize),
     ) -> Result<Option<PreparedEvents>, BundleError> {
-        if self.event_scope.is_none() && !candidate.needs_event_scope() {
+        if self.lifecycle.events.event_scope.is_none() && !candidate.needs_event_scope() {
             return Ok(None);
         }
         let mut sites = BTreeMap::new();
@@ -952,7 +961,7 @@ impl MountedBundle {
                     && instance.parameters.contains_key(&slot)
             })
         });
-        !self.event_sites.is_empty()
+        !self.lifecycle.events.event_sites.is_empty()
             || needs_scope
             || !self.bus.externs.is_empty()
             || has_state
@@ -1122,7 +1131,7 @@ impl MountedBundle {
         };
         for &Site {
             node, frame, body, ..
-        } in &self.event_sites
+        } in &self.lifecycle.events.event_sites
         {
             if node != node_index {
                 continue;
@@ -1152,7 +1161,7 @@ impl MountedBundle {
         nodes: impl Fn(usize) -> Option<usize>,
         frames: impl Fn(usize) -> Option<usize>,
     ) -> Result<(), BundleError> {
-        self.link_event_sites(&self.event_sites, sites, nodes, frames)
+        self.link_event_sites(&self.lifecycle.events.event_sites, sites, nodes, frames)
     }
 
     fn link_event_sites(
@@ -1384,9 +1393,11 @@ impl MountedBundle {
             }
         }
         let has_handlers = !sites.is_empty();
-        self.event_positions.clear();
-        for (index, site) in self.event_sites.iter().enumerate() {
-            self.event_positions
+        self.lifecycle.events.event_positions.clear();
+        for (index, site) in self.lifecycle.events.event_sites.iter().enumerate() {
+            self.lifecycle
+                .events
+                .event_positions
                 .entry(site.node)
                 .or_default()
                 .push(index);
@@ -1491,7 +1502,7 @@ impl MountedBundle {
         let image = Arc::new(image);
         let lifetime = Arc::new(());
         self.install_routes(tree, store, sites, (&image, &lifetime, token), preserved);
-        self.event_scope = Some(Scope {
+        self.lifecycle.events.event_scope = Some(Scope {
             has_handlers,
             registration,
             _lifetime: lifetime,
@@ -1535,6 +1546,7 @@ impl MountedBundle {
                     .collect::<BTreeMap<_, _>>(),
             );
             let containers = self
+                .lifecycle
                 .queries
                 .hosts(retained_index)
                 .map(|host| host.and_then(|node| tree.occupant_id(node)));
@@ -1564,7 +1576,11 @@ impl MountedBundle {
     }
 
     pub(super) fn has_event_handlers(&self) -> bool {
-        self.event_scope.as_ref().is_some_and(|s| s.has_handlers)
+        self.lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .is_some_and(|s| s.has_handlers)
     }
 
     pub(super) fn remove_row_events(
@@ -1573,20 +1589,28 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) {
-        let Some(scope) = self.event_scope.as_ref().filter(|s| s.has_handlers) else {
+        let Some(scope) = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|s| s.has_handlers)
+        else {
             return;
         };
-        let mut cleared = SmallVec::<[_; 16]>::new();
+        let cleared = &mut self.lifecycle.events.retired_frames;
         for &id in removed {
             while let Some(index) = self
+                .lifecycle
+                .events
                 .event_positions
                 .get_mut(&id)
                 .and_then(|slots| slots.pop())
             {
-                let last = self.event_sites.len() - 1;
-                let site = self.event_sites.swap_remove(index);
-                if let Some(moved) = self.event_sites.get(index)
-                    && let Some(slots) = self.event_positions.get_mut(&moved.node)
+                let last = self.lifecycle.events.event_sites.len() - 1;
+                let site = self.lifecycle.events.event_sites.swap_remove(index);
+                if let Some(moved) = self.lifecycle.events.event_sites.get(index)
+                    && let Some(slots) = self.lifecycle.events.event_positions.get_mut(&moved.node)
                     && let Some(slot) = slots.iter_mut().find(|slot| **slot == last)
                 {
                     *slot = index;
@@ -1594,11 +1618,11 @@ impl MountedBundle {
                 store.retire_node_events(tree, self.nodes[id].node);
                 cleared.push(site.frame);
             }
-            self.event_positions.remove(&id);
+            self.lifecycle.events.event_positions.remove(&id);
         }
         if !cleared.is_empty() {
             scope.image.update_snapshot(|snapshot| {
-                for index in cleared {
+                for index in cleared.drain(..) {
                     if let Some(frame) = snapshot.frames.get_mut(index) {
                         *frame = Frame::default();
                     }
@@ -1618,7 +1642,7 @@ impl MountedBundle {
             |i| nodes.get(i).copied(),
             |i| frames.get(i).copied(),
         )?;
-        let mut entering = std::mem::take(&mut self.event_sites);
+        let mut entering = std::mem::take(&mut self.lifecycle.events.event_sites);
         for site in &mut entering {
             site.node = *nodes.get(site.node).ok_or(rom::INVALID)?;
             site.frame = *frames.get(site.frame).ok_or(rom::INVALID)?;
@@ -1638,7 +1662,12 @@ impl MountedBundle {
         if entering.is_empty() {
             return Ok(());
         }
-        let scope = self.event_scope.as_ref().ok_or(rom::INVALID)?;
+        let scope = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .ok_or(rom::INVALID)?;
         scope.image.update_snapshot(|snapshot| {
             if snapshot.frames.len() < self.instances.len() {
                 snapshot
@@ -1658,11 +1687,13 @@ impl MountedBundle {
             None,
         );
         for site in entering {
-            self.event_positions
+            self.lifecycle
+                .events
+                .event_positions
                 .entry(site.node)
                 .or_default()
-                .push(self.event_sites.len());
-            self.event_sites.push(site);
+                .push(self.lifecycle.events.event_sites.len());
+            self.lifecycle.events.event_sites.push(site);
         }
         Ok(())
     }
@@ -1673,22 +1704,22 @@ impl MountedBundle {
     }
 
     pub(super) fn clear_event_routes(&self, tree: &mut UiTree, store: &mut DataStore) {
-        if self.event_scope.is_some() {
-            for Site { node, .. } in &self.event_sites {
+        if self.lifecycle.events.event_scope.is_some() {
+            for Site { node, .. } in &self.lifecycle.events.event_sites {
                 store.retire_node_events(tree, self.nodes[*node].node);
             }
         }
     }
 
     pub(super) fn preserve_event_edit_paths(&self, tree: &UiTree, store: &mut DataStore) {
-        if let Some(scope) = &self.event_scope {
+        if let Some(scope) = &self.lifecycle.events.event_scope {
             store.preserve_bundle_edit_paths(tree, scope.registration.token);
         }
     }
 
     pub(super) fn retire_events(&mut self, tree: &UiTree, store: &mut DataStore) {
         // Surviving lenses transfer to the next scope before we hold the retiring ones.
-        if let Some(scope) = self.event_scope.take() {
+        if let Some(scope) = self.lifecycle.events.event_scope.take() {
             scope.retire(tree, store);
         }
     }
@@ -1733,6 +1764,8 @@ impl MountedBundle {
     ) -> Option<&'a UiValue> {
         store.get(
             *self
+                .lifecycle
+                .events
                 .event_scope
                 .as_ref()?
                 .image
@@ -1770,10 +1803,18 @@ impl MountedBundle {
         let path = if channel.fields.is_empty() {
             match channel.target {
                 WriteTarget::Extern(path) => path,
-                target => self.event_scope.as_ref()?.image.path(target)?,
+                target => self
+                    .lifecycle
+                    .events
+                    .event_scope
+                    .as_ref()?
+                    .image
+                    .path(target)?,
             }
         } else {
             *self
+                .lifecycle
+                .events
                 .event_scope
                 .as_ref()?
                 .image
@@ -1792,14 +1833,22 @@ impl MountedBundle {
         store: &'a DataStore,
         slot: u16,
     ) -> Option<&'a UiValue> {
-        self.event_scope
+        self.lifecycle
+            .events
+            .event_scope
             .as_ref()
             .and_then(|scope| store.get(*scope.image.global_state.get(&slot)?))
             .or_else(|| self.globals.get(&slot))
     }
 
     pub(super) fn refresh_event_inputs(&self) {
-        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
+        if let Some(scope) = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|scope| scope.has_handlers)
+        {
             scope.image.update_snapshot(|snapshot| {
                 for (index, instance) in self.instances.indexed() {
                     if let Some(frame) = snapshot.frames.get_mut(index) {
@@ -1814,7 +1863,13 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_event_input_seats(&self) {
-        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
+        if let Some(scope) = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|scope| scope.has_handlers)
+        {
             scope
                 .image
                 .update_snapshot(|snapshot| snapshot.refresh_input_seats(self));
@@ -1822,13 +1877,13 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_event_source_metadata(&self) {
-        if let Some(scope) = &self.event_scope {
+        if let Some(scope) = &self.lifecycle.events.event_scope {
             scope.refresh_emit_spans(&self.bundle);
         }
     }
 
     pub(super) fn global_readback_path(&self, slot: u16) -> Option<PathId> {
-        let image = &self.event_scope.as_ref()?.image;
+        let image = &self.lifecycle.events.event_scope.as_ref()?.image;
         image
             .global_state
             .get(&slot)
@@ -1837,7 +1892,7 @@ impl MountedBundle {
     }
 
     pub(super) fn publish_computed_readbacks(&mut self, store: &mut DataStore, full: bool) {
-        if let Some(scope) = &self.event_scope {
+        if let Some(scope) = &self.lifecycle.events.event_scope {
             let paths = &scope.image.global_computed;
             let changed = |slot: u16| paths.get(&slot).map(|&path| (slot, path));
             let mut publish = |(slot, path)| {
@@ -1866,7 +1921,13 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_event_environment(&self) {
-        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
+        if let Some(scope) = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|scope| scope.has_handlers)
+        {
             scope
                 .image
                 .update_snapshot(|snapshot| snapshot.environment = self.environment);
@@ -1874,7 +1935,13 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_event_theme(&self, index: usize) {
-        if let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) {
+        if let Some(scope) = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|scope| scope.has_handlers)
+        {
             scope.image.update_snapshot(|snapshot| {
                 if let Some(themes) = snapshot.theme_scopes.get_mut(&index) {
                     themes.themes.clone_from(&self.nodes[index].themes);
@@ -1884,7 +1951,7 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_event_inherited_themes(&self) {
-        if let Some(scope) = &self.event_scope {
+        if let Some(scope) = &self.lifecycle.events.event_scope {
             scope.image.update_snapshot(|snapshot| {
                 snapshot
                     .inherited_themes
@@ -1894,7 +1961,13 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_event_value(&self, frame: Option<usize>, opcode: u8, slot: u16) {
-        let Some(scope) = self.event_scope.as_ref().filter(|scope| scope.has_handlers) else {
+        let Some(scope) = self
+            .lifecycle
+            .events
+            .event_scope
+            .as_ref()
+            .filter(|scope| scope.has_handlers)
+        else {
             return;
         };
         scope.image.update_snapshot(|snapshot| {
@@ -3129,7 +3202,7 @@ export component Main() {
         let local = mount.state_path(Some(button), "local_count", None).unwrap();
         let global = mount.public_global_path("shared_count").unwrap();
         assert_ne!(global, local);
-        let image = Arc::clone(&mount.event_scope.as_ref().unwrap().image);
+        let image = Arc::clone(&mount.lifecycle.events.event_scope.as_ref().unwrap().image);
         let calls = Arc::new(AtomicUsize::new(0));
         store.set_localizer(Some(Box::new(UpdatingPrompts {
             image,
@@ -3188,13 +3261,13 @@ export component Main() {
             ["outer", "inner", "probe"].map(|name| mount.named_node(name).unwrap());
         let button_index = mount.node_index(button).unwrap();
         assert_eq!(
-            mount.queries.hosts(button_index),
+            mount.lifecycle.queries.hosts(button_index),
             [Some(outer), Some(inner)]
         );
         for width in [160.0, 200.0] {
             tree.layout(LayoutPass::new(ViewportMetrics::new([width, 240.0])));
             assert_eq!(
-                mount.queries.extents(button_index, &tree),
+                mount.lifecycle.queries.extents(button_index, &tree),
                 [Some(width), Some(80.0)]
             );
             assert!(tree.trigger(button, &EventKind::Click, ChangeSource::Programmatic));
@@ -3243,7 +3316,7 @@ export component Main() {
             .unwrap();
         let panel = mount.named_node("panel").unwrap();
         let panel_index = mount.node_index(panel).unwrap();
-        assert_eq!(mount.queries.hosts(panel_index), [None, None]);
+        assert_eq!(mount.lifecycle.queries.hosts(panel_index), [None, None]);
         tree.park_layer(panel).unwrap();
         mount
             .reload(

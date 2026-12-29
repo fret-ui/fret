@@ -1,7 +1,8 @@
 //! Shared staging, admission, and publication order for mounted trees.
 
 use super::super::{
-    BundleError, DataStore, GpuAdmissionBudget, MountedBundle, NodeId, UiTree,
+    AttachMode, BundleError, DataStore, GpuAdmissionBudget, MountedBundle, NodeId, RetireMode,
+    UiTree,
     controls::StructureChanges,
     events::{self, EventSurvivors, PreparedEvents, PreservedRoutes},
     rom, tree_error,
@@ -39,9 +40,11 @@ pub(super) enum ControlUpdate<'a> {
         previous: &'a mut MountedBundle,
         managed: &'a FxHashSet<NodeId>,
         exiting_portals: &'a FxHashSet<NodeId>,
+        plan: &'a ReloadPlan,
     },
     Scoped {
         removed: &'a FxHashSet<NodeId>,
+        closing: &'a [super::RowExit],
     },
 }
 
@@ -104,30 +107,6 @@ impl MountCommitPipeline {
     ) {
         mount.reap_exit_removals(tree, store);
     }
-    pub(in crate::runtime::mount) fn structure(
-        mount: &mut MountedBundle,
-        tree: &mut UiTree,
-        indices: impl IntoIterator<Item = usize>,
-    ) {
-        #[cfg(feature = "source")]
-        if let Some((owner, record)) = mount.entry_source_key() {
-            mount.bind_source(tree, mount.root, owner, record);
-        }
-        for index in indices {
-            let node = &mount.nodes[index];
-            #[cfg(feature = "source")]
-            mount.bind_source(
-                tree,
-                node.node,
-                mount.instances[node.instance].owner,
-                node.record,
-            );
-            if !node.captures_control_properties() {
-                mount.tables.control_properties.remove(&node.node);
-            }
-            mount.sync_theme_parent(index, tree);
-        }
-    }
     pub(in crate::runtime::mount) fn publish_cold(
         mount: &mut MountedBundle,
         tree: &mut UiTree,
@@ -140,8 +119,13 @@ impl MountCommitPipeline {
         let events = mount.prepare_events(tree, store)?;
         mount.update_choreography(tree, store, None)?;
         Self::begin(mount, tree, store);
-        let indices = 0..mount.nodes.len();
-        Self::structure(mount, tree, indices);
+        #[cfg(feature = "source")]
+        if let Some((owner, record)) = mount.entry_source_key() {
+            mount.bind_source(tree, mount.root, owner, record);
+        }
+        for index in 0..mount.nodes.len() {
+            mount.attach_node(tree, store, index, AttachMode::Fresh);
+        }
         Self::publish(mount, tree, store, events, Publication::Cold { surface })
     }
 
@@ -166,6 +150,7 @@ impl MountCommitPipeline {
     pub(super) fn controls(
         mount: &mut MountedBundle,
         tree: &mut UiTree,
+        store: &mut DataStore,
         structure: StructureChanges,
         retiring: BTreeSet<NodeId>,
         update: ControlUpdate<'_>,
@@ -175,21 +160,67 @@ impl MountCommitPipeline {
                 previous,
                 managed,
                 exiting_portals,
+                plan,
             } => {
-                mount.inherit_control_changes(previous, managed, structure, retiring);
-                mount.retain_node_tables(
+                mount.inherit_control_changes(previous, structure);
+                mount.retire_nodes(
                     tree,
-                    |node| managed.contains(&node),
-                    |node| exiting_portals.contains(&node),
+                    store,
+                    previous
+                        .nodes
+                        .iter()
+                        .filter(|n| !managed.contains(&n.node))
+                        .map(|n| {
+                            (
+                                n.node,
+                                if exiting_portals.contains(&n.node) {
+                                    RetireMode::BeginExit
+                                } else {
+                                    RetireMode::Remove
+                                },
+                            )
+                        }),
+                    &retiring,
                 );
-                let indices = 0..mount.nodes.len();
-                Self::structure(mount, tree, indices);
-            }
-            ControlUpdate::Scoped { removed } => {
-                mount.control_changes.structure.merge(structure);
-                for &node in removed {
-                    mount.remove_scoped_control(node, retiring.contains(&node));
+                #[cfg(feature = "source")]
+                if let Some((owner, record)) = mount.entry_source_key() {
+                    mount.bind_source(tree, mount.root, owner, record);
                 }
+                for (index, &prior) in plan.previous.iter().enumerate() {
+                    let parent = mount.nodes[index]
+                        .parent
+                        .map_or(mount.root, |i| mount.nodes[i].node);
+                    let before = prior.map(|old| {
+                        previous.nodes[old]
+                            .parent
+                            .map_or(previous.root, |i| previous.nodes[i].node)
+                    });
+                    let mode =
+                        AttachMode::reconcile(before, parent, plan.reopening.contains_key(&index));
+                    mount.attach_node(tree, store, index, mode);
+                }
+            }
+            ControlUpdate::Scoped { removed, closing } => {
+                mount.lifecycle.control_changes.structure.merge(structure);
+                let exiting: FxHashSet<_> = closing
+                    .iter()
+                    .flat_map(|exit| exit.nodes.iter().map(|node| node.node))
+                    .collect();
+                mount.retire_nodes(
+                    tree,
+                    store,
+                    removed.iter().map(|&id| {
+                        (
+                            id,
+                            if exiting.contains(&id) {
+                                RetireMode::BeginExit
+                            } else {
+                                RetireMode::Remove
+                            },
+                        )
+                    }),
+                    &retiring,
+                );
             }
         }
     }
@@ -221,13 +252,15 @@ impl MountCommitPipeline {
         scoped_nodes: Option<&[usize]>,
     ) -> Result<Vec<NodeId>, BundleError> {
         let hosts = candidate
+            .lifecycle
             .queries
             .rebind(|node| ids[&node], previous, tree)?;
         candidate
+            .lifecycle
             .queries
             .publish_guard_faults(&candidate.nodes, faults);
         if let Some(nodes) = scoped_nodes {
-            candidate.queries.rebase(|index| nodes[index]);
+            candidate.lifecycle.queries.rebase(|index| nodes[index]);
         }
         Ok(hosts)
     }
@@ -322,11 +355,11 @@ impl MountCommitPipeline {
                     } else {
                         mount.publish_nodes(tree, store)?;
                     }
-                    mount.queries.record_projected_layout(tree);
+                    mount.lifecycle.queries.record_projected_layout(tree);
                 }
                 if let Some(nodes) = plan.window_nodes.take() {
                     mount.bind_invalidation(tree, store);
-                    if let Some(dirty) = &mut mount.invalidation {
+                    if let Some(dirty) = &mut mount.lifecycle.invalidation {
                         for index in nodes {
                             dirty.mark_node(index);
                         }
@@ -342,6 +375,7 @@ impl MountCommitPipeline {
                 mount.install_focus_scopes(tree, store);
                 mount.refresh_portals(tree, store)?;
                 mount
+                    .lifecycle
                     .queries
                     .publish_rebound(tree, std::mem::take(query_hosts))?;
                 previous.retire_events(tree, store);
@@ -351,7 +385,7 @@ impl MountCommitPipeline {
                 if let Some(scope) = previous.take() {
                     scope.retire(tree, store);
                 }
-                mount.invalidation.take()
+                mount.lifecycle.invalidation.take()
             }
         };
         mount.bind_invalidation(tree, store);
@@ -368,9 +402,10 @@ impl MountCommitPipeline {
                 query_hosts,
                 ..
             } => {
-                let dirty = mount.invalidation.as_mut().ok_or(rom::INVALID)?;
+                let dirty = mount.lifecycle.invalidation.as_mut().ok_or(rom::INVALID)?;
                 if let Some(pending) = pending {
                     dirty.inherit_scope_work(
+                        store,
                         pending,
                         |index| old_nodes[index],
                         |index| old_frames[index],
@@ -380,8 +415,8 @@ impl MountCommitPipeline {
                     dirty.mark_node(index);
                 }
                 mount.flush_projection(tree, store)?;
-                mount.queries.publish_rebound(tree, query_hosts)?;
-                if !mount.focus_policy_sites.is_empty() {
+                mount.lifecycle.queries.publish_rebound(tree, query_hosts)?;
+                if !mount.lifecycle.structure.focus_policy_sites.is_empty() {
                     let ancestors: FxHashSet<_> = parents
                         .iter()
                         .copied()
@@ -551,7 +586,7 @@ impl PreparedReload {
         let super::ReloadPayload::Staged { candidate, staging } = &mut self.payload else {
             return;
         };
-        for &index in &candidate.portal_sites {
+        for &index in &candidate.lifecycle.structure.portal_sites {
             let Some(prior) = self.plan.previous[index] else {
                 continue;
             };
@@ -588,6 +623,8 @@ impl PreparedReload {
             return 0;
         };
         candidate
+            .lifecycle
+            .structure
             .portal_sites
             .iter()
             .filter(|&&index| {
@@ -616,7 +653,7 @@ impl PreparedReload {
         let plan = &self.plan;
         let staging = staging.tree_mut()?;
         let retained = |index| plan.retained(current, index);
-        if candidate.queries.has_subscribers() {
+        if candidate.lifecycle.queries.has_subscribers() {
             let mut routes = Vec::with_capacity(candidate.nodes.len());
             for (index, node) in candidate.nodes.indexed() {
                 let retains_boundary = retained(index).is_some_and(|live| {
@@ -641,13 +678,13 @@ impl PreparedReload {
                             })
                     })
             };
-            candidate.queries.admit_rebind(
+            candidate.lifecycle.queries.admit_rebind(
                 |index| candidate.nodes[index].node,
                 |node| candidate.node_index(node).and_then(|index| routes[index]),
                 frozen_contents,
             )?;
         }
-        if !candidate.portal_sites.is_empty() {
+        if !candidate.lifecycle.structure.portal_sites.is_empty() {
             use super::super::portal_binding::PortalScope;
 
             let releases = |node| {
@@ -822,7 +859,7 @@ impl MountedBundle {
                     && exit.is_running(tree, store, (self.tree, self.root))
             }) || self.has_portal_exit(tree)
                 || !self.exit_removals.is_empty()
-                || !self.tables.frozen_bindings.is_empty()
+                || !self.lifecycle.tables.frozen_bindings.is_empty()
             {
                 self.sandbox_retained_gpu
             } else {

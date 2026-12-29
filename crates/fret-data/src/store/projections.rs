@@ -13,15 +13,31 @@ pub(super) struct RowFields {
     pub(super) paths: FxHashMap<(MountToken, SmolStr), PathId>,
 }
 
-#[derive(Clone)]
-pub(super) struct RowProjection {
+pub(super) enum Projection {
+    Row(KeyedField),
+    Fields(FieldPath),
+}
+
+impl Projection {
+    fn parent(&self) -> PathId {
+        match self {
+            Self::Row(row) => row.list,
+            Self::Fields(path) => path.base,
+        }
+    }
+}
+
+// Keep common field paths inline without paying for both payloads.
+const _: () = assert!(size_of::<Projection>() <= size_of::<FieldPath>() + 16);
+
+pub(super) struct KeyedField {
     pub(super) list: PathId,
     pub(super) key_field: SmolStr,
     pub(super) key: ValueKey,
     pub(super) field: SmolStr,
     pub(super) owner: MountToken,
 }
-impl RowProjection {
+impl KeyedField {
     pub(super) fn writes_key(&self) -> bool {
         self.field.is_empty()
             || field_covers(&self.field, &self.key_field)
@@ -73,13 +89,13 @@ impl ValueField {
     }
 }
 
-pub(super) struct ValueLens {
+pub(super) struct FieldPath {
     pub(super) owner: Option<MountToken>,
     pub(super) base: PathId,
     pub(super) fields: SmallVec<[ValueField; 2]>,
 }
 
-impl ValueLens {
+impl FieldPath {
     pub(super) fn vector_input<'a>(
         &self,
         base: &'a UiValue,
@@ -139,13 +155,13 @@ impl DataStore {
             fields.paths.insert((owner, field.clone()), path);
             self.state.projections.insert(
                 path,
-                RowProjection {
+                Projection::Row(KeyedField {
                     list,
                     key_field: key_field.into(),
                     key: key.clone(),
                     field,
                     owner,
-                },
+                }),
             );
             self.init_path_slot(
                 path,
@@ -167,7 +183,7 @@ impl DataStore {
 
     /// Describes a projected write for hosts that own the underlying list.
     pub fn row_projection(&self, path: PathId) -> Option<(PathId, &str, &ValueKey, &str)> {
-        let projection = self.state.projections.get(&path)?;
+        let projection = self.state.row(path)?;
         Some((
             projection.list,
             &projection.key_field,
@@ -178,24 +194,29 @@ impl DataStore {
 
     /// Returns the named backing path, including for a synthetic row projection.
     pub fn row_source_path(&self, path: PathId) -> PathId {
-        self.state
-            .row_source_path(self.value_lenses.get(&path).map_or(path, |lens| lens.base))
+        self.state.row_source_path(path)
     }
 
     /// Enumerates mounted projections of canonical list-backed records for typed host writes.
     pub fn write_lenses(&self) -> impl Iterator<Item = (PathId, PathId, crate::StackPath)> + '_ {
-        self.value_lenses.iter().filter_map(|(&path, lens)| {
-            let mut steps = crate::StackPath::default();
-            for field in &lens.fields {
-                steps = steps.descend(crate::PathStep::Index(field.ordinal)).ok()?;
-            }
-            Some((path, lens.base, steps))
-        })
+        self.state
+            .projections
+            .iter()
+            .filter_map(|(&path, projection)| {
+                let Projection::Fields(lens) = projection else {
+                    return None;
+                };
+                let mut steps = crate::StackPath::default();
+                for field in &lens.fields {
+                    steps = steps.descend(crate::PathStep::Index(field.ordinal)).ok()?;
+                }
+                Some((path, lens.base, steps))
+            })
     }
 
     /// Resolves a projected row field into its backing list, row index, and field name.
     pub fn row_field_binding(&self, path: PathId) -> Option<(PathId, usize, &str)> {
-        let lens = self.value_lenses.get(&path)?;
+        let lens = self.state.fields(path)?;
         let [row, field] = lens.fields.as_slice() else {
             return None;
         };
@@ -214,8 +235,7 @@ impl DataStore {
 
     pub(crate) fn registered_row_writer(&self, projection: PathId, source: PathId) -> bool {
         self.state
-            .projections
-            .get(&projection)
+            .row(projection)
             .and_then(|row| self.mounts.get(&row.owner))
             .is_some_and(|mount| mount.transactional_row_sources.contains(&source))
     }
@@ -228,7 +248,7 @@ impl DataStore {
                 .then_some(host);
         }
         let (host, _, _) = self.row_field_binding(path)?;
-        let lens = self.value_lenses.get(&path)?;
+        let lens = self.state.fields(path)?;
         let owner = self.mounts.get(&lens.owner?)?;
         let parent = owner
             .bundle_parent
@@ -243,17 +263,15 @@ impl DataStore {
 
     /// Returns the base value path and component backing a controller's scalar path.
     pub fn vector_projection(&self, path: PathId) -> Option<(PathId, VectorChannel)> {
-        let &(base, channel, _) = self.state.channels.get(&path)?;
-        if self.value_lenses.contains_key(&path)
-            && self
-                .public_value(base)?
-                .as_vector()?
-                .get(channel.index())
-                .is_none()
-        {
+        let lens = self.state.fields(path)?;
+        let [field] = lens.fields.as_slice() else {
             return None;
-        }
-        Some((base, channel))
+        };
+        let channel = VectorChannel::from_index(field.ordinal)?;
+        self.public_value(lens.base)?
+            .as_vector()?
+            .get(channel.index())?;
+        Some((lens.base, channel))
     }
 
     /// Keeps only projections still needed to deliver edits queued by unmounting.
@@ -325,18 +343,15 @@ impl DataStore {
     }
 
     fn collect_projection_paths(&self, mut path: PathId, pending: &mut FxHashSet<PathId>) {
-        loop {
-            let lens = self.value_lenses.get(&path);
-            let Some(parent) = lens
-                .map(|lens| lens.base)
-                .or_else(|| self.state.projection_parent(path))
-            else {
-                break;
-            };
+        while let Some(projection) = self.state.projections.get(&path) {
+            let parent = projection.parent();
             if !pending.insert(path) {
                 break;
             }
-            if lens.is_some() && self.origin(parent) == Some(Local) {
+            if matches!(projection, Projection::Fields(_))
+                && !self.state.projections.contains_key(&parent)
+                && self.origin(parent) == Some(Local)
+            {
                 pending.insert(parent);
             }
             path = parent;
@@ -382,7 +397,6 @@ impl DataStore {
     pub(super) fn retire_projection(&mut self, path: PathId) {
         self.retire_local_path(path);
         self.reset_source(path);
-        self.state.forget_projection(path);
         self.remove_path_slot(path);
     }
 
@@ -390,15 +404,7 @@ impl DataStore {
         self.settled_text_writes.remove(&path);
         self.unsubscribe_fallback(path);
         self.mark_bundle_change(path);
-        if let Some(lens) = self.value_lenses.remove(&path) {
-            self.state.forget_projection(path);
-            if let Entry::Occupied(mut entry) = self.nested_vector_readers.entry(lens.base) {
-                entry.get_mut().retain(|reader| *reader != path);
-                if entry.get().is_empty() {
-                    entry.remove();
-                }
-            }
-        }
+        self.state.forget_projection(path);
         self.state.topology.remove(&path);
         let Some(index) = self.state.interner.remove(path, true) else {
             return;
@@ -435,7 +441,7 @@ impl DataStore {
             return None;
         }
         loop {
-            let projection = &self.state.projections[&path];
+            let projection = self.state.row(path)?;
             let index = self.state.row_index(projection)?;
             let UiValue::List(rows) = value_at(self.state.value_slots(), projection.list) else {
                 return None;
@@ -445,7 +451,7 @@ impl DataStore {
             let Some(edited) = edited else {
                 return Some(false);
             };
-            if self.state.projections.contains_key(&projection.list) {
+            if self.state.row(projection.list).is_some() {
                 let mut rows = rows.clone();
                 Arc::make_mut(&mut rows)[index] = edited;
                 path = projection.list;
@@ -499,11 +505,7 @@ impl DataStore {
     ) -> Option<PathId> {
         let origin = self.origin(base)?;
         let _ = self.mounts.get(&token)?;
-        let channel = match fields.as_slice() {
-            [field] => VectorChannel::from_index(field.ordinal),
-            _ => None,
-        };
-        let lens = ValueLens {
+        let lens = FieldPath {
             owner: Some(token),
             base,
             fields,
@@ -523,24 +525,14 @@ impl DataStore {
             },
             value,
         );
-        if let Some(channel) = channel {
-            self.state
-                .channel_readers
-                .entry(base)
-                .or_default()
-                .insert((channel, token), path);
-            self.state.channels.insert(path, (base, channel, token));
-        } else if lens
-            .fields
-            .last()
-            .is_some_and(|field| VectorChannel::from_index(field.ordinal).is_some())
-        {
-            self.nested_vector_readers
-                .entry(base)
-                .or_default()
-                .push(path);
-        }
-        self.value_lenses.insert(path, lens);
+        self.state
+            .projection_children
+            .entry(base)
+            .or_default()
+            .push(path);
+        self.state
+            .projections
+            .insert(path, Projection::Fields(lens));
         self.mounts.get_mut(&token)?.owned_paths.insert(path);
         Some(path)
     }
@@ -555,39 +547,46 @@ impl StoreState {
     }
 
     pub(super) fn projection_parent(&self, path: PathId) -> Option<PathId> {
-        self.channels
-            .get(&path)
-            .map(|&(base, ..)| base)
-            .or_else(|| self.projections.get(&path).map(|row| row.list))
+        self.projections.get(&path).map(Projection::parent)
     }
 
-    // Queued edits keep the old path until delivery, while a new mount expansion can create
-    // a fresh projection for the same row or vector axis.
+    pub(super) fn row(&self, path: PathId) -> Option<&KeyedField> {
+        match self.projections.get(&path)? {
+            Projection::Row(row) => Some(row),
+            Projection::Fields(_) => None,
+        }
+    }
+
+    pub(super) fn fields(&self, path: PathId) -> Option<&FieldPath> {
+        match self.projections.get(&path)? {
+            Projection::Fields(fields) => Some(fields),
+            Projection::Row(_) => None,
+        }
+    }
+
+    // Keep old paths readable until delivery while allowing a new owner to bind the same row.
     pub(super) fn detach_projection_owner(&mut self, path: PathId) {
-        let detached = MountToken(next_id());
-        if let Some((base, channel, owner)) = self.channels.get_mut(&path) {
-            let Some(readers) = self.channel_readers.get_mut(base) else {
-                return;
-            };
-            readers.remove(&(*channel, *owner));
-            readers.insert((*channel, detached), path);
-            *owner = detached;
-        } else if let Some(projection) = self.projections.get_mut(&path) {
-            let Some(fields) = self
-                .rows
-                .get_mut(&projection.list)
-                .and_then(|lists| lists.get_mut(&projection.key_field))
-                .and_then(|keys| keys.get_mut(&projection.key))
-            else {
-                return;
-            };
-            fields
-                .paths
-                .remove(&(projection.owner, projection.field.clone()));
-            fields
-                .paths
-                .insert((detached, projection.field.clone()), path);
-            projection.owner = detached;
+        match self.projections.get_mut(&path) {
+            None => {}
+            Some(Projection::Fields(fields)) => fields.owner = None,
+            Some(Projection::Row(projection)) => {
+                let detached = MountToken(next_id());
+                let Some(fields) = self
+                    .rows
+                    .get_mut(&projection.list)
+                    .and_then(|lists| lists.get_mut(&projection.key_field))
+                    .and_then(|keys| keys.get_mut(&projection.key))
+                else {
+                    return;
+                };
+                fields
+                    .paths
+                    .remove(&(projection.owner, projection.field.clone()));
+                fields
+                    .paths
+                    .insert((detached, projection.field.clone()), path);
+                projection.owner = detached;
+            }
         }
     }
 
@@ -614,10 +613,20 @@ impl StoreState {
     }
 
     pub(super) fn project_staged_value(&self, path: PathId, value: &UiValue) -> UiValue {
-        if let Some(&(_, channel, _)) = self.channels.get(&path) {
-            return channel.project(value).unwrap_or(Null);
-        }
-        let projection = &self.projections[&path];
+        let projection = match &self.projections[&path] {
+            Projection::Fields(lens) => {
+                if let Some((value, channel)) = lens.vector_input(value) {
+                    return channel.project(value).unwrap_or(Null);
+                }
+                return lens
+                    .fields
+                    .iter()
+                    .try_fold(value, |value, field| field.get(value))
+                    .cloned()
+                    .unwrap_or(Null);
+            }
+            Projection::Row(row) => row,
+        };
         let field = value.as_list().and_then(|rows| {
             let index = unique_row_index(rows, &projection.key_field, &projection.key)?;
             row_field(&rows[index], &projection.field)
@@ -625,7 +634,7 @@ impl StoreState {
         field.cloned().unwrap_or(Null)
     }
 
-    pub(super) fn row_index(&self, projection: &RowProjection) -> Option<usize> {
+    pub(super) fn row_index(&self, projection: &KeyedField) -> Option<usize> {
         let index = self
             .rows
             .get(&projection.list)?
@@ -640,17 +649,18 @@ impl StoreState {
     }
 
     pub(super) fn forget_projection(&mut self, path: PathId) {
-        if let Some((base, channel, owner)) = self.channels.remove(&path) {
-            if let Some(readers) = self.channel_readers.get_mut(&base) {
-                readers.remove(&(channel, owner));
-                if readers.is_empty() {
-                    self.channel_readers.remove(&base);
+        let projection = match self.projections.remove(&path) {
+            None => return,
+            Some(Projection::Fields(lens)) => {
+                if let Entry::Occupied(mut entry) = self.projection_children.entry(lens.base) {
+                    entry.get_mut().retain(|id| *id != path);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
                 }
+                return;
             }
-            return;
-        }
-        let Some(projection) = self.projections.remove(&path) else {
-            return;
+            Some(Projection::Row(row)) => row,
         };
         let Some(lists) = self.rows.get_mut(&projection.list) else {
             return;
@@ -761,4 +771,231 @@ fn collect_row_fields(
             .unwrap_or(Null);
         (path, value, list)
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mount(store: &mut DataStore, tree: &UiTree) -> MountToken {
+        let token = MountToken(next_id());
+        store
+            .register_mount(tree.id(), token, &MountId("owner".into()))
+            .unwrap();
+        token
+    }
+
+    fn field(ordinal: usize, name: &str) -> ValueField {
+        ValueField {
+            ordinal,
+            name: Some(name.into()),
+        }
+    }
+
+    fn object(x: f32) -> UiValue {
+        UiValue::from(BTreeMap::from([("pos".into(), UiValue::Vec2([x, 7.]))]))
+    }
+
+    #[test]
+    fn inspected_channels_validate_the_scalar_before_rebuilding_the_vector() {
+        let mut store = DataStore::new();
+        let tree = UiTree::new();
+        let token = mount(&mut store, &tree);
+        let pos = store.path("pos");
+        let obj = store.path("obj");
+        assert!(store.set(pos, UiValue::Vec2([1., 7.])));
+        assert!(store.set(obj, object(1.)));
+        let x = store
+            .allocate_value_lens(token, pos, smallvec::smallvec![field(0, "x")])
+            .unwrap();
+        let nested = store
+            .allocate_value_lens(
+                token,
+                obj,
+                smallvec::smallvec![field(4, "pos"), field(0, "x")],
+            )
+            .unwrap();
+        for path in [x, nested] {
+            for (edit, expected) in [
+                (UiValue::F64(2.5), 2.5),
+                (I64(3), 3.),
+                (UiValue::U64(4), 4.),
+            ] {
+                assert!(store.edit_inspected_path(path, edit).unwrap());
+                assert_eq!(store.get(path), Some(&UiValue::F64(expected)));
+            }
+            assert_eq!(
+                store.edit_inspected_path(path, UiValue::F64(f64::NAN)),
+                Err(InspectionWriteError::NonFinite)
+            );
+            assert!(matches!(
+                store.edit_inspected_path(path, Bool(true)),
+                Err(InspectionWriteError::TypeMismatch { .. })
+            ));
+        }
+        assert_eq!(store.get(pos), Some(&UiValue::Vec2([4., 7.])));
+        assert_eq!(store.get(obj), Some(&object(4.)));
+    }
+
+    #[test]
+    fn vector_channels_follow_borrowed_fields_and_keyed_rows_in_both_directions() {
+        for keyed in [false, true] {
+            let mut store = DataStore::new();
+            let tree = UiTree::new();
+            let token = mount(&mut store, &tree);
+            let root = store.path("root");
+            let value = |x| {
+                if keyed {
+                    UiValue::from(vec![UiValue::from(BTreeMap::from([
+                        ("id".into(), I64(1)),
+                        ("data".into(), object(x)),
+                    ]))])
+                } else {
+                    object(x)
+                }
+            };
+            assert!(store.set(root, value(1.)));
+            let base = if keyed {
+                store
+                    .project_row(root, "id", &ValueKey::I64(1), 0, "data")
+                    .unwrap()
+            } else {
+                root
+            };
+            let inner = store
+                .allocate_value_lens(token, base, smallvec::smallvec![field(4, "pos")])
+                .unwrap();
+            let leaf = store
+                .allocate_value_lens(token, inner, smallvec::smallvec![field(0, "x")])
+                .unwrap();
+            let reader = store.bundle_changes.subscribe(vec![leaf]).unwrap();
+            assert!(store.set(leaf, UiValue::F64(99.)));
+            assert_eq!(store.get(root), Some(&value(99.)));
+            assert_eq!(store.get(leaf), Some(&UiValue::F64(99.)));
+            assert!(reader.any_pending(&store, |path| path == leaf));
+            reader.drain(&store, |_| {});
+            assert!(store.set(root, value(42.)));
+            assert_eq!(store.get(leaf), Some(&UiValue::F64(42.)));
+            assert!(reader.any_pending(&store, |path| path == leaf));
+            assert!(store.edit_inspected_path(leaf, I64(6)).unwrap());
+            assert_eq!(store.get(root), Some(&value(6.)));
+        }
+    }
+
+    #[test]
+    fn privacy_reaches_non_channel_fields_and_nested_row_lenses() {
+        let mut store = DataStore::new();
+        let mut tree = UiTree::new();
+        let token = mount(&mut store, &tree);
+        let binding_owner = MountToken::default();
+        store
+            .register_mount(tree.id(), binding_owner, &MountId("reader".into()))
+            .unwrap();
+        let node = tree.spawn(NodeKind::Box, Default::default());
+        let user = store.path("user");
+        let list = store.path("list");
+        let data = UiValue::from(BTreeMap::from([("name".into(), I64(1))]));
+        assert!(store.set(user, data.clone()));
+        assert!(store.set(
+            list,
+            UiValue::from(vec![UiValue::from(BTreeMap::from([
+                ("id".into(), I64(1)),
+                ("data".into(), data)
+            ]))])
+        ));
+        let row = store
+            .project_row(list, "id", &ValueKey::I64(1), 0, "")
+            .unwrap();
+        let inner = store
+            .allocate_value_lens(token, row, smallvec::smallvec![field(5, "data")])
+            .unwrap();
+        for (root, base) in [(user, user), (list, inner)] {
+            let leaf = store
+                .allocate_value_lens(token, base, smallvec::smallvec![field(4, "name")])
+                .unwrap();
+            let reader = store.bundle_changes.subscribe(vec![leaf]).unwrap();
+            store.replace_bindings(&tree, node, [("value".into(), leaf, None)]);
+            for privacy in [PathPrivacy::Secret, PathPrivacy::Public] {
+                store
+                    .mount_changes_mut(binding_owner)
+                    .unwrap()
+                    .privacy_dirty = false;
+                assert!(store.set_privacy(root, privacy));
+                assert_eq!(
+                    store.mount_changes(binding_owner).unwrap().privacy_dirty,
+                    privacy == PathPrivacy::Secret
+                );
+                assert_eq!(store.privacy(leaf), Some(privacy));
+                assert_eq!(
+                    store.is_diagnostic_redacted(leaf),
+                    privacy == PathPrivacy::Secret
+                );
+                assert!(reader.any_pending(&store, |path| path == leaf));
+                reader.drain(&store, |_| {});
+            }
+        }
+    }
+
+    #[test]
+    fn staged_fields_follow_keyed_rows_and_detach_without_losing_queued_addresses() {
+        let mut store = DataStore::new();
+        let tree = UiTree::new();
+        let token = MountToken(next_id());
+        store
+            .register_mount(tree.id(), token, &MountId("owner".into()))
+            .unwrap();
+        let list = store.path("items");
+        let row = |id: i64, value: i64| {
+            UiValue::Object(Arc::new(BTreeMap::from([
+                ("id".into(), id.into()),
+                (
+                    "data".into(),
+                    UiValue::from(vec![UiValue::from(vec![UiValue::I64(value)])]),
+                ),
+            ])))
+        };
+        assert!(store.set(list, UiValue::from(vec![row(1, 10), row(2, 20)])));
+        let keyed = store
+            .project_row(list, "id", &ValueKey::I64(1), 0, "data")
+            .unwrap();
+        let first = || {
+            smallvec::smallvec![ValueField {
+                ordinal: 0,
+                name: None
+            }]
+        };
+        let inner = store.allocate_value_lens(token, keyed, first()).unwrap();
+        let leaf = store.allocate_value_lens(token, inner, first()).unwrap();
+        assert_eq!(store.row_source_path(leaf), list);
+        let mut staged = StagedWrites::default();
+        store
+            .stage_value(
+                &mut staged,
+                list,
+                UiValue::from(vec![row(2, 20), row(1, 11)]),
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.staged_value(&staged, leaf), Some(11.into()));
+        store
+            .stage_value(&mut staged, leaf, 12.into(), None)
+            .unwrap();
+        assert_eq!(store.get(leaf), Some(&10.into()));
+        assert!(store.publish_staged_writes(staged));
+        assert_eq!(store.get(leaf), Some(&12.into()));
+        assert_eq!(store.revision(leaf), store.revision(keyed));
+        let mut pending = FxHashSet::default();
+        store.collect_projection_paths(leaf, &mut pending);
+        assert_eq!(pending, [leaf, inner, keyed].into_iter().collect());
+        store.hold_projection(tree.id(), leaf);
+        assert_eq!(store.get(leaf), Some(&12.into()));
+        assert!(!store.set(leaf, 13.into()));
+        assert!(matches!(
+            store.stage_value(&mut StagedWrites::default(), leaf, 13.into(), None),
+            Err(InspectionWriteError::ReadOnly)
+        ));
+        store.release_delivered_projections(&tree);
+        assert!(store.get(leaf).is_none());
+        assert!(!store.state.projection_children.contains_key(&inner));
+    }
 }

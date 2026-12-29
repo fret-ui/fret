@@ -627,7 +627,7 @@ impl DataStore {
         let material_revision = self.materials.revision();
         self.has_pending_publication(tree)
             || self.state.environment.locale_revision != Some(locale_revision)
-            || self.has_pending_derived_work(tree)
+            || self.has_pending_derived_work()
             || (material_revision != 0
                 && self
                     .material_paint_revisions
@@ -756,7 +756,30 @@ impl DataStore {
             if !self.public_writable_slot(path) {
                 return Err(ReadOnly);
             }
-            if let Some(lens) = self.value_lenses.get(&path) {
+            let lens = self.state.fields(path);
+            // Validate the inspected leaf before rebuilding its backing object.
+            // Intermediate fields borrow their contract from the backing slot.
+            if lens.is_none() || inferred_kind.is_some() {
+                value = self
+                    .prepare_write_value(path, Cow::Owned(value))?
+                    .into_owned();
+            }
+            if let Some(expected) = inferred_kind.take() {
+                let actual = crate::expr::value_kind(&value);
+                let widens = expected == ValueKind::F64
+                    && matches!(actual, ValueKind::I64 | ValueKind::U64)
+                    && lens.is_some_and(|lens| {
+                        self.staged_value(staged, lens.base)
+                            .is_some_and(|current| lens.vector_input(&current).is_some())
+                    });
+                if actual != expected && !widens {
+                    return Err(TypeMismatch { expected, actual });
+                }
+            }
+            if let Some(lens) = lens {
+                if lens.owner.is_none() {
+                    return Err(ReadOnly);
+                }
                 let current = self
                     .staged_value(staged, lens.base)
                     .ok_or(InvalidProjection)?;
@@ -765,25 +788,7 @@ impl DataStore {
                 path = lens.base;
                 continue;
             }
-            value = self
-                .prepare_write_value(path, Cow::Owned(value))?
-                .into_owned();
-            if let Some(expected) = inferred_kind.take() {
-                let actual = crate::expr::value_kind(&value);
-                if actual != expected
-                    && !(self.vector_projection(path).is_some()
-                        && matches!(actual, ValueKind::I64 | ValueKind::U64))
-                {
-                    return Err(TypeMismatch { expected, actual });
-                }
-            }
-            if let Some((base, channel)) = self.vector_projection(path) {
-                let current = self.staged_value(staged, base).ok_or(InvalidProjection)?;
-                value = channel.merge(&current, &value).ok_or(InvalidProjection)?;
-                path = base;
-                continue;
-            }
-            if let Some(projection) = self.state.projections.get(&path) {
+            if let Some(projection) = self.state.row(path) {
                 if projection.writes_key() {
                     return Err(ReadOnly);
                 }
@@ -987,6 +992,15 @@ impl DataStore {
         }
     }
 
+    fn publish_bundle_change(&mut self, path: PathId) {
+        self.bundle_changes.changed(path);
+        if let Some(fallback) = &self.fallback
+            && self.has_local_value(path)
+        {
+            fallback.signal_write(path);
+        }
+    }
+
     fn recycle_bundle_changes(&mut self, mut changes: FxHashSet<PathId>) {
         if changes.capacity() != 0 {
             changes.clear();
@@ -996,7 +1010,7 @@ impl DataStore {
 
     fn commit_checkpoint(&mut self, journal: Journal) {
         for &path in &journal.bundle_changes {
-            self.bundle_changes.changed(path);
+            self.publish_bundle_change(path);
         }
         for path in journal.fallback_claims {
             self.sync_fallback_shadowed(path);
@@ -1021,7 +1035,6 @@ impl DataStore {
             .extend(journal.added.into_iter().filter(|&path| {
                 PathInterner::temporary_since(path, journal.temporary_cursor)
                     && !self.state.projections.contains_key(&path)
-                    && !self.state.channels.contains_key(&path)
                     && !surface_paths.contains(&path)
             }));
         mount.next_projections.extend(journal.projected);
@@ -1064,7 +1077,7 @@ impl DataStore {
         if let Some(journal) = &mut self.journal {
             journal.bundle_changes.insert(path);
         } else {
-            self.bundle_changes.changed(path);
+            self.publish_bundle_change(path);
         }
     }
 
@@ -1269,7 +1282,7 @@ mod tests {
         drop(publication);
 
         let mut paths = Vec::new();
-        subscription.drain_paths(|path| paths.push(path));
+        subscription.drain_paths(&store, |path| paths.push(path));
         assert_eq!(paths, [pending]);
         assert_eq!(store.get(pending), Some(&1.into()));
         assert_eq!(store.get(speculative), Some(&UiValue::Null));
@@ -1281,12 +1294,13 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(!subscription.any_pending(|_| true));
+        assert!(!subscription.any_pending(&publication, |_| true));
         publication.start_projection([]);
         publication.commit_publication_inputs();
         publication.finish_publication(&mut tree);
+        drop(publication);
         paths.clear();
-        subscription.drain_paths(|path| paths.push(path));
+        subscription.drain_paths(&store, |path| paths.push(path));
         assert_eq!(paths, [speculative]);
     }
 

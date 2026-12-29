@@ -80,10 +80,11 @@ impl MountedBundle {
         key: Option<SmolStr>,
     ) {
         let Some((key, occupant)) = key.zip(tree.occupant_id(node)) else {
-            self.tables.scroll_reveals.remove(&node);
+            self.lifecycle.tables.scroll_reveals.remove(&node);
             return;
         };
         if self
+            .lifecycle
             .tables
             .scroll_reveals
             .get(&node)
@@ -92,10 +93,10 @@ impl MountedBundle {
             return;
         }
         let Some(decoded) = reveal_key(&key) else {
-            self.tables.scroll_reveals.remove(&node);
+            self.lifecycle.tables.scroll_reveals.remove(&node);
             return;
         };
-        self.tables.scroll_reveals.insert(
+        self.lifecycle.tables.scroll_reveals.insert(
             node,
             ScrollReveal {
                 key,
@@ -108,7 +109,7 @@ impl MountedBundle {
     }
 
     pub(super) fn refresh_scroll_reveals(&mut self, tree: &mut UiTree, store: &DataStore) {
-        let mut requests = std::mem::take(&mut self.tables.scroll_reveals);
+        let mut requests = std::mem::take(&mut self.lifecycle.tables.scroll_reveals);
         let revision = (tree.settled_layout_revision(), store.value_revision());
         requests.retain(|&node, request| {
             if !request.occupant.is_live_in(tree) {
@@ -212,7 +213,7 @@ impl MountedBundle {
             };
             true
         });
-        self.tables.scroll_reveals = requests;
+        self.lifecycle.tables.scroll_reveals = requests;
     }
 
     fn scroll_reveal_target(
@@ -359,7 +360,7 @@ impl MountedBundle {
     }
 
     pub(super) fn observe_focus_requests(&mut self, tree: &mut UiTree, store: &mut DataStore) {
-        for &index in &self.focus_sites {
+        for &index in &self.lifecycle.structure.focus_sites {
             let index = index as usize;
             let node = &self.nodes[index];
             let Some(prop) = self.directive_property(node, "@focus:request") else {
@@ -381,6 +382,7 @@ impl MountedBundle {
                 continue;
             };
             let previous = self
+                .lifecycle
                 .tables
                 .focus_observations
                 .insert(node.node, next.clone());
@@ -421,7 +423,7 @@ impl MountedBundle {
 
     /// Returns the admitted interaction attachments of the active projection.
     pub fn decorator_attachments(&self) -> &[DecoratorAttachment] {
-        &self.decorators
+        &self.lifecycle.structure.decorators
     }
 
     fn install_decorators(
@@ -429,7 +431,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        let mut edges = Vec::with_capacity(self.decorator_sites.len());
+        let mut edges = Vec::with_capacity(self.lifecycle.structure.decorator_sites.len());
         let mut graph = Dependencies::new();
         let mut counts = BTreeMap::<usize, usize>::new();
         let mut claims = BTreeSet::new();
@@ -437,7 +439,7 @@ impl MountedBundle {
             crate::schema::registered_tag(&self.tags, &node.tag)
                 .or_else(|| crate::schema::builtin_tag(&node.tag))
         };
-        for &index in &self.decorator_sites {
+        for &index in &self.lifecycle.structure.decorator_sites {
             let node = &self.nodes[index];
             let target = self
                 .directive(node, index, "@attach_to:", tree, store)
@@ -493,7 +495,7 @@ impl MountedBundle {
         if cyclic(&graph) {
             return Err(attachment_error());
         }
-        self.decorators = edges;
+        self.lifecycle.structure.decorators = edges;
         Ok(())
     }
 
@@ -505,7 +507,9 @@ impl MountedBundle {
         &self,
         tree: &UiTree,
     ) -> BTreeMap<NodeId, fret_core::ScopePolicy> {
-        self.focus_policy_sites
+        self.lifecycle
+            .structure
+            .focus_policy_sites
             .iter()
             .filter_map(|&index| {
                 let node = self.nodes.get(index as usize)?.node;
@@ -536,7 +540,12 @@ impl MountedBundle {
         refresh_scope: impl Fn(NodeId) -> bool,
         policies: &BTreeMap<NodeId, fret_core::ScopePolicy>,
     ) {
-        let indices = self.focus_policy_sites.iter().map(|&index| index as usize);
+        let indices = self
+            .lifecycle
+            .structure
+            .focus_policy_sites
+            .iter()
+            .map(|&index| index as usize);
         for index in indices.clone().rev() {
             let node = &self.nodes[index];
             if !refresh_scope(node.node) {

@@ -41,7 +41,7 @@ pub(super) struct ControlChanges {
     instance: InstanceId,
     nodes: FxHashMap<NodeId, u32>,
     spawned: BTreeMap<NodeId, AtomicBool>,
-    removed: BTreeSet<NodeId>,
+    removed: FxHashSet<NodeId>,
     removed_host_attachments: BTreeSet<NodeId>,
     pub(super) structure: StructureChanges,
     authored_ranks: FxHashMap<usize, usize>,
@@ -213,7 +213,7 @@ impl Default for ControlChanges {
             instance: InstanceId(next_id()),
             nodes: FxHashMap::default(),
             spawned: BTreeMap::new(),
-            removed: BTreeSet::new(),
+            removed: FxHashSet::default(),
             removed_host_attachments: BTreeSet::new(),
             structure: StructureChanges::default(),
             authored_ranks: FxHashMap::default(),
@@ -238,14 +238,14 @@ impl MountedBundle {
     /// Retains removals for nodes observed by a controller before its first delta drain.
     #[doc(hidden)]
     pub fn observe_pending_spawns(&self) {
-        for observed in self.control_changes.spawned.values() {
+        for observed in self.lifecycle.control_changes.spawned.values() {
             observed.store(true, Ordering::Relaxed);
         }
     }
 
     /// Identifies this attachment across structural updates and compatible reloads.
     pub fn root_instance(&self) -> InstanceId {
-        self.control_changes.instance
+        self.lifecycle.control_changes.instance
     }
 
     /// Validates the live tree and store that own this mount.
@@ -255,7 +255,8 @@ impl MountedBundle {
 
     /// Enumerates authored nodes available for controller attachment, excluding exit snapshots.
     pub fn live_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.control_changes
+        self.lifecycle
+            .control_changes
             .nodes
             .iter()
             .filter_map(|(&node, &index)| (index & LIVE != 0).then_some(node))
@@ -267,11 +268,11 @@ impl MountedBundle {
     }
 
     pub(super) fn node_index(&self, node: NodeId) -> Option<usize> {
-        self.control_changes.node_index(node)
+        self.lifecycle.control_changes.node_index(node)
     }
 
     pub(super) fn live_node_index(&self, node: NodeId) -> Option<usize> {
-        let index = *self.control_changes.nodes.get(&node)?;
+        let index = *self.lifecycle.control_changes.nodes.get(&node)?;
         (index & LIVE != 0).then_some((index & !LIVE) as usize)
     }
 
@@ -297,7 +298,7 @@ impl MountedBundle {
     }
 
     pub(super) fn record_control_node(&mut self, node: NodeId, index: usize, live: bool) {
-        let changes = &mut self.control_changes;
+        let changes = &mut self.lifecycle.control_changes;
         let entry = index as u32 | if live { LIVE } else { 0 };
         let was_live = changes
             .nodes
@@ -319,19 +320,29 @@ impl MountedBundle {
     }
 
     pub(super) fn reindex_nodes(&mut self) {
-        let nodes = &mut self.control_changes.nodes;
-        self.focus_policy_sites.clear();
+        self.lifecycle.structure.focus_sites.clear();
+        self.lifecycle.structure.focus_policy_sites.clear();
         for (index, node) in self.nodes.indexed() {
-            let entry = nodes.entry(node.node).or_default();
-            *entry = (*entry & LIVE) | index as u32;
+            self.lifecycle.control_changes.attach(node.node, index);
+            if node.features.has(Features::FOCUS_REQUEST) {
+                self.lifecycle.structure.focus_sites.push(index as u32);
+            }
             if node.features.has(Features::FOCUS_POLICY) {
-                self.focus_policy_sites.push(index as u32);
+                self.lifecycle
+                    .structure
+                    .focus_policy_sites
+                    .push(index as u32);
             }
         }
     }
-
-    pub(super) fn remove_scoped_control(&mut self, node: NodeId, host_children: bool) {
-        let changes = &mut self.control_changes;
+}
+impl ControlChanges {
+    pub(super) fn attach(&mut self, node: NodeId, index: usize) {
+        let entry = self.nodes.entry(node).or_default();
+        *entry = (*entry & LIVE) | index as u32;
+    }
+    pub(super) fn retire_node(&mut self, node: NodeId, host_children: bool) {
+        let changes = self;
         let old = changes.nodes.remove(&node);
         if let Some(index) = old {
             changes.authored_ranks.remove(&((index & !LIVE) as usize));
@@ -347,57 +358,36 @@ impl MountedBundle {
         }
     }
 
-    pub(super) fn retire_control_nodes(&mut self) {
-        let changes = &mut self.control_changes;
-        for (node, index) in std::mem::take(&mut changes.nodes) {
-            if index & LIVE != 0 && !changes.cancel_unobserved_spawn(node) {
-                changes.removed.insert(node);
-            }
-        }
-        changes.spawned.clear();
-        changes.structure = StructureChanges::default();
-        changes.authored_ranks.clear();
+    // Retirement has already recorded the final removals. Keep that delta
+    // available to the host after the mount's root disappears.
+    pub(super) fn clear_index(&mut self) {
+        self.nodes.clear();
+        self.spawned.clear();
+        self.structure.clear_preserving_capacity();
+        self.authored_ranks.clear();
     }
+}
 
+impl MountedBundle {
     pub(super) fn clear_control_nodes(&mut self) {
-        self.control_changes.nodes.clear();
-        self.control_changes.spawned.clear();
-        self.control_changes.removed.clear();
-        self.control_changes.removed_host_attachments.clear();
-        self.control_changes.structure = StructureChanges::default();
-        self.control_changes.authored_ranks.clear();
+        let changes = &mut self.lifecycle.control_changes;
+        changes.clear_index();
+        changes.removed.clear();
+        changes.removed_host_attachments.clear();
     }
 
     pub(super) fn inherit_control_changes(
         &mut self,
         previous: &mut Self,
-        managed: &FxHashSet<NodeId>,
         structure: StructureChanges,
-        removed_host_attachments: BTreeSet<NodeId>,
     ) {
-        std::mem::swap(&mut self.control_changes, &mut previous.control_changes);
-        let changes = &mut self.control_changes;
+        std::mem::swap(
+            &mut self.lifecycle.control_changes,
+            &mut previous.lifecycle.control_changes,
+        );
+        let changes = &mut self.lifecycle.control_changes;
         changes.structure.merge(structure);
-        changes.nodes.retain(|node, index| {
-            if managed.contains(node) {
-                return true;
-            }
-            let unpublished = changes
-                .spawned
-                .remove(node)
-                .is_some_and(|observed| !observed.into_inner());
-            if unpublished && !removed_host_attachments.contains(node) {
-                changes.structure.cancel_unpublished_removal(*node);
-            } else if *index & LIVE != 0 {
-                changes.removed.insert(*node);
-            }
-            false
-        });
-        changes
-            .removed_host_attachments
-            .extend(removed_host_attachments);
         changes.authored_ranks.clear();
-        self.reindex_nodes();
         self.changed_properties
             .extend(previous.changed_properties.drain());
         self.changed_parts.append(&mut previous.changed_parts);
@@ -421,33 +411,37 @@ impl MountedBundle {
         BTreeSet<NodeId>,
         BTreeSet<NodeId>,
     ) {
-        let changes = &mut self.control_changes;
+        let changes = &mut self.lifecycle.control_changes;
         (
             std::mem::take(&mut changes.spawned),
-            std::mem::take(&mut changes.removed),
+            changes.removed.drain().collect(),
             std::mem::take(&mut changes.removed_host_attachments),
         )
     }
 
     pub(crate) fn take_structure_changes(&mut self) -> StructureChanges {
-        std::mem::take(&mut self.control_changes.structure)
+        std::mem::take(&mut self.lifecycle.control_changes.structure)
     }
 
     pub(crate) fn has_structure_changes(&self) -> bool {
-        !self.control_changes.structure.is_empty()
+        !self.lifecycle.control_changes.structure.is_empty()
     }
 
     pub(crate) fn clear_structure_changes(&mut self) {
-        self.control_changes.structure.clear_preserving_capacity();
+        self.lifecycle
+            .control_changes
+            .structure
+            .clear_preserving_capacity();
     }
-
+}
+impl ControlChanges {
     pub(super) fn record_loop_reorder(
         &mut self,
         parent: NodeId,
         before: &[NodeId],
         after: &[NodeId],
     ) {
-        let changes = &mut self.control_changes;
+        let changes = self;
         let authored = |node: &NodeId| changes.nodes.contains_key(node);
         changes.structure.record_order(
             parent,
@@ -484,13 +478,14 @@ impl MountedBundle {
         }
         changes.reorder_scratch = ranks;
     }
-
+}
+impl MountedBundle {
     pub(super) fn has_authored_reorder(&self) -> bool {
-        !self.control_changes.authored_ranks.is_empty()
+        !self.lifecycle.control_changes.authored_ranks.is_empty()
     }
 
     pub(super) fn authored_order_key(&self, index: usize) -> SmallVec<[usize; 8]> {
-        let ranks = &self.control_changes.authored_ranks;
+        let ranks = &self.lifecycle.control_changes.authored_ranks;
         let mut order: SmallVec<_> =
             std::iter::successors(Some(index), |&index| self.nodes[index].parent)
                 .map(|index| ranks.get(&index).copied().unwrap_or(index))
@@ -502,7 +497,7 @@ impl MountedBundle {
     /// Drains coalesced attachment and property changes in node ID order.
     pub fn take_delta(&mut self) -> MountDelta {
         let (spawned, removed, _) = self.take_control_membership();
-        let changes = &mut self.control_changes;
+        let changes = &mut self.lifecycle.control_changes;
         let (reordered, dirty_parents) = changes.structure.take(
             |node| {
                 (node == self.root || changes.nodes.contains_key(&node)) && !removed.contains(&node)

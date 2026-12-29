@@ -6225,7 +6225,62 @@ def check_editor_contracts(sources: Mapping[Path, str], errors: list[str]) -> No
         errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {name} must be owned by fret-core")
 
 
+def check_node_lifecycle(sources: Mapping[Path, str], errors: list[str]) -> None:
+    """Keep reload code on the same sidecar transitions as cold mounts."""
+    root = ROOT / "crates/fret-data/src/runtime/mount"
+    bypass = {
+        "remove_node_tables", "retain_node_tables", "remove_row_events", "add_row_events",
+        "unlink_nodes", "link_nodes", "remove_scoped_control", "retire_control_nodes",
+        "renew_row_events", "record_loop_reorder", "remove_nodes", "add_nodes",
+        "remove_node", "retire_node", "recycle_keyed_row", "clear_index", "clear_control_nodes",
+    }
+
+    def lifecycle_rule(reload: bool) -> RustSourceRule:
+        impl_end = method_end = -1
+        method = ""
+        destructured = False
+
+        def check(_path: Path, tokens: list[str], groups: dict[int, int], i: int) -> str | None:
+            nonlocal impl_end, method_end, method, destructured
+            token = tokens[i]
+            if reload and token in bypass and tokens[i + 1:i + 2] == ["("]:
+                return f"{token} bypasses NodeLifecycle"
+            if token == "impl" and tokens[i + 1:i + 3] == ["NodeLifecycle", "{"]:
+                impl_end = groups.get(i + 2, -1)
+            if i == method_end and not destructured:
+                return f"NodeLifecycle::{method} must destructure Self exhaustively"
+            if method_end < i < impl_end and token == "fn":
+                body = rust_decl_end(tokens, groups, i + 1, {"{", ";"})
+                if body in groups and "self" in tokens[i + 2:body]:
+                    method, method_end, destructured = tokens[i + 1], groups[body], False
+            if token != "NodeLifecycle" and not (token == "Self" and i < impl_end):
+                return None
+            if i + 1 not in groups or tokens[i + 1] != "{" or (i and tokens[i - 1] in {"struct", "impl"}):
+                return None
+            end = groups[i + 1]
+            if i < method_end and tokens[i - 1] == "let" and tokens[end + 1:end + 4] == ["=", "self", ";"]:
+                destructured = True
+            # A nested field pattern may have its own independent rest pattern.
+            j = i + 2
+            while j < end:
+                if tokens[j - 1] in {"{", ","} and tokens[j:j + 2] == [".", "."]:
+                    return "destructure NodeLifecycle exhaustively without .."
+                j = groups.get(j, j) + 1
+            return None
+
+        return check
+
+    for path, source in sources.items():
+        if not path.is_relative_to(root) or path.suffix != ".rs" or path.name == "tests.rs":
+            continue
+        rule = lifecycle_rule(path.is_relative_to(root / "reload"))
+        violations, _ = scan_production_rust_file(path, source, sources, rule)
+        for line, message in violations:
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{line}: {message}")
+
+
 def check_rust_sources(files: SourceFiles, errors: list[str]) -> None:
+    check_node_lifecycle(files.rust_sources(ROOT / "crates/fret-data/src/runtime/mount"), errors)
     check_editor_contracts({**files.rust_sources(ROOT / "crates"), **files.rust_sources(ROOT / "kits")}, errors)
     check_compiler_cst(files.rust_sources(ROOT / "crates/fret-compiler/src"), errors)
     errors.extend(check_gpu_debug_labels(ROOT, files))

@@ -530,10 +530,16 @@ fn reduced_motion(environment: Option<SurfaceEnvironment>) -> Option<bool> {
     environment.and_then(|environment| environment.reduced_motion)
 }
 
+// Row parameters leave together. Path subscriptions keep stable ordinals, so
+// their targets can also be unlinked in place without duplicating fan-out.
+struct RetiringEdges<'a> {
+    parameters: &'a mut FxHashMap<(usize, u16), Edges>,
+    subscription: Option<&'a Subscription>,
+    paths: &'a mut [Edges],
+}
+
 struct Link<'a> {
-    // During flat row retirement all readers of a row parameter leave together.
-    // Drop its live list directly instead of allocating a duplicate list to subtract.
-    retiring_parameters: Option<&'a mut FxHashMap<(usize, u16), Edges>>,
+    retiring: Option<RetiringEdges<'a>>,
     store: Option<&'a DataStore>,
     mount: &'a MountedBundle,
     tree: Option<&'a UiTree>,
@@ -562,9 +568,12 @@ impl Link<'_> {
             let scope = Some(index);
             let query = (offset + mount.nodes.len() + index) as Target;
             if let Some((tokens, units)) =
-                mount.queries.definition_inputs(mount, index, |frame, dag| {
-                    self.dag(dag, Some(frame), scope, query);
-                })
+                mount
+                    .lifecycle
+                    .queries
+                    .definition_inputs(mount, index, |frame, dag| {
+                        self.dag(dag, Some(frame), scope, query);
+                    })
             {
                 self.readers.add_units(units, query);
                 for address in tokens {
@@ -610,7 +619,14 @@ impl Link<'_> {
                     );
                 }
             }
-            for caller in mount.caller_styles.get(&index).into_iter().flatten() {
+            for caller in mount
+                .lifecycle
+                .structure
+                .caller_styles
+                .get(&index)
+                .into_iter()
+                .flatten()
+            {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
                 for record in &owner.records[caller.record..owner.records[caller.record].end] {
                     for binding in owner.refs(record) {
@@ -778,7 +794,13 @@ impl Link<'_> {
 
     fn path(&mut self, path: Option<PathId>, target: Target) {
         if let Some(path) = path {
-            push(self.readers.paths.entry(path).or_default(), target);
+            if let Some(retiring) = &mut self.retiring {
+                if let Some(index) = retiring.subscription.and_then(|s| s.index(path)) {
+                    retiring.paths[index].remove(target);
+                }
+            } else {
+                push(self.readers.paths.entry(path).or_default(), target);
+            }
         }
     }
 
@@ -1050,7 +1072,7 @@ impl Link<'_> {
     }
 
     fn pseudo(&mut self, node: usize, target: Target, projected: bool) {
-        for anchor in self.mount.attachments.watches(node) {
+        for anchor in self.mount.lifecycle.attachments.watches(node) {
             push(
                 self.readers
                     .pseudo
@@ -1277,9 +1299,9 @@ impl Link<'_> {
                         {
                             let key = (owner, source.a);
                             if frame == Some(owner)
-                                && let Some(retiring) = &mut self.retiring_parameters
+                                && let Some(retiring) = &mut self.retiring
                             {
-                                retiring.remove(&key);
+                                retiring.parameters.remove(&key);
                             } else {
                                 push(self.readers.parameters.entry(key).or_default(), target);
                             }
@@ -1604,7 +1626,7 @@ impl BranchInputs {
         virtual_rows: &mut BTreeSet<usize>,
     ) -> Self {
         let mut link = Link {
-            retiring_parameters: None,
+            retiring: None,
             mount,
             store: Some(store),
             tree: Some(tree),
@@ -1645,7 +1667,7 @@ impl BranchInputs {
         let samples = readers
             .layout
             .keys()
-            .map(|&node| (node, mount.queries.extents(node, tree)))
+            .map(|&node| (node, mount.lifecycle.queries.extents(node, tree)))
             .collect();
         let direction = Directions::new(tree, readers.direction.keys().copied());
         let locale = (!readers.locale.is_empty()).then(|| LocaleKey::sample(store));
@@ -1711,7 +1733,7 @@ impl BranchInputs {
         );
         if self.layout != layout {
             for (node, sample) in &mut self.samples {
-                let next = mount.queries.extents(*node, tree);
+                let next = mount.lifecycle.queries.extents(*node, tree);
                 if *sample != next {
                     *sample = next;
                     mark(&self.readers.layout[node]);
@@ -1747,7 +1769,7 @@ impl BranchInputs {
             mark(&self.readers.prompts);
         }
         if let Some(subscription) = subscription {
-            subscription.any_pending(|path| {
+            subscription.any_pending(store, |path| {
                 if let Some(readers) = self.readers.paths.get(&path) {
                     mark(readers);
                 }
@@ -1869,15 +1891,19 @@ struct Effects {
 impl Effects {
     fn new(mount: &MountedBundle, tree: &UiTree) -> Self {
         let mut effects = Self::default();
-        if !mount.portal_sites.is_empty() {
+        if !mount.lifecycle.structure.portal_sites.is_empty() {
             effects.portal_queue = OrderedBits::new(mount.nodes.len());
-            effects.portals.reserve(mount.portal_sites.len());
+            effects
+                .portals
+                .reserve(mount.lifecycle.structure.portal_sites.len());
         }
-        if !mount.focus_sites.is_empty() {
+        if !mount.lifecycle.structure.focus_sites.is_empty() {
             effects.focus_queue = OrderedBits::new(mount.nodes.len());
-            effects.focus.reserve(mount.focus_sites.len());
+            effects
+                .focus
+                .reserve(mount.lifecycle.structure.focus_sites.len());
         }
-        for &index in &mount.portal_sites {
+        for &index in &mount.lifecycle.structure.portal_sites {
             let site = &mount.nodes[index];
             if super::portal_binding::PLACEMENT_LENGTHS
                 .iter()
@@ -1906,10 +1932,10 @@ impl Effects {
                 .or_insert_with(|| (tree.input_seat_generation(seat), Edges::new(), Edges::new()));
             push(readers, index as u32);
         }
-        for &index in &mount.decorator_sites {
+        for &index in &mount.lifecycle.structure.decorator_sites {
             effects.track_attachment_handles(mount, index, &["@attach_to:", "@attach_to:target"]);
         }
-        for &index in &mount.focus_sites {
+        for &index in &mount.lifecycle.structure.focus_sites {
             let seat = mount.site_seat(index as usize);
             let (_, _, readers) = effects
                 .seat_inputs
@@ -2015,7 +2041,7 @@ impl Effects {
         }
         self.command_revision = tree.context_menu_publication_revision();
         if overflow {
-            for &index in &mount.portal_sites {
+            for &index in &mount.lifecycle.structure.portal_sites {
                 self.portal_queue.insert(index);
             }
         }
@@ -2048,9 +2074,15 @@ impl Effects {
             self.portals.push(index);
         }
         if !self.portals.is_empty() {
-            std::mem::swap(&mut mount.portal_sites, &mut self.portals);
+            std::mem::swap(
+                &mut mount.lifecycle.structure.portal_sites,
+                &mut self.portals,
+            );
             let result = mount.refresh_portals(tree, store);
-            std::mem::swap(&mut mount.portal_sites, &mut self.portals);
+            std::mem::swap(
+                &mut mount.lifecycle.structure.portal_sites,
+                &mut self.portals,
+            );
             if result.is_err() {
                 for &index in &self.portals {
                     self.portal_queue.insert(index);
@@ -2063,9 +2095,9 @@ impl Effects {
             self.focus.push(index as u32);
         }
         if !self.focus.is_empty() {
-            std::mem::swap(&mut mount.focus_sites, &mut self.focus);
+            std::mem::swap(&mut mount.lifecycle.structure.focus_sites, &mut self.focus);
             mount.observe_focus_requests(tree, store);
-            std::mem::swap(&mut mount.focus_sites, &mut self.focus);
+            std::mem::swap(&mut mount.lifecycle.structure.focus_sites, &mut self.focus);
             self.focus.clear();
         }
         Ok(())
@@ -2076,6 +2108,8 @@ pub(super) struct Invalidation {
     steps: Vec<ports::ValueStep>,
     slots: FxHashMap<ports::ProbeSlot, usize>,
     readers: Readers,
+    // Only mounts that patch keyed membership need a temporary dependency walk.
+    edge_scratch: Option<Box<Readers>>,
     path_readers: Vec<Edges>,
     subscription: Option<Subscription>,
     work: Work,
@@ -2128,7 +2162,7 @@ impl AdmissionInputs {
         projection: AdmissionProjection,
     ) -> Self {
         let mut link = Link {
-            retiring_parameters: None,
+            retiring: None,
             mount,
             store: None,
             tree: None,
@@ -2182,7 +2216,14 @@ impl AdmissionInputs {
                     link.motion_tokens(track, Some(prop.instance), scope, index, 0);
                 }
             }
-            for caller in mount.caller_styles.get(&index).into_iter().flatten() {
+            for caller in mount
+                .lifecycle
+                .structure
+                .caller_styles
+                .get(&index)
+                .into_iter()
+                .flatten()
+            {
                 let owner = &mount.rom.owners[&mount.instances[caller.instance].owner];
                 let records = &owner.records[caller.record..owner.records[caller.record].end];
                 let mut matched = false;
@@ -2377,8 +2418,7 @@ impl Invalidation {
         }
         if let Some(subscription) = &mut self.subscription {
             for &path in delta.paths.keys() {
-                let index = subscription.ensure_path(path);
-                if index == self.path_readers.len() {
+                if subscription.ensure_path(store, path) == Some(self.path_readers.len()) {
                     self.path_readers.push(Edges::new());
                 }
             }
@@ -2426,12 +2466,16 @@ impl Invalidation {
         retiring: bool,
     ) -> Readers {
         let mut link = Link {
-            retiring_parameters: retiring.then_some(&mut self.readers.parameters),
+            retiring: retiring.then_some(RetiringEdges {
+                parameters: &mut self.readers.parameters,
+                subscription: self.subscription.as_ref(),
+                paths: &mut self.path_readers,
+            }),
             mount,
             tree: Some(tree),
             store: None,
             slots: std::mem::take(&mut self.slots),
-            readers: Readers::default(),
+            readers: std::mem::take(self.edge_scratch.get_or_insert_with(Box::default).as_mut()),
             virtual_rows: Default::default(),
         };
         link.link_nodes(indices, self.steps.len(), &mut Default::default());
@@ -2439,13 +2483,13 @@ impl Invalidation {
         link.readers
     }
 
-    fn patch_edges(&mut self, delta: Readers, add: bool) {
+    fn patch_edges(&mut self, mut delta: Readers, add: bool) {
         fn patch_map<K: Eq + std::hash::Hash + Copy, T: Copy + Eq + std::hash::Hash>(
             live: &mut FxHashMap<K, EdgeSet<T>>,
-            delta: FxHashMap<K, EdgeSet<T>>,
+            delta: &mut FxHashMap<K, EdgeSet<T>>,
             add: bool,
         ) {
-            for (key, edges) in delta {
+            for (key, edges) in delta.drain() {
                 let entries = live.entry(key).or_default();
                 entries.patch(&edges, add);
                 if entries.is_empty() {
@@ -2454,7 +2498,7 @@ impl Invalidation {
             }
         }
         if let Some(subscription) = &self.subscription {
-            for (path, edges) in delta.paths {
+            for (path, edges) in delta.paths.drain() {
                 if let Some(i) = subscription.index(path) {
                     self.path_readers[i].patch(&edges, add);
                 }
@@ -2462,20 +2506,29 @@ impl Invalidation {
         }
         let live = &mut self.readers;
         if add {
-            live.keyed.targets.extend(delta.keyed.targets);
+            live.keyed.targets.extend(delta.keyed.targets.drain());
+        } else {
+            delta.keyed.targets.clear();
         }
-        for index in delta.direction_writers {
+        for index in delta.direction_writers.drain() {
             if add {
                 live.direction_writers.insert(index);
             } else {
                 live.direction_writers.remove(&index);
             }
         }
-        for (old, new) in live.units.iter_mut().zip(delta.units) {
-            old.patch(&new, add);
+        fn patch_list(live: &mut Edges, delta: &mut Edges, add: bool) {
+            live.patch(delta, add);
+            delta.values.clear();
+            if let Some(positions) = &mut delta.positions {
+                positions.clear();
+            }
         }
-        macro_rules! edges {($($name:ident),*)=>{$(live.$name.patch(&delta.$name,add);)*}}
-        macro_rules! maps {($($name:ident),*)=>{$(patch_map(&mut live.$name,delta.$name,add);)*}}
+        for (old, new) in live.units.iter_mut().zip(&mut delta.units) {
+            patch_list(old, new, add);
+        }
+        macro_rules! edges {($($name:ident),*)=>{$(patch_list(&mut live.$name,&mut delta.$name,add);)*}}
+        macro_rules! maps {($($name:ident),*)=>{$(patch_map(&mut live.$name,&mut delta.$name,add);)*}}
         edges!(
             env,
             contrast_preference,
@@ -2499,6 +2552,9 @@ impl Invalidation {
             editor_readers,
             parameters
         );
+        if let Some(scratch) = &mut self.edge_scratch {
+            **scratch = delta;
+        }
     }
 
     pub(super) fn theme_needs_projection_admission(&self, changed: &[Address]) -> bool {
@@ -2515,7 +2571,7 @@ impl Invalidation {
     pub(super) fn build(mount: &mut MountedBundle, tree: &UiTree, store: &mut DataStore) -> Self {
         let steps = mount.value_steps();
         let mut link = Link {
-            retiring_parameters: None,
+            retiring: None,
             mount,
             store: Some(store),
             tree: Some(tree),
@@ -2568,8 +2624,8 @@ impl Invalidation {
             .sandbox
             .is_some()
             .then(|| admission(AdmissionProjection::Sandbox));
-        let portal_projection =
-            (!mount.portal_sites.is_empty()).then(|| admission(AdmissionProjection::Portals));
+        let portal_projection = (!mount.lifecycle.structure.portal_sites.is_empty())
+            .then(|| admission(AdmissionProjection::Portals));
         let slots = link.slots;
         let mut readers = link.readers;
         readers.keyed.index_rows(mount, &steps);
@@ -2619,7 +2675,7 @@ impl Invalidation {
             work: Work {
                 values: OrderedBits::new(steps.len()),
                 nodes: OrderedBits::new(mount.nodes.len()),
-                queries: if mount.queries.has_subscribers() {
+                queries: if mount.lifecycle.queries.has_subscribers() {
                     OrderedBits::new(mount.nodes.len())
                 } else {
                     OrderedBits::default()
@@ -2630,6 +2686,7 @@ impl Invalidation {
             steps,
             slots,
             readers,
+            edge_scratch: None,
             path_readers,
             subscription,
             view: Self::view(mount, tree),
@@ -2766,6 +2823,7 @@ impl Invalidation {
 
     pub(super) fn inherit_scope_work(
         &mut self,
+        store: &mut DataStore,
         previous: Self,
         live_index: impl Fn(usize) -> Option<usize>,
         live_frame: impl Fn(usize) -> Option<usize>,
@@ -2827,7 +2885,7 @@ impl Invalidation {
             }
         }
         if let (Some(next), Some(old)) = (&self.subscription, &subscription) {
-            next.inherit_pending(old);
+            next.inherit_pending(store, old);
         }
     }
 
@@ -2863,22 +2921,26 @@ impl Invalidation {
             })
     }
 
-    pub(super) fn paths_changed(&self, mount: &MountedBundle) -> bool {
-        self.binding_paths_changed()
+    pub(super) fn paths_changed(&self, mount: &MountedBundle, store: &DataStore) -> bool {
+        self.binding_paths_changed(store)
             || mount
+                .lifecycle
+                .resources
                 .icon_inputs
                 .as_ref()
                 .is_some_and(|icons| icons.pending())
             || mount
+                .lifecycle
+                .resources
                 .texture_inputs
                 .as_ref()
-                .is_some_and(|textures| textures.pending())
+                .is_some_and(|textures| textures.pending(store))
     }
 
-    fn binding_paths_changed(&self) -> bool {
+    fn binding_paths_changed(&self, store: &DataStore) -> bool {
         self.subscription
             .as_ref()
-            .is_some_and(|subscription| subscription.any_pending(|_| true))
+            .is_some_and(|subscription| subscription.any_pending(store, |_| true))
     }
 
     pub(super) fn environment_changed(
@@ -2959,7 +3021,7 @@ impl Invalidation {
                     || self
                         .subscription
                         .as_ref()
-                        .is_some_and(|sub| sub.any_pending(includes))))
+                        .is_some_and(|sub| sub.any_pending(store, includes))))
             || inputs.environment
                 && (environment_without_preferences(environment)
                     != environment_without_preferences(self.view.0)
@@ -3011,7 +3073,7 @@ impl Invalidation {
             collect(path);
         }
         if let Some(subscription) = &self.subscription {
-            subscription.any_pending(|path| {
+            subscription.any_pending(store, |path| {
                 collect(path);
                 false
             });
@@ -3044,7 +3106,7 @@ impl Invalidation {
 
     pub(super) fn has_pending_values(&self, mount: &MountedBundle, store: &DataStore) -> bool {
         self.keyed_pending(store)
-            || self.paths_changed(mount)
+            || self.paths_changed(mount, store)
             || self
                 .locale
                 .is_some_and(|locale| locale != LocaleKey::sample(store))
@@ -3053,7 +3115,7 @@ impl Invalidation {
                 .any(|path| mount.reads_path(path))
     }
 
-    pub(super) fn inherit_pending(&mut self, previous: Self) {
+    pub(super) fn inherit_pending(&mut self, store: &mut DataStore, previous: Self) {
         // A presentation update retains value and node ordinals.
         debug_assert_eq!(self.steps.len(), previous.steps.len());
         self.work = previous.work;
@@ -3065,13 +3127,13 @@ impl Invalidation {
         self.material_revision = previous.material_revision;
         self.removals = previous.removals;
         if let (Some(next), Some(old)) = (&self.subscription, &previous.subscription) {
-            next.inherit_pending(old);
+            next.inherit_pending(store, old);
         }
     }
 
-    pub(super) fn clear_consumed_bundle_changes(&self) {
+    pub(super) fn clear_consumed_bundle_changes(&self, store: &DataStore) {
         if let Some(subscription) = &self.subscription {
-            subscription.drain(|_| {});
+            subscription.clear(store);
         }
     }
 
@@ -3083,7 +3145,7 @@ impl Invalidation {
         // A scope switched during this flush must be probed on the next one.
         self.theme_generation = mount.motion_generation;
         if let Some(subscription) = &self.subscription {
-            subscription.drain(|index| self.work.extend(&self.path_readers[index]));
+            subscription.drain(store, |index| self.work.extend(&self.path_readers[index]));
             // Phase B reads staged inputs directly. The subscription inbox is
             // shared with live mounts and only receives committed changes.
             if store.defers_publication_notifications() {
@@ -3095,10 +3157,10 @@ impl Invalidation {
                 }
             }
         }
-        if let Some(textures) = &mount.texture_inputs {
-            textures.collect(tree, |index| self.work.nodes.insert(index));
+        if let Some(textures) = &mount.lifecycle.resources.texture_inputs {
+            textures.collect(store, tree, |index| self.work.nodes.insert(index));
         }
-        if let Some(icons) = &mount.icon_inputs {
+        if let Some(icons) = &mount.lifecycle.resources.icon_inputs {
             icons.collect(tree, |index| self.work.nodes.insert(index));
         }
         let view = Self::view(mount, tree);
@@ -3274,10 +3336,10 @@ impl Invalidation {
 
     pub(super) fn input_seats_changed(&mut self, mount: &MountedBundle, tree: &UiTree) {
         self.effects = Effects::new(mount, tree);
-        for &index in &mount.portal_sites {
+        for &index in &mount.lifecycle.structure.portal_sites {
             self.effects.portal_queue.insert(index);
         }
-        for &index in &mount.focus_sites {
+        for &index in &mount.lifecycle.structure.focus_sites {
             self.effects.focus_queue.insert(index as usize);
         }
     }
@@ -3406,7 +3468,7 @@ impl Invalidation {
             self.collect(mount, store, tree);
             let next = Self::build(mount, tree, store);
             let previous = std::mem::replace(self, next);
-            self.inherit_pending(previous);
+            self.inherit_pending(store, previous);
             self.watch_state_attrs(tree);
         }
     }

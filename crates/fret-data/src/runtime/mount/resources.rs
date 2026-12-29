@@ -93,6 +93,12 @@ struct TextureBinding {
 }
 
 impl TextureInputs {
+    pub(in crate::runtime::mount) fn renew(&self, node: NodeId, occupant: fret_core::OccupantId) {
+        if let Some(binding) = self.work().bindings.get_mut(&node) {
+            binding.occupant = occupant;
+        }
+    }
+
     pub(super) fn new(
         mount: &MountedBundle,
         tree: &UiTree,
@@ -104,7 +110,7 @@ impl TextureInputs {
             owner: mount.binding_owner(),
             ..Default::default()
         };
-        for (&node, textures) in &mount.tables.published_textures {
+        for (&node, textures) in &mount.lifecycle.tables.published_textures {
             let binding_paths = textures.paths(&mount.pools.texture_paths, store);
             if let (Some(index), Some(occupant)) = (mount.node_index(node), tree.occupant_id(node))
                 && binding_paths.iter().any(Option::is_some)
@@ -148,15 +154,15 @@ impl TextureInputs {
         self.work().owner = Some(owner);
     }
 
-    pub(super) fn pending(&self) -> bool {
+    pub(super) fn pending(&self, store: &DataStore) -> bool {
         let work = self.work();
         self.changes
-            .any_pending(|path| work.readers.contains_key(&path))
+            .any_pending(store, |path| work.readers.contains_key(&path))
     }
 
-    pub(super) fn collect(&self, tree: &UiTree, mut visit: impl FnMut(usize)) {
+    pub(super) fn collect(&self, store: &DataStore, tree: &UiTree, mut visit: impl FnMut(usize)) {
         let work = self.work();
-        self.changes.drain_paths(|path| {
+        self.changes.drain_paths(store, |path| {
             work.readers
                 .get(&path)
                 .into_iter()
@@ -172,15 +178,16 @@ impl TextureInputs {
         self.work().readers.contains_key(&path)
     }
 
-    pub(super) fn inherit_pending(&self, previous: &Self) {
-        self.changes.inherit_pending(&previous.changes);
-        self.tree_changes.inherit_pending(&previous.tree_changes);
+    pub(super) fn inherit_pending(&self, store: &mut DataStore, previous: &Self) {
+        self.changes.inherit_pending(store, &previous.changes);
+        self.tree_changes
+            .inherit_pending(store, &previous.tree_changes);
         self.work()
             .pending
             .extend(previous.work().pending.iter().copied());
     }
 
-    fn update(&self, node: NodeId, binding: Option<TextureBinding>) {
+    fn update(&self, store: &DataStore, node: NodeId, binding: Option<TextureBinding>) {
         let mut work = self.work();
         let before = work
             .bindings
@@ -196,16 +203,16 @@ impl TextureInputs {
                 }
                 if readers.is_empty() {
                     entry.remove();
-                    self.changes.set_active(path, false);
-                    self.tree_changes.set_active(path, false);
+                    self.changes.set_active(store, path, false);
+                    self.tree_changes.set_active(store, path, false);
                 }
             }
         }
         for path in unique_paths(after).filter(|path| !before.contains(&Some(*path))) {
             let readers = work.readers.entry(path).or_default();
             if readers.is_empty() {
-                self.changes.set_active(path, true);
-                self.tree_changes.set_active(path, true);
+                self.changes.set_active(store, path, true);
+                self.tree_changes.set_active(store, path, true);
             }
             readers.push(node);
         }
@@ -227,7 +234,7 @@ impl TextureInputs {
             pending,
             ..
         } = &mut *work;
-        self.tree_changes.drain_paths(|path| {
+        self.tree_changes.drain_paths(store, |path| {
             pending.extend(readers.get(&path).into_iter().flatten().copied());
         });
         pending.retain(|node| {
@@ -507,7 +514,7 @@ impl MountedBundle {
         textures: NodeTextures,
     ) {
         let node = self.nodes[index].node;
-        if let Some(inputs) = &self.texture_inputs {
+        if let Some(inputs) = &self.lifecycle.resources.texture_inputs {
             let paths = textures.paths(&self.pools.texture_paths, store);
             let binding = tree
                 .occupant_id(node)
@@ -518,14 +525,17 @@ impl MountedBundle {
                     textures,
                     paths,
                 });
-            if binding.is_some() || self.tables.published_textures.contains_key(&node) {
-                inputs.update(node, binding);
+            if binding.is_some() || self.lifecycle.tables.published_textures.contains_key(&node) {
+                inputs.update(store, node, binding);
             }
         }
         if !textures.is_empty() {
-            self.tables.published_textures.insert(node, textures);
+            self.lifecycle
+                .tables
+                .published_textures
+                .insert(node, textures);
         } else {
-            self.tables.published_textures.remove(&node);
+            self.lifecycle.tables.published_textures.remove(&node);
         }
     }
 
@@ -535,7 +545,7 @@ impl MountedBundle {
         node: NodeId,
         name: &str,
     ) -> Option<&'a str> {
-        let textures = self.tables.published_textures.get(&node)?;
+        let textures = self.lifecycle.tables.published_textures.get(&node)?;
         let tag = self.tag(node)?;
         let name = super::style::property_key(tag, name);
         let sample = if name == "fallback-texture" {
@@ -553,13 +563,14 @@ impl MountedBundle {
 
     pub(crate) fn resource_status(&self, node: NodeId) -> Option<fret_core::ResourceStatus> {
         self.node_index(node)?;
-        if let Some(inputs) = &self.texture_inputs
+        if let Some(inputs) = &self.lifecycle.resources.texture_inputs
             && let Some(binding) = inputs.work().bindings.get(&node)
         {
             return Some(binding.textures.primary?.1.resolution.status());
         }
         Some(
-            self.tables
+            self.lifecycle
+                .tables
                 .published_textures
                 .get(&node)?
                 .primary?

@@ -687,6 +687,7 @@ impl MountedBundle {
         let prior = super::reload::PriorState::capture(current, reconcile, &self.virtual_adapters);
         self.prior_indices = Some(Arc::clone(&prior.indices));
         let settled_branches = current
+            .lifecycle
             .invalidation
             .as_ref()
             .map_or_else(BTreeMap::new, |dirty| {
@@ -840,31 +841,11 @@ impl<'a> Build<'a> {
         // Scoped builds link once, after their lexical context is joined to the live mount.
         if !self.scoped {
             mount.link_structure()?;
+        } else if self.entering.is_some() {
+            mount.rebuild_selector_schemas();
         }
-        let mut selectors = mount
-            .nodes
-            .iter()
-            .flat_map(|node| &node.props)
-            .filter(|prop| {
-                matches!(
-                    mount.bundle.string(prop.binding.name),
-                    Some("@theme:apply" | "key" | "open" | "visible" | "display")
-                )
-            })
-            .flat_map(|prop| {
-                prop.guards
-                    .iter()
-                    .map(|guard| (Some(guard.instance), guard.dag))
-                    .chain(std::iter::once((Some(prop.instance), prop.binding.dag)))
-            })
-            .collect();
-        let schemas = mount.walk_property_reads(&mut selectors).theme_schemas;
-        mount.extend_structural_theme_schemas(schemas);
-        for (index, node) in mount.nodes.iter_mut().enumerate() {
+        for node in mount.nodes.iter_mut() {
             node.features = super::dirty::Features::read(&node.props);
-            if node.features.has(super::dirty::Features::FOCUS_REQUEST) {
-                mount.focus_sites.push(index as u32);
-            }
         }
         mount.reindex_nodes();
         Ok(())
@@ -905,17 +886,10 @@ impl<'a> Build<'a> {
                 return Err(rom::INVALID.into());
             }
         }
-        self.mount.clear_staged_node_tables();
-        self.mount.attachments = Default::default();
+        self.mount.clear_staging();
         self.mount.nodes.clear();
-        self.mount.queries.clear_staged_extents();
         self.mount.instances.clear();
-        self.mount.decorator_sites.clear();
-        self.mount.portal_sites.clear();
-        self.mount.event_sites.clear();
-        self.mount.focus_sites.clear();
         self.mount.virtual_windows.clear();
-        self.mount.caller_styles.clear();
         self.mount.port_schedule = Default::default();
         {
             self.mount.virtual_budgets.clear();
@@ -2056,13 +2030,17 @@ impl<'a> Build<'a> {
                 .get(&callee)
                 .is_some_and(|owner| owner.children(0).any(|(_, r)| r.tag == rom::WRAPS))
         {
-            self.mount.event_sites.push(super::events::Site {
-                node: before,
-                frame: site.instance,
-                theme_parent: site.theme_parent,
-                body,
-                native: Some(callee),
-            });
+            self.mount
+                .lifecycle
+                .events
+                .event_sites
+                .push(super::events::Site {
+                    node: before,
+                    frame: site.instance,
+                    theme_parent: site.theme_parent,
+                    body,
+                    native: Some(callee),
+                });
         }
         if let Some(handle) = handle
             && let Some(node) = self.mount.nodes.get(before)
@@ -2312,7 +2290,7 @@ impl<'a> Build<'a> {
             .iter()
             .any(|prop| bundle.string(prop.binding.name) == Some("@portal:to"))
         {
-            self.mount.portal_sites.push(parent);
+            self.mount.lifecycle.structure.portal_sites.push(parent);
         }
         if props.iter().any(|prop| {
             matches!(
@@ -2320,20 +2298,28 @@ impl<'a> Build<'a> {
                 Some("@attach_to:" | "@attach_to:target")
             )
         }) {
-            self.mount.decorator_sites.push(parent);
+            self.mount.lifecycle.structure.decorator_sites.push(parent);
         }
         if let Some(body) = event_body {
-            self.mount.event_sites.push(super::events::Site {
-                node: parent,
-                frame: site.instance,
-                theme_parent: Some(parent),
-                body,
-                native: None,
-            });
+            self.mount
+                .lifecycle
+                .events
+                .event_sites
+                .push(super::events::Site {
+                    node: parent,
+                    frame: site.instance,
+                    theme_parent: Some(parent),
+                    body,
+                    native: None,
+                });
         }
         let wire = metadata.wire;
         if metadata.has_bindings() {
-            self.mount.attachments.sites.insert(parent, metadata);
+            self.mount
+                .lifecycle
+                .attachments
+                .sites
+                .insert(parent, metadata);
         }
         self.mount.nodes.push(Retained {
             wire,
@@ -2493,6 +2479,8 @@ impl<'a> Build<'a> {
             if record.tag == rom::OVERRIDE_PART {
                 for endpoint in endpoints {
                     self.mount
+                        .lifecycle
+                        .structure
                         .caller_styles
                         .entry(endpoint)
                         .or_default()
@@ -3523,7 +3511,31 @@ type AdmittedLoop = (
 );
 
 impl MountedBundle {
+    fn rebuild_selector_schemas(&mut self) {
+        let mut selectors = self
+            .nodes
+            .iter()
+            .flat_map(|node| &node.props)
+            .filter(|prop| {
+                matches!(
+                    self.bundle.string(prop.binding.name),
+                    Some("@theme:apply" | "key" | "open" | "visible" | "display")
+                )
+            })
+            .flat_map(|prop| {
+                prop.guards
+                    .iter()
+                    .map(|guard| (Some(guard.instance), guard.dag))
+                    .chain(std::iter::once((Some(prop.instance), prop.binding.dag)))
+            })
+            .collect();
+        let schemas = self.walk_property_reads(&mut selectors).theme_schemas;
+        self.structural_theme_schemas = schemas;
+    }
+
     pub(super) fn link_structure(&mut self) -> Result<(), BundleError> {
+        self.rebuild_selector_schemas();
+        self.structural_virtual_rows.clear();
         let branch_dags: Vec<_> = self
             .branches
             .iter()

@@ -218,6 +218,8 @@ impl Sites {
                 }
             }
             for caller in mount
+                .lifecycle
+                .structure
                 .caller_styles
                 .get(&usize::from(index))
                 .into_iter()
@@ -375,15 +377,15 @@ impl MountedBundle {
         store: &DataStore,
         options: BundleMountOptions<'_>,
     ) -> Option<PresentationReload> {
-        let dirty = self.invalidation.as_ref()?;
+        let dirty = self.lifecycle.invalidation.as_ref()?;
         if entry != self.entry.name
             || !self.same_mount_options(options)
             || !self.same_linkage(bundle)
             || !self.same_global_provenance(bundle)
             || dirty.keyed_pending(store)
-            || dirty.paths_changed(self)
+            || dirty.paths_changed(self, store)
             || self.has_structure && dirty.structure_inputs_changed(self, tree)
-            || !self.tables.pseudo_previews.is_empty()
+            || !self.lifecycle.tables.pseudo_previews.is_empty()
             || self.bus.externs.values().any(|external| {
                 store.privacy(external.path)
                     != Some(if external.contract.secret {
@@ -399,7 +401,7 @@ impl MountedBundle {
         let old = &self.bundle;
         let exclusive_rom = Arc::strong_count(&self.rom) == 1 && Arc::weak_count(&self.rom) == 0;
         let (expressions_changed, styles_changed, mut changed, ink_edits) = if let Some(reverse) =
-            &self.presentation_sites.reverse_ink_edit
+            &self.lifecycle.presentation_sites.reverse_ink_edit
             && reverse.previous.matches(bundle)
         {
             if reverse.edits.bases.is_some() && !self.mods.is_empty() {
@@ -442,7 +444,7 @@ impl MountedBundle {
             }
             let pools = pools::Pools::read(bundle, rom_view, options.schema_names, true).ok()?;
             for address in self.pools.changed_tokens(&pools)? {
-                if let Some(readers) = self.presentation_sites.tokens.get(&address) {
+                if let Some(readers) = self.lifecycle.presentation_sites.tokens.get(&address) {
                     changed.extend_from_slice(readers);
                 }
             }
@@ -469,7 +471,11 @@ impl MountedBundle {
             }
             for (index, (prior, next)) in before.iter().zip(after).enumerate() {
                 if prior != next
-                    && let Some(readers) = self.presentation_sites.metrics.get(&(index as u32))
+                    && let Some(readers) = self
+                        .lifecycle
+                        .presentation_sites
+                        .metrics
+                        .get(&(index as u32))
                 {
                     changed.extend_from_slice(readers);
                 }
@@ -481,12 +487,18 @@ impl MountedBundle {
             pools: pools.as_deref().unwrap_or(&self.pools),
         };
         let mut scratch = FrameScratchBytes::default();
-        let affected = self.presentation_sites.affected(
+        let affected = self.lifecycle.presentation_sites.affected(
             &changed,
             styles_changed,
             !self.choreography.is_empty(),
         )?;
-        let event_nodes: FxHashSet<_> = self.event_sites.iter().map(|site| site.node).collect();
+        let event_nodes: FxHashSet<_> = self
+            .lifecycle
+            .events
+            .event_sites
+            .iter()
+            .map(|site| site.node)
+            .collect();
         // Reject ineligible nodes before reserving the PreparedNode staging buffer.
         for &index in &affected {
             let index = usize::from(index);
@@ -504,7 +516,7 @@ impl MountedBundle {
                 || node.self_part.is_some()
                 || node.host_container
                 || node.material
-                || self.caller_styles.contains_key(&index)
+                || self.lifecycle.structure.caller_styles.contains_key(&index)
                 || event_nodes.contains(&index)
                 || (!self.mods.is_empty() && !node.parts.is_empty())
             {
@@ -570,7 +582,9 @@ impl MountedBundle {
         if resized && !self.mods.is_empty() {
             return None;
         }
-        self.presentation_sites.check_ink_templates(before, after)?;
+        self.lifecycle
+            .presentation_sites
+            .check_ink_templates(before, after)?;
         let mut edits = InkEdits {
             bases: resized.then_some([
                 u32::try_from(before.rgba.len()).ok()?,
@@ -852,11 +866,12 @@ impl MountedBundle {
         let static_ink_base = ink_edits.bases.map(|[_, next]| next);
         // The reverse of this exact image pair has the same changed DAGs. The weak
         // identity keeps the proof tied to the verified bytes without retaining them.
-        self.presentation_sites.reverse_ink_edit = reverse_dags.map(|dags| ReverseInkEdit {
-            previous: self.bundle.image_ref(),
-            edits: ink_edits.reverse(),
-            dags,
-        });
+        self.lifecycle.presentation_sites.reverse_ink_edit =
+            reverse_dags.map(|dags| ReverseInkEdit {
+                previous: self.bundle.image_ref(),
+                edits: ink_edits.reverse(),
+                dags,
+            });
         self.bundle = bundle;
         #[cfg(feature = "source")]
         self.refresh_node_sources(tree);
@@ -875,13 +890,13 @@ impl MountedBundle {
         self.publish_presentation_nodes(tree, store, nodes, preserve_entrances)?;
         self.publish_motion_faults(store);
         if relink {
-            let previous = self.invalidation.take();
+            let previous = self.lifecycle.invalidation.take();
             self.bind_invalidation(tree, store);
-            if let (Some(next), Some(previous)) = (&mut self.invalidation, previous) {
-                next.inherit_pending(previous);
+            if let (Some(next), Some(previous)) = (&mut self.lifecycle.invalidation, previous) {
+                next.inherit_pending(store, previous);
             }
         } else {
-            self.scroll_queries.invalidate_style_values();
+            self.lifecycle.scroll_queries.invalidate_style_values();
         }
         self.host_schema_pin = self.host_schema_pin.or(host_schema_pin);
         Ok(())

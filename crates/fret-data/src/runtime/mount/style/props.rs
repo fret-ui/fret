@@ -2275,7 +2275,7 @@ export component Main() {
         let wrapped = mount.named_node("wrapped").unwrap();
         let plain = mount.named_node("plain").unwrap();
         assert_eq!(mount.tag(wrapped), Some("data_table"));
-        assert!(mount.tables.scroll_reveals.contains_key(&wrapped));
+        assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&wrapped));
 
         let plain_style = tree.style(plain).unwrap();
         assert_eq!(plain_style.topology, Some(ContainerTopology::Grid));

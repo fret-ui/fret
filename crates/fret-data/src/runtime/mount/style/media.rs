@@ -211,6 +211,7 @@ impl MediaProjection {
                     self.inline_icon.name = Some(
                         input
                             .mount
+                            .lifecycle
                             .tables
                             .published_icons
                             .get(&node)

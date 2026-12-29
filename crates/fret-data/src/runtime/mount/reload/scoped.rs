@@ -10,10 +10,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::commit::{order_children, retire_subtree};
 use super::*;
 use crate::runtime::mount::{
-    Instance, LiveBinding, Retained,
+    AttachMode, Instance, LiveBinding, Retained,
     build::{Expansion, ScopeSelection},
     controls::StructureChanges,
-    dirty::Features,
     events::PreparedEvents,
     style::PropKey,
 };
@@ -362,16 +361,29 @@ impl MountedBundle {
         };
         let affected_node = |node| self.node_index(node).is_some_and(affected);
         if self
+            .lifecycle
             .queries
             .crosses_scope(affected, |host| self.node_index(host))
             || self
+                .lifecycle
                 .invalidation
                 .as_ref()
                 .is_some_and(|dirty| dirty.portal_dependencies().any(affected_node))
-            || self.decorator_sites.iter().copied().any(affected)
-            || self.decorators.iter().any(|attachment| {
-                affected_node(attachment.primary) || affected_node(attachment.decorator)
-            })
+            || self
+                .lifecycle
+                .structure
+                .decorator_sites
+                .iter()
+                .copied()
+                .any(affected)
+            || self
+                .lifecycle
+                .structure
+                .decorators
+                .iter()
+                .any(|attachment| {
+                    affected_node(attachment.primary) || affected_node(attachment.decorator)
+                })
             || selection.indices.iter().any(|&scope| {
                 let scope = &self.scopes[scope];
                 self.nearest_theme_index(scope.parent).is_some()
@@ -425,8 +437,8 @@ impl MountedBundle {
         if scopes.len() != roots().count()
             || roots().any(|scope| candidate.structure_reads_external_container(&scope.expansion))
             || !candidate.scoped_linkage()
-            || !candidate.portal_sites.is_empty()
-            || !candidate.decorator_sites.is_empty()
+            || !candidate.lifecycle.structure.portal_sites.is_empty()
+            || !candidate.lifecycle.structure.decorator_sites.is_empty()
             || candidate.nodes.iter().any(needs_full_projection)
         {
             return Ok(None);
@@ -495,11 +507,11 @@ impl MountedBundle {
         else {
             return Err(rom::INVALID.into());
         };
-        if let Some(mut dirty) = self.invalidation.take() {
+        if let Some(mut dirty) = self.lifecycle.invalidation.take() {
             dirty.collect(self, store, tree);
             dirty.collect_effects(self, tree);
-            self.queries.collect_matches(tree, &mut dirty);
-            self.invalidation = Some(dirty);
+            self.lifecycle.queries.collect_matches(tree, &mut dirty);
+            self.lifecycle.invalidation = Some(dirty);
         }
         plan.reverse_exits(self, tree);
         MountCommitPipeline::begin(self, tree, store);
@@ -538,39 +550,34 @@ impl MountedBundle {
         );
         let old_scope = |index: usize| scopes.old[index].unwrap_or(index);
         let next_scope = |index: usize| scopes.next[index];
-        let affected = |index: usize| nodes.old[index].is_none();
-        let previous_queries = self.queries.extract_scope(affected, |host| {
-            self.control_changes.node_index(host).is_some_and(affected)
-        });
-        self.queries.rebase(old_node);
-        for index in self
-            .portal_sites
-            .iter_mut()
-            .chain(&mut self.decorator_sites)
-        {
-            *index = old_node(*index);
-        }
+        let previous_queries = self.lifecycle.rebase_scope(&nodes.old);
         let mut structure = StructureChanges::default();
         let routes = MountCommitPipeline::preserve_routes(
             tree,
             store,
-            self.event_sites
+            self.lifecycle
+                .events
+                .event_sites
                 .iter()
                 .map(|site| self.nodes[site.node].node),
         );
         self.clear_event_routes(tree, store);
-        let mut previous_events = self.event_scope.take();
+        let mut previous_events = self.lifecycle.events.event_scope.take();
         let mut orders = FxHashMap::<NodeId, (Vec<NodeId>, Vec<NodeId>)>::default();
         let ids = MountCommitPipeline::bind(self, &mut candidate, &plan, &staging, tree, anchors)?;
+        let saved: FxHashSet<_> = ids.values().copied().collect();
         let mut reopened_motion = BTreeMap::new();
-        self.row_exits.retain_mut(|exit| {
+        let mut exits = std::mem::take(&mut self.row_exits);
+        exits.retain_mut(|exit| {
             if plan.reopened_roots.contains(&exit.root) {
                 reopened_motion.append(&mut exit.motion);
+                self.retire_exit_nodes(tree, store, exit, &saved);
                 false
             } else {
                 true
             }
         });
+        self.row_exits = exits;
         MountCommitPipeline::restore_projections(
             self,
             &mut candidate,
@@ -586,8 +593,9 @@ impl MountedBundle {
             &mut self.lower_faults,
             Some(&nodes.next),
         )?;
-        self.queries.merge_scope(candidate.queries);
-        let saved: FxHashSet<_> = ids.values().copied().collect();
+        self.lifecycle
+            .queries
+            .merge_scope(candidate.lifecycle.queries);
         let removed: FxHashSet<_> = edits
             .iter()
             .flat_map(|edit| edit.old.nodes.clone())
@@ -605,6 +613,7 @@ impl MountedBundle {
                 (previous, Vec::new())
             });
         };
+        let mut modes = SmallVec::<[AttachMode; 32]>::new();
         for (index, node) in candidate.nodes.indexed() {
             let parent = node.parent.map_or_else(
                 || scoped.parent(self, index),
@@ -612,6 +621,11 @@ impl MountedBundle {
             );
             let previous =
                 plan.previous[index].and_then(|prior| tree.parent(self.nodes[prior].node));
+            modes.push(AttachMode::reconcile(
+                previous,
+                parent,
+                plan.reopening.contains_key(&index),
+            ));
             structure.record_parent(node.node, previous, Some(parent));
             record_order(tree, parent);
             if tree.parent(node.node) != Some(parent) {
@@ -628,14 +642,17 @@ impl MountedBundle {
         MountCommitPipeline::controls(
             self,
             tree,
+            store,
             structure,
             plan.retiring_host_attachments,
-            pipeline::ControlUpdate::Scoped { removed: &removed },
+            pipeline::ControlUpdate::Scoped {
+                removed: &removed,
+                closing: &plan.closing,
+            },
         );
         for root in plan.retiring_roots {
             retire_subtree(tree, store, root);
         }
-        self.remove_node_tables(removed.iter().copied(), tree);
         self.exit_removals.extend(plan.exit_removals);
         let old_by_id: FxHashMap<_, _> = edits
             .iter()
@@ -653,7 +670,7 @@ impl MountedBundle {
             if exit.start(tree, false) {
                 self.row_exits.push(exit);
             } else {
-                retire_subtree(tree, store, exit.root);
+                self.finish_exit(tree, store, &exit);
             }
         }
 
@@ -720,40 +737,35 @@ impl MountedBundle {
                 read.scope = read.scope.map(old_scope);
             }
         }
-        self.event_sites.retain_mut(|site| {
-            let Some(node) = nodes.old[site.node] else {
-                return false;
-            };
-            site.node = node;
-            site.frame = old_frame(site.frame);
-            site.theme_parent = site.theme_parent.map(old_node);
-            true
-        });
-        self.event_sites
-            .extend(candidate.event_sites.into_iter().map(|mut site| {
-                site.frame = next_frame(site.frame);
-                site.theme_parent = site.theme_parent.map(next_node);
-                site.node = next_node(site.node);
-                site
-            }));
-        self.caller_styles = std::mem::take(&mut self.caller_styles)
-            .into_iter()
-            .filter_map(|(index, mut styles)| {
-                let index = nodes.old[index]?;
-                for caller in &mut styles {
-                    caller.instance = old_frame(caller.instance);
-                    caller.theme_parent = caller.theme_parent.map(old_node);
-                }
-                Some((index, styles))
-            })
-            .collect();
-        for (index, mut styles) in candidate.caller_styles {
+        self.lifecycle.events.merge_scope(
+            candidate.lifecycle.events,
+            &nodes.old,
+            &nodes.next,
+            &frames.old,
+            &frames.next,
+        );
+        self.lifecycle.structure.caller_styles =
+            std::mem::take(&mut self.lifecycle.structure.caller_styles)
+                .into_iter()
+                .filter_map(|(index, mut styles)| {
+                    let index = nodes.old[index]?;
+                    for caller in &mut styles {
+                        caller.instance = old_frame(caller.instance);
+                        caller.theme_parent = caller.theme_parent.map(old_node);
+                    }
+                    Some((index, styles))
+                })
+                .collect();
+        for (index, mut styles) in candidate.lifecycle.structure.caller_styles {
             let parent = self.node_index(scoped.parent(self, index)).map(old_node);
             for caller in &mut styles {
                 caller.instance = next_frame(caller.instance);
                 caller.theme_parent = caller.theme_parent.map(next_node).or(parent);
             }
-            self.caller_styles.insert(next_node(index), styles);
+            self.lifecycle
+                .structure
+                .caller_styles
+                .insert(next_node(index), styles);
         }
         let mut offsets = Vec::with_capacity(edits.len() + 1);
         let mut offset = [0; 5];
@@ -802,9 +814,10 @@ impl MountedBundle {
         });
         merge_ranges(&mut self.scopes, candidate.scopes, edits, |e| &e.scopes);
         self.reindex_nodes();
-        MountCommitPipeline::structure(self, tree, nodes.next.iter().copied());
-        self.focus_sites.clear();
-        for (index, node) in self.nodes.indexed() {
+        for (&index, mode) in nodes.next.iter().zip(modes) {
+            self.attach_node(tree, store, index, mode);
+        }
+        for node in self.nodes.iter() {
             if let Some((_, ordered)) = orders.get_mut(
                 &node
                     .parent
@@ -812,12 +825,9 @@ impl MountedBundle {
             ) {
                 ordered.push(node.node);
             }
-            if node.features.has(Features::FOCUS_REQUEST) {
-                self.focus_sites.push(index as u32);
-            }
         }
         for (parent, (original, ordered)) in orders {
-            self.control_changes.structure.record_order(
+            self.lifecycle.control_changes.structure.record_order(
                 parent,
                 original.iter().copied(),
                 ordered.iter().copied(),
@@ -844,7 +854,6 @@ impl MountedBundle {
         self.structure_environment = candidate.structure_environment;
         self.structure_direction = candidate.structure_direction;
         self.structure_generation = self.structure_generation.wrapping_add(1);
-        self.extend_structural_theme_schemas(candidate.structural_theme_schemas);
         MountCommitPipeline::publish(
             self,
             tree,

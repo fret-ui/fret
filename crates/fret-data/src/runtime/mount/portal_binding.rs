@@ -210,7 +210,7 @@ impl MountedBundle {
         scope: impl Fn(usize) -> PortalScope,
         keeps_host_opening: impl Fn(usize) -> bool,
     ) -> Result<(), BundleError> {
-        for &index in &self.portal_sites {
+        for &index in &self.lifecycle.structure.portal_sites {
             let targets = self.portal_targets(index, staging, store)?;
             let portal = scope(index);
             let opens = staging.layer_surface(self.nodes[index].node).is_some()
@@ -246,7 +246,7 @@ impl MountedBundle {
     }
 
     pub(super) fn foreign_portal_opening(&self, node: NodeId, tree: &UiTree) -> bool {
-        let owned = self.tables.portal_bindings.get(&node);
+        let owned = self.lifecycle.tables.portal_bindings.get(&node);
         tree.layer_surface(node).is_some()
             && !matches!(owned, Some(PortalBinding::Open { opening, .. })
                 if tree.retained_opening_id(node) == Some(*opening))
@@ -257,9 +257,15 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        let portals = self.portal_sites.iter().copied().collect::<BTreeSet<_>>();
+        let portals = self
+            .lifecycle
+            .structure
+            .portal_sites
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>();
         let mut dependencies = overlay::Dependencies::new();
-        for &index in &self.portal_sites {
+        for &index in &self.lifecycle.structure.portal_sites {
             let targets = self.portal_targets(index, tree, store)?;
             let upstream = dependencies.entry(index).or_default();
             for target in targets.host.into_iter().chain(targets.anchor) {
@@ -280,7 +286,7 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &DataStore,
     ) -> Result<(), BundleError> {
-        for &index in &self.portal_sites {
+        for &index in &self.lifecycle.structure.portal_sites {
             let node = &self.nodes[index];
             let id = node.node;
             if tree.kind(id).is_none() || tree.is_exiting_snapshot(id) || node.exiting {
@@ -307,14 +313,14 @@ impl MountedBundle {
             );
             if controller.is_some() {
                 if let Some(PortalBinding::Open { opening, .. }) =
-                    self.tables.portal_bindings.get(&id)
+                    self.lifecycle.tables.portal_bindings.get(&id)
                 {
                     let _ = tree.close_presentation(*opening);
                 }
                 if tree.layer_surface(id).is_none() {
                     tree.park_layer(id).map_err(tree_error)?;
                 }
-                let state = self.tables.portal_bindings.entry(id).or_default();
+                let state = self.lifecycle.tables.portal_bindings.entry(id).or_default();
                 if state.controlled_placement() != placement {
                     self.changed_properties.insert(id);
                 }
@@ -330,16 +336,16 @@ impl MountedBundle {
             }
             if self.controlled_portal_placement(id).is_some() {
                 self.changed_properties.insert(id);
-                self.tables.portal_bindings.remove(&id);
+                self.lifecycle.tables.portal_bindings.remove(&id);
             }
             if self.foreign_portal_opening(id, tree) {
                 continue;
             }
             let authored_open = self.portal_bool(index, "open", tree, store).unwrap_or(true);
-            self.tables.modal_barriers.remove(&id);
+            self.lifecycle.tables.modal_barriers.remove(&id);
             if !node.visible || !authored_open {
                 if let Some(PortalBinding::Open { opening, .. }) =
-                    self.tables.portal_bindings.get(&id)
+                    self.lifecycle.tables.portal_bindings.get(&id)
                     && tree.opening_id(id) == Some(*opening)
                 {
                     if node.visible
@@ -348,14 +354,14 @@ impl MountedBundle {
                             .is_some_and(|spec| is_modal_barrier(tree, id, spec))
                         && has_exiting_content(tree, id)
                     {
-                        self.tables.modal_barriers.insert(id, *opening);
+                        self.lifecycle.tables.modal_barriers.insert(id, *opening);
                         continue;
                     }
                     let _ = tree.retire_presentation(*opening);
                     continue;
                 }
                 tree.park_layer(id).map_err(tree_error)?;
-                self.tables.portal_bindings.insert(
+                self.lifecycle.tables.portal_bindings.insert(
                     id,
                     if authored_open {
                         PortalBinding::Parked
@@ -365,13 +371,14 @@ impl MountedBundle {
                 );
                 continue;
             }
-            let prior = self.tables.portal_bindings.get(&id);
+            let prior = self.lifecycle.tables.portal_bindings.get(&id);
             let owned = match prior {
                 Some(PortalBinding::SeatRetired) => continue,
                 Some(PortalBinding::Open { opening, policy }) => {
                     if stamp != Some(policy.seat.stamp()) {
                         tree.park_layer(id).map_err(tree_error)?;
-                        self.tables
+                        self.lifecycle
+                            .tables
                             .portal_bindings
                             .insert(id, PortalBinding::SeatRetired);
                         continue;
@@ -382,7 +389,8 @@ impl MountedBundle {
             };
             let Some(policy) = policy else {
                 tree.park_layer(id).map_err(tree_error)?;
-                self.tables
+                self.lifecycle
+                    .tables
                     .portal_bindings
                     .insert(id, PortalBinding::Parked);
                 continue;
@@ -450,7 +458,7 @@ impl MountedBundle {
                 tree.open_presentation(request)
                     .map_err(sandbox_interaction_error)?
             };
-            match self.tables.portal_bindings.entry(id).or_default() {
+            match self.lifecycle.tables.portal_bindings.entry(id).or_default() {
                 PortalBinding::Open {
                     opening: recorded,
                     policy: previous,
@@ -471,7 +479,8 @@ impl MountedBundle {
 
     /// Explicit placement fields for a controller-owned portal root.
     pub fn controlled_portal_placement(&self, node: NodeId) -> Option<AnchorPlacementOverrides> {
-        self.tables
+        self.lifecycle
+            .tables
             .portal_bindings
             .get(&node)?
             .controlled_placement()
@@ -487,7 +496,8 @@ impl MountedBundle {
     ) -> Result<(), BundleError> {
         let node = &self.nodes[index];
         let id = node.node;
-        let Some(PortalBinding::Open { opening, policy }) = self.tables.portal_bindings.get(&id)
+        let Some(PortalBinding::Open { opening, policy }) =
+            self.lifecycle.tables.portal_bindings.get(&id)
         else {
             return Ok(());
         };
@@ -521,7 +531,7 @@ impl MountedBundle {
             }
             let reopened = tree.reopen_presentation(opening).map_err(tree_error)?;
             if let Some(PortalBinding::Open { opening, .. }) =
-                self.tables.portal_bindings.get_mut(&id)
+                self.lifecycle.tables.portal_bindings.get_mut(&id)
             {
                 *opening = reopened;
             }
@@ -530,7 +540,11 @@ impl MountedBundle {
     }
 
     pub(super) fn cancel_portal_exit(&mut self, tree: &mut UiTree, node: NodeId) {
-        PortalBinding::cancel_exit(self.tables.portal_bindings.get_mut(&node), tree, node);
+        PortalBinding::cancel_exit(
+            self.lifecycle.tables.portal_bindings.get_mut(&node),
+            tree,
+            node,
+        );
     }
 
     fn live_portal_seat_stamp(&self, tree: &UiTree, index: usize) -> Option<SeatStamp> {
@@ -823,7 +837,8 @@ impl MountedBundle {
                 continue;
             };
             let part = &self.nodes[index];
-            if part.instance != portal.instance || self.tables.portal_bindings.contains_key(&child)
+            if part.instance != portal.instance
+                || self.lifecycle.tables.portal_bindings.contains_key(&child)
             {
                 continue;
             }
@@ -913,7 +928,8 @@ impl MountedBundle {
     }
 
     pub(super) fn has_portal_exit(&self, tree: &UiTree) -> bool {
-        self.tables
+        self.lifecycle
+            .tables
             .portal_bindings
             .keys()
             .any(|&id| tree.pseudo_state(id).contains(PseudoState::EXITING))
@@ -1042,12 +1058,12 @@ fn has_exiting_content(tree: &UiTree, id: NodeId) -> bool {
 
 impl MountedBundle {
     pub(super) fn is_open_modal_barrier(&self, tree: &UiTree, id: NodeId) -> bool {
-        matches!(self.tables.portal_bindings.get(&id), Some(PortalBinding::Open { policy, .. })
+        matches!(self.lifecycle.tables.portal_bindings.get(&id), Some(PortalBinding::Open { policy, .. })
             if is_modal_barrier(tree, id, policy))
     }
 
     pub(super) fn settle_modal_barriers(&mut self, tree: &mut UiTree) {
-        self.tables.modal_barriers.retain(|&id, opening| {
+        self.lifecycle.tables.modal_barriers.retain(|&id, opening| {
             if tree.opening_id(id) != Some(*opening) {
                 return false;
             }

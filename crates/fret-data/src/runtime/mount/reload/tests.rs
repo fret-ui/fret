@@ -166,7 +166,7 @@ export component Main() {
         assert_eq!(mount.part(target), Some("trigger"));
         assert!(store.bundle_route_fingerprints(tree.id(), target).is_some());
         assert_eq!(
-            mount.tables.focus_observations.get(&target),
+            mount.lifecycle.tables.focus_observations.get(&target),
             Some(&UiValue::I64(0))
         );
         tree.layout(fret_core::layout::LayoutPass::new(
@@ -179,7 +179,13 @@ export component Main() {
         assert!(store.set(shown, false.into()));
         mount.flush(&mut tree, &mut store).unwrap();
         assert!(store.bundle_route_fingerprints(tree.id(), target).is_none());
-        assert!(!mount.tables.focus_observations.contains_key(&target));
+        assert!(
+            !mount
+                .lifecycle
+                .tables
+                .focus_observations
+                .contains_key(&target)
+        );
     }
 }
 
@@ -475,7 +481,11 @@ export component Main() { col &panel {
         assert_eq!(mount.structure_direction, Direction::Rtl, "{mode}");
         let target = mount.named_node("target").unwrap();
         assert!(
-            mount.tables.focus_observations.contains_key(&target),
+            mount
+                .lifecycle
+                .tables
+                .focus_observations
+                .contains_key(&target),
             "{mode}"
         );
         assert_eq!(
@@ -492,7 +502,7 @@ export component Main() { col &panel {
             "{mode}"
         );
         let drag = mount.named_node("drag").unwrap();
-        assert!(mount.tables.drag.contains_key(&drag));
+        assert!(mount.lifecycle.tables.drag.contains_key(&drag));
         let slot = mount.named_node("tools").unwrap();
         let exiting = tree.spawn(NodeKind::Box, Default::default());
         let empty = mount.named_node("empty").unwrap();
@@ -508,7 +518,7 @@ export component Main() { col &panel {
         );
         assert_eq!(attachments, BTreeSet::from([slot]));
         change(&mut mount, &mut tree, &mut store, false);
-        assert!(!mount.tables.drag.contains_key(&drag));
+        assert!(!mount.lifecycle.tables.drag.contains_key(&drag));
         assert!(tree.kind(exiting).is_none());
         assert!(!mount.exit_removals.contains(&exiting));
         let removed = mount.take_control_membership().2;
@@ -625,7 +635,7 @@ export component Main() {
     let kept = mount.named_node("kept").unwrap();
     let outgoing = mount.named_node("outgoing").unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([200.0, 100.0])));
-    assert_eq!(mount.tables.scroll_reveals.len(), 2);
+    assert_eq!(mount.lifecycle.tables.scroll_reveals.len(), 2);
 
     assert!(store.set(shown, false.into()));
     let prepared = mount
@@ -646,8 +656,14 @@ export component Main() {
         .publish_reconciliation(*prepared, &mut tree, &mut store)
         .unwrap();
     assert!(tree.is_exiting_snapshot(outgoing));
-    assert!(!mount.tables.scroll_reveals.contains_key(&outgoing));
-    assert!(mount.tables.scroll_reveals.contains_key(&kept));
+    assert!(
+        !mount
+            .lifecycle
+            .tables
+            .scroll_reveals
+            .contains_key(&outgoing)
+    );
+    assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&kept));
 }
 
 #[test]
@@ -832,7 +848,7 @@ export component Main() {
         let occupant = tree.occupant_id(outgoing).unwrap();
 
         // Seed the projections whose authored features require different node kinds.
-        let tables = &mut mount.tables;
+        let tables = &mut mount.lifecycle.tables;
         tables.control_properties.entry(outgoing).or_default();
         tables.preview_properties.entry(outgoing).or_default();
         tables.published_textures.entry(outgoing).or_default();
@@ -876,16 +892,16 @@ export component Main() {
 
         assert_eq!(mount.named_node("kept"), Some(kept));
         assert!(tree.kind(outgoing).is_none());
-        let leaked: Vec<_> = mount.tables.entries_for(outgoing).collect();
+        let leaked: Vec<_> = mount.lifecycle.tables.entries_for(outgoing).collect();
         assert!(leaked.is_empty(), "force={force}, leaked={leaked:?}");
         assert!(!mount.changed_properties.contains(&outgoing));
         assert!(!mount.changed_parts.contains(&outgoing));
         assert!(!mount.reset_sessions.contains(&outgoing));
-        assert!(mount.tables.properties.contains_key(&kept));
-        assert!(mount.tables.scroll_reveals.contains_key(&kept));
-        assert!(mount.tables.transition_values.contains_key(&kept));
+        assert!(mount.lifecycle.tables.properties.contains_key(&kept));
+        assert!(mount.lifecycle.tables.scroll_reveals.contains_key(&kept));
+        assert!(mount.lifecycle.tables.transition_values.contains_key(&kept));
         assert_eq!(
-            mount.tables.focus_observations.get(&kept),
+            mount.lifecycle.tables.focus_observations.get(&kept),
             Some(&9_i64.into())
         );
     }
@@ -1665,7 +1681,7 @@ export component Main() {
             .unwrap();
         assert!(matches!(plan.payload, ReloadPayload::KeyedLoops(_)));
         let events = if disable_events {
-            mount.event_scope.take()
+            mount.lifecycle.events.event_scope.take()
         } else {
             tree.reorder_children(parent, &[before[1], before[0]])
                 .unwrap();
@@ -1679,12 +1695,12 @@ export component Main() {
         );
         assert_eq!(tree.children(parent), expected);
         assert_eq!(mount.structure_generation(), generation);
-        assert!(mount.scopes[0].keyed.is_some() && mount.invalidation.is_some());
+        assert!(mount.scopes[0].keyed.is_some() && mount.lifecycle.invalidation.is_some());
         assert_eq!(mount.nodes.live_len(), 3);
         assert_eq!(mount.instances.live_len(), 3);
         assert!(mount.take_delta().removed.is_empty());
         if disable_events {
-            mount.event_scope = events;
+            mount.lifecycle.events.event_scope = events;
         } else {
             tree.reorder_children(parent, &before).unwrap();
         }
@@ -1731,4 +1747,63 @@ export component Main() {
     assert_eq!(children[0], host);
     assert_eq!(children[2], footer);
     assert_eq!(tree.text_content(children[1]).unwrap().as_str(), "7");
+}
+
+#[test]
+fn warmed_keyed_permutation_and_retirement_publish_without_allocating() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: List<Int>
+extern readonly faded: Bool
+skin Card { bg: #123456
+    when .hover { bg: #234567 } }
+export component Main() {
+    col &list { for row in rows key row { frame(skin: Card, w: 10px, opacity: faded ? 0.5 : 1.0) } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    let faded = store.path("faded");
+    assert!(store.set(faded, false.into()));
+    let list =
+        |items: &[i64]| UiValue::from(items.iter().copied().map(UiValue::I64).collect::<Vec<_>>());
+    assert!(store.set(rows, list(&[1, 2, 3, 4])));
+    let mut mount = bundle
+        .mount(
+            "Main",
+            &mut tree,
+            &mut store,
+            BundleMountOptions::default().with_extern_paths(&[rows, faded]),
+        )
+        .unwrap();
+    let parent = mount.named_node("list").unwrap();
+    let _ = mount.take_delta();
+    for round in 0..6 {
+        for items in [&[4, 3, 2, 1][..], &[4, 3], &[1, 2, 3, 4]] {
+            assert!(store.set(rows, list(items)));
+            let prepared = mount
+                .prepare_structure(
+                    &mut tree,
+                    &mut store,
+                    None,
+                    None,
+                    BundleReconcile::default(),
+                )
+                .unwrap()
+                .unwrap();
+            assert!(matches!(prepared.payload, ReloadPayload::KeyedLoops(_)));
+            let measured = allocation_counter::measure(|| {
+                mount
+                    .publish_reconciliation(*prepared, &mut tree, &mut store)
+                    .unwrap();
+            });
+            assert_eq!(tree.children(parent).len(), items.len());
+            let delta = mount.take_delta();
+            if round >= 2 && items[0] == 4 {
+                assert_eq!(delta.removed.len(), 4 - items.len());
+                assert_eq!(measured.bytes_total, 0, "{items:?} {measured:?}");
+            }
+        }
+    }
 }

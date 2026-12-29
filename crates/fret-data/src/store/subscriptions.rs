@@ -4,7 +4,6 @@ use super::*;
 use fret_core::TextValueOrigin;
 
 struct TextOrigins<'a> {
-    lenses: &'a FxHashMap<PathId, ValueLens>,
     writes: &'a FxHashMap<PathId, (u64, TransactionId)>,
     batch: Option<&'a PublicationBatch>,
 }
@@ -17,7 +16,7 @@ impl TextOrigins<'_> {
         node: NodeId,
         path: PathId,
     ) -> Option<TextValueOrigin> {
-        let revision = DataStore::text_binding_revision(state, self.lenses, path, None)?;
+        let revision = DataStore::text_binding_revision(state, path, None)?;
         let mut origin = TextValueOrigin::new(path, revision);
         if let Some(generation) = tree.text_value_binding_generation(node) {
             origin = origin.with_binding_generation(generation);
@@ -64,12 +63,14 @@ impl DataStore {
     // revision even when its host writer reports the enclosing list's revision.
     pub(super) fn text_binding_revision(
         state: &StoreState,
-        lenses: &FxHashMap<PathId, ValueLens>,
         path: PathId,
         writer_revision: Option<u64>,
     ) -> Option<u64> {
-        let base = lenses.get(&path).map_or(path, |lens| lens.base);
-        if !state.projections.contains_key(&base) && writer_revision.is_some() {
+        let mut base = path;
+        while let Some(fields) = state.fields(base) {
+            base = fields.base;
+        }
+        if state.row(base).is_none() && writer_revision.is_some() {
             return writer_revision;
         }
         Some(state.paths.get(state.interner.index(base)?)?.revision)
@@ -82,7 +83,6 @@ impl DataStore {
     ) -> Option<TextValueOrigin> {
         let path = tree.text_value_binding(node)?.path;
         TextOrigins {
-            lenses: &self.value_lenses,
             writes: &self.settled_text_writes,
             batch: self.batch.as_ref(),
         }
@@ -92,6 +92,7 @@ impl DataStore {
 
 new_key_type! { pub(super) struct BindingId; }
 type BindingInput<E = BindingExpr> = (SmolStr, E, Option<UiValue>);
+pub(super) type BindingTrees = FxHashMap<PathId, SmallVec<[TreeId; 1]>>;
 type Readers = SmallVec<[(BindingId, usize); 2]>;
 
 data_records! {
@@ -118,7 +119,6 @@ data_records! {
     }
     [Default] pub(super) struct Subscriptions {
         pub(super) paths: FxHashMap<PathId, Readers>, pub(super) bindings: SlotMap<BindingId, Binding>, pub(super) work: FxHashMap<MountToken, Vec<BindingId>>,
-        pub(super) focus_requests: FxHashMap<NodeId, crate::patch::FocusRequest>,
     }
 
 }
@@ -184,17 +184,17 @@ impl FlushStats {
 impl TreeSubscriptions {
     accessors! {
         fn new(tree: &UiTree) -> Self = Self { nodes: SparseSecondaryMap::new(), subs: Subscriptions::default(), removed: tree.removal_cursor() };
-        pub(super) fn unsubscribe(&mut self, node: NodeId) -> () = {
-            if let Some(links) = self.nodes.remove(node) { self.subs.remove_node_bindings(node, links); }
+        pub(super) fn unsubscribe(&mut self, index: &mut BindingTrees, tree: TreeId, node: NodeId) -> () = {
+            if let Some(links) = self.nodes.remove(node) { self.subs.remove_node_bindings(index, tree, links); }
         };
-        pub(super) fn prune(&mut self, tree: &UiTree) -> () = {
+        pub(super) fn prune(&mut self, index: &mut BindingTrees, tree: &UiTree) -> () = {
             match tree.drain_removals(&mut self.removed) {
                 Ok(removed) => for node in removed {
-                    if let Some(links) = self.nodes.remove(node) { self.subs.remove_node_bindings(node, links); }
+                    if let Some(links) = self.nodes.remove(node) { self.subs.remove_node_bindings(index, tree.id(), links); }
                 },
                 Err(_) => self.nodes.retain(|node, links| {
                     let live = tree.kind(node).is_some();
-                    if !live { self.subs.remove_node_bindings(node, mem::take(links)); }
+                    if !live { self.subs.remove_node_bindings(index, tree.id(), mem::take(links)); }
                     live
                 }),
             }
@@ -231,7 +231,7 @@ impl Subscriptions {
                 binding.privacy_generation = privacy_generation;
             } else if binding.previous.is_none() { binding.enqueue(id, &mut self.work); }
         };
-        fn insert(&mut self, node: NodeId, owner: MountToken, (prop, expr, seed): BindingInput, values: ValueSlots<'_>, privacy_generation: u64) -> Option<BindingId> = {
+        fn insert(&mut self, index: (&mut BindingTrees, TreeId), node: NodeId, owner: MountToken, (prop, expr, seed): BindingInput, values: ValueSlots<'_>, privacy_generation: u64) -> Option<BindingId> = {
             expr.dependencies().all(|path| values.contains(path)).then_some(())?;
             let id = self.bindings.insert(Binding {
                 node,
@@ -249,7 +249,10 @@ impl Subscriptions {
                 .expr.dependencies()
                 .enumerate()
                 .map(|(back, path)| {
-                    let bucket = self.paths.entry(path).or_default();
+                    let bucket = self.paths.entry(path).or_insert_with(|| {
+                        index.0.entry(path).or_default().push(index.1);
+                        Readers::new()
+                    });
                     bucket.push((id, back));
                     bucket.len() - 1
                 })
@@ -258,13 +261,17 @@ impl Subscriptions {
             Some(id)
         };
     }
-    fn remove_node_bindings(&mut self, node: NodeId, links: NodeSubscriptions) {
-        self.focus_requests.remove(&node);
+    fn remove_node_bindings(
+        &mut self,
+        trees: &mut BindingTrees,
+        tree: TreeId,
+        links: NodeSubscriptions,
+    ) {
         for id in links.bindings {
-            self.remove_binding(id);
+            self.remove_binding(trees, tree, id);
         }
     }
-    fn remove_binding(&mut self, id: BindingId) {
+    fn remove_binding(&mut self, trees: &mut BindingTrees, tree: TreeId, id: BindingId) {
         let Some(binding) = self.bindings.remove(id) else {
             return;
         };
@@ -278,12 +285,30 @@ impl Subscriptions {
             }
             if readers.is_empty() {
                 self.paths.remove(&path);
+                unlink_tree(trees, path, tree);
             }
         }
     }
 }
 
+fn unlink_tree(trees: &mut BindingTrees, path: PathId, tree: TreeId) {
+    if let Entry::Occupied(mut entry) = trees.entry(path) {
+        entry.get_mut().retain(|id| *id != tree);
+        if entry.get().is_empty() {
+            entry.remove();
+        }
+    }
+}
+
 impl DataStore {
+    pub(super) fn remove_tree_bindings(&mut self, tree: TreeId) {
+        if let Some(partition) = self.trees.remove(&tree) {
+            for &path in partition.subs.paths.keys() {
+                unlink_tree(&mut self.binding_trees, path, tree);
+            }
+        }
+    }
+
     pub(super) fn has_pending_bindings(&self, tree: &UiTree) -> bool {
         let Some(partition) = self.trees.get(&tree.id()) else {
             return false;
@@ -299,23 +324,34 @@ impl DataStore {
         })
     }
 
+    pub(super) fn prune_focus_requests(&mut self) {
+        self.focus_requests
+            .retain(|_, requests| requests.tree.is_live());
+    }
+
     pub(crate) fn queue_focus_request(
         &mut self,
         tree: &UiTree,
         node: NodeId,
         request: crate::patch::FocusRequest,
     ) {
-        self.trees
+        self.prune_focus_requests();
+        self.focus_requests
             .entry(tree.id())
-            .or_insert_with(|| TreeSubscriptions::new(tree))
-            .subs
-            .focus_requests
+            .or_insert_with(|| FocusRequests {
+                tree: tree.removal_cursor(),
+                nodes: Default::default(),
+            })
+            .nodes
             .insert(node, request);
     }
 
     pub(crate) fn cancel_focus_request(&mut self, tree: TreeId, node: NodeId) {
-        if let Some(bindings) = self.trees.get_mut(&tree) {
-            bindings.subs.focus_requests.remove(&node);
+        if let Entry::Occupied(mut entry) = self.focus_requests.entry(tree) {
+            entry.get_mut().nodes.remove(&node);
+            if entry.get().nodes.is_empty() {
+                entry.remove();
+            }
         }
     }
 
@@ -325,8 +361,8 @@ impl DataStore {
         surface: Option<NodeId>,
     ) -> bool {
         let mut ready = SmallVec::<[_; 4]>::new();
-        if let Some(bindings) = self.trees.get_mut(&tree.id()) {
-            bindings.subs.focus_requests.retain(|_, request| {
+        if let Entry::Occupied(mut entry) = self.focus_requests.entry(tree.id()) {
+            entry.get_mut().nodes.retain(|_, request| {
                 if !request.is_live(tree) {
                     return false;
                 }
@@ -339,6 +375,9 @@ impl DataStore {
                     true
                 }
             });
+            if entry.get().nodes.is_empty() {
+                entry.remove();
+            }
         }
         crate::patch::settle_focus(tree, ready)
     }
@@ -347,7 +386,7 @@ impl DataStore {
         /// Removes all reverse edges for the node in time proportional to its subscriptions.
         pub fn unsubscribe_node(&mut self, tree: TreeId, node: NodeId) -> () = {
             if let Some(bindings) = self.trees.get_mut(&tree) {
-                bindings.unsubscribe(node);
+                bindings.unsubscribe(&mut self.binding_trees, tree, node);
                 if bindings.nodes.is_empty() { self.trees.remove(&tree); }
             }
         };
@@ -382,11 +421,15 @@ impl DataStore {
             if self.settled_text_writes.get(&path).is_some_and(|(rev, _)| self.revision(path) != Some(*rev)) {
                 self.settled_text_writes.remove(&path);
             }
-            self.trees.retain(|_, tree| {
-                let live = tree.removed.is_live();
-                if live { tree.subs.changed(path); }
-                live
-            });
+            let mut expired = SmallVec::<[TreeId; 2]>::new();
+            for &id in self.binding_trees.get(&path).into_iter().flatten() {
+                if let Some(tree) = self.trees.get_mut(&id).filter(|tree| tree.removed.is_live()) { tree.subs.changed(path); }
+                else { expired.push(id); }
+            }
+            for id in expired {
+                self.remove_tree_bindings(id);
+                self.focus_requests.remove(&id);
+            }
             self.notify_watches(path, rows_changed, |_| true);
         };
         pub(super) fn notify_watches(&mut self, path: PathId, rows_changed: bool, include: impl Fn(MountToken) -> bool) -> () = {
@@ -403,12 +446,12 @@ impl DataStore {
         };
         pub(crate) fn flush_bindings(&mut self, tree: &mut UiTree, derived_evaluated: usize, owner: Option<MountToken>) -> (FlushStats, bool) = {
             let mut stats = FlushStats { derived_evaluated, ..FlushStats::default() };
-            let text_origins = TextOrigins { lenses: &self.value_lenses, writes: &self.settled_text_writes, batch: self.batch.as_ref() };
+            let text_origins = TextOrigins { writes: &self.settled_text_writes, batch: self.batch.as_ref() };
             let closing = self.batch.as_ref().map_or(&[][..], |batch| &batch.closing_layers);
             let Some(bindings) = self.trees.get_mut(&tree.id()) else { return (stats, false) };
-            bindings.prune(tree);
+            bindings.prune(&mut self.binding_trees, tree);
             if bindings.nodes.is_empty() {
-                if bindings.subs.focus_requests.is_empty() { self.trees.remove(&tree.id()); }
+                self.trees.remove(&tree.id());
                 return (stats, false);
             }
             let TreeSubscriptions { nodes, subs, .. } = bindings;
@@ -601,7 +644,7 @@ impl DataStore {
             .trees
             .entry(tree.id())
             .or_insert_with(|| TreeSubscriptions::new(tree));
-        subscriptions.prune(tree);
+        subscriptions.prune(&mut self.binding_trees, tree);
         let TreeSubscriptions { nodes, subs, .. } = subscriptions;
         let Some(entry) = nodes.entry(node) else {
             return;
@@ -616,7 +659,7 @@ impl DataStore {
         for (_, (property, expr, seed)) in incoming {
             let expr = expr.into();
             while let Some(id) = previous.next_if(|&id| subs.bindings[id].prop < property) {
-                subs.remove_binding(id);
+                subs.remove_binding(&mut self.binding_trees, tree.id(), id);
             }
             let old = previous.next_if(|&id| subs.bindings[id].prop == property);
             let retained = old.filter(|&id| {
@@ -628,7 +671,7 @@ impl DataStore {
                 Some(id)
             } else {
                 if let Some(id) = old {
-                    subs.remove_binding(id);
+                    subs.remove_binding(&mut self.binding_trees, tree.id(), id);
                 }
                 // A new editor source must publish its identity even when the seed
                 // matches the previous source byte for byte.
@@ -638,6 +681,7 @@ impl DataStore {
                     seed
                 };
                 subs.insert(
+                    (&mut self.binding_trees, tree.id()),
                     node,
                     links.owner,
                     (property, expr, seed),
@@ -650,7 +694,7 @@ impl DataStore {
             }
         }
         for id in previous {
-            subs.remove_binding(id);
+            subs.remove_binding(&mut self.binding_trees, tree.id(), id);
         }
         if links.bindings.is_empty() && links.max_string_bytes.is_none() {
             self.unsubscribe_node(tree.id(), node);
@@ -738,4 +782,31 @@ fn replace_watches(
         watches.entry(path).or_default().insert(token);
     }
     *previous = next;
+}
+
+pub(super) struct FocusRequests {
+    tree: RemovalCursor,
+    nodes: FxHashMap<NodeId, crate::patch::FocusRequest>,
+}
+
+#[test]
+fn pending_focus_is_reaped_even_without_tree_bindings() {
+    let mut store = DataStore::new();
+    let queue = |store: &mut DataStore| {
+        let mut tree = UiTree::new();
+        let node = tree.spawn(NodeKind::Box, Default::default());
+        let request = crate::patch::FocusRequest::capture(&tree, node, SeatId::PRIMARY).unwrap();
+        store.queue_focus_request(&tree, node, request);
+        tree
+    };
+    let first = queue(&mut store);
+    assert!(store.focus_requests.contains_key(&first.id()));
+    drop(first);
+    let live = queue(&mut store);
+    assert_eq!(store.focus_requests.len(), 1);
+    store.reap_dropped_mounts();
+    assert!(store.focus_requests.contains_key(&live.id()));
+    drop(live);
+    store.reap_dropped_mounts();
+    assert!(store.focus_requests.is_empty());
 }

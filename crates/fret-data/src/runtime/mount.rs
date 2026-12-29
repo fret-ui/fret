@@ -34,7 +34,9 @@ mod rom;
 pub(crate) mod row_pool;
 mod style;
 pub use style::{LowerFault, LowerFaultKind};
+mod lifecycle;
 mod tables;
+use lifecycle::{AttachMode, NodeLifecycle, RetireMode};
 mod token_readback;
 mod typography;
 mod virtual_window;
@@ -1250,8 +1252,7 @@ pub struct MountedBundle {
     lifetime: Arc<()>,
     bus: HostBus,
     nodes: Slots<Retained>,
-    attachments: attachments::Mounted,
-    tables: tables::MountNodeTables,
+    lifecycle: NodeLifecycle,
     row_exits: Vec<reload::RowExit>,
     exit_removals: Vec<NodeId>,
     closing_layers: SmallVec<[NodeId; 4]>,
@@ -1262,12 +1263,7 @@ pub struct MountedBundle {
     capture_properties: bool,
     property_scratch: Vec<inspection::PropertySample>,
     preview_paint: Vec<fret_core::MotionSampleLease>,
-    control_changes: controls::ControlChanges,
     keyed_capture: dirty::KeyedCapture,
-    invalidation: Option<dirty::Invalidation>,
-    presentation_sites: presentation_reload::Sites,
-    focus_sites: Vec<u32>,
-    focus_policy_sites: Vec<u32>,
     last_flush_nodes: usize,
     lower_faults: style::LowerFaults,
     motion_faults: [usize; 2],
@@ -1277,9 +1273,6 @@ pub struct MountedBundle {
     pub(crate) changed_parts: BTreeSet<NodeId>,
     instances: Slots<Instance>,
     port_schedule: ports::Schedule,
-    event_sites: Vec<events::Site>,
-    event_positions: FxHashMap<usize, SmallVec<[usize; 1]>>,
-    event_scope: Option<events::Scope>,
     direct_binding_exprs: std::sync::OnceLock<FxHashMap<PathId, crate::store::BindingExpr>>,
     binding_mount: Option<MountToken>,
     structural_reads: BTreeSet<WriteTarget>,
@@ -1298,7 +1291,7 @@ pub struct MountedBundle {
     loop_dags: Vec<build::LoopRead>,
     structure_environment: Option<SurfaceEnvironment>,
     structure_direction: fret_core::Direction,
-    row_projection: Option<row_pool::RowProjection>,
+    row_admission: Option<row_pool::RowAdmissionState>,
     virtual_adapters: VirtualAdapters,
     virtual_update_scratch: std::sync::Mutex<reload::VirtualUpdateScratch>,
     virtual_measured_capacity: Option<usize>,
@@ -1328,22 +1321,14 @@ pub struct MountedBundle {
     presentation_seat: fret_core::SeatId,
     presentation_seat_generation: u64,
     seat_generations: BTreeMap<fret_core::SeatId, u64>,
-    decorator_sites: Vec<usize>,
-    decorators: Vec<crate::patch::DecoratorAttachment>,
-    portal_sites: Vec<usize>,
-    queries: queries::Queries,
-    scroll_queries: scroll_queries::ScrollQueries,
     textures: BTreeMap<[u8; 16], fret_render::TextureId>,
-    texture_inputs: Option<Arc<resources::TextureInputs>>,
     icons: BTreeMap<[u8; 16], fret_render::Icon>,
     named_icons: BTreeMap<SmolStr, fret_render::Icon>,
-    icon_inputs: Option<resources::IconInputs>,
     cursors: BTreeMap<[u8; 16], fret_core::CursorIcon>,
     package: Option<[u8; 16]>,
     mods: Vec<ModLayer>,
     motion_generation: u64,
     choreography: Vec<choreography::Declaration>,
-    caller_styles: FxHashMap<usize, Vec<build::CallerStyle>>,
     mod_frame_usage: Vec<ModFrameUsage>,
     mod_removals: Option<fret_core::RemovalCursor>,
     end: PoolRelocationBase,
@@ -1673,7 +1658,7 @@ impl FretBundle {
                     }
                     mounted.root = spawn_root(tree);
                     live_root = Some(mounted.root);
-                    mounted.publish_initial_nodes(staging, tree)?;
+                    mounted.publish_initial_nodes(staging, tree, store)?;
                 }
                 mounted.install_sandbox_scope(tree)?;
             } else if prior.is_some_and(|(_, reconcile)| reconcile.restricted_interaction) {
@@ -1793,8 +1778,7 @@ impl FretBundle {
             lifetime: Arc::new(()),
             bus,
             nodes: Slots::default(),
-            attachments: Default::default(),
-            tables: Default::default(),
+            lifecycle: Default::default(),
             row_exits: Vec::new(),
             exit_removals: Vec::new(),
             closing_layers: SmallVec::new(),
@@ -1805,12 +1789,7 @@ impl FretBundle {
             capture_properties,
             property_scratch: Vec::new(),
             preview_paint: Vec::new(),
-            control_changes: controls::ControlChanges::default(),
             keyed_capture: Default::default(),
-            invalidation: None,
-            presentation_sites: Default::default(),
-            focus_sites: Vec::new(),
-            focus_policy_sites: Vec::new(),
             last_flush_nodes: 0,
             lower_faults: Default::default(),
             motion_faults: [0; 2],
@@ -1819,9 +1798,6 @@ impl FretBundle {
             changed_parts: BTreeSet::new(),
             instances: Slots::default(),
             port_schedule: ports::Schedule::default(),
-            event_sites: Vec::new(),
-            event_positions: Default::default(),
-            event_scope: None,
             direct_binding_exprs: Default::default(),
             binding_mount: None,
             structural_reads: BTreeSet::new(),
@@ -1840,7 +1816,7 @@ impl FretBundle {
             loop_dags: Vec::new(),
             structure_environment: environment,
             structure_direction: tree.root_direction(),
-            row_projection: None,
+            row_admission: None,
             virtual_adapters: virtual_adapters.cloned().unwrap_or_default(),
             virtual_update_scratch: std::sync::Mutex::new(reload::VirtualUpdateScratch::default()),
             virtual_measured_capacity,
@@ -1913,14 +1889,8 @@ impl FretBundle {
                 .chain(input_roles.iter().map(|(_, seat)| *seat))
                 .map(|seat| (seat, input_tree.input_seat_generation(seat)))
                 .collect(),
-            decorator_sites: Vec::new(),
-            decorators: Vec::new(),
-            portal_sites: Vec::new(),
-            queries: Default::default(),
-            scroll_queries: Default::default(),
             package: package.map(|name| blake3_128_domain(DOMAIN_PKGID, name.as_bytes(), &[])),
             textures: textures.iter().copied().collect(),
-            texture_inputs: None,
             icons: icons
                 .iter()
                 .map(|(digest, icon)| (*digest, icon.clone()))
@@ -1929,12 +1899,10 @@ impl FretBundle {
                 .iter()
                 .map(|(name, icon)| (SmolStr::new(name), icon.clone()))
                 .collect(),
-            icon_inputs: None,
             cursors: cursors.iter().copied().collect(),
             mods: Vec::new(),
             motion_generation: 0,
             choreography: Vec::new(),
-            caller_styles: FxHashMap::default(),
             mod_frame_usage: Vec::new(),
             mod_removals: None,
             end,
@@ -2052,7 +2020,14 @@ impl MountedBundle {
             for prop in &node.props {
                 effects.consider(&self.bundle, prop.binding)?;
             }
-            for caller in self.caller_styles.get(&index).into_iter().flatten() {
+            for caller in self
+                .lifecycle
+                .structure
+                .caller_styles
+                .get(&index)
+                .into_iter()
+                .flatten()
+            {
                 let owner = self
                     .instances
                     .get(caller.instance)
@@ -2246,10 +2221,13 @@ impl MountedBundle {
     }
 
     pub(crate) fn reads_path(&self, path: PathId) -> bool {
-        self.texture_inputs
+        self.lifecycle
+            .resources
+            .texture_inputs
             .as_ref()
             .is_some_and(|inputs| inputs.reads(path))
             || self
+                .lifecycle
                 .invalidation
                 .as_ref()
                 .is_some_and(|invalidation| invalidation.reads_path(path))
@@ -2309,7 +2287,7 @@ impl MountedBundle {
         if !self.nodes[index].visible {
             return None;
         }
-        self.tables.node_cursors.get(&id).copied()
+        self.lifecycle.tables.node_cursors.get(&id).copied()
     }
 
     /// Looks up a visible host slot by its public key.
@@ -2609,7 +2587,8 @@ impl MountedBundle {
     /// Returns the authored part name of a mounted node.
     pub fn part(&self, node: NodeId) -> Option<&str> {
         let i = self.node_index(node)?;
-        self.attachments
+        self.lifecycle
+            .attachments
             .visual
             .get(&i)
             .unwrap_or(&self.nodes[i].part_name)
@@ -2765,10 +2744,10 @@ impl MountedBundle {
             .chain(self.input_roles.iter().map(|(_, seat)| *seat))
             .map(|seat| (seat, tree.input_seat_generation(seat)))
             .collect();
-        self.tables.focus_observations.clear();
-        if let Some(mut invalidation) = self.invalidation.take() {
+        self.lifecycle.tables.focus_observations.clear();
+        if let Some(mut invalidation) = self.lifecycle.invalidation.take() {
             invalidation.input_seats_changed(self, tree);
-            self.invalidation = Some(invalidation);
+            self.lifecycle.invalidation = Some(invalidation);
         }
     }
 
@@ -2878,9 +2857,9 @@ impl MountedBundle {
         self.last_flush_nodes
     }
 
-    pub(crate) fn clear_consumed_bundle_changes(&self) {
-        if let Some(dirty) = &self.invalidation {
-            dirty.clear_consumed_bundle_changes();
+    pub(crate) fn clear_consumed_bundle_changes(&self, store: &DataStore) {
+        if let Some(dirty) = &self.lifecycle.invalidation {
+            dirty.clear_consumed_bundle_changes(store);
         }
     }
 
@@ -2895,7 +2874,7 @@ impl MountedBundle {
         }
         if self.row_exits.is_empty()
             && self.exit_removals.is_empty()
-            && self.tables.frozen_bindings.is_empty()
+            && self.lifecycle.tables.frozen_bindings.is_empty()
             && !self.has_portal_exit(tree)
         {
             self.sandbox_retained_gpu = GpuAdmissionBudget::default();
@@ -2958,9 +2937,9 @@ impl MountedBundle {
         tree: &mut UiTree,
         store: &mut DataStore,
     ) -> Result<(), BundleError> {
-        if let Some(mut dirty) = self.invalidation.take() {
+        if let Some(mut dirty) = self.lifecycle.invalidation.take() {
             let result = dirty.project_effects(self, tree, store);
-            self.invalidation = Some(dirty);
+            self.lifecycle.invalidation = Some(dirty);
             result
         } else {
             self.refresh_portals(tree, store)?;
@@ -2970,7 +2949,8 @@ impl MountedBundle {
     }
 
     pub(crate) fn has_resumed_exit_bindings(&self, tree: &UiTree) -> bool {
-        self.tables
+        self.lifecycle
+            .tables
             .frozen_bindings
             .iter()
             .any(|&node| !tree.is_exiting_snapshot(node))
@@ -2985,8 +2965,13 @@ impl MountedBundle {
     }
 
     fn binding_owner(&self) -> Option<MountToken> {
-        self.binding_mount
-            .or_else(|| self.event_scope.as_ref().map(events::Scope::token))
+        self.binding_mount.or_else(|| {
+            self.lifecycle
+                .events
+                .event_scope
+                .as_ref()
+                .map(events::Scope::token)
+        })
     }
 
     /// Overrides visibility-based binding delivery for a live bundle subtree.
@@ -3168,7 +3153,7 @@ impl MountedBundle {
         self.schema_count = schema_count;
         self.usage = usage;
         self.motion_generation = self.motion_generation.wrapping_add(1);
-        if let Some(invalidation) = &mut self.invalidation {
+        if let Some(invalidation) = &mut self.lifecycle.invalidation {
             invalidation.mods_changed(&self.mods);
         }
         if let Some(owner) = self.publication_owner() {
@@ -3229,26 +3214,16 @@ impl MountedBundle {
         }
         self.forget_choreography(store);
         self.remove_sandbox_gpu_lease(store);
-        self.deactivate_events(tree, store);
-        self.invalidation = None;
         self.release_preview_paint(tree);
-        self.queries = queries::Queries::default();
-        self.scroll_queries = scroll_queries::ScrollQueries::default();
-        self.retain_node_tables(tree, |_| false, |_| false);
-        self.tables = Default::default();
+        self.retire_mount_nodes(tree, store);
         self.property_scratch = Vec::new();
         for layer in self.mods.drain(..) {
             tree.rollback_mod_runtime(layer.id);
         }
-        self.retire_control_nodes();
         let _ = tree.remove_subtree(std::mem::take(&mut self.root));
         self.nodes.clear();
         self.instances.clear();
         self.bus = HostBus::default();
-        self.texture_inputs = None;
-        self.icon_inputs = None;
-        self.decorator_sites.clear();
-        self.decorators.clear();
         self.presence_changes.clear();
         self.row_exits.clear();
         self.exit_removals.clear();
@@ -3279,7 +3254,7 @@ impl MountedBundle {
             self.token_readbacks.dirty = true;
         }
         self.motion_generation = self.motion_generation.wrapping_add(1);
-        if let Some(invalidation) = &mut self.invalidation {
+        if let Some(invalidation) = &mut self.lifecycle.invalidation {
             invalidation.mods_changed(&self.mods);
         }
         while self.mods.last().is_some_and(|layer| !layer.active) {

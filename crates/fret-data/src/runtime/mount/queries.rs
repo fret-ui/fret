@@ -590,7 +590,7 @@ impl Subscriber {
                 let layout = if declaration.conjunction_host.is_some()
                     && style::is_query_layout(name, &node.tag)
                     && !(partial_padding && matches!(name, "pad" | "padding"))
-                    && !mount.caller_styles.contains_key(&index)
+                    && !mount.lifecycle.structure.caller_styles.contains_key(&index)
                     && prop.binding.taint == TAINT_PUBLIC
                     && container_axes(&mount.bundle, prop.binding.dag) == 0
                 {
@@ -783,21 +783,27 @@ impl MountedBundle {
             .filter(|&id| live.key(id) == tree.key(node.node))
             .map(|id| live.container_query_extents(id))
             .unwrap_or_default();
-        self.queries
+        self.lifecycle
+            .queries
             .staged_extents
             .insert(node.node, StagedExtents { axes, size });
     }
 
     pub(super) fn query_extents(&self, index: usize, tree: &UiTree) -> [Option<f32>; 2] {
-        if self.queries.staged_extents.is_empty() {
-            return self.queries.extents(index, tree);
+        if self.lifecycle.queries.staged_extents.is_empty() {
+            return self.lifecycle.queries.extents(index, tree);
         }
         // During expansion, the candidate's enclosing hosts are available before
         // their subscribers have been installed.
         let mut extents = [None; 2];
         let mut resolved = [false; 2];
         for index in self.query_ancestors(index) {
-            if let Some(sample) = self.queries.staged_extents.get(&self.nodes[index].node) {
+            if let Some(sample) = self
+                .lifecycle
+                .queries
+                .staged_extents
+                .get(&self.nodes[index].node)
+            {
                 for axis in 0..2 {
                     if !resolved[axis] && sample.axes[axis] {
                         resolved[axis] = true;
@@ -819,8 +825,8 @@ impl MountedBundle {
     ) -> bool {
         self.root != NodeId::default()
             && self.tree == tree.id()
-            && self.queries.layout_revision != tree.settled_layout_revision()
-            && self.queries.scopes.iter().any(|(&host, scope)| {
+            && self.lifecycle.queries.layout_revision != tree.settled_layout_revision()
+            && self.lifecycle.queries.scopes.iter().any(|(&host, scope)| {
                 tree.kind(host).is_some()
                     && scope.has_pending_readers(tree, host)
                     && (tree.interaction_root(host) == surface
@@ -853,7 +859,7 @@ impl MountedBundle {
             }
         }
         let mut event_axes_by_node = FxHashMap::<usize, u8>::default();
-        for site in &self.event_sites {
+        for site in &self.lifecycle.events.event_sites {
             let axes = self.event_site_container_axes(site);
             if axes != 0 {
                 *event_axes_by_node.entry(site.node).or_default() |= axes;
@@ -964,7 +970,7 @@ impl MountedBundle {
                 );
             }
         }
-        let prev_queries = &self.queries;
+        let prev_queries = &self.lifecycle.queries;
         queries.layout_revision = prev_queries.layout_revision;
         for (&host, previous) in &prev_queries.scopes {
             if let Some(scope) = queries.scopes.get_mut(&host) {
@@ -976,13 +982,13 @@ impl MountedBundle {
                     .map_err(tree_error)?;
             }
         }
-        self.queries.scopes.clear();
+        self.lifecycle.queries.scopes.clear();
         queries.needs_refresh = !queries.scopes.is_empty();
         for scope in queries.scopes.values_mut() {
             scope.needs_refresh = true;
         }
-        queries.staged_extents = std::mem::take(&mut self.queries.staged_extents);
-        self.queries = queries;
+        queries.staged_extents = std::mem::take(&mut self.lifecycle.queries.staged_extents);
+        self.lifecycle.queries = queries;
         self.refresh_query_scopes(tree, store, None)
     }
 
@@ -992,17 +998,17 @@ impl MountedBundle {
         store: &DataStore,
         mut dirty: Option<&mut dirty::Invalidation>,
     ) -> Result<(), BundleError> {
-        if !self.queries.needs_refresh {
+        if !self.lifecycle.queries.needs_refresh {
             return Ok(());
         }
-        let mut scopes = std::mem::take(&mut self.queries.scopes);
-        let mut definition = std::mem::take(&mut self.queries.definition_scratch);
+        let mut scopes = std::mem::take(&mut self.lifecycle.queries.scopes);
+        let mut definition = std::mem::take(&mut self.lifecycle.queries.definition_scratch);
         let result = (|| {
             for (&host, scope) in scopes.iter_mut().filter(|(_, scope)| scope.needs_refresh) {
                 if tree.kind(host).is_none() {
                     continue;
                 }
-                self.queries.define_scope(
+                self.lifecycle.queries.define_scope(
                     self,
                     tree,
                     store,
@@ -1067,6 +1073,7 @@ impl MountedBundle {
                         self.lower_faults.guard(self.nodes[index].node, fault);
                     }
                     if let Some(declaration) = self
+                        .lifecycle
                         .queries
                         .subscribers
                         .get_mut(&index)
@@ -1083,9 +1090,9 @@ impl MountedBundle {
             }
             Ok(())
         })();
-        self.queries.scopes = scopes;
-        self.queries.definition_scratch = definition;
-        self.queries.needs_refresh = result.is_err();
+        self.lifecycle.queries.scopes = scopes;
+        self.lifecycle.queries.definition_scratch = definition;
+        self.lifecycle.queries.needs_refresh = result.is_err();
         result
     }
 
@@ -1104,7 +1111,13 @@ impl MountedBundle {
 
     fn query_ancestors(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(index), move |&index| {
-            if self.portal_sites.binary_search(&index).is_ok() {
+            if self
+                .lifecycle
+                .structure
+                .portal_sites
+                .binary_search(&index)
+                .is_ok()
+            {
                 None
             } else {
                 self.nodes[index].parent
@@ -1345,17 +1358,17 @@ export component Main() {
     let node = mount.named_node("sample").unwrap();
     tree.layout(LayoutPass::new(ViewportMetrics::new([160.0, 180.0])));
     assert!(mount.has_pending_container_feedback(&tree, root));
-    assert!(!mount.queries.scopes.is_empty());
-    assert!(!mount.queries.subscribers.is_empty());
+    assert!(!mount.lifecycle.queries.scopes.is_empty());
+    assert!(!mount.lifecycle.queries.subscribers.is_empty());
     mount.inspect_style(&mut tree, &store, Some(node)).unwrap();
     assert!(mount.style_trace(&tree, &store, node).is_some());
 
     assert!(tree.remove_subtree(root));
     assert!(mount.retire_if_root_lost(&mut tree, &mut store).unwrap());
-    assert!(mount.queries.scopes.is_empty());
-    assert!(mount.queries.subscribers.is_empty());
-    assert!(mount.queries.staged_extents.is_empty());
+    assert!(mount.lifecycle.queries.scopes.is_empty());
+    assert!(mount.lifecycle.queries.subscribers.is_empty());
+    assert!(mount.lifecycle.queries.staged_extents.is_empty());
     assert!(!mount.has_pending_container_feedback(&tree, root));
-    assert!(mount.tables.properties.is_empty());
-    assert!(mount.tables.inspected_node.is_none());
+    assert!(mount.lifecycle.tables.properties.is_empty());
+    assert!(mount.lifecycle.tables.inspected_node.is_none());
 }

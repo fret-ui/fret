@@ -155,7 +155,7 @@ impl RetainedKeyedLoop {
                     .has(Features::PORTAL | Features::FOCUS_REQUEST | Features::FOCUS_POLICY)
                 && !resources::is_texture_primitive(&node.tag)
                 && !matches!(node.tag.as_str(), "spacer" | "icon")
-                && !mount.caller_styles.contains_key(&i);
+                && !mount.lifecycle.structure.caller_styles.contains_key(&i);
         }
     }
 }
@@ -262,9 +262,10 @@ impl MountedBundle {
             || !self.rom.attachments.is_empty()
             || self.environment != options.environment
             || !self.port_schedule.is_empty()
-            || !self.portal_sites.is_empty()
+            || !self.lifecycle.structure.portal_sites.is_empty()
             || live.node_keys
             || self
+                .lifecycle
                 .invalidation
                 .as_ref()
                 .is_none_or(|dirty| dirty.has_pending_nested_structure(self, scope))
@@ -358,8 +359,8 @@ impl MountedBundle {
         if membership
             && (!live.flat
                 || nested
-                || self.queries.has_subscribers()
-                || !self.decorator_sites.is_empty()
+                || self.lifecycle.queries.has_subscribers()
+                || !self.lifecycle.structure.decorator_sites.is_empty()
                 || self.nearest_theme_index(anchor.parent).is_some())
         {
             return Ok(None);
@@ -451,10 +452,10 @@ impl MountedBundle {
                     .as_ref()
                     .is_some_and(|k| k.flat && k.rows.len() == scratch.entering.len())
                 || candidate.has_container_readers()
-                || !candidate.decorator_sites.is_empty()
-                || !candidate.portal_sites.is_empty()
+                || !candidate.lifecycle.structure.decorator_sites.is_empty()
+                || !candidate.lifecycle.structure.portal_sites.is_empty()
                 || !candidate.port_schedule.is_empty()
-                || !candidate.event_sites.is_empty() && !self.has_event_handlers()
+                || !candidate.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
             {
                 return Ok(None);
             }
@@ -503,7 +504,7 @@ impl MountedBundle {
             let sample = self.instances[frame].parameters.entry(slot).or_default();
             if sample != value {
                 sample.clone_from(value);
-                if let Some(dirty) = &mut self.invalidation {
+                if let Some(dirty) = &mut self.lifecycle.invalidation {
                     dirty.parameter_changed(frame, slot);
                 }
                 self.refresh_event_value(Some(frame), OP_LOAD_PARAM, slot);
@@ -587,7 +588,7 @@ impl MountedBundle {
         let prefix = frames.len();
         if rows.len() != scratch.entering.len()
             || candidate.instances.len() != prefix + rows.len()
-            || !candidate.event_sites.is_empty() && !self.has_event_handlers()
+            || !candidate.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
         {
             return Err(rom::INVALID.into());
         }
@@ -674,10 +675,6 @@ impl MountedBundle {
             if staging.is_item_group(staged) {
                 tree.set_item_group(node.node, true);
             }
-            self.control_changes
-                .structure
-                .record_parent(node.node, None, Some(parent));
-            self.record_control_node(node.node, nodes[index], false);
             ids.insert(staged, node.node);
             let slot = nodes[index];
             debug_assert!(node.parent.is_none_or(|p| p < slot));
@@ -701,14 +698,7 @@ impl MountedBundle {
                 *node = nodes[*node];
             }
         }
-        MountCommitPipeline::structure(self, tree, nodes.iter().copied());
-        self.add_row_events(events, tree, store)?;
-        let mut sites = std::mem::take(&mut self.presentation_sites);
-        sites.add_nodes(self, nodes.iter().copied());
-        self.presentation_sites = sites;
-        let mut dirty = self.invalidation.take().ok_or(rom::INVALID)?;
-        dirty.link_nodes(self, tree, store, &nodes);
-        self.invalidation = Some(dirty);
+        self.attach_keyed_nodes(tree, store, &nodes, events)?;
         Ok(rows)
     }
 
@@ -738,8 +728,8 @@ impl MountedBundle {
         // proof across the gap between preparation and publication.
         self.check_owner(tree, store)?;
         if generation != self.structure_generation
-            || !self.event_sites.is_empty() && !self.has_event_handlers()
-            || self.invalidation.is_none()
+            || !self.lifecycle.events.event_sites.is_empty() && !self.has_event_handlers()
+            || self.lifecycle.invalidation.is_none()
             || tree.kind(live.parent).is_none()
             || tree.children(live.parent) != scratch.before
             || !self.row_exits.is_empty()
@@ -760,26 +750,10 @@ impl MountedBundle {
             MountCommitPipeline::begin(self, tree, store);
             if !scratch.leaving.is_empty() {
                 let removed = &scratch.removed;
-                let mut dirty = self.invalidation.take().ok_or(rom::INVALID)?;
-                dirty.unlink_nodes(self, tree, removed);
-                self.invalidation = Some(dirty);
-                let mut sites = std::mem::take(&mut self.presentation_sites);
-                sites.remove_nodes(self, removed);
-                self.presentation_sites = sites;
-                self.remove_row_events(removed, tree, store);
-                self.control_changes
-                    .structure
-                    .reserve_parent_changes(removed.len());
                 scratch.retiring.clear();
                 scratch.retiring.reserve(scratch.leaving.len());
                 for &old in &scratch.leaving {
                     let row = &live.rows[old];
-                    for &index in &row.nodes {
-                        let id = self.nodes[index].node;
-                        self.control_changes
-                            .structure
-                            .record_parent(id, tree.parent(id), None);
-                    }
                     // A descendant may own the exit even if the root has no motion.
                     let motion = row.nodes.iter().any(|&i| {
                         let node = &self.nodes[i];
@@ -791,15 +765,12 @@ impl MountedBundle {
                         }
                     }
                 }
+                self.retire_keyed_nodes(tree, store, removed)?;
                 tree.remove_child_subtrees(live.parent, &scratch.retiring)
                     .map_err(tree_error)?;
                 for &old in &scratch.leaving {
                     let row = &live.rows[old];
-                    let ids: SmallVec<[_; 8]> =
-                        row.nodes.iter().map(|&i| self.nodes[i].node).collect();
-                    self.remove_node_tables(ids.iter().copied(), tree);
                     for &index in row.nodes.iter().rev() {
-                        self.remove_scoped_control(self.nodes[index].node, false);
                         self.nodes.remove(&mut live.vacant_nodes, index);
                     }
                     self.instances.remove(&mut live.vacant_frames, row.frame);
@@ -836,7 +807,8 @@ impl MountedBundle {
             if scratch.before != scratch.after {
                 tree.reorder_children(live.parent, &scratch.after)
                     .map_err(tree_error)?;
-                self.record_loop_reorder(live.parent, &scratch.before, &scratch.after);
+                self.lifecycle
+                    .reorder(live.parent, &scratch.before, &scratch.after);
             }
             std::mem::swap(&mut live.rows, &mut scratch.rows);
             scratch.rows.clear();
@@ -847,8 +819,13 @@ impl MountedBundle {
             }
             Ok(())
         })();
+        let emptied = live.rows.is_empty() && !scratch.leaving.is_empty();
         self.scopes[scope].keyed = Some(live);
         result?;
+        // Flat rows share one selector template. Its last reader disappeared.
+        if emptied && self.structural_theme_schemas != [0; 4] {
+            self.link_structure()?;
+        }
         self.sparse_scopes |= !scratch.leaving.is_empty()
             || !scratch.entering.is_empty()
             || scratch
@@ -861,7 +838,7 @@ impl MountedBundle {
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner) = *scratch;
         self.structure_generation = self.structure_generation.wrapping_add(1);
-        let dirty = self.invalidation.as_ref().ok_or(rom::INVALID)?;
+        let dirty = self.lifecycle.invalidation.as_ref().ok_or(rom::INVALID)?;
         dirty.accept_loop_changes(self, scope);
         self.flush_projection(tree, store)?;
         MountCommitPipeline::finish(self, tree, store);

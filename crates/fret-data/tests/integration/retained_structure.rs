@@ -502,3 +502,96 @@ export component Main() {
         assert_eq!(mount.take_delta(&mut store), MountDelta::default());
     }
 }
+
+#[test]
+fn keyed_rows_recover_after_duplicate_ordinals_empty_ranges_and_external_removal() {
+    let bundle = FretBundle::compile_single_module(
+        r#"@fret(1)
+extern readonly rows: List<Int>
+export component Main() {
+    col &list { for item in rows key item % 10 { text(f"{item}") } }
+}"#,
+    )
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let rows = store.path("rows");
+    set_items(&mut store, rows, &[1, 11, 2]);
+    let paths = [rows];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = bundle
+        .mount("Main", &mut tree, &mut store, options)
+        .unwrap();
+    let list = mount.named_node("list").unwrap();
+    let [first, second, last] = tree.children(list).try_into().unwrap();
+    let _ = mount.take_delta();
+    for values in [&[2, 21, 31, 4][..], &[2, 1], &[], &[5, 15], &[15, 6, 25]] {
+        set_items(&mut store, rows, values);
+        mount.flush(&mut tree, &mut store).unwrap();
+        let live = tree.children(list);
+        assert_eq!(live.len(), values.len());
+        for (&node, value) in live.iter().zip(values) {
+            assert_eq!(tree.text_content(node).unwrap().as_str(), value.to_string());
+        }
+        if values.len() == 4 {
+            assert_eq!(&live[..3], &[last, first, second]);
+        }
+        if values.is_empty() {
+            assert!(
+                [first, second, last]
+                    .iter()
+                    .all(|&id| tree.kind(id).is_none())
+            );
+        }
+        let _ = mount.take_delta();
+    }
+    let [kept, missing, tail] = tree.children(list).try_into().unwrap();
+    assert!(tree.remove_subtree(missing));
+    mount.flush(&mut tree, &mut store).unwrap();
+    let live = tree.children(list);
+    assert_eq!((live[0], live[2]), (kept, tail));
+    assert_ne!(live[1], missing);
+    assert_eq!(tree.text_content(live[1]).unwrap().as_str(), "6");
+    assert_eq!(mount.take_delta().removed, [missing]);
+}
+
+#[test]
+fn failed_reload_keeps_the_old_reader_and_successful_reparent_keeps_the_occupant() {
+    let source = r#"@fret(1)
+extern readonly label: String
+export component Main() { col { col &left { text &moving(label) }; col &right {} } }
+"#;
+    let base = FretBundle::compile_single_module(source).unwrap();
+    let moved = FretBundle::compile_single_module(&source.replace(
+        "col &left { text &moving(label) }; col &right {}",
+        "col &left {}; col &right { text &moving(label) }",
+    ))
+    .unwrap();
+    let (mut tree, mut store) = (UiTree::new(), DataStore::new());
+    let path = store.path("label");
+    assert!(store.set(path, "initial".into()));
+    let paths = [path];
+    let options = BundleMountOptions::default().with_extern_paths(&paths);
+    let mut mount = base.mount("Main", &mut tree, &mut store, options).unwrap();
+    let [left, right, node] =
+        ["left", "right", "moving"].map(|name| mount.named_node(name).unwrap());
+    let occupant = tree.occupant_id(node).unwrap();
+    let _ = mount.take_delta();
+    assert!(store.set(path, "pending".into()));
+    assert!(
+        mount
+            .reload(&moved, "Missing", &mut tree, &mut store, options)
+            .is_err()
+    );
+    assert_eq!(tree.parent(node), Some(left));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(node).unwrap().as_str(), "pending");
+    mount
+        .reload(&moved, "Main", &mut tree, &mut store, options)
+        .unwrap();
+    assert_eq!(tree.parent(node), Some(right));
+    assert!(occupant.is_live_in(&tree));
+    assert!(store.set(path, "moved".into()));
+    mount.flush(&mut tree, &mut store).unwrap();
+    assert_eq!(tree.text_content(node).unwrap().as_str(), "moved");
+    assert!(mount.take_delta().removed.is_empty());
+}

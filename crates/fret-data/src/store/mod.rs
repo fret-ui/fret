@@ -50,14 +50,12 @@ pub(crate) use subscriptions::in_closing_layer;
 pub(crate) use types::{Extern, MountToken, PathState, SecretSlot, next_id};
 
 use edits::{LocalAddress, LocalEdit};
-use eval::{ParkedReaders, Topology};
+use eval::Topology;
 use inputs::{Environment, MountInput, PublishedSurfaceEnvironment, SurfaceRemovals};
 use journal::{Journal, PublicationBatch, TouchedPaths};
 use mounts::MountRuntime;
-use projections::{
-    ProjectionUpdates, RowKeyFields, RowLists, RowProjection, ValueLens, edit_row_field,
-};
-use subscriptions::{BindingId, TreeSubscriptions};
+use projections::{Projection, ProjectionUpdates, RowKeyFields, RowLists, edit_row_field};
+use subscriptions::TreeSubscriptions;
 
 use attribution::{AttributionUndo, Attributions};
 use columns::SavedValue;
@@ -127,10 +125,9 @@ struct StoreState {
     derived_work: RankedWork,
     localizer: Option<Box<dyn Localizer>>,
     environment: Environment,
-    projections: FxHashMap<PathId, RowProjection>,
+    projections: FxHashMap<PathId, Projection>,
     rows: FxHashMap<PathId, RowLists>,
-    channels: FxHashMap<PathId, (PathId, VectorChannel, MountToken)>,
-    channel_readers: FxHashMap<PathId, FxHashMap<(VectorChannel, MountToken), PathId>>,
+    projection_children: FxHashMap<PathId, SmallVec<[PathId; 2]>>,
 }
 
 /// Host authorization to disclose one derived attribute for a live secret field.
@@ -164,11 +161,11 @@ pub struct DataStore {
     gpu_surface_limits: FxHashMap<(TreeId, NodeId), GpuAdmissionLimits>,
     state: StoreState,
     trees: FxHashMap<TreeId, TreeSubscriptions>,
+    binding_trees: subscriptions::BindingTrees,
+    focus_requests: FxHashMap<TreeId, subscriptions::FocusRequests>,
     surface_env: BTreeMap<(TreeId, NodeId), PublishedSurfaceEnvironment>,
     surface_removals: FxHashMap<TreeId, SurfaceRemovals>,
     local_edits: FxHashMap<LocalAddress, LocalEdit>,
-    value_lenses: FxHashMap<PathId, ValueLens>,
-    nested_vector_readers: FxHashMap<PathId, SmallVec<[PathId; 2]>>,
     pub(crate) published_begins: FxHashMap<(TreeId, TransactionId), SmallVec<[PublishedAction; 2]>>,
     pub(crate) confirmation_decisions: Vec<(ConfirmationRequest, bool)>,
     pub(crate) deferred_frame_actions: FxHashMap<TreeId, crate::patch::events::StagedActions>,
@@ -178,7 +175,6 @@ pub struct DataStore {
     pub(crate) events: FxHashMap<(TreeId, NodeId), RegisteredEvents>,
     scratch: EvalScratch,
     formatted: String,
-    parked_readers: ParkedReaders,
     projection_work: ProjectionUpdates,
     fallback: Option<Box<fallback::Fallback>>,
     ingress: Option<Ingress>,
@@ -201,10 +197,10 @@ pub struct DataStore {
 impl Default for DataStore {
     accessors! {
         fn default() -> Self = Self {
-            id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
-            formatted: String::new(), parked_readers: ParkedReaders::default(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, public_writes: PublicWriteLog::default(), bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(), icon_registry: Default::default(),
+            id: StoreId(next_id()), value_revision: 0, privacy_generation: 0, evaluation_faults: EvaluationFaultCounts::default(), trees: FxHashMap::default(), binding_trees: Default::default(), focus_requests: Default::default(), surface_env: BTreeMap::new(), surface_removals: FxHashMap::default(), scratch: EvalScratch::default(),
+            formatted: String::new(), projection_work: SmallVec::new(), fallback: None, ingress: None, attributions: None, public_writes: PublicWriteLog::default(), bundle_changes: Default::default(), compiled_texture_inputs: FxHashMap::default(), icon_registry: Default::default(),
             journal: None, batch: None, retired_deltas: FxHashMap::default(), mounts: FxHashMap::default(), mount_roots: FxHashMap::default(), watches: FxHashMap::default(),
-            row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(), value_lenses: FxHashMap::default(), nested_vector_readers: FxHashMap::default(),
+            row_watches: FxHashMap::default(), dropped_mounts: Arc::default(), local_edits: FxHashMap::default(),
             retiring_projections: FxHashMap::default(), events: FxHashMap::default(),
             touched_path_buffers: Vec::new(), bundle_change_buffers: Vec::new(), batch_buffer: PublicationBatch::default(), mount_workspaces: Vec::new(),
             published_begins: FxHashMap::default(), confirmation_decisions: Vec::new(),
@@ -368,7 +364,7 @@ impl DataStore {
     #[must_use]
     pub fn set_privacy(&mut self, path: PathId, privacy: PathPrivacy) -> bool {
         self.reap_dropped_mounts();
-        if self.state.projections.contains_key(&path) || self.state.channels.contains_key(&path) {
+        if self.state.projections.contains_key(&path) {
             return false;
         }
         let Some(index) = self.state.interner.index(path) else {
@@ -431,28 +427,24 @@ impl DataStore {
         }
         self.subscribe_fallback(path);
         self.privacy_generation = self.privacy_generation.wrapping_add(1);
-        let mut affected: FxHashSet<PathId> = FxHashSet::default();
+        let mut affected = FxHashSet::default();
+        let mut pending = SmallVec::<[PathId; 8]>::from_slice(&[path]);
         affected.insert(path);
-        affected.extend(self.path_dependents(path));
-        let channel_paths: SmallVec<[PathId; 4]> = affected
-            .iter()
-            .filter_map(|path| self.state.channel_readers.get(path))
-            .flat_map(|ids| ids.values().copied())
-            .collect();
-        affected.extend(channel_paths);
-        for affected_path in affected {
+        let mut cursor = 0;
+        while cursor < pending.len() {
+            let parent = pending[cursor];
+            cursor += 1;
+            pending.extend(
+                self.path_dependents(parent)
+                    .filter(|child| affected.insert(*child)),
+            );
+        }
+        for affected_path in pending {
             self.mark_bundle_change(affected_path);
-            for tree in self.trees.values_mut() {
-                let ids: SmallVec<[BindingId; 4]> = tree
-                    .subs
-                    .paths
-                    .get(&affected_path)
-                    .map(|readers| readers.iter().map(|&(id, _)| id).collect())
-                    .unwrap_or_default();
-                for id in ids {
-                    let Some(binding) = tree.subs.bindings.get_mut(id) else {
-                        continue;
-                    };
+            for id in self.binding_trees.get(&affected_path).into_iter().flatten() {
+                let tree = &self.trees[id];
+                for &(id, _) in &tree.subs.paths[&affected_path] {
+                    let binding = &tree.subs.bindings[id];
                     if let Some(mount) = self.mounts.get_mut(&binding.owner) {
                         mount.changes.changed(binding.node);
                         if privacy == PathPrivacy::Secret {
@@ -479,7 +471,7 @@ impl DataStore {
         pub fn resolve_path(&self, id: PathId) -> Option<&str> = self.state.interner.resolve(id);
         /// Returns the live source category, following field lenses through host claims.
         pub fn origin(&self, mut path: PathId) -> Option<PathOrigin> = {
-            while let Some(lens) = self.value_lenses.get(&path) {
+            while let Some(lens) = self.state.fields(path) {
                 path = lens.base;
             }
             Some(self.slot(path)?.origin)
@@ -488,7 +480,7 @@ impl DataStore {
         pub fn is_host_source(&self, path: PathId) -> bool = self.origin(path) == Some(Host) && self.is_writable(path);
         /// Reads the value through the trusted host API.
         pub fn get(&self, path: PathId) -> Option<&UiValue> = {
-            if let Some(lens) = self.value_lenses.get(&path) {
+            if let Some(lens) = self.state.fields(path) {
                 let base = self.public_value(lens.base)?;
                 if lens.vector_input(base).is_none() {
                     return lens.fields.iter().try_fold(base, |value, field| field.get(value));
@@ -512,10 +504,7 @@ impl DataStore {
         #[must_use]
         pub fn set_secret_str(&mut self, path: PathId, text: &str) -> bool = {
             self.reap_dropped_mounts();
-            if self.value_lenses.contains_key(&path)
-                || self.vector_projection(path).is_some()
-                || self.state.projections.contains_key(&path)
-            {
+            if self.state.projections.contains_key(&path) {
                 return false;
             }
             let Some(index) = self.state.interner.index(path) else { return false; };
@@ -549,20 +538,25 @@ impl DataStore {
         };
         /// Reads a path through the same privacy boundary as a declarative binding.
         pub fn public_value(&self, path: PathId) -> Option<&UiValue> = {
-            if self.value_lenses.contains_key(&path) { return self.get(path); }
+            if self.state.fields(path).is_some() { return self.get(path); }
             let index = self.state.interner.index(path)?;
             if self.state.paths[index].secret.is_some() { return None; }
             self.state.values.get(index)
         };
         /// Returns the observation policy of a live path.
-        pub fn privacy(&self, path: PathId) -> Option<PathPrivacy> = Some(match self.slot(path)?.secret {
-            Some(_) => PathPrivacy::Secret, None => PathPrivacy::Public,
-        });
+        pub fn privacy(&self, path: PathId) -> Option<PathPrivacy> = {
+            let slot = self.slot(path)?;
+            Some(if slot.secret.is_some() || self.state.projections.contains_key(&path) && self.state.is_redacted(path) {
+                PathPrivacy::Secret
+            } else { PathPrivacy::Public })
+        };
         /// Returns the revision of the value at a live path.
         pub fn revision(&self, path: PathId) -> Option<u64> = {
-            let base = self.value_lenses.get(&path)
-                .filter(|_| self.vector_projection(path).is_none())
-                .map_or(path, |lens| lens.base);
+            let mut base = path;
+            while let Some(fields) = self.state.fields(base) {
+                if self.vector_projection(base).is_some() { break; }
+                base = fields.base;
+            }
             Some(self.slot(base)?.revision)
         };
         fn slot(&self, path: PathId) -> Option<&PathState> = self.state.paths.get(self.state.interner.index(path)?);
@@ -577,16 +571,16 @@ impl DataStore {
                 && !slot.extern_refs.as_ref().is_some_and(|(contract, _)| contract.read_only));
         pub(crate) fn is_writable(&self, mut path: PathId) -> bool = {
             while self.writable_slot(path) {
-                if let Some(row) = self.state.projections.get(&path) {
-                    if row.writes_key() || self.state.row_index(row).is_none() { return false; }
-                    path = row.list;
-                } else if let Some(lens) = self.value_lenses.get(&path) {
-                    if lens.owner.is_none() || self.get(path).is_none() { return false; }
-                    path = lens.base;
-                } else if let Some((base, _)) = self.vector_projection(path) {
-                    path = base;
-                } else {
-                    return true;
+                match self.state.projections.get(&path) {
+                    Some(Projection::Row(row)) => {
+                        if row.writes_key() || self.state.row_index(row).is_none() { return false; }
+                        path = row.list;
+                    }
+                    Some(Projection::Fields(lens)) => {
+                        if lens.owner.is_none() || self.get(path).is_none() { return false; }
+                        path = lens.base;
+                    }
+                    None => return true,
                 }
             }
             false
@@ -649,8 +643,8 @@ impl DataStore {
             if !self.write(path, Null) && cleared { self.value_changed(path, None, None); }
         };
         pub(crate) fn can_set_value(&self, path: PathId, value: &UiValue) -> bool = {
-            if let Some(lens) = self.value_lenses.get(&path) {
-                return self.public_value(lens.base)
+            if let Some(lens) = self.state.fields(path) {
+                return lens.owner.is_some() && self.public_value(lens.base)
                     .and_then(|base| ValueField::replace(&lens.fields, base.clone(), value.clone()))
                     .is_some_and(|value| self.can_set_value(lens.base, &value));
             }
@@ -837,21 +831,14 @@ impl DataStore {
     fn set_from(&mut self, path: PathId, value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> bool = self.checked_set_from(path, value, source).unwrap_or(false);
     fn checked_set_from(&mut self, mut path: PathId, mut value: UiValue, source: Option<(WriteSource, Option<TransactionId>)>) -> Option<bool> = {
         self.reap_dropped_mounts();
-        if let Some(lens) = self.value_lenses.get(&path) {
+        while let Some(lens) = self.state.fields(path) {
             if !self.is_writable(path) { return None; }
             let merged = self.public_value(lens.base)
                 .and_then(|base| ValueField::replace(&lens.fields, base.clone(), value))?;
             path = lens.base;
             value = merged;
         }
-        while let Some((base, channel)) = self.vector_projection(path) {
-            if !self.writable_slot(path) { return None; }
-            let merged = self.get(base).and_then(|current| channel.merge(current, &value))?;
-            if !self.writable_slot(base) { return None; }
-            path = base;
-            value = merged;
-        }
-        if self.state.projections.contains_key(&path) { return self.set_row_field(path, value, source); }
+        if self.state.row(path).is_some() { return self.set_row_field(path, value, source); }
         let changed = self.checked_set_source_from(path, value, source)?;
         if changed && !self.surface_env.is_empty() && self.state.interner.resolve(path).is_none()
             && let Some((&key, _)) = self.surface_env.iter().find(|(_, entry)| entry.paths.contains(&path))

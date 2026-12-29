@@ -140,7 +140,7 @@ impl DataStore {
     }
 
     fn text_write_revision(&self, path: PathId, writer_revision: u64) -> u64 {
-        Self::text_binding_revision(&self.state, &self.value_lenses, path, Some(writer_revision))
+        Self::text_binding_revision(&self.state, path, Some(writer_revision))
             .unwrap_or(writer_revision)
     }
 
@@ -326,7 +326,7 @@ impl DataStore {
             {
                 return (None, Some(SettlementOutcome::Superseded));
             }
-            let (base, mode) = if let Some(lens) = self.value_lenses.get(&path)
+            let (base, mode) = if let Some(lens) = self.state.fields(path)
                 && selected.is_none()
                 && !matches!(selected_writer, WriterAuthority::ProjectedHostPath { .. })
             {
@@ -400,10 +400,7 @@ impl DataStore {
 
     fn equivalent_local_path(&self, mut left: PathId, mut right: PathId) -> bool {
         while left != right {
-            let (Some(l), Some(r)) = (
-                self.state.projections.get(&left),
-                self.state.projections.get(&right),
-            ) else {
+            let (Some(l), Some(r)) = (self.state.row(left), self.state.row(right)) else {
                 return false;
             };
             if l.key_field != r.key_field || l.key != r.key || l.field != r.field {

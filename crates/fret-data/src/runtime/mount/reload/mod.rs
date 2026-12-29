@@ -457,6 +457,7 @@ impl MountedBundle {
             let schema = usize::from(schema);
             self.structural_theme_schemas[schema / 64] & (1 << (schema % 64)) != 0
         }) || self
+            .lifecycle
             .invalidation
             .as_ref()
             .is_none_or(|dirty| dirty.theme_needs_projection_admission(&changed))
@@ -480,9 +481,9 @@ impl MountedBundle {
         if !update.changed.is_empty() {
             self.motion_generation = self.motion_generation.wrapping_add(1);
             tree.note_subtree_appearance_snap(self.root);
-            if let Some(mut dirty) = self.invalidation.take() {
+            if let Some(mut dirty) = self.lifecycle.invalidation.take() {
                 dirty.inherited_theme_changed(self, &update.changed);
-                self.invalidation = Some(dirty);
+                self.lifecycle.invalidation = Some(dirty);
             }
         }
         self.flush_admitted(tree, store, None)
@@ -499,7 +500,7 @@ impl MountedBundle {
     ) -> bool {
         self.sandbox.is_some()
             && reconcile.admission == ReconcileAdmission::Deferred
-            && self.invalidation.as_ref().is_some_and(|dirty| {
+            && self.lifecycle.invalidation.as_ref().is_some_and(|dirty| {
                 dirty.needs_projection_admission(self, tree, store, environment)
             })
     }
@@ -514,6 +515,7 @@ impl MountedBundle {
         // A host interaction scope can share its overlay budget across trusted bundles.
         reconcile.admission == ReconcileAdmission::Deferred
             && self
+                .lifecycle
                 .invalidation
                 .as_ref()
                 .is_some_and(|dirty| dirty.needs_portal_admission(self, tree, store, environment))
@@ -554,7 +556,7 @@ impl MountedBundle {
             && adapters_current
             && reconcile.inherited_themes.is_none()
         {
-            self.invalidation.as_ref().and_then(|dirty| {
+            self.lifecycle.invalidation.as_ref().and_then(|dirty| {
                 (!dirty.has_missing_visible(self, tree, store))
                     .then(|| dirty.changed_scopes(self))
                     .flatten()
@@ -683,8 +685,8 @@ impl MountedBundle {
             && !self.virtual_rows_touch_ports()
             && environment.or(self.host_environment) == self.environment
             && self.structure_dependencies_current(tree, store, environment)
-            && self.invalidation.as_ref().is_some_and(|dirty| {
-                !dirty.paths_changed(self) && !dirty.environment_changed(self, tree, store)
+            && self.lifecycle.invalidation.as_ref().is_some_and(|dirty| {
+                !dirty.paths_changed(self, store) && !dirty.environment_changed(self, tree, store)
             })
             && (self.edit_pins_expired(tree)
                 || self.virtual_revisions.iter().any(|(id, &revision)| {
@@ -748,7 +750,7 @@ impl MountedBundle {
         let direction = MountCommitPipeline::direction(tree, store, self.root);
         let same_view =
             self.structure_environment == environment && self.structure_direction == direction;
-        (match &self.invalidation {
+        (match &self.lifecycle.invalidation {
             Some(dirty) => dirty.branches_match(self, store, tree, environment),
             None => {
                 (self.loop_dags.is_empty()
@@ -760,6 +762,7 @@ impl MountedBundle {
                     && self.branch_probe.matches(self, store, tree, environment)
             }
         }) && self
+            .lifecycle
             .invalidation
             .as_ref()
             .is_none_or(|dirty| !dirty.has_missing_visible(self, tree, store))
@@ -1046,7 +1049,7 @@ impl MountedBundle {
         store: &DataStore,
         environment: Option<crate::SurfaceEnvironment>,
     ) -> bool {
-        let dirty = self.invalidation.as_ref();
+        let dirty = self.lifecycle.invalidation.as_ref();
         if dirty.is_some_and(|dirty| {
             // Standalone flushes can close a layer in the same update as a
             // structural change, before any exit snapshot exists.
@@ -1086,7 +1089,7 @@ impl MountedBundle {
     ) -> bool {
         // A new handle in a surviving lexical frame can resolve an attachment
         // whose directive lies outside the staged range, including a parked portal.
-        self.invalidation.as_ref().is_some_and(|dirty| {
+        self.lifecycle.invalidation.as_ref().is_some_and(|dirty| {
             selection
                 .frames
                 .iter()
@@ -1174,8 +1177,8 @@ impl MountedBundle {
             Some((self, reconcile)),
         )?;
         candidate.host_environment = self.host_environment;
-        candidate.tables.virtual_placements.clear();
-        candidate.tables.virtual_scrolls.clear();
+        candidate.lifecycle.tables.virtual_placements.clear();
+        candidate.lifecycle.tables.virtual_scrolls.clear();
         for (adapter, windows) in &mut candidate.virtual_windows {
             let next = candidate
                 .virtual_adapters

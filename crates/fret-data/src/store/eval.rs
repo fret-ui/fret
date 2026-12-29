@@ -1,11 +1,10 @@
 //! Expression evaluation, checked faults, and derived work.
 
-use super::subscriptions::binding_can_run;
 use super::*;
 
 data_records! {
     [PartialEq] pub(crate) struct Computed {
-        pub expr: Expr, pub max_string_bytes: usize, pub authored: bool,
+        pub expr: Expr, pub max_string_bytes: usize,
         pub(super) buffered: Option<BufferedFormat>,
     }
 }
@@ -40,12 +39,6 @@ impl EvaluationFaultCounts {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ParkedReaders {
-    work: SmallVec<[PathId; 4]>,
-    seen: FxHashSet<PathId>,
-}
-
 pub(super) type Topology = FxHashMap<PathId, DependentList>;
 enum DerivedValue {
     Value(UiValue),
@@ -57,7 +50,6 @@ impl Computed {
         pub(crate) fn new(expr: Expr, limit: Option<usize>) -> Self = Self {
             buffered: BufferedFormat::compile(&expr),
             expr, max_string_bytes: limit.unwrap_or(usize::MAX),
-            authored: false,
         };
     }
 }
@@ -219,14 +211,11 @@ impl DataStore {
 }
 
 impl DataStore {
-    pub(crate) fn settle_on(&mut self, tree: Option<&UiTree>) -> usize {
+    pub(crate) fn settle_on(&mut self, _tree: Option<&UiTree>) -> usize {
         let mut count = 0;
         let mut next = 0;
         while let Some((bit, path)) = self.state.derived_work.next(next) {
             next = bit + 1;
-            if tree.is_some_and(|tree| self.only_parked_readers(tree, path)) {
-                continue;
-            }
             self.touch(path);
             self.state.derived_work.set(bit, false);
             let Some(index) = self.state.interner.index(path) else {
@@ -238,7 +227,7 @@ impl DataStore {
             let Some(computed) = slot.computed.as_ref() else {
                 continue;
             };
-            let (max_bytes, authored) = (computed.max_string_bytes, computed.authored);
+            let max_bytes = computed.max_string_bytes;
             let value = if let Some(format) = &computed.buffered
                 && slot.can_buffer_format()
             {
@@ -268,9 +257,6 @@ impl DataStore {
                     if cleared && !changed {
                         self.value_changed_from(path, None, None, cause);
                     }
-                }
-                Err(EvalError::Arithmetic(fault)) if authored => {
-                    self.set_path_fault(path, Some(fault));
                 }
                 // Reactive host updates keep the last successful result and retry on the next change.
                 Err(_) => {}
@@ -333,13 +319,7 @@ impl DataStore {
             .flat_map(DependentList::iter)
             .chain(
                 self.state
-                    .channel_readers
-                    .get(&path)
-                    .into_iter()
-                    .flat_map(|channels| channels.values().copied()),
-            )
-            .chain(
-                self.nested_vector_readers
+                    .projection_children
                     .get(&path)
                     .into_iter()
                     .flatten()
@@ -498,28 +478,44 @@ impl DataStore {
             }
         }
         self.state.projected_values(path, row_index, pending);
-        if let Some(readers) = self.state.channel_readers.get(&path) {
-            let value = value_at(self.state.value_slots(), path);
-            pending.extend(
-                readers
-                    .iter()
-                    .map(|(&(channel, _), &id)| (id, channel.project(value).unwrap_or(Null), path)),
-            );
-        }
-        if let Some(readers) = self.nested_vector_readers.get(&path) {
-            let value = value_at(self.state.value_slots(), path);
-            pending.extend(readers.iter().map(|&id| {
-                let value = self.value_lenses[&id]
-                    .vector_input(value)
-                    .and_then(|(vector, channel)| channel.project(vector))
-                    .unwrap_or(Null);
-                (id, value, path)
-            }));
-        }
+        self.state.project_channels(path, pending);
     }
 }
 
 impl StoreState {
+    // Ordinary fields borrow from the containing value and have no slot change
+    // of their own. Walk through them to reach materialized vector channels.
+    fn project_channels(&self, path: PathId, updates: &mut ProjectionUpdates) {
+        let Some(children) = self.projection_children.get(&path) else {
+            return;
+        };
+        let mut stack = SmallVec::<[_; 8]>::new();
+        stack.push((path, value_at(self.value_slots(), path), children.iter()));
+        while let Some((parent, base, children)) = stack.last_mut() {
+            let Some(&id) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            let Some(lens) = self.fields(id) else {
+                continue;
+            };
+            let channel = lens
+                .vector_input(base)
+                .and_then(|(vector, channel)| channel.project(vector));
+            if channel.is_some() || !self.value_equals(id, &Null) {
+                updates.push((id, channel.unwrap_or(Null), *parent));
+            }
+            if let Some(next) = self.projection_children.get(&id) {
+                let value = lens
+                    .fields
+                    .iter()
+                    .try_fold(*base, |value, field| field.get(value))
+                    .unwrap_or(&Null);
+                stack.push((id, value, next.iter()));
+            }
+        }
+    }
+
     pub(super) fn value_equals(&self, path: PathId, value: &UiValue) -> bool {
         match self.interner.index(path) {
             Some(index) => self.value_equals_at(index, value),
@@ -607,146 +603,7 @@ impl StoreState {
 }
 
 impl DataStore {
-    pub(super) fn has_pending_derived_work(&self, tree: &UiTree) -> bool {
-        let mut next = 0;
-        while let Some((bit, path)) = self.state.derived_work.next(next) {
-            next = bit + 1;
-            if !self.only_parked_readers_ro(tree, path) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn only_parked_readers_ro(&self, tree: &UiTree, path: PathId) -> bool {
-        if self
-            .slot(path)
-            .and_then(|slot| slot.computed.as_ref())
-            .is_none_or(|computed| !computed.authored)
-        {
-            return false;
-        }
-        let mut work = SmallVec::<[PathId; 8]>::from_slice(&[path]);
-        let mut small_seen = SmallVec::<[PathId; 16]>::new();
-        let mut large_seen: Option<FxHashSet<PathId>> = None;
-        let mut parked = false;
-        while let Some(path) = work.pop() {
-            let inserted = if let Some(seen) = &mut large_seen {
-                seen.insert(path)
-            } else if small_seen.contains(&path) {
-                false
-            } else if small_seen.len() < 16 {
-                small_seen.push(path);
-                true
-            } else {
-                let mut set: FxHashSet<PathId> = small_seen.iter().copied().collect();
-                let inserted = set.insert(path);
-                large_seen = Some(set);
-                inserted
-            };
-            if !inserted {
-                continue;
-            }
-            if self.watches.contains_key(&path) || self.row_watches.contains_key(&path) {
-                return false;
-            }
-            for (&tree_id, partition) in &self.trees {
-                let Some(readers) = partition.subs.paths.get(&path) else {
-                    continue;
-                };
-                if tree_id != tree.id() {
-                    return false;
-                }
-                for &(id, _) in readers.iter() {
-                    let binding = &partition.subs.bindings[id];
-                    if tree.kind(binding.node).is_none() {
-                        continue;
-                    }
-                    if binding_can_run(tree, binding, &self.mounts) {
-                        return false;
-                    }
-                    parked = true;
-                }
-            }
-            for reader in self
-                .state
-                .topology
-                .get(&path)
-                .into_iter()
-                .flat_map(DependentList::iter)
-            {
-                if self
-                    .state
-                    .interner
-                    .index(reader)
-                    .and_then(|index| self.state.paths[index].computed.as_ref())
-                    .is_some_and(|computed| !computed.authored)
-                {
-                    return false;
-                }
-                work.push(reader);
-            }
-        }
-        parked
-    }
-
-    fn only_parked_readers(&mut self, tree: &UiTree, path: PathId) -> bool {
-        if self
-            .slot(path)
-            .and_then(|slot| slot.computed.as_ref())
-            .is_none_or(|computed| !computed.authored)
-        {
-            return false;
-        }
-        let ParkedReaders { work, seen } = &mut self.parked_readers;
-        work.clear();
-        work.push(path);
-        seen.clear();
-        let mut parked = false;
-        while let Some(path) = work.pop() {
-            if !seen.insert(path) {
-                continue;
-            }
-            if self.watches.contains_key(&path) || self.row_watches.contains_key(&path) {
-                return false;
-            }
-            for (&tree_id, partition) in &self.trees {
-                let Some(readers) = partition.subs.paths.get(&path) else {
-                    continue;
-                };
-                if tree_id != tree.id() {
-                    return false;
-                }
-                for &(id, _) in readers.iter() {
-                    let binding = &partition.subs.bindings[id];
-                    if tree.kind(binding.node).is_none() {
-                        continue;
-                    }
-                    if binding_can_run(tree, binding, &self.mounts) {
-                        return false;
-                    }
-                    parked = true;
-                }
-            }
-            for reader in self
-                .state
-                .topology
-                .get(&path)
-                .into_iter()
-                .flat_map(DependentList::iter)
-            {
-                if self
-                    .state
-                    .interner
-                    .index(reader)
-                    .and_then(|index| self.state.paths[index].computed.as_ref())
-                    .is_some_and(|computed| !computed.authored)
-                {
-                    return false;
-                }
-                work.push(reader);
-            }
-        }
-        parked
+    pub(super) fn has_pending_derived_work(&self) -> bool {
+        !self.state.derived_work.is_empty()
     }
 }

@@ -163,7 +163,7 @@ impl DataStore {
             );
             mount.publish_replacement(prepared, tree, &mut store, host_environment)?;
             store.commit_publication_inputs();
-            mount.clear_consumed_bundle_changes();
+            mount.clear_consumed_bundle_changes(&store);
             let presence = mount.take_presence_changes();
             controllers.commit_bundle(tree, &mut store, mount, &presence, &[]);
             store.flush(tree);

@@ -89,7 +89,8 @@ impl DataStore {
 
     /// Releases a retired tree's mounts, subscriptions, and pending binding work.
     pub fn remove_tree(&mut self, tree: TreeId) {
-        self.trees.remove(&tree);
+        self.remove_tree_bindings(tree);
+        self.focus_requests.remove(&tree);
         self.compiled_texture_inputs.remove(&tree);
         self.icon_registry.remove_tree(tree);
         self.bundle_choreography.remove_tree(tree);
@@ -316,14 +317,8 @@ impl DataStore {
         if let Some(mount) = self.mounts.get_mut(&new) {
             mount.owned_paths.insert(path);
         }
-        if let Some(lens) = self.value_lenses.get_mut(&path) {
+        if let Some(Projection::Fields(lens)) = self.state.projections.get_mut(&path) {
             lens.owner = Some(new);
-            if let Some((base, channel, owner)) = self.state.channels.get_mut(&path) {
-                let readers = self.state.channel_readers.entry(*base).or_default();
-                readers.remove(&(*channel, *owner));
-                readers.insert((*channel, new), path);
-                *owner = new;
-            }
         }
         true
     }
@@ -364,9 +359,6 @@ impl DataStore {
             .filter(|path| mount.owned_paths.remove(path))
             .collect();
         for path in retired {
-            if let Some(lens) = self.value_lenses.get_mut(&path) {
-                lens.owner = None;
-            }
             self.hold_projection(tree.id(), path);
         }
     }
@@ -496,6 +488,8 @@ impl DataStore {
     }
 
     pub(crate) fn reap_dropped_mounts(&mut self) {
+        self.bundle_changes.reap();
+        self.prune_focus_requests();
         if self.journal.is_some() || self.batch.is_some() {
             return;
         }
@@ -512,7 +506,7 @@ impl DataStore {
                         .get(node)
                         .is_some_and(|links| links.owner == token)
                     {
-                        bindings.unsubscribe(node);
+                        bindings.unsubscribe(&mut self.binding_trees, tree, node);
                     }
                 }
                 if bindings.nodes.is_empty() {

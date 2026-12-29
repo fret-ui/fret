@@ -499,9 +499,10 @@ impl MountedBundle {
         let mut closing_layers = SmallVec::new();
         // An authored close can freeze a retained portal in this commit,
         // before any of its removed descendants are eligible for retirement.
-        for &index in &candidate.portal_sites {
+        for &index in &candidate.lifecycle.structure.portal_sites {
             if matches!(
                 candidate
+                    .lifecycle
                     .tables
                     .portal_bindings
                     .get(&candidate.nodes[index].node),

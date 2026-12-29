@@ -657,11 +657,11 @@ impl DataStore {
         for group in &*groups {
             for mount in &group.mounts {
                 if let Some(bundle) = &mount.mounted_bundle {
-                    bundle.clear_consumed_bundle_changes();
+                    bundle.clear_consumed_bundle_changes(&store);
                 }
             }
             for bundle in &group.bundles {
-                bundle.clear_consumed_bundle_changes();
+                bundle.clear_consumed_bundle_changes(&store);
             }
         }
         if let Some(reduced) = batch
