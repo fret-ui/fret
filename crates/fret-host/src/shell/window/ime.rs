@@ -1678,18 +1678,12 @@ mod ime_session_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn wayland_delete_receipt_rejects_selection_rewrite_before_same_batch_commit() {
-        use fret_core::text::TextContentStamp;
         use fret_platform_linux::{LinuxImeAdapter, LinuxImeCapabilities, LinuxImeEvent};
 
         let (ui, _, _, _) = super::ime_session_tests::linked_editor(0);
         let source = ui.custom_ime().unwrap().input_stamp().unwrap();
         let mut next = source;
-        next.content = TextContentStamp {
-            doc_id: source.content.doc_id,
-            doc_rev: source.content.doc_rev + 1,
-            window_origin_byte: source.content.window_origin_byte,
-            window_rev: source.content.window_rev,
-        };
+        next.content.doc_rev += 1;
         let mut snapshot = ui
             .custom_ime()
             .unwrap()
