@@ -642,6 +642,106 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn prepare_span_includes_failed_default_view_upload() {
+        use crate::{
+            PassTargetKey, PrepareConfig, PrepareReuseOutcome, RenderError, WgpuUiRenderer,
+        };
+        use fret_render::{
+            Color, ColorTransfer, DrawList, ProfileEvent, ProfileSpan, ProfilerSink, Rect,
+            UiSurface,
+        };
+
+        struct Probe {
+            chunk: std::sync::Weak<AtomicU8>,
+            events: Vec<(ProfileEvent, bool)>,
+        }
+        impl ProfilerSink for Probe {
+            fn enter(&mut self, span: ProfileSpan) {
+                self.events
+                    .push((ProfileEvent::Enter(span), self.chunk.upgrade().is_some()));
+            }
+            fn exit(&mut self, span: ProfileSpan) {
+                self.events
+                    .push((ProfileEvent::Exit(span), self.chunk.upgrade().is_some()));
+            }
+        }
+
+        let (adapter, device, queue) = crate::test_support::noop_gpu();
+        let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+        let mut state = renderer.create_pass_state();
+        let mut list = DrawList::new();
+        list.push_quad(
+            Rect::new(0., 0., 8., 8.),
+            Color::WHITE,
+            Default::default(),
+            1.,
+            Default::default(),
+        );
+        let target = PassTargetKey::new(wgpu::TextureFormat::Rgba8Unorm);
+        let surface = UiSurface::Offscreen {
+            width: 16.,
+            height: 16.,
+            scale_factor: 1.,
+        };
+        let mut ring = StagingRing::new(&device);
+        ring.begin_frame().unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let token = renderer
+            .prepare_ring(
+                &mut state,
+                &list,
+                target,
+                surface,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                PrepareConfig::new(),
+            )
+            .unwrap();
+        ring.finish(&mut encoder).unwrap();
+        token.submitted(&queue.submit([encoder.finish()]));
+        ring.recall().unwrap();
+
+        // Reuse all geometry. Only the changed default view needs a copy. A failed
+        // remap evicts its chunk, so the profiler can observe the order of events.
+        state.set_glyph_display_transfer(ColorTransfer::Linear);
+        ring.begin_frame().unwrap();
+        let chunk = &mut ring.chunks[0];
+        chunk.buffer.unmap();
+        let mut probe = Probe {
+            chunk: Arc::downgrade(&chunk.map.0),
+            events: Vec::new(),
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let error = renderer
+            .prepare_ring(
+                &mut state,
+                &list,
+                target,
+                surface,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                PrepareConfig::new().with_profiler(&mut probe),
+            )
+            .unwrap_err();
+        assert!(matches!(error, RenderError::Staging(StagingError::Map(_))));
+        assert_eq!(
+            state.prepare_reuse_outcome(),
+            Some(PrepareReuseOutcome::Hit)
+        );
+        assert_eq!(
+            probe.events,
+            [
+                (ProfileEvent::Enter(ProfileSpan::Prepare), true),
+                (ProfileEvent::Exit(ProfileSpan::Prepare), false)
+            ]
+        );
+    }
+
+    #[test]
     fn bad_mapped_chunks_do_not_poison_the_ring() {
         let (device, _) = wgpu::Device::noop(&Default::default());
         let mut ring = StagingRing::new(&device);

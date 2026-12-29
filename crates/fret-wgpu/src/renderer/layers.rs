@@ -878,6 +878,84 @@ impl LayerState {
     }
 }
 
+/// Attachment, scene and optional root-slot replay for a layer prepass.
+#[must_use]
+pub struct LayerPrepassConfig<'a> {
+    view: PassView,
+    source: BackdropSource<'a>,
+    slots: Option<&'a mut CaptureSlots<'a>>,
+}
+
+impl std::fmt::Debug for LayerPrepassConfig<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayerPrepassConfig")
+            .field("view", &self.view)
+            .field("source", &self.source)
+            .field("slots", &self.slots.is_some())
+            .finish()
+    }
+}
+
+impl<'a> LayerPrepassConfig<'a> {
+    /// Uses the full physical attachment for both viewport and scissor.
+    pub fn new(attachment_size: [u32; 2], source: BackdropSource<'a>) -> Self {
+        Self {
+            view: PassView::full(attachment_size),
+            source,
+            slots: None,
+        }
+    }
+
+    /// Matches [UiRenderPass::with_scissor] while preserving the current viewport.
+    pub fn with_scissor(mut self, scissor: [u32; 4]) -> Self {
+        self.view.caller_scissor = scissor;
+        self
+    }
+
+    /// Matches the viewport and physical scissor of the main [UiRenderPass].
+    /// Backdrop blur needs a full attachment viewport and the prepared screen projection.
+    /// For a sub-viewport, render into a separate zero-origin attachment and composite it.
+    /// Only backdrop replay uses the [main scissor](UiRenderPass::with_scissor) in the prepass.
+    pub fn with_viewport_and_scissor(mut self, viewport: [f32; 6], scissor: [u32; 4]) -> Self {
+        self.view = PassView::new(self.view.attachment_size, viewport, scissor);
+        self
+    }
+
+    /// Replays visible root slots before a root scene reader. The callback may run
+    /// again in the main pass. Use a replay-safe callback and a pipeline built for
+    /// [PassTargetKey::backdrop_prefix] during capture.
+    pub fn with_slots<'b>(
+        self,
+        slots: &'b mut dyn for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+    ) -> LayerPrepassConfig<'b>
+    where
+        'a: 'b,
+    {
+        LayerPrepassConfig {
+            view: self.view,
+            source: self.source,
+            slots: Some(slots),
+        }
+    }
+}
+
+#[test]
+fn layer_config_accepts_a_local_callback_in_helpers() {
+    fn refine_layer(config: LayerPrepassConfig<'_>) {
+        let mut calls = 0;
+        let mut replay = |_: RenderSlotCall, _: &mut wgpu::RenderPass<'_>| calls += 1;
+        let config = config.with_slots(&mut replay);
+        assert!(config.slots.is_some());
+        assert!(config.view.full_viewport());
+        assert_eq!(config.view.caller_scissor, [1, 2, 3, 4]);
+    }
+
+    refine_layer(
+        LayerPrepassConfig::new([16; 2], BackdropSource::Clear(Color::BLACK))
+            .with_scissor([1, 2, 3, 4]),
+    );
+}
+
 /// A recorded layer prepass. Confirm after checking that its submission was accepted.
 /// Dropping or aborting an unconfirmed prepass makes the next prepass encode it again.
 #[must_use = "submit the prepass encoder and confirm its submission"]
@@ -889,7 +967,48 @@ pub struct LayerPrepass<'state> {
     staged_filters: bool,
 }
 
-impl LayerPrepass<'_> {
+impl<'state> LayerPrepass<'state> {
+    fn cached(
+        renderer: &WgpuUiRenderer,
+        state: &'state mut UiPassState,
+        encoder: &mut wgpu::CommandEncoder,
+        attachment_size: [u32; 2],
+        source: BackdropSource<'_>,
+    ) -> Result<Self, RenderError> {
+        let candidate = state
+            .layers
+            .as_ref()
+            .filter(|layers| layers.cacheable)
+            .map(|_| attachment_size);
+        let reused = candidate.is_some()
+            && state
+                .prepared
+                .as_ref()
+                .is_some_and(|frame| frame.reuse == super::PrepareReuseOutcome::Hit)
+            && state
+                .layers
+                .as_ref()
+                .is_some_and(|layers| layers.ready && layers.confirmed == candidate);
+        if reused {
+            renderer.check_recording_state(state)?;
+            let blit_pixels = state.presentation_blit_pixels(attachment_size);
+            state.last_stats.reset_prepasses();
+            state.last_stats.pass_pixel_traffic =
+                pixel_area(attachment_size).saturating_add(blit_pixels);
+            let resident = state.offscreen_attachment_bytes();
+            state.last_stats.finish_attachment_stats(resident, 0);
+        } else {
+            let config = LayerPrepassConfig::new(attachment_size, source);
+            renderer.prepare_layers_with(state, encoder, config)?;
+        }
+        Ok(LayerPrepass {
+            state,
+            candidate,
+            recorded: !reused,
+            staged_filters: false,
+        })
+    }
+
     /// The state to use for recording UI in the same encoder or in submission order.
     pub fn state(&self) -> &UiPassState {
         self.state
@@ -999,50 +1118,20 @@ impl WgpuUiRenderer {
         attachment_size: [u32; 2],
         source: BackdropSource<'_>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
-        self.check_recording_state(state)?;
-        let candidate = state
-            .layers
-            .as_ref()
-            .filter(|layers| layers.cacheable)
-            .map(|_| attachment_size);
-        let reused = candidate.is_some()
-            && state
-                .prepared
-                .as_ref()
-                .is_some_and(|frame| frame.reuse == super::PrepareReuseOutcome::Hit)
-            && state
-                .layers
-                .as_ref()
-                .is_some_and(|layers| layers.ready && layers.confirmed == candidate);
-        if reused {
-            let blit_pixels = state.presentation_blit_pixels(attachment_size);
-            state.last_stats.reset_prepasses();
-            state.last_stats.pass_pixel_traffic =
-                pixel_area(attachment_size).saturating_add(blit_pixels);
-            let resident = state.offscreen_attachment_bytes();
-            state.last_stats.finish_attachment_stats(resident, 0);
-        } else {
-            self.prepare_layers(state, encoder, attachment_size, source)?;
-        }
-        Ok(LayerPrepass {
-            state,
-            candidate,
-            recorded: !reused,
-            staged_filters: false,
-        })
+        LayerPrepass::cached(self, state, encoder, attachment_size, source)
     }
 
     /// Records isolated-layer and optional backdrop pre-passes before the main UI pass.
     /// Supply the main attachment's physical size and submit the pre-pass and UI in order.
     /// This uses the full attachment and scissor. For a narrower backdrop scissor, use
-    /// [`Self::prepare_layers_with_viewport`].
+    /// [`LayerPrepassConfig::with_scissor`].
     /// A `DstIn` layer masks earlier draws across its parent layer's full pixel footprint.
     /// At the root it masks only its declared bounds plus visible overflow, rounded to pixels.
     /// Ancestor clips still apply. Transparent source pixels, including an entirely empty mask,
     /// clear the destination within that footprint.
     /// `source` supplies the preceding scene when any backdrop is visible. With no visible
     /// isolated scopes or backdrop captures, this returns without encoding or allocating resources.
-    /// To include host draws in the root capture, use [`Self::prepare_layers_with_slots`].
+    /// To include host draws in the root capture, use [`LayerPrepassConfig::with_slots`].
     /// Root custom materials replayed into a backdrop capture also need a pipeline for the
     /// single-sampled, depthless scene color target with the main target's cull mode.
     pub fn prepare_layers(
@@ -1052,81 +1141,19 @@ impl WgpuUiRenderer {
         attachment_size: [u32; 2],
         source: BackdropSource<'_>,
     ) -> Result<(), RenderError> {
-        self.prepare_layers_inner(
-            state,
-            encoder,
-            PassView::full(attachment_size),
-            source,
-            None,
-            None,
-        )
+        let config = LayerPrepassConfig::new(attachment_size, source);
+        self.prepare_layers_with(state, encoder, config)
     }
 
-    /// Records pre-passes using the viewport and scissor supplied to [`UiRenderPass`].
-    /// Backdrop blur needs a full attachment viewport and the prepared screen projection.
-    /// For a sub-viewport, render the scene and UI into a separate attachment of that size
-    /// with a zero-origin viewport, then composite that attachment at the desired offset.
-    /// For a full viewport with a narrower scissor, supply the same physical scissor to
-    /// [`UiRenderPass::with_scissor`]. Only backdrop replay uses this scissor in the pre-pass.
-    pub fn prepare_layers_with_viewport(
+    /// Records isolated layers and backdrop captures with the configured view and slot replay.
+    pub fn prepare_layers_with(
         &self,
         state: &mut UiPassState,
         encoder: &mut wgpu::CommandEncoder,
-        attachment_size: [u32; 2],
-        viewport: [f32; 6],
-        scissor: [u32; 4],
-        source: BackdropSource<'_>,
+        config: LayerPrepassConfig<'_>,
     ) -> Result<(), RenderError> {
-        self.prepare_layers_inner(
-            state,
-            encoder,
-            PassView::new(attachment_size, viewport, scissor),
-            source,
-            None,
-            None,
-        )
-    }
-
-    /// Records layer prepasses and replays visible root slots before a root scene reader.
-    /// The callback may run again in the main pass. Use a replay-safe callback and a pipeline
-    /// built for [`PassTargetKey::backdrop_prefix`], not the main pass's depth or MSAA state.
-    pub fn prepare_layers_with_slots(
-        &self,
-        state: &mut UiPassState,
-        encoder: &mut wgpu::CommandEncoder,
-        attachment_size: [u32; 2],
-        source: BackdropSource<'_>,
-        mut slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
-    ) -> Result<(), RenderError> {
-        self.prepare_layers_inner(
-            state,
-            encoder,
-            PassView::full(attachment_size),
-            source,
-            None,
-            Some(&mut slots),
-        )
-    }
-
-    /// Like [`Self::prepare_layers_with_viewport`], but also replays visible root slots using
-    /// the same viewport and effective scissor as the main UI pass.
-    pub fn prepare_layers_with_viewport_and_slots(
-        &self,
-        state: &mut UiPassState,
-        encoder: &mut wgpu::CommandEncoder,
-        attachment_size: [u32; 2],
-        (viewport, scissor): ([f32; 6], [u32; 4]),
-        source: BackdropSource<'_>,
-        mut slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
-    ) -> Result<(), RenderError> {
-        self.prepare_layers_inner(
-            state,
-            encoder,
-            PassView::new(attachment_size, viewport, scissor),
-            source,
-            None,
-            Some(&mut slots),
-        )
+        self.validate_layer_prepass(state, &config)?;
+        self.prepare_layers_inner(state, encoder, config, None)
     }
 
     /// Records prepasses for a ring-prepared frame and stages any backdrop parameter changes
@@ -1139,85 +1166,80 @@ impl WgpuUiRenderer {
         attachment_size: [u32; 2],
         source: BackdropSource<'_>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
-        self.prepare_layers_staged(state, upload, PassView::full(attachment_size), source, None)
+        let config = LayerPrepassConfig::new(attachment_size, source);
+        self.prepare_layers_ring(state, upload, config)
     }
 
-    /// Like [`Self::prepare_layers_with_ring`], with explicit viewport, scissor and slot replay.
-    pub fn prepare_layers_with_ring_and_slots<'state>(
+    /// Records configured prepasses with ring uploads. Finish the ring on this encoder
+    /// and acknowledge the returned token after submission.
+    pub fn prepare_layers_ring<'state>(
         &self,
         state: &'state mut UiPassState,
         upload: FrameRingUpload<'_>,
-        attachment_size: [u32; 2],
-        (viewport, scissor): ([f32; 6], [u32; 4]),
-        source: BackdropSource<'_>,
-        mut slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
-    ) -> Result<LayerPrepass<'state>, RenderError> {
-        self.prepare_layers_staged(
-            state,
-            upload,
-            PassView::new(attachment_size, viewport, scissor),
-            source,
-            Some(&mut slots),
-        )
-    }
-
-    fn prepare_layers_staged<'state>(
-        &self,
-        state: &'state mut UiPassState,
-        upload: FrameRingUpload<'_>,
-        region: PassView,
-        source: BackdropSource<'_>,
-        slots: Option<&mut CaptureSlots<'_>>,
+        config: LayerPrepassConfig<'_>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
         upload.ring.check_device(&self.device)?;
-        self.prepare_layers_inner(
-            state,
-            upload.encoder,
-            region,
-            source,
-            Some(upload.ring),
-            slots,
-        )
-        .inspect_err(|_| {
-            if let Some(layers) = &mut state.layers {
-                layers.ready = false;
-                layers.confirmed = None;
-                layers.resolve_filter_uploads(false);
-            }
-            if let Some(backdrop) = &mut state.backdrop {
-                backdrop.resolve_uploads(false);
-                backdrop.invalidate();
-            }
-        })?;
-        Ok(LayerPrepass {
+        self.validate_layer_prepass(state, &config)?;
+        let prepass = LayerPrepass {
             state,
             candidate: None,
             recorded: true,
             staged_filters: true,
-        })
+        };
+        // Dropping the token rolls back pending filter uploads on recording errors too.
+        self.prepare_layers_inner(prepass.state, upload.encoder, config, Some(upload.ring))?;
+        Ok(prepass)
     }
 
-    fn prepare_layers_inner(
+    fn validate_layer_prepass(
         &self,
-        state: &mut UiPassState,
-        encoder: &mut wgpu::CommandEncoder,
-        view: PassView,
-        source: BackdropSource<'_>,
-        ring: Option<&mut crate::StagingRing>,
-        slots: Option<&mut CaptureSlots<'_>>,
+        state: &UiPassState,
+        config: &LayerPrepassConfig<'_>,
     ) -> Result<(), RenderError> {
+        let view = config.view;
         self.check_recording_state(state)?;
         let Some(frame) = &state.prepared else {
             return Ok(());
         };
         let attachment_size = view.attachment_size;
-        let scissor = view.caller_scissor;
         if frame.signature.sandbox.is_some()
             && (attachment_size != frame.pixel_extent || !view.full_viewport())
         {
             return Err(RenderError::SandboxProjection);
         }
         view.validate(state.backdrop.is_some())?;
+        if state.layer_count() != 0 || state.backdrop.is_some() {
+            self.validate_attachment_size(attachment_size)?;
+        }
+        if let Some(backdrop) = &state.backdrop {
+            validate_backdrop_extent(attachment_size, frame.viewport_size)?;
+            backdrop.validate_root_capture(
+                self,
+                frame.signature.target,
+                attachment_size,
+                config.source,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn prepare_layers_inner(
+        &self,
+        state: &mut UiPassState,
+        encoder: &mut wgpu::CommandEncoder,
+        config: LayerPrepassConfig<'_>,
+        ring: Option<&mut crate::StagingRing>,
+    ) -> Result<(), RenderError> {
+        let LayerPrepassConfig {
+            view,
+            source,
+            slots,
+        } = config;
+        let Some(frame) = &state.prepared else {
+            return Ok(());
+        };
+        let attachment_size = view.attachment_size;
+        let scissor = view.caller_scissor;
         let blit_pixels = state.presentation_blit_pixels(attachment_size);
         if state.last_stats.viewport_pixels == 0 {
             state.last_stats.set_draw_coverage(frame.pixel_extent, 0);
@@ -1230,7 +1252,6 @@ impl WgpuUiRenderer {
             state.last_stats.finish_attachment_stats(resident, 0);
             return Ok(());
         }
-        self.validate_attachment_size(attachment_size)?;
         let mut encoder = EncoderDebugGroup::new(encoder, debug_labels::GROUP_WGPU_PREPASS);
         let mut uploads = CaptureUploads {
             queue: frame.queue.clone(),
@@ -1241,14 +1262,7 @@ impl WgpuUiRenderer {
             .into_iter()
             .fold(0, u64::saturating_add);
         if let Some(backdrop) = &mut state.backdrop {
-            validate_backdrop_extent(attachment_size, frame.viewport_size)?;
             backdrop.invalidate();
-            backdrop.validate_root_capture(
-                self,
-                frame.signature.target,
-                attachment_size,
-                source,
-            )?;
         }
         let layer_target = self.isolated_layer_target();
         if let Some(layers) = &mut state.layers {

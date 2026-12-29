@@ -174,17 +174,17 @@ fn wave3c_retries_discarded_staging_without_reuploading_the_other_table() {
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut belt = wgpu::util::StagingBelt::new(device.clone(), 1024);
         let token = renderer
-            .prepare_with_staging(
+            .prepare_staged(
                 &mut state,
                 &list,
                 TARGET,
                 SURFACE,
-                &fonts,
                 InstanceUpload {
                     queue: &queue,
                     encoder: &mut encoder,
                     belt: &mut belt,
                 },
+                crate::PrepareConfig::new().with_fonts(&fonts),
             )
             .unwrap();
         assert_eq!(token.stats().instance_upload_bytes, 176);
@@ -206,17 +206,17 @@ fn wave3c_retries_discarded_staging_without_reuploading_the_other_table() {
     let mut encoder = device.create_command_encoder(&Default::default());
     let mut belt = wgpu::util::StagingBelt::new(device, 1024);
     let token = renderer
-        .prepare_with_staging(
+        .prepare_staged(
             &mut state,
             &list,
             TARGET,
             SURFACE,
-            &fonts,
             InstanceUpload {
                 queue: &queue,
                 encoder: &mut encoder,
                 belt: &mut belt,
             },
+            crate::PrepareConfig::new().with_fonts(&fonts),
         )
         .unwrap();
     assert_eq!(token.stats().instance_upload_bytes, 48);

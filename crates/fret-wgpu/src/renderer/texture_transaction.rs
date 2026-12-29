@@ -6,12 +6,11 @@ use fret_render::{DrawList, FontResolver, TextureId, UiSurface};
 
 use super::registry::immediate_texture_validation;
 use super::{
-    ExternalTextureDesc, FrameStats, InstanceUpload, PassTargetKey, RenderError,
+    ExternalTextureDesc, FrameStats, InstanceUpload, PassTargetKey, PrepareConfig, RenderError,
     StagingUploadToken, TextureSlot, UiPassState, WgpuUiRenderer,
 };
 #[cfg(feature = "vello")]
 use super::{VelloRingRecording, registry::TextureRegistry};
-use crate::batch::BatchBreak;
 
 /// A scoped, atomic texture registry transaction for multi-texture swaps, hot reloads,
 /// or producer passes encoded into the same command buffer as the UI.
@@ -230,32 +229,32 @@ impl TextureTransaction<'_> {
             .prepare_with_resolver(state, queue, draw_list, target, surface, fonts)
     }
 
-    /// Prepares a frame with the staged views and reports its draw boundaries.
-    pub fn prepare_with_trace<'state>(
+    /// Prepares a configured frame with the staged views available for sampling.
+    pub fn prepare_with(
         &mut self,
-        state: &'state mut UiPassState,
+        state: &mut UiPassState,
         queue: &wgpu::Queue,
         draw_list: &DrawList,
         target: PassTargetKey,
         surface: UiSurface,
-        fonts: &impl FontResolver,
-    ) -> Result<(FrameStats, impl Iterator<Item = BatchBreak> + 'state), RenderError> {
-        let stats = self.prepare_with_resolver(state, queue, draw_list, target, surface, fonts)?;
-        Ok((stats, state.geometry.batcher.trace()))
+        config: PrepareConfig<'_>,
+    ) -> Result<FrameStats, RenderError> {
+        self.renderer
+            .prepare_with(state, queue, draw_list, target, surface, config)
     }
 
     /// Prepares a frame with the staged views and writes instances to the caller's upload belt.
-    pub fn prepare_with_staging<'state>(
+    pub fn prepare_staged<'state>(
         &mut self,
         state: &'state mut UiPassState,
         draw_list: &DrawList,
         target: PassTargetKey,
         surface: UiSurface,
-        fonts: &impl FontResolver,
         upload: InstanceUpload<'_>,
+        config: PrepareConfig<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
         self.renderer
-            .prepare_with_staging(state, draw_list, target, surface, fonts, upload)
+            .prepare_staged(state, draw_list, target, surface, upload, config)
     }
 
     fn abort(&mut self) {

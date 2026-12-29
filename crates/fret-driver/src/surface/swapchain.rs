@@ -683,18 +683,16 @@ impl WindowGpu {
         clear_color: wgpu::Color,
         mut slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
     ) -> Result<fret_wgpu::LayerPrepass<'state>, fret_wgpu::RenderError> {
-        let [width, height] = [texture.width(), texture.height()];
+        let extent = [texture.width(), texture.height()];
         let fret_wgpu::FrameRingUpload { encoder, ring } = upload;
-        let layers = state.prepare_layers_with_ring_and_slots(
+        let layers = state.prepare_layers_ring(
             renderer,
             fret_wgpu::FrameRingUpload { encoder, ring },
-            [width, height],
-            (
-                [0.0, 0.0, width as f32, height as f32, 0.0, 1.0],
-                [0, 0, width, height],
-            ),
-            fret_wgpu::BackdropSource::Clear(clear_color),
-            &mut slots,
+            fret_wgpu::LayerPrepassConfig::new(
+                extent,
+                fret_wgpu::BackdropSource::Clear(clear_color),
+            )
+            .with_slots(&mut slots),
         )?;
         ring.finish(encoder)?;
         renderer.render_screen_to_texture_with_slots(
@@ -885,12 +883,11 @@ pub(super) fn record_window_frame(
     mut slots: impl for<'pass> FnMut(fret_wgpu::RenderSlotCall, &mut wgpu::RenderPass<'pass>),
 ) -> Result<(), fret_wgpu::RenderError> {
     let extent = [texture.width(), texture.height()];
-    renderer.prepare_layers_with_slots(
+    renderer.prepare_layers_with(
         state,
         encoder,
-        extent,
-        fret_wgpu::BackdropSource::Clear(clear_color),
-        &mut slots,
+        fret_wgpu::LayerPrepassConfig::new(extent, fret_wgpu::BackdropSource::Clear(clear_color))
+            .with_slots(&mut slots),
     )?;
     renderer.render_screen_to_texture_with_slots(state, encoder, texture, clear_color, slots)
 }

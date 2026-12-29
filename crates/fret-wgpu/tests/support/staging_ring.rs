@@ -120,15 +120,16 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
         let mut encoder = device.create_command_encoder(&Default::default());
         ring.begin_frame().unwrap();
         let token = renderer
-            .prepare_with_ring_for_attachment(
+            .prepare_ring(
                 &mut state,
                 &list,
-                (TARGET, surface, extent),
-                &font_resolver(|_| None),
+                TARGET,
+                surface,
                 FrameRingUpload {
                     encoder: &mut encoder,
                     ring: &mut ring,
                 },
+                fret_wgpu::PrepareConfig::new().with_attachment_extent(extent),
             )
             .unwrap();
         assert_eq!(token.prepare_reuse_outcome(), Some(expected));
@@ -140,15 +141,16 @@ fn fractional_dpi_ring_prepare_admits_exact_extent_and_keys_reuse_on_it() {
     let mut encoder = device.create_command_encoder(&Default::default());
     ring.begin_frame().unwrap();
     assert!(matches!(
-        renderer.prepare_with_ring_for_attachment(
+        renderer.prepare_ring(
             &mut state,
             &list,
-            (TARGET, surface, [1921, 64]),
-            &font_resolver(|_| None),
+            TARGET,
+            surface,
             FrameRingUpload {
                 encoder: &mut encoder,
                 ring: &mut ring
             },
+            fret_wgpu::PrepareConfig::new().with_attachment_extent([1921, 64])
         ),
         Err(RenderError::GpuAdmissionExceeded {
             resource: GpuAdmissionResource::AttachmentDimension,

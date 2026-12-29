@@ -405,7 +405,7 @@ the retained list for each rendered frame to pick up changes to referenced resou
 On a cache hit, prepare reports zero instance and atlas upload bytes. A static world panel can
 render with a new camera projection directly. Pass a new `WorldSpace3D` model matrix or
 pixels-per-unit to prepare to update only uniforms. Gamma, HDR white scale, and target encoding
-are read at render time and also preserve prepared geometry. With `prepare_with_staging`, finish
+are read at render time and also preserve prepared geometry. With `prepare_staged`, finish
 the staging belt, submit the upload encoder, and call `StagingUploadToken::submitted` with its
 submission index. Recall the belt after submission. Then record the UI pass in another encoder and
 submit it on the same queue. On WebGPU (`wasm32`), use `TextLayoutCache::register_font_bytes` to

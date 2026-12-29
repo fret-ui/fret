@@ -176,12 +176,16 @@ fn prepare_reuses_pixels_on_view_replacement_and_uploads_after_list_changes() {
     let mut log = RecordingProfiler::default();
     for _ in 0..2 {
         assert!(matches!(
-            renderer.prepare_profiled(&mut state, &queue, &unrelated, TARGET, SURFACE, Some(&mut log)),
+            renderer.prepare_with(
+                &mut state, &queue, &unrelated, TARGET, SURFACE,
+                fret_wgpu::PrepareConfig::new().with_profiler(&mut log),
+            ),
             Err(RenderError::MissingTexture(missing)) if missing == id
         ));
         assert_eq!(log.events(), [Enter(Prepare), Exit(Prepare)]);
         log.clear();
         assert_eq!(state.last_stats(), FrameStats::default());
+        assert_eq!(state.batch_trace().count(), 0);
     }
 }
 
@@ -382,17 +386,17 @@ fn only_submitted_staging_uploads_can_be_drawn_or_reused() {
             {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 let frame = renderer
-                    .prepare_with_staging(
+                    .prepare_staged(
                         &mut state,
                         &list,
                         TARGET,
                         SURFACE,
-                        &font_resolver(|_| None),
                         InstanceUpload {
                             queue: &queue,
                             encoder: &mut encoder,
                             belt: &mut belt,
                         },
+                        fret_wgpu::PrepareConfig::new(),
                     )
                     .unwrap();
                 assert_eq!(
@@ -436,17 +440,17 @@ fn only_submitted_staging_uploads_can_be_drawn_or_reused() {
             {
                 let mut unused_encoder = device.create_command_encoder(&Default::default());
                 let warm = renderer
-                    .prepare_with_staging(
+                    .prepare_staged(
                         &mut state,
                         &list,
                         TARGET,
                         SURFACE,
-                        &font_resolver(|_| None),
                         InstanceUpload {
                             queue: &queue,
                             encoder: &mut unused_encoder,
                             belt: &mut belt,
                         },
+                        fret_wgpu::PrepareConfig::new(),
                     )
                     .unwrap();
                 assert_no_upload(warm.stats());
@@ -477,7 +481,14 @@ fn screen_render_uses_prepared_logical_extent_and_rejects_world_space() {
         RED,
     ));
     renderer
-        .prepare_profiled(&mut state, &queue, &list, TARGET, SURFACE, Some(&mut log))
+        .prepare_with(
+            &mut state,
+            &queue,
+            &list,
+            TARGET,
+            SURFACE,
+            fret_wgpu::PrepareConfig::new().with_profiler(&mut log),
+        )
         .unwrap();
     let mut encoder = device.create_command_encoder(&Default::default());
     let readback = record_pixels(&device, &mut encoder, TARGET, None, |pass| {

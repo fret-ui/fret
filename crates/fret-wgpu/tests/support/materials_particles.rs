@@ -5,7 +5,7 @@ use super::{
     register_quad_material, register_solid_material, render_pixels, solid_material, sprite,
     static_panel, texture, texture_desc,
 };
-use fret_render::{ClipShape, Color, DrawCmd, DrawList, Rect, TextureId, UiSurface, font_resolver};
+use fret_render::{ClipShape, Color, DrawCmd, DrawList, Rect, TextureId, UiSurface};
 use fret_wgpu::renderer::QUAD_SHADER_PRELUDE;
 use fret_wgpu::{
     BatchBreakReason, ColorTransfer, MaterialDesc, RenderError, UiPassState, WgpuUiRenderer,
@@ -524,17 +524,10 @@ fn trace_attributes_each_emitted_draw_boundary_and_preserves_overlap_order() {
     );
     list.push(DrawCmd::PopClip);
 
-    let (stats, trace) = renderer
-        .prepare_with_trace(
-            &mut state,
-            &queue,
-            &list,
-            TARGET,
-            SURFACE,
-            &font_resolver(|_| None),
-        )
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
         .unwrap();
-    let trace: Vec<_> = trace.collect();
+    let trace: Vec<_> = state.batch_trace().collect();
     assert_eq!(stats.draw_calls, 7);
     assert_eq!(
         [

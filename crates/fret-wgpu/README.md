@@ -6,14 +6,20 @@
 2. Prepare the list for the target format, depth, and sample count. If the list uses isolated groups or backdrop effects, encode `prepare_layers` before opening the caller's render pass.
 3. Wrap the caller's pass in `UiRenderPass`. Use `render_screen` for overlays and offscreen UI, or `render_with_projection` for world-space UI. The application still owns the encoder, submission, and presentation.
 
+Use `PrepareConfig` with `prepare_with` (queue), `prepare_staged` (belt), or `prepare_ring`
+(ring) to combine a font resolver, scroll offsets, an exact attachment extent, and a profiler.
+Read `batch_trace()` on the pass state or pending upload token to inspect draw boundaries.
+Pass a `LayerPrepassConfig` to `prepare_layers_with` or `prepare_layers_ring` to customize
+backdrop capture.
+
 For backdrop blur, use a full physical attachment and prepare the surface at that extent. To
 blur a pane inside a larger attachment, copy or render the pane's scene into a separate target
 of the pane's size. Record the backdrop and UI with that target's zero-origin viewport, then
 composite the result into the larger attachment at the pane's offset. With a full viewport and
-a narrower scissor, pass the same physical scissor to `prepare_layers_with_viewport` and
-`UiRenderPass::with_scissor`.
+a narrower scissor, pass the same physical scissor to `LayerPrepassConfig::with_scissor` and
+`UiRenderPass::with_scissor`. Use `with_viewport_and_scissor` to set both explicitly.
 
-To capture live root slots, pass a replay-safe callback to `prepare_layers_with_slots`
+To capture live root slots, pass a replay-safe callback to `LayerPrepassConfig::with_slots`
 and `render_screen_with_slots`. Only slots preceding a reader of the root scene are
 replayed. Use `RenderSlotCall::target` to select the pipeline and `backdrop_prefix`
 to suppress presentation side effects. Prefix passes are depthless and single-sampled;

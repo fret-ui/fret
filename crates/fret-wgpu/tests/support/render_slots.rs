@@ -183,16 +183,15 @@ fn backdrop_replays_only_the_slot_prefix_and_preserves_scissor_and_scene_source(
         );
         ring.begin_frame().unwrap();
         let prepass = renderer
-            .prepare_layers_with_ring_and_slots(
+            .prepare_layers_ring(
                 &mut state,
                 FrameRingUpload {
                     encoder: &mut encoder,
                     ring: &mut ring,
                 },
-                [SIDE; 2],
-                (viewport, scissor),
-                source,
-                &mut draw_slot,
+                fret_wgpu::LayerPrepassConfig::new([SIDE; 2], source)
+                    .with_viewport_and_scissor(viewport, scissor)
+                    .with_slots(&mut draw_slot),
             )
             .unwrap();
         if abandon {

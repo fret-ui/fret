@@ -1,7 +1,7 @@
 use fret_render::raster::{
     GlyphRasterizer, GlyphVariant, MAX_MASK_EXTENT, RasterContent, RasterImage,
 };
-use fret_render::{DrawList, FontScope, FontSource, GlyphKey, UiSurface, font_resolver};
+use fret_render::{DrawList, FontScope, FontSource, GlyphKey, UiSurface};
 use fret_wgpu::{
     AsyncReadbackQueue, FrameRingUpload, PassTargetKey, ReadbackError, RenderError, Rgba8Readback,
     SandboxRenderQuota, StagingRing, WgpuUiRenderer,
@@ -150,7 +150,7 @@ fn rgba8_readback_checks_padded_size_and_row_overflow() {
 fn explicit_attachment_rejects_sandboxed_world_space() {
     use fret_render::{Color, Rect};
 
-    let (adapter, device, _queue) = noop_gpu();
+    let (adapter, device, queue) = noop_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
     let mut quota = SandboxRenderQuota::default();
     quota.max_pixel_flux = 4;
@@ -173,18 +173,40 @@ fn explicit_attachment_rejects_sandboxed_world_space() {
         Default::default(),
     );
     let mut encoder = device.create_command_encoder(&Default::default());
+    let config = || fret_wgpu::PrepareConfig::new().with_attachment_extent([4096; 2]);
+    assert!(matches!(
+        renderer.prepare_with(&mut state, &queue, &list, target, surface, config()),
+        Err(RenderError::UnsupportedDrawCommand)
+    ));
+    let mut belt = wgpu::util::StagingBelt::new(device.clone(), 1024);
+    assert!(matches!(
+        renderer.prepare_staged(
+            &mut state,
+            &list,
+            target,
+            surface,
+            fret_wgpu::InstanceUpload {
+                queue: &queue,
+                encoder: &mut encoder,
+                belt: &mut belt
+            },
+            config(),
+        ),
+        Err(RenderError::UnsupportedDrawCommand)
+    ));
     let mut ring = StagingRing::new(&device);
     ring.begin_frame().unwrap();
     assert!(matches!(
-        renderer.prepare_with_ring_for_attachment(
+        renderer.prepare_ring(
             &mut state,
             &list,
-            (target, surface, [4096; 2]),
-            &font_resolver(|_| None),
+            target,
+            surface,
             FrameRingUpload {
                 encoder: &mut encoder,
                 ring: &mut ring
             },
+            config(),
         ),
         Err(RenderError::UnsupportedDrawCommand)
     ));
@@ -268,7 +290,14 @@ fn scroll_uploads_only_changed_groups_inside_overscan() {
     ] {
         let offsets = [(0, [0.0, first]), (3, [0.0, second])];
         let stats = renderer
-            .prepare_with_scroll_offsets(&mut state, &queue, (&list, &offsets), target, surface)
+            .prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                surface,
+                fret_wgpu::PrepareConfig::new().with_scroll_offsets(&offsets),
+            )
             .unwrap();
         assert_eq!(stats.quad_instances, 2);
         assert_eq!(stats.instance_upload_bytes, expected_bytes);
@@ -277,12 +306,13 @@ fn scroll_uploads_only_changed_groups_inside_overscan() {
     }
     let outside = [(0, [0.0, -256.5]), (3, [0.0, -22.5])];
     assert!(matches!(
-        renderer.prepare_with_scroll_offsets(
+        renderer.prepare_with(
             &mut state,
             &queue,
-            (&list, &outside),
+            &list,
             target,
-            surface
+            surface,
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(&outside)
         ),
         Err(RenderError::InvalidDrawPayload)
     ));

@@ -262,17 +262,17 @@ mod native {
                 );
                 tree.clear_dirty();
                 let staged = renderer
-                    .prepare_with_staging(
+                    .prepare_staged(
                         &mut ui_pass,
                         &list,
                         target_key,
                         surface,
-                        &text_cache,
                         InstanceUpload {
                             queue: &queue,
                             encoder: &mut upload_encoder,
                             belt: &mut belt,
                         },
+                        fret_wgpu::PrepareConfig::new().with_fonts(&text_cache),
                     )
                     .unwrap();
                 stats = staged.stats();

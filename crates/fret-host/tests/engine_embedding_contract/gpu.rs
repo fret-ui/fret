@@ -152,7 +152,14 @@ fn caller_composites_two_seats_in_sdr_and_hdr_with_balanced_frame_spans() {
         );
         for warm in [false, true] {
             let stats = renderer
-                .prepare_profiled(&mut state, &queue, &list, target, surface, Some(&mut sink))
+                .prepare_with(
+                    &mut state,
+                    &queue,
+                    &list,
+                    target,
+                    surface,
+                    fret_wgpu::PrepareConfig::new().with_profiler(&mut sink),
+                )
                 .unwrap();
             assert!(
                 stats.quad_instances >= 2,
@@ -201,13 +208,13 @@ fn caller_composites_two_seats_in_sdr_and_hdr_with_balanced_frame_spans() {
         drop(events);
         let disabled = allocation_counter::measure(|| {
             let stats = renderer
-                .prepare_profiled(
+                .prepare_with(
                     &mut state,
                     &queue,
                     &list,
                     target,
                     surface,
-                    std::hint::black_box(None),
+                    std::hint::black_box(fret_wgpu::PrepareConfig::new()),
                 )
                 .unwrap();
             assert_eq!(stats.instance_upload_bytes, 0);
@@ -242,7 +249,14 @@ fn caller_composites_two_seats_in_sdr_and_hdr_with_balanced_frame_spans() {
             scale_factor: 1.,
         };
         assert!(matches!(
-            renderer.prepare_profiled(&mut state, &queue, &list, target, invalid, Some(&mut sink)),
+            renderer.prepare_with(
+                &mut state,
+                &queue,
+                &list,
+                target,
+                invalid,
+                fret_wgpu::PrepareConfig::new().with_profiler(&mut sink)
+            ),
             Err(RenderError::InvalidSurface)
         ));
         let world = UiSurface::WorldSpace3D {
@@ -253,7 +267,7 @@ fn caller_composites_two_seats_in_sdr_and_hdr_with_balanced_frame_spans() {
             model_matrix: IDENTITY,
         };
         renderer
-            .prepare_profiled(&mut state, &queue, &list, target, world, None)
+            .prepare(&mut state, &queue, &list, target, world)
             .unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

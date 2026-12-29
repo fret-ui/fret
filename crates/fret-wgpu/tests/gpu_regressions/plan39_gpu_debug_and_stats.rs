@@ -245,12 +245,13 @@ fn scroll_fast_path_and_offset_reuse_report_exact_clipped_coverage() {
 
     let viewport_pixels = u64::from(SIZE[0]) * u64::from(SIZE[1]);
     let initial = renderer
-        .prepare_with_scroll_offsets(
+        .prepare_with(
             &mut state,
             &queue,
-            (&list, &[(2, [0.0, 0.0])]),
+            &list,
             KEY,
             SURFACE,
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(2, [0.0, 0.0])]),
         )
         .unwrap();
     assert_eq!(initial.viewport_pixels, viewport_pixels);
@@ -261,12 +262,13 @@ fn scroll_fast_path_and_offset_reuse_report_exact_clipped_coverage() {
     // Offset-only reuse: shift down 12 logical px so the moving quad is partially clipped
     // against y = 28 ([21.25..28.0] => [42..56] => 44x14 = 616 physical pixels).
     let shifted = renderer
-        .prepare_with_scroll_offsets(
+        .prepare_with(
             &mut state,
             &queue,
-            (&list, &[(2, [0.0, 12.0])]),
+            &list,
             KEY,
             SURFACE,
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(2, [0.0, 12.0])]),
         )
         .unwrap();
     assert_eq!(
@@ -283,12 +285,13 @@ fn scroll_fast_path_and_offset_reuse_report_exact_clipped_coverage() {
 
     let allocations = allocation_counter::measure(|| {
         let steady = renderer
-            .prepare_with_scroll_offsets(
+            .prepare_with(
                 &mut state,
                 &queue,
-                (&list, &[(2, [0.0, 12.0])]),
+                &list,
                 KEY,
                 SURFACE,
+                fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(2, [0.0, 12.0])]),
             )
             .unwrap();
         assert_eq!(steady.instance_upload_bytes, 0);
@@ -298,12 +301,13 @@ fn scroll_fast_path_and_offset_reuse_report_exact_clipped_coverage() {
 
     // Scroll the moving quad completely past the clip bottom while staying inside overscan.
     let offscreen = renderer
-        .prepare_with_scroll_offsets(
+        .prepare_with(
             &mut state,
             &queue,
-            (&list, &[(2, [0.0, 30.0])]),
+            &list,
             KEY,
             SURFACE,
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(2, [0.0, 30.0])]),
         )
         .unwrap();
     assert_eq!(offscreen.instance_upload_bytes, 16);

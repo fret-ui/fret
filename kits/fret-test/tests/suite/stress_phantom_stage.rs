@@ -668,17 +668,17 @@ fn phantom_stage_headless_pixels_show_the_slot_and_copy_boundary() {
         let prompt_center = stage.check_paint(frame as u64, phase);
         let mut upload = device.create_command_encoder(&Default::default());
         let pending = renderer
-            .prepare_with_staging(
+            .prepare_staged(
                 &mut state,
                 &stage.draws,
                 TARGET,
                 SURFACE,
-                &stage.text,
                 InstanceUpload {
                     queue: &queue,
                     encoder: &mut upload,
                     belt: &mut belt,
                 },
+                fret_wgpu::PrepareConfig::new().with_fonts(&stage.text),
             )
             .unwrap();
         let stats = pending.stats();

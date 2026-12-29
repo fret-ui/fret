@@ -44,13 +44,13 @@ use backdrop::{BackdropDraw, BackdropPipelines, BackdropState};
 use clip::ClipState;
 pub use fret_render::{QUAD_SHADER_PRELUDE, glyph::GammaParams};
 use indexed_paint::PaintBuffers;
-pub use layers::LayerPrepass;
 pub(crate) use layers::bucket_extent;
 use layers::{LayerGeometry, LayerState};
+pub use layers::{LayerPrepass, LayerPrepassConfig};
 use pipeline::{BuiltinShaders, LayerBlendPipelines, PipelineSet, UsedPipelines};
 #[cfg(feature = "vello")]
 pub use prepare::VelloRingRecording;
-pub use prepare::{InstanceUpload, StagedRecording, StagingUploadToken};
+pub use prepare::{InstanceUpload, PrepareConfig, StagedRecording, StagingUploadToken};
 pub use presentation::SdrPresentationAlpha;
 use presentation::SdrSurface;
 use record::{PassPinPool, RenderSlotEntry};
@@ -335,7 +335,7 @@ pub enum RenderError {
     InvalidBackdropScissor,
     /// The recording scissor and backdrop prepass scissor differ.
     #[error(
-        "backdrop scissor differs from the prepass. Supply the same scissor to prepare_layers_with_viewport and UiRenderPass::with_scissor"
+        "backdrop scissor differs from the prepass. Supply the same scissor to LayerPrepassConfig::with_scissor and UiRenderPass::with_scissor"
     )]
     BackdropScissorMismatch,
     /// Layer or backdrop commands require a successful prepass before recording.
@@ -719,6 +719,13 @@ impl UiPassState {
             stats.add_pass_pixels(self.presentation_blit_pixels(frame.pixel_extent));
         }
         stats
+    }
+
+    /// Visits the prepared batch boundaries in draw order without allocating a trace buffer.
+    pub fn batch_trace(&self) -> impl Iterator<Item = crate::BatchBreak> + '_ {
+        self.prepared
+            .iter()
+            .flat_map(|_| self.geometry.batcher.trace())
     }
 
     /// Reports the reuse outcome of the current prepared frame, if available.

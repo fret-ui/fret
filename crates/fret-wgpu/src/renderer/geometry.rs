@@ -2095,12 +2095,13 @@ mod tests {
         );
         scroll_list.push(DrawCmd::PopClip);
         let scroll_stats = renderer
-            .prepare_with_scroll_offsets(
+            .prepare_with(
                 &mut state,
                 &queue,
-                (&scroll_list, &[(1, [0.0, 0.0])]),
+                &scroll_list,
                 target,
                 surface,
+                crate::PrepareConfig::new().with_scroll_offsets(&[(1, [0.0, 0.0])]),
             )
             .unwrap();
         assert_eq!(scroll_stats.quad_instances, 2);

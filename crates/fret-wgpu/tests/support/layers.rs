@@ -372,18 +372,12 @@ fn dead_layers_compact_without_splitting_live_batches() {
     list.push(DrawCmd::PopLayer);
     list.push(quad(Rect::new(40.0, 16.0, 24.0, 32.0), RED));
 
-    let (stats, trace) = renderer
-        .prepare_with_trace(
-            &mut state,
-            &queue,
-            &list,
-            TARGET,
-            SURFACE,
-            &font_resolver(|_| None),
-        )
+    let stats = renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
         .unwrap();
     assert_eq!(
-        trace
+        state
+            .batch_trace()
             .map(|entry| (entry.instance_start, entry.reason))
             .collect::<Vec<_>>(),
         [2, 3, 4, 5].map(|instance_start| (instance_start, BatchBreakReason::Barrier))
@@ -1005,6 +999,144 @@ fn backdrop_prepares_root_and_isolated_scope_snapshots_separately() {
 }
 
 #[test]
+fn rejected_ring_prepasses_preserve_ready_layers() {
+    use fret_wgpu::{FrameRingUpload, LayerPrepassConfig, StagingRing, UiRenderPass};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let foreign = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    let bounds = Rect::new(8.0, 8.0, 32.0, 32.0);
+    group(&mut list, 0.5, BlendMode::SrcOver, bounds);
+    list.push(quad(bounds, GREEN));
+    list.push(DrawCmd::PopLayer);
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let source = BackdropSource::Clear(wgpu::Color::TRANSPARENT);
+    renderer
+        .prepare_layers(&mut state, &mut encoder, [SIDE; 2], source)
+        .unwrap();
+    let ready = state.last_stats();
+    assert_eq!(ready.layer_pass_count, 1);
+    let mut ring = StagingRing::new(&device);
+    ring.begin_frame().unwrap();
+    let mut reject = |owner: &WgpuUiRenderer, config| {
+        let error = owner
+            .prepare_layers_ring(
+                &mut state,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                config,
+            )
+            .unwrap_err();
+        assert_eq!(state.last_stats(), ready);
+        let _ = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+            renderer
+                .render_screen(&state, &mut UiRenderPass::new(pass, [SIDE; 2]))
+                .unwrap();
+        });
+        error
+    };
+    let full = || LayerPrepassConfig::new([SIDE; 2], source);
+    assert!(matches!(
+        reject(&foreign, full()),
+        RenderError::ForeignPassState
+    ));
+    assert!(matches!(
+        reject(&renderer, LayerPrepassConfig::new([0, SIDE], source)),
+        RenderError::InvalidAttachmentExtent
+    ));
+    assert!(matches!(
+        reject(&renderer, full().with_scissor([1, 0, SIDE, SIDE])),
+        RenderError::InvalidScissor
+    ));
+    ring.finish(&mut encoder).unwrap();
+    queue.submit([encoder.finish()]);
+}
+
+#[test]
+fn interrupted_slot_replay_rolls_back_staged_backdrop_filters() {
+    use fret_wgpu::{FrameRingUpload, LayerPrepassConfig, StagingRing, UiRenderPass};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let (adapter, device, queue) = headless_gpu();
+    let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
+    let mut state = renderer.create_pass_state();
+    let mut list = DrawList::new();
+    // The first blur stages its filter uniforms before replay reaches the slot.
+    list.push(blur(Rect::new(8.0, 8.0, 32.0, 32.0), 3.0, 1.0));
+    let bounds = Rect::new(64.0, 8.0, 32.0, 32.0);
+    list.push(DrawCmd::RenderSlot { id: 1, bounds });
+    list.push(blur(bounds, 3.0, 1.0));
+    renderer
+        .prepare(&mut state, &queue, &list, TARGET, SURFACE)
+        .unwrap();
+
+    let mut ring = StagingRing::new(&device);
+    ring.begin_frame().unwrap();
+    let source = BackdropSource::Clear(wgpu::Color::GREEN);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+        renderer
+            .prepare_layers_ring(
+                &mut state,
+                FrameRingUpload {
+                    encoder: &mut encoder,
+                    ring: &mut ring,
+                },
+                LayerPrepassConfig::new([SIDE; 2], source)
+                    .with_slots(&mut |_, _| panic!("slot replay interrupted")),
+            )
+            .unwrap()
+            .abort();
+    }))
+    .unwrap_err();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"slot replay interrupted")
+    );
+    drop(encoder);
+    ring.abort_unsubmitted();
+
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let _ = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+        assert!(matches!(
+            renderer.render_screen(&state, &mut UiRenderPass::new(pass, [SIDE; 2])),
+            Err(RenderError::LayersNotPrepared)
+        ));
+    });
+    ring.begin_frame().unwrap();
+    let prepass = renderer
+        .prepare_layers_with_ring(
+            &mut state,
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring,
+            },
+            [SIDE; 2],
+            source,
+        )
+        .unwrap();
+    let readback = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
+        renderer
+            .render_screen(prepass.state(), &mut UiRenderPass::new(pass, [SIDE; 2]))
+            .unwrap();
+    });
+    ring.finish(&mut encoder).unwrap();
+    let submission = queue.submit([encoder.finish()]);
+    prepass.submitted(&submission);
+    let pixels = read_pixels(&device, submission, &readback);
+    for x in [24, 80] {
+        assert_eq!(at(&pixels, x, 24), [0, 255, 0, 255]);
+    }
+}
+
+#[test]
 fn backdrop_copy_rejects_a_matching_extent_3d_texture() {
     let (adapter, device, queue) = headless_gpu();
     let mut renderer = WgpuUiRenderer::new(&device, &adapter).unwrap();
@@ -1024,6 +1156,7 @@ fn backdrop_copy_rejects_a_matching_extent_3d_texture() {
         )
         .unwrap();
 
+    let ready = state.last_stats();
     let scene = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -1047,11 +1180,11 @@ fn backdrop_copy_rejects_a_matching_extent_3d_texture() {
         ),
         Err(RenderError::InvalidBackdropSource)
     ));
+    assert_eq!(state.last_stats(), ready);
     let _ = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
-        assert!(matches!(
-            renderer.render_screen(&state, &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2])),
-            Err(RenderError::LayersNotPrepared)
-        ));
+        renderer
+            .render_screen(&state, &mut fret_wgpu::UiRenderPass::new(pass, [SIDE; 2]))
+            .unwrap();
     });
 }
 
@@ -1828,13 +1961,14 @@ fn clipped_ui_and_backdrop_layers_preserve_engine_scissor_and_blend_state() {
     );
     let mut encoder = device.create_command_encoder(&Default::default());
     renderer
-        .prepare_layers_with_viewport(
+        .prepare_layers_with(
             &mut state,
             &mut encoder,
-            [SIDE; 2],
-            [0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0],
-            [16, 16, 32, 32],
-            fret_wgpu::BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+            fret_wgpu::LayerPrepassConfig::new(
+                [SIDE; 2],
+                fret_wgpu::BackdropSource::Clear(wgpu::Color::TRANSPARENT),
+            )
+            .with_scissor([16, 16, 32, 32]),
         )
         .unwrap();
     let pixels = record_pixels(&device, &mut encoder, TARGET, None, |pass| {
@@ -1892,13 +2026,11 @@ fn nonzero_origin_backdrop_uses_a_separate_target() {
     let mut encoder = device.create_command_encoder(&Default::default());
     let source = BackdropSource::Copy(&scene);
     assert!(matches!(
-        renderer.prepare_layers_with_viewport(
+        renderer.prepare_layers_with(
             &mut state,
             &mut encoder,
-            [SIDE; 2],
-            viewport,
-            scissor,
-            source
+            fret_wgpu::LayerPrepassConfig::new([SIDE; 2], source)
+                .with_viewport_and_scissor(viewport, scissor)
         ),
         Err(RenderError::UnsupportedBackdropViewport)
     ));

@@ -457,7 +457,7 @@ impl WgpuUiRenderer {
     /// The callback sets its own pipeline, bindings, and any draw buffers. Fret restores the
     /// caller's dynamic state and rebinds its own draw state before continuing. Slots do not
     /// participate in isolated layers. To include slots in root backdrop captures, also supply
-    /// a callback to [`Self::prepare_layers_with_slots`].
+    /// a callback to [`crate::LayerPrepassConfig::with_slots`].
     pub fn render_screen_with_slots<'encoder>(
         &self,
         state: &UiPassState,

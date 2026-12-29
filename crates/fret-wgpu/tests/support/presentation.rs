@@ -78,33 +78,33 @@ fn unorm_surface_composites_in_linear_light_with_or_without_an_srgb_view() {
             let mut ring = StagingRing::new(&device);
             ring.begin_frame().unwrap();
             let staged = renderer
-                .prepare_with_ring_for_attachment(
+                .prepare_ring(
                     &mut state,
                     &list,
-                    (PassTargetKey::new(format), SURFACE, [SIDE; 2]),
-                    &fonts,
+                    PassTargetKey::new(format),
+                    SURFACE,
                     FrameRingUpload {
                         encoder: &mut encoder,
                         ring: &mut ring,
                     },
+                    fret_wgpu::PrepareConfig::new()
+                        .with_fonts(&fonts)
+                        .with_attachment_extent([SIDE; 2]),
                 )
                 .unwrap();
             let mut buffer = None;
             let index = staged
                 .submit_with_recording::<RenderError>(|renderer, recording| {
-                    let layers = recording.prepare_layers_with_ring_and_slots(
+                    let layers = recording.prepare_layers_ring(
                         renderer,
                         FrameRingUpload {
                             encoder: &mut encoder,
                             ring: &mut ring,
                         },
-                        [SIDE; 2],
-                        (
-                            [0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0],
-                            [0, 0, SIDE, SIDE],
+                        fret_wgpu::LayerPrepassConfig::new(
+                            [SIDE; 2],
+                            BackdropSource::Clear(wgpu::Color::BLACK),
                         ),
-                        BackdropSource::Clear(wgpu::Color::BLACK),
-                        |_, _| {},
                     )?;
                     ring.finish(&mut encoder)?;
                     renderer.render_screen_to_texture_with_slots(

@@ -12,14 +12,14 @@ use crate::{
     batch::BatchBreak,
 };
 use fret_render::{
-    BlendMode, DrawCmd, DrawList, FontResolver, MaterialId, Rect, TextureId, UiSurface,
-    font_resolver,
+    BlendMode, DrawCmd, DrawList, FontResolver, MaterialId, ProfileGuard, ProfileSpan,
+    ProfilerSink, Rect, TextureId, UiSurface,
 };
 
 use super::{
-    BackdropSource, BatchKey, BatchResources, Bounds, ClipState, Draw, DrawPipeline, FrameStats,
-    Geometry, IDENTITY, LayerPrepass, Matrix, PassTargetKey, PrepareFallbackReason,
-    PrepareReuseOutcome, PrepareSignature, PreparedOp, PreparedPass, RenderError, RenderSlotCall,
+    BatchKey, BatchResources, Bounds, ClipState, Draw, DrawPipeline, FrameStats, Geometry,
+    IDENTITY, LayerPrepass, LayerPrepassConfig, Matrix, PassTargetKey, PrepareFallbackReason,
+    PrepareReuseOutcome, PrepareSignature, PreparedOp, PreparedPass, RenderError,
     ResourceRevisions, UiPassState, UsedPipelines, WgpuUiRenderer,
     geometry::{quad_gradient, quad_pipeline},
     indexed_paint::{IndexedPaint, PaintUploads},
@@ -33,6 +33,110 @@ use super::{
 };
 
 type ScrollOffsets<'a> = &'a [(usize, [f32; 2])];
+
+/// Borrowed inputs shared by queued, belt and ring preparation.
+/// By default, preparation uses cached glyphs and derives the extent from the surface.
+#[derive(Default)]
+#[must_use]
+pub struct PrepareConfig<'a> {
+    fonts: Option<&'a dyn FontResolver>,
+    scroll_offsets: ScrollOffsets<'a>,
+    attachment_extent: Option<[u32; 2]>,
+    profiler: Option<&'a mut dyn ProfilerSink>,
+}
+
+struct PrepareInputs<'a> {
+    fonts: Option<&'a dyn FontResolver>,
+    scroll_offsets: ScrollOffsets<'a>,
+    attachment_extent: Option<[u32; 2]>,
+}
+
+impl std::fmt::Debug for PrepareConfig<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrepareConfig")
+            .field("fonts", &self.fonts.is_some())
+            .field("scroll_offsets", &self.scroll_offsets.len())
+            .field("attachment_extent", &self.attachment_extent)
+            .field("profiler", &self.profiler.is_some())
+            .finish()
+    }
+}
+
+impl<'a> PrepareConfig<'a> {
+    /// Uses the default frame inputs.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn enter_prepare(self) -> (PrepareInputs<'a>, ProfileGuard<'a>) {
+        let Self {
+            fonts,
+            scroll_offsets,
+            attachment_extent,
+            profiler,
+        } = self;
+        let inputs = PrepareInputs {
+            fonts,
+            scroll_offsets,
+            attachment_extent,
+        };
+        (inputs, ProfileGuard::new(profiler, ProfileSpan::Prepare))
+    }
+
+    // Reborrow the mutable trait object at the shorter lifetime of a builder input.
+    fn shorten<'b>(self) -> PrepareConfig<'b>
+    where
+        'a: 'b,
+    {
+        PrepareConfig {
+            fonts: self.fonts,
+            scroll_offsets: self.scroll_offsets,
+            attachment_extent: self.attachment_extent,
+            profiler: self.profiler.map(|sink| sink as &mut dyn ProfilerSink),
+        }
+    }
+
+    /// Resolves atlas misses within the draw list's [font scope](DrawList::font_scope).
+    pub fn with_fonts<'b>(self, fonts: &'b dyn FontResolver) -> PrepareConfig<'b>
+    where
+        'a: 'b,
+    {
+        PrepareConfig {
+            fonts: Some(fonts),
+            ..self.shorten()
+        }
+    }
+
+    /// Supplies each anchored push-transform command index and its current logical
+    /// translation for an overscanned screen list. Omit for a visible fallback list.
+    pub fn with_scroll_offsets<'b>(self, offsets: &'b [(usize, [f32; 2])]) -> PrepareConfig<'b>
+    where
+        'a: 'b,
+    {
+        PrepareConfig {
+            scroll_offsets: offsets,
+            ..self.shorten()
+        }
+    }
+
+    /// Sets the exact physical attachment size to avoid fractional-scale rounding.
+    /// Sandboxed world-space surfaces cannot use an explicit attachment extent.
+    pub fn with_attachment_extent(mut self, extent: [u32; 2]) -> Self {
+        self.attachment_extent = Some(extent);
+        self
+    }
+
+    /// Reports a balanced [prepare span](ProfileSpan::Prepare), including on error.
+    pub fn with_profiler<'b>(self, profiler: &'b mut dyn ProfilerSink) -> PrepareConfig<'b>
+    where
+        'a: 'b,
+    {
+        PrepareConfig {
+            profiler: Some(profiler),
+            ..self.shorten()
+        }
+    }
+}
 
 /// Reusable staging resources owned by the caller.
 /// Finish the belt before submitting the encoder and recall it after submission.
@@ -92,23 +196,13 @@ impl<'state> StagedRecording<'state> {
     }
 
     /// Stages compositing work for this frame and returns its submission token.
-    pub fn prepare_layers_with_ring_and_slots(
+    pub fn prepare_layers_ring(
         self,
         renderer: &WgpuUiRenderer,
         upload: FrameRingUpload<'_>,
-        attachment_size: [u32; 2],
-        viewport_scissor: ([f32; 6], [u32; 4]),
-        source: BackdropSource<'_>,
-        slots: impl for<'pass> FnMut(RenderSlotCall, &mut wgpu::RenderPass<'pass>),
+        config: LayerPrepassConfig<'_>,
     ) -> Result<LayerPrepass<'state>, RenderError> {
-        renderer.prepare_layers_with_ring_and_slots(
-            self.state,
-            upload,
-            attachment_size,
-            viewport_scissor,
-            source,
-            slots,
-        )
+        renderer.prepare_layers_ring(self.state, upload, config)
     }
 }
 
@@ -142,21 +236,22 @@ impl VelloRingRecording<'_> {
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.renderer
-            .prepare_with_ring(state, list, target, surface, fonts, upload)
+        let config = PrepareConfig::new().with_fonts(fonts);
+        self.prepare_ring(state, list, target, surface, upload, config)
     }
 
-    /// Stages the UI draw list for an explicitly sized attachment.
-    pub fn prepare_with_ring_for_attachment<'state>(
+    /// Stages a configured frame using the current Vello producer views.
+    pub fn prepare_ring<'state>(
         &'state mut self,
         state: &'state mut UiPassState,
         list: &DrawList,
-        target: (PassTargetKey, UiSurface, [u32; 2]),
-        fonts: &impl FontResolver,
+        target: PassTargetKey,
+        surface: UiSurface,
         upload: FrameRingUpload<'_>,
+        config: PrepareConfig<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
         self.renderer
-            .prepare_with_ring_for_attachment(state, list, target, fonts, upload)
+            .prepare_ring(state, list, target, surface, upload, config)
     }
 
     /// Stages updates to texture IDs outside the active Vello producer batch.
@@ -216,7 +311,7 @@ impl StagingUploadToken<'_> {
 
     /// Visits batch boundaries in draw order without allocating a trace buffer.
     pub fn batch_trace(&self) -> impl Iterator<Item = BatchBreak> + '_ {
-        self.state.geometry.batcher.trace()
+        self.state.batch_trace()
     }
 
     /// Records draws after their ring uploads in the same encoder, then submits it.
@@ -482,20 +577,6 @@ impl WgpuUiRenderer {
         Ok(Some(output))
     }
 
-    /// Prepares a frame with cached glyphs inside an optional profiling scope.
-    pub fn prepare_profiled(
-        &mut self,
-        state: &mut UiPassState,
-        queue: &wgpu::Queue,
-        draw_list: &DrawList,
-        target: PassTargetKey,
-        surface: UiSurface,
-        profiler: Option<&mut dyn fret_render::ProfilerSink>,
-    ) -> Result<FrameStats, RenderError> {
-        let _guard = fret_render::ProfileGuard::new(profiler, fret_render::ProfileSpan::Prepare);
-        self.prepare(state, queue, draw_list, target, surface)
-    }
-
     /// Prepares one frame using already cached glyphs, if any.
     pub fn prepare(
         &mut self,
@@ -505,14 +586,8 @@ impl WgpuUiRenderer {
         target: PassTargetKey,
         surface: UiSurface,
     ) -> Result<FrameStats, RenderError> {
-        self.prepare_with_resolver(
-            state,
-            queue,
-            draw_list,
-            target,
-            surface,
-            &font_resolver(|_| None),
-        )
+        let config = PrepareConfig::new();
+        self.prepare_with(state, queue, draw_list, target, surface, config)
     }
 
     /// Prepares a frame, querying the caller's font cache on glyph atlas misses.
@@ -527,108 +602,52 @@ impl WgpuUiRenderer {
         surface: UiSurface,
         fonts: &impl FontResolver,
     ) -> Result<FrameStats, RenderError> {
-        self.prepare_queued(state, queue, (draw_list, &[]), (target, surface), fonts)
+        let config = PrepareConfig::new().with_fonts(fonts);
+        self.prepare_with(state, queue, draw_list, target, surface, config)
     }
 
-    /// Prepares the overscanned stream from scroll-aware paint extraction for `render_screen`.
-    /// Each offset gives the command index of an anchored `PushTransform` and its current
-    /// logical translation. Use ordinary prepare for a visible fallback stream.
-    pub fn prepare_with_scroll_offsets(
+    /// Prepares a frame with queue writes. Inspect [batch boundaries](UiPassState::batch_trace)
+    /// on the pass state after preparation succeeds.
+    pub fn prepare_with(
         &mut self,
         state: &mut UiPassState,
         queue: &wgpu::Queue,
-        (list, offsets): (&DrawList, &[(usize, [f32; 2])]),
+        draw_list: &DrawList,
         target: PassTargetKey,
         surface: UiSurface,
+        config: PrepareConfig<'_>,
     ) -> Result<FrameStats, RenderError> {
-        self.prepare_queued(
-            state,
-            queue,
-            (list, offsets),
-            (target, surface),
-            &font_resolver(|_| None),
-        )
-    }
-
-    fn prepare_queued(
-        &mut self,
-        state: &mut UiPassState,
-        queue: &wgpu::Queue,
-        source: (&DrawList, ScrollOffsets<'_>),
-        target: (PassTargetKey, UiSurface),
-        fonts: &impl FontResolver,
-    ) -> Result<FrameStats, RenderError> {
+        let (inputs, _guard) = config.enter_prepare();
         let (stats, paint_uploads) = self.prepare_frame(
             state,
-            source,
-            (target.0, target.1, None),
-            fonts,
+            draw_list,
+            target,
+            surface,
+            inputs,
             &mut PrepareUploads::Queued(queue),
         )?;
         paint_uploads.submitted(&mut state.paint_buffers);
         Ok(stats)
     }
 
-    /// Prepares a frame and returns the draw boundaries in recording order.
-    pub fn prepare_with_trace<'state>(
-        &mut self,
-        state: &'state mut UiPassState,
-        queue: &wgpu::Queue,
-        draw_list: &DrawList,
-        target: PassTargetKey,
-        surface: UiSurface,
-        fonts: &impl FontResolver,
-    ) -> Result<(FrameStats, impl Iterator<Item = BatchBreak> + 'state), RenderError> {
-        let stats = self.prepare_with_resolver(state, queue, draw_list, target, surface, fonts)?;
-        Ok((stats, state.geometry.batcher.trace()))
-    }
-
-    /// Records the instance upload into the caller's encoder.
-    /// Submit that encoder and call [`StagingUploadToken::submitted`] before recording a draw.
-    pub fn prepare_with_staging<'state>(
+    /// Records instance uploads into the caller's staging belt and encoder.
+    /// Submit that encoder and call [StagingUploadToken::submitted] before recording a draw.
+    pub fn prepare_staged<'state>(
         &mut self,
         state: &'state mut UiPassState,
         draw_list: &DrawList,
         target: PassTargetKey,
         surface: UiSurface,
-        fonts: &impl FontResolver,
         upload: InstanceUpload<'_>,
+        config: PrepareConfig<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.prepare_staged(state, (draw_list, &[]), (target, surface), fonts, upload)
-    }
-
-    /// Records a scroll-aware frame's uploads into the caller's staging encoder.
-    /// Submit and acknowledge the encoder as for [`Self::prepare_with_staging`].
-    pub fn prepare_scroll_with_staging<'state>(
-        &mut self,
-        state: &'state mut UiPassState,
-        (list, offsets): (&DrawList, &[(usize, [f32; 2])]),
-        target: PassTargetKey,
-        surface: UiSurface,
-        upload: InstanceUpload<'_>,
-    ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.prepare_staged(
-            state,
-            (list, offsets),
-            (target, surface),
-            &font_resolver(|_| None),
-            upload,
-        )
-    }
-
-    fn prepare_staged<'state>(
-        &mut self,
-        state: &'state mut UiPassState,
-        source: (&DrawList, ScrollOffsets<'_>),
-        target: (PassTargetKey, UiSurface),
-        fonts: &impl FontResolver,
-        upload: InstanceUpload<'_>,
-    ) -> Result<StagingUploadToken<'state>, RenderError> {
+        let (inputs, _guard) = config.enter_prepare();
         let (stats, paint_uploads) = self.prepare_frame(
             state,
-            source,
-            (target.0, target.1, None),
-            fonts,
+            draw_list,
+            target,
+            surface,
+            inputs,
             &mut PrepareUploads::Belt(upload),
         )?;
         let awaiting_submission = stats.instance_upload_bytes != 0;
@@ -657,77 +676,28 @@ impl WgpuUiRenderer {
         fonts: &impl FontResolver,
         upload: FrameRingUpload<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.prepare_ring(
-            state,
-            (draw_list, &[]),
-            (target, surface, None),
-            fonts,
-            upload,
-        )
+        let config = PrepareConfig::new().with_fonts(fonts);
+        self.prepare_ring(state, draw_list, target, surface, upload, config)
     }
 
-    /// Stages a screen frame using its exact attachment extent for the root views.
-    /// The extent avoids rounding ambiguity when the surface uses fractional scaling.
-    /// Sandboxed world-space surfaces are unsupported by this screen attachment API.
-    pub fn prepare_with_ring_for_attachment<'state>(
+    /// Stages a configured frame in an open ring. Finish the ring before submission
+    /// and acknowledge the token, or use [StagingUploadToken::submit_with_recording].
+    pub fn prepare_ring<'state>(
         &'state mut self,
         state: &'state mut UiPassState,
         draw_list: &DrawList,
-        (target, surface, extent): (PassTargetKey, UiSurface, [u32; 2]),
-        fonts: &impl FontResolver,
-        upload: FrameRingUpload<'_>,
-    ) -> Result<StagingUploadToken<'state>, RenderError> {
-        if state.sandbox.is_some() && matches!(surface, UiSurface::WorldSpace3D { .. }) {
-            return Err(RenderError::UnsupportedDrawCommand);
-        }
-        self.validate_attachment_size(extent)?;
-        self.prepare_ring(
-            state,
-            (draw_list, &[]),
-            (target, surface, Some(extent)),
-            fonts,
-            upload,
-        )
-    }
-
-    /// Stages a scroll-aware frame, including changed scroll offsets, into an open ring.
-    pub fn prepare_scroll_with_ring<'state>(
-        &'state mut self,
-        state: &'state mut UiPassState,
-        (list, offsets): (&DrawList, &[(usize, [f32; 2])]),
         target: PassTargetKey,
         surface: UiSurface,
         upload: FrameRingUpload<'_>,
+        config: PrepareConfig<'_>,
     ) -> Result<StagingUploadToken<'state>, RenderError> {
-        self.prepare_ring(
-            state,
-            (list, offsets),
-            (target, surface, None),
-            &font_resolver(|_| None),
-            upload,
-        )
-    }
-
-    fn prepare_ring<'state>(
-        &'state mut self,
-        state: &'state mut UiPassState,
-        source: (&DrawList, ScrollOffsets<'_>),
-        (target, surface, extent): (PassTargetKey, UiSurface, Option<[u32; 2]>),
-        fonts: &impl FontResolver,
-        upload: FrameRingUpload<'_>,
-    ) -> Result<StagingUploadToken<'state>, RenderError> {
-        upload.ring.check_device(&self.device)?;
+        let (inputs, _guard) = config.enter_prepare();
         let mut uploads = PrepareUploads::Ring {
             upload,
             atlas_staged: false,
         };
-        let (_, paint_uploads) = self.prepare_frame(
-            state,
-            source,
-            (target, surface, extent),
-            fonts,
-            &mut uploads,
-        )?;
+        let (_, paint_uploads) =
+            self.prepare_frame(state, draw_list, target, surface, inputs, &mut uploads)?;
         if let Some(frame) = &mut state.prepared {
             frame.awaiting_staging_submission = true;
         }
@@ -793,11 +763,26 @@ impl WgpuUiRenderer {
     fn prepare_frame(
         &mut self,
         state: &mut UiPassState,
-        (list, offsets): (&DrawList, ScrollOffsets<'_>),
-        (target, surface, extent): (PassTargetKey, UiSurface, Option<[u32; 2]>),
-        fonts: &impl FontResolver,
+        list: &DrawList,
+        target: PassTargetKey,
+        surface: UiSurface,
+        inputs: PrepareInputs<'_>,
         uploads: &mut PrepareUploads<'_>,
     ) -> Result<(FrameStats, PaintUploads), RenderError> {
+        let PrepareInputs {
+            fonts,
+            scroll_offsets: offsets,
+            attachment_extent: extent,
+        } = inputs;
+        if let Some(size) = extent {
+            if state.sandbox.is_some() && matches!(surface, UiSurface::WorldSpace3D { .. }) {
+                return Err(RenderError::UnsupportedDrawCommand);
+            }
+            self.validate_attachment_size(size)?;
+        }
+        if let PrepareUploads::Ring { upload, .. } = uploads {
+            upload.ring.check_device(&self.device)?;
+        }
         if !Arc::ptr_eq(&state.renderer_id, &self.id) {
             return Err(RenderError::ForeignPassState);
         }
@@ -1015,7 +1000,7 @@ impl WgpuUiRenderer {
         });
         let unresolved_font = Cell::new(false);
         let resolve = |id| {
-            let source = fonts.resolve_font(id);
+            let source = fonts.and_then(|resolver| resolver.resolve_font(id));
             if source.is_none() {
                 unresolved_font.set(true);
             }
@@ -2035,6 +2020,35 @@ impl Geometry {
     }
 }
 
+#[test]
+fn prepare_config_accepts_local_inputs_in_helpers() {
+    use fret_render::{ProfileEvent, RecordingProfiler, font_resolver};
+
+    fn refine_prepare(config: PrepareConfig<'_>) {
+        let mut profiler = RecordingProfiler::default();
+        let fonts = font_resolver(|_| None);
+        let offsets = [(0, [2.0, 3.0])];
+        let (inputs, guard) = config
+            .with_profiler(&mut profiler)
+            .with_fonts(&fonts)
+            .with_scroll_offsets(&offsets)
+            .enter_prepare();
+        assert!(inputs.fonts.is_some());
+        assert_eq!(inputs.scroll_offsets, offsets);
+        assert_eq!(inputs.attachment_extent, Some([16; 2]));
+        drop(guard);
+        assert_eq!(
+            profiler.events(),
+            [
+                ProfileEvent::Enter(ProfileSpan::Prepare),
+                ProfileEvent::Exit(ProfileSpan::Prepare)
+            ]
+        );
+    }
+
+    refine_prepare(PrepareConfig::new().with_attachment_extent([16; 2]));
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
@@ -2083,7 +2097,7 @@ fn warmed_hud_fill_update_reuses_batch_and_upload_storage() {
                 &list,
                 target,
                 surface,
-                &font_resolver(|_| None),
+                &fret_render::font_resolver(|_| None),
                 FrameRingUpload {
                     encoder: &mut encoder,
                     ring,

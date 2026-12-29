@@ -3,7 +3,11 @@
 //! Callers own `wgpu::Device`, `wgpu::Queue`, surfaces, and `wgpu::RenderPass`.
 //! Built-in shaders are explicitly allowlisted in `BUILTIN_WGSL_MANIFEST` (`ADR-0022`).
 //!
-//! [`WgpuUiRenderer::prepare_with_trace`] exposes each draw boundary as a [`BatchBreak`].
+//! Use [PrepareConfig] to combine font resolution, scroll offsets, attachment sizing and
+//! profiling with [WgpuUiRenderer::prepare_with], [WgpuUiRenderer::prepare_staged] or
+//! [WgpuUiRenderer::prepare_ring]. [LayerPrepassConfig] sets the view and slot replay
+//! for [WgpuUiRenderer::prepare_layers_with] and [WgpuUiRenderer::prepare_layers_ring].
+//! [`UiPassState::batch_trace`] exposes each draw boundary as a [`BatchBreak`].
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -31,12 +35,12 @@ pub use readback::{AsyncReadbackQueue, ReadbackError, ReadbackTicket, Rgba8Readb
 pub use renderer::VelloRingRecording;
 pub use renderer::{
     BackdropCapabilities, BackdropSource, ExternalTextureDesc, ExternalTextureHandle, FrameStats,
-    GammaParams, GpuAdmissionLimits, GpuAdmissionResource, LayerPrepass, MaterialDesc,
-    PassTargetKey, PrepareFallbackReason, PrepareReuseOutcome, RecordStats, RenderError,
-    RenderSlotCall, RendererCapabilities, RendererPipelineCache, RendererRequirements,
-    SandboxRenderQuota, SdrPresentationAlpha, StagedRecording, StagingUploadToken, TextureLease,
-    TextureSamplerDesc, TextureTransaction, UiPassState, UiRenderPass, WgpuUiRenderer,
-    ortho_projection,
+    GammaParams, GpuAdmissionLimits, GpuAdmissionResource, InstanceUpload, LayerPrepass,
+    LayerPrepassConfig, MaterialDesc, PassTargetKey, PrepareConfig, PrepareFallbackReason,
+    PrepareReuseOutcome, RecordStats, RenderError, RenderSlotCall, RendererCapabilities,
+    RendererPipelineCache, RendererRequirements, SandboxRenderQuota, SdrPresentationAlpha,
+    StagedRecording, StagingUploadToken, TextureLease, TextureSamplerDesc, TextureTransaction,
+    UiPassState, UiRenderPass, WgpuUiRenderer, ortho_projection,
 };
 pub use sprite::{SpriteUploadError, upload_srgb_sprite};
 pub use staging::{

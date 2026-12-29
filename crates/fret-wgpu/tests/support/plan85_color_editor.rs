@@ -310,9 +310,9 @@ fn plan85_procedural_underlines_match_cpu_at_fractional_dpi_and_reject_scroll_fa
     list.push(fret_render::DrawCmd::PopTransform);
     let mut encoder = device.create_command_encoder(&Default::default());
     let err = renderer
-        .prepare_scroll_with_staging(
+        .prepare_staged(
             &mut state,
-            (&list, &[(0, [0.0, 0.0])]),
+            &list,
             PassTargetKey::new(wgpu::TextureFormat::Rgba8UnormSrgb),
             UiSurface::Offscreen {
                 width: 128.0,
@@ -324,6 +324,7 @@ fn plan85_procedural_underlines_match_cpu_at_fractional_dpi_and_reject_scroll_fa
                 encoder: &mut encoder,
                 belt: &mut belt,
             },
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(0, [0.0, 0.0])]),
         )
         .unwrap_err();
     assert!(matches!(err, RenderError::UnsupportedDrawCommand));

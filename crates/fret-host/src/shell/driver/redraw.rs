@@ -1190,19 +1190,18 @@ impl WindowEncoder<'_> {
             let staged = {
                 let mut frame_encoder =
                     EncoderDebugGroup::new(&mut encoder, debug_labels::GROUP_HOST_UPLOAD);
-                renderer.prepare_with_ring_for_attachment(
+                renderer.prepare_ring(
                     pass,
                     list,
-                    (
-                        PassTargetKey::new(texture.format()),
-                        screen,
-                        [texture.width(), texture.height()],
-                    ),
-                    fonts,
+                    PassTargetKey::new(texture.format()),
+                    screen,
                     FrameRingUpload {
                         encoder: &mut frame_encoder,
                         ring: staging,
                     },
+                    fret_wgpu::PrepareConfig::new()
+                        .with_fonts(fonts)
+                        .with_attachment_extent([texture.width(), texture.height()]),
                 )?
             };
             #[cfg(feature = "devtools")]

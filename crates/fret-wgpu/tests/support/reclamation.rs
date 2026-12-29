@@ -157,18 +157,11 @@ fn transform_boundary_matches_the_trace_and_dynamic_offsets() {
         height: 64.0,
         scale_factor: 1.0,
     };
-    let (stats, trace) = renderer
-        .prepare_with_trace(
-            &mut state,
-            &gpu.2,
-            &list,
-            TARGET,
-            surface,
-            &font_resolver(|_| None),
-        )
+    let stats = renderer
+        .prepare(&mut state, &gpu.2, &list, TARGET, surface)
         .unwrap();
     let mut counted = BatchBreakCounts::default();
-    for boundary in trace {
+    for boundary in state.batch_trace() {
         counted.record(boundary.reason);
     }
     assert_eq!(stats.batch_breaks, counted);

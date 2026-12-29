@@ -95,17 +95,17 @@ fn staging_coalesces_dirty_words_across_one_and_a_half_kibibytes() {
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     let upload = gpu
         .renderer
-        .prepare_with_staging(
+        .prepare_staged(
             &mut state,
             &list,
             TARGET,
             SURFACE,
-            &font_resolver(|_| None),
             InstanceUpload {
                 queue: &gpu.queue,
                 encoder: &mut encoder,
                 belt: &mut belt,
             },
+            fret_wgpu::PrepareConfig::new(),
         )
         .unwrap();
     // The first two color words have a 1520-byte gap. The third is 1584 bytes away.
@@ -353,12 +353,13 @@ fn scrolling_reuses_extraction_at_fractional_offsets_and_reanchors_in_both_direc
             assert_eq!(offsets.len(), 2);
             let stats = gpu
                 .renderer
-                .prepare_with_scroll_offsets(
+                .prepare_with(
                     &mut state,
                     &gpu.queue,
-                    (list, offsets),
+                    list,
                     TARGET,
                     surface,
+                    fret_wgpu::PrepareConfig::new().with_scroll_offsets(offsets),
                 )
                 .unwrap();
             assert_eq!(stats.atlas_rasterizations, 0);
@@ -408,6 +409,64 @@ fn scrolling_reuses_extraction_at_fractional_offsets_and_reanchors_in_both_direc
 }
 
 #[test]
+fn ring_combines_scroll_offsets_and_exact_extent_inside_a_prepare_span() {
+    use fret_render::{
+        ProfileEvent::{Enter, Exit},
+        ProfileSpan::Prepare,
+        RecordingProfiler,
+    };
+    use fret_wgpu::{FrameRingUpload, PrepareConfig, StagingRing};
+
+    let mut gpu = Gpu::new();
+    let mut state = gpu.renderer.create_pass_state();
+    let mut list = DrawList::new();
+    list.push_transform(glam::Mat4::IDENTITY.to_cols_array_2d());
+    list.push_quad(
+        Rect::new(8.0, 32.0, 16.0, 16.0),
+        RED,
+        Default::default(),
+        1.0,
+        Default::default(),
+    );
+    list.push(DrawCmd::PopTransform);
+    let mut ring = StagingRing::new(&gpu.device);
+    let mut log = RecordingProfiler::default();
+    for extent in [[0, SIDE], [SIDE; 2]] {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        ring.begin_frame().unwrap();
+        let result = gpu.renderer.prepare_ring(
+            &mut state,
+            &list,
+            TARGET,
+            SURFACE,
+            FrameRingUpload {
+                encoder: &mut encoder,
+                ring: &mut ring,
+            },
+            PrepareConfig::default()
+                .with_scroll_offsets(&[(0, [0.0, -16.0])])
+                .with_attachment_extent(extent)
+                .with_profiler(&mut log),
+        );
+        assert_eq!(log.events(), [Enter(Prepare), Exit(Prepare)]);
+        log.clear();
+        if extent[0] == 0 {
+            assert!(matches!(result, Err(RenderError::InvalidAttachmentExtent)));
+            drop(encoder);
+            ring.abort_unsubmitted();
+            continue;
+        }
+        let token = result.unwrap();
+        ring.finish(&mut encoder).unwrap();
+        token.submitted(&gpu.queue.submit([encoder.finish()]));
+        ring.recall().unwrap();
+    }
+    let pixels = gpu.pixels(&state).unwrap();
+    assert_eq!(pixel(&pixels, 16, 24), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 16, 40), [0; 4]);
+}
+
+#[test]
 fn dropped_scroll_staging_upload_is_retried_before_drawing() {
     let mut gpu = Gpu::new();
     let mut state = gpu.renderer.create_pass_state();
@@ -431,7 +490,14 @@ fn dropped_scroll_staging_upload_is_retried_before_drawing() {
     };
     let full = gpu
         .renderer
-        .prepare_with_scroll_offsets(&mut state, &gpu.queue, (drawn, offsets), TARGET, SURFACE)
+        .prepare_with(
+            &mut state,
+            &gpu.queue,
+            drawn,
+            TARGET,
+            SURFACE,
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(offsets),
+        )
         .unwrap();
     let initial = gpu.pixels(&state).unwrap();
     assert!(tree.set_scroll_offset(scroll, [0.0, 24.25]));
@@ -452,9 +518,9 @@ fn dropped_scroll_staging_upload_is_retried_before_drawing() {
             let mut belt = wgpu::util::StagingBelt::new(gpu.device.clone(), 4096);
             let frame = gpu
                 .renderer
-                .prepare_scroll_with_staging(
+                .prepare_staged(
                     &mut state,
-                    (list, offsets),
+                    list,
                     TARGET,
                     SURFACE,
                     InstanceUpload {
@@ -462,6 +528,7 @@ fn dropped_scroll_staging_upload_is_retried_before_drawing() {
                         encoder: &mut encoder,
                         belt: &mut belt,
                     },
+                    fret_wgpu::PrepareConfig::new().with_scroll_offsets(offsets),
                 )
                 .unwrap();
             assert_eq!(
@@ -618,12 +685,13 @@ fn scroll_fast_path_declines_nonzero_pixel_origin_and_standard_prepare_matches()
 
     let err = gpu
         .renderer
-        .prepare_with_scroll_offsets(
+        .prepare_with(
             &mut state,
             &gpu.queue,
-            (&list, &[(1, [0.0, 0.0])]),
+            &list,
             TARGET,
             SURFACE,
+            fret_wgpu::PrepareConfig::new().with_scroll_offsets(&[(1, [0.0, 0.0])]),
         )
         .unwrap_err();
     assert!(matches!(err, RenderError::UnsupportedDrawCommand));
