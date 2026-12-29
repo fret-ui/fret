@@ -15,9 +15,8 @@ use fret_loader::schema::PRELUDE_ENUMS;
 pub struct TypeId(u32);
 
 impl TypeId {
-    // Recovery only. get() exposes Unknown to consumers outside Sema. Unlike
-    // an inference hole, poison absorbs both operands of a join.
-    pub(super) const ERROR: Self = Self(u32::MAX);
+    /// Poison propagated from a failed semantic check. Never an arena index.
+    pub const ERROR: Self = Self(u32::MAX);
 
     /// Zero-based arena index.
     pub const fn index(self) -> usize {
@@ -100,6 +99,35 @@ pub enum PrimitiveType {
 }
 
 impl PrimitiveType {
+    pub(crate) fn abi(self) -> u16 {
+        use fret_loader::*;
+        match self {
+            Self::Bool => TY_BOOL_ID,
+            Self::Int => TY_INT_ID,
+            Self::U64 => TY_U64_ID,
+            Self::Number => TY_NUMBER_ID,
+            Self::Ratio => TY_RATIO_ID,
+            Self::RatioScale => TY_RATIO_SCALE_ID,
+            Self::Length | Self::NonPercentLength => TY_LENGTH_ID,
+            Self::UpperBound => TY_LENGTH_ID | NULLABLE_TYPE_BIT,
+            Self::Angle => TY_ANGLE_ID,
+            Self::Duration => TY_DURATION_ID,
+            Self::Color => TY_COLOR_ID,
+            Self::Gradient => TY_GRADIENT_ID,
+            Self::String => TY_STRING_ID,
+            Self::RichSpan => TY_RICH_SPAN_ID,
+            Self::RichText => TY_RICH_TEXT_ID,
+            Self::Size => TY_SIZE_SPEC_ID,
+            Self::TrackSize => TY_TRACK_SIZE_ID,
+            Self::AssetIcon => TY_ASSET_ICON_ID,
+            Self::AssetImage => TY_ASSET_IMAGE_ID,
+            Self::AssetCue => TY_ASSET_CUE_ID,
+            Self::AssetFont => TY_ASSET_FONT_ID,
+            Self::AssetCursor => TY_ASSET_CURSOR_ID,
+            Self::Null => TY_NULL_LITERAL,
+        }
+    }
+
     /// Canonical source spelling of this primitive type.
     pub const fn label(self) -> &'static str {
         match self {
@@ -226,7 +254,9 @@ pub enum TypeKind {
     Record(Vec<(String, TypeId)>),
     /// Instantiated nominal struct or enum.
     Nominal(NominalDef),
-    /// Unresolved / error recovery placeholder.
+    /// A diagnosed error. Absorbs enclosing types and branch joins.
+    Error,
+    /// An unresolved inference hole.
     Unknown,
 }
 
@@ -280,6 +310,7 @@ pub struct TypeArena {
     types: Vec<TypeKind>,
     intern: BTreeMap<TypeKind, TypeId>,
     nominal_by_key: BTreeMap<(NominalOrigin, Vec<TypeId>), TypeId>,
+    poisoned_nominals: BTreeSet<TypeId>,
 }
 
 impl Default for TypeArena {
@@ -295,6 +326,7 @@ impl TypeArena {
             types: Vec::new(),
             intern: BTreeMap::new(),
             nominal_by_key: BTreeMap::new(),
+            poisoned_nominals: BTreeSet::new(),
         };
         // Pre-seed primitives so common lookups are fast and stable.
         for prim in [
@@ -330,6 +362,22 @@ impl TypeArena {
 
     /// Interns a [`TypeKind`] and returns its stable [`TypeId`].
     pub fn intern(&mut self, kind: TypeKind) -> TypeId {
+        use TypeKind::*;
+        let poisoned = match &kind {
+            Error => true,
+            Option(t) | Secret(t) | List(t) | VirtualAdapter(t) => *t == TypeId::ERROR,
+            KeyedTable(k, v) => [*k, *v].contains(&TypeId::ERROR),
+            Tuple(ts) => ts.contains(&TypeId::ERROR),
+            Record(fields) => fields.iter().any(|(_, t)| *t == TypeId::ERROR),
+            Nominal(def) => {
+                def.type_args.contains(&TypeId::ERROR)
+                    || def.members.iter().any(|(_, t)| *t == Some(TypeId::ERROR))
+            }
+            Primitive(_) | TypeParam { .. } | Unknown => false,
+        };
+        if poisoned {
+            return TypeId::ERROR;
+        }
         if let Some(&id) = self.intern.get(&kind) {
             return id;
         }
@@ -341,7 +389,7 @@ impl TypeArena {
 
     /// Looks up the [`TypeKind`] for `id`.
     pub fn get(&self, id: TypeId) -> &TypeKind {
-        self.types.get(id.index()).unwrap_or(&TypeKind::Unknown)
+        self.types.get(id.index()).unwrap_or(&TypeKind::Error)
     }
 
     /// Returns the [`TypeId`] of a built-in primitive.
@@ -349,7 +397,17 @@ impl TypeArena {
         self.intern(TypeKind::Primitive(prim))
     }
 
-    /// Returns the `Unknown` recovery placeholder type.
+    /// Returns the canonical poison sentinel without allocating a type.
+    pub const fn error(&self) -> TypeId {
+        TypeId::ERROR
+    }
+
+    /// Type checks must defer on holes and avoid repeating errors on poison.
+    pub(crate) fn is_indeterminate(&self, ty: TypeId) -> bool {
+        matches!(self.get(ty), TypeKind::Unknown | TypeKind::Error)
+    }
+
+    /// Returns the unresolved inference hole.
     pub fn unknown(&mut self) -> TypeId {
         self.intern(TypeKind::Unknown)
     }
@@ -402,14 +460,14 @@ impl TypeArena {
 
     /// Constructs `List<elem>`.
     pub fn list(&mut self, elem: TypeId) -> TypeId {
-        if elem == TypeId::ERROR {
-            return elem;
-        }
         self.intern(TypeKind::List(elem))
     }
 
     /// Interns a table after checking the key domain.
     pub fn keyed_table(&mut self, key: TypeId, value: TypeId) -> Result<TypeId, TypeError> {
+        if [key, value].contains(&TypeId::ERROR) {
+            return Ok(TypeId::ERROR);
+        }
         if self.taint(key) != Taint::Public {
             return Err(TypeError::SecretKey);
         }
@@ -561,6 +619,9 @@ impl TypeArena {
         kind: NominalKind,
         name: String,
     ) -> (TypeId, bool) {
+        if type_args.contains(&TypeId::ERROR) {
+            return (TypeId::ERROR, false);
+        }
         let key = (origin, type_args.clone());
         if let Some(&id) = self.nominal_by_key.get(&key) {
             return (id, false);
@@ -580,6 +641,7 @@ impl TypeArena {
     // A failed expansion can leave completed instances pointing to its placeholder.
     pub(super) fn rollback_nominal(&mut self, first: TypeId) {
         self.types.truncate(first.index());
+        self.poisoned_nominals.retain(|&id| id < first);
         self.intern.retain(|_, id| id.index() < first.index());
         self.nominal_by_key
             .retain(|_, id| id.index() < first.index());
@@ -588,11 +650,53 @@ impl TypeArena {
     /// Completes the member list of an in-progress nominal instantiation.
     pub fn finish_nominal(&mut self, id: TypeId, members: Vec<(String, Option<TypeId>)>) {
         if let Some(TypeKind::Nominal(def)) = self.types.get_mut(id.index()) {
+            if members.iter().any(|(_, t)| *t == Some(TypeId::ERROR)) {
+                self.poisoned_nominals.insert(id);
+            } else {
+                self.poisoned_nominals.remove(&id);
+            }
             def.members = members;
         }
     }
 
-    pub(super) fn opaque_style(&self, ty: TypeId) -> bool {
+    /// Nominal placeholders can acquire poisoned members after interning.
+    pub(crate) fn contains_error(&self) -> bool {
+        !self.poisoned_nominals.is_empty()
+    }
+
+    /// A layout needs a concrete type throughout the substituted graph.
+    pub(crate) fn contains_unknown(&self, id: TypeId) -> bool {
+        match self.get(id) {
+            TypeKind::Unknown | TypeKind::TypeParam { .. } => return true,
+            TypeKind::Primitive(_) | TypeKind::Error => return false,
+            _ => {}
+        }
+        let mut visited = BTreeSet::new();
+        let mut work = vec![id];
+        while let Some(id) = work.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            match self.get(id) {
+                TypeKind::Unknown | TypeKind::TypeParam { .. } => return true,
+                TypeKind::Option(t)
+                | TypeKind::List(t)
+                | TypeKind::Secret(t)
+                | TypeKind::VirtualAdapter(t) => work.push(*t),
+                TypeKind::KeyedTable(k, v) => work.extend([*k, *v]),
+                TypeKind::Tuple(items) => work.extend(items),
+                TypeKind::Record(fields) => work.extend(fields.iter().map(|(_, t)| *t)),
+                TypeKind::Nominal(def) => {
+                    work.extend(&def.type_args);
+                    work.extend(def.members.iter().filter_map(|(_, t)| *t));
+                }
+                TypeKind::Primitive(_) | TypeKind::Error => {}
+            }
+        }
+        false
+    }
+
+    pub(crate) fn opaque_style(&self, ty: TypeId) -> bool {
         let ty = self.strip_option(ty);
         let ty = self.strip_option(self.secret_inner(ty).unwrap_or(ty));
         matches!(self.get(ty), TypeKind::Nominal(def) if def.origin.is_none() && def.name == "TextStyle")
@@ -683,7 +787,10 @@ impl TypeArena {
                     work.extend(def.members.iter().filter_map(|(_, t)| *t));
                     work.extend(def.type_args.iter().copied());
                 }
-                TypeKind::Primitive(_) | TypeKind::TypeParam { .. } | TypeKind::Unknown => {}
+                TypeKind::Primitive(_)
+                | TypeKind::TypeParam { .. }
+                | TypeKind::Unknown
+                | TypeKind::Error => {}
             }
         }
         Taint::Public
@@ -691,7 +798,7 @@ impl TypeArena {
 
     /// True if `value` is directly assignable to `slot` without coercion or secret lifting.
     pub fn assignable_direct(&self, value: TypeId, slot: TypeId) -> bool {
-        if value == slot || self.is_unknown(value) || self.is_unknown(slot) {
+        if value == slot || self.is_indeterminate(value) || self.is_indeterminate(slot) {
             return true;
         }
         if self.is_null(value) && self.is_option(slot) {
@@ -840,6 +947,7 @@ impl TypeArena {
                     out.push('>');
                 }
             }
+            TypeKind::Error => out.push_str("<error>"),
             TypeKind::Unknown => out.push_str("<unresolved>"),
         }
     }
@@ -877,7 +985,10 @@ impl TypeArena {
                     TypeKind::Nominal(def) => {
                         stack.extend(def.type_args.iter().copied().map(|t| (t, false)));
                     }
-                    TypeKind::Primitive(_) | TypeKind::TypeParam { .. } | TypeKind::Unknown => {}
+                    TypeKind::Primitive(_)
+                    | TypeKind::TypeParam { .. }
+                    | TypeKind::Unknown
+                    | TypeKind::Error => {}
                 }
                 continue;
             }
@@ -916,6 +1027,7 @@ impl TypeArena {
                         PublicType::Atom(def.name.clone())
                     }
                 }
+                TypeKind::Error => PublicType::Atom("<error>".to_owned()),
                 TypeKind::Unknown => PublicType::Atom("<unresolved>".to_owned()),
             };
             let id = node.id();
@@ -935,159 +1047,92 @@ impl TypeArena {
         bound: &mut TypeSubst,
         resolve_nominal: &impl Fn(&str) -> Option<NominalOrigin>,
     ) {
-        if self.is_null(value) || self.is_unknown(value) {
-            return;
-        }
-        let Some(ty) = body.types().get(hir_ty) else {
-            return;
+        let arguments = |block| {
+            body.block(block)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|s| match *s {
+                    HirStmt::Type(t) => Some(t),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
-        match *ty {
-            HirType::Group(block, nullable) => {
-                let inner_val = if nullable {
-                    self.strip_option(value)
-                } else {
-                    value
-                };
-                if let Some(HirStmt::Type(inner)) = body.block(block).and_then(|s| s.first()) {
-                    self.infer_from_hir_type(
-                        body,
-                        *inner,
-                        inner_val,
-                        type_params,
-                        bound,
-                        resolve_nominal,
-                    );
-                }
+        // Push siblings in reverse so the first occurrence still binds a parameter.
+        let mut work = vec![(hir_ty, value)];
+        while let Some((hir_ty, value)) = work.pop() {
+            if self.is_null(value) || self.is_indeterminate(value) {
+                continue;
             }
-            HirType::Tuple(block, nullable) => {
-                let inner_val = if nullable {
+            let inner = |nullable| {
+                if nullable {
                     self.strip_option(value)
                 } else {
                     value
-                };
-                if let TypeKind::Tuple(items) = self.get(inner_val).clone() {
-                    let elems: Vec<_> = body
-                        .block(block)
-                        .unwrap_or_default()
-                        .iter()
-                        .filter_map(|s| match *s {
-                            HirStmt::Type(t) => Some(t),
-                            _ => None,
-                        })
-                        .collect();
-                    if elems.len() == items.len() {
-                        for (elem_hir, elem_val) in elems.into_iter().zip(items) {
-                            self.infer_from_hir_type(
-                                body,
-                                elem_hir,
-                                elem_val,
-                                type_params,
-                                bound,
-                                resolve_nominal,
-                            );
+                }
+            };
+            match body.types().get(hir_ty).copied() {
+                Some(HirType::Group(block, nullable)) => {
+                    if let Some(&HirStmt::Type(t)) = body.block(block).and_then(|s| s.first()) {
+                        work.push((t, inner(nullable)));
+                    }
+                }
+                Some(HirType::Tuple(block, nullable)) => {
+                    if let TypeKind::Tuple(items) = self.get(inner(nullable)) {
+                        let args = arguments(block);
+                        if args.len() == items.len() {
+                            work.extend(args.into_iter().zip(items.iter().copied()).rev());
                         }
                     }
                 }
-            }
-            HirType::Named {
-                path,
-                args,
-                nullable,
-            } => {
-                let inner_val = if nullable {
-                    self.strip_option(value)
-                } else {
-                    value
-                };
-                let Some(name) = super::nominal_name(body, path) else {
-                    return;
-                };
-                let arg_types: Vec<_> = body
-                    .block(args)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|s| match *s {
-                        HirStmt::Type(t) => Some(t),
-                        _ => None,
-                    })
-                    .collect();
-                if arg_types.is_empty() {
-                    if type_params.iter().any(|p| p == &name) {
-                        bound.entry(name).or_insert(inner_val);
-                    }
-                    return;
-                }
-                match (name.as_str(), arg_types.as_slice()) {
-                    ("List", &[elem_hir]) => {
-                        if let TypeKind::List(elem_val) = *self.get(inner_val) {
-                            self.infer_from_hir_type(
-                                body,
-                                elem_hir,
-                                elem_val,
-                                type_params,
-                                bound,
-                                resolve_nominal,
-                            );
-                        }
-                    }
-                    ("KeyedTable", &[k, v]) => {
-                        if let TypeKind::KeyedTable(key, value) = *self.get(inner_val) {
-                            for (h, t) in [(k, key), (v, value)] {
-                                self.infer_from_hir_type(
-                                    body,
-                                    h,
-                                    t,
-                                    type_params,
-                                    bound,
-                                    resolve_nominal,
-                                );
+                Some(HirType::Named {
+                    path,
+                    args,
+                    nullable,
+                }) => {
+                    let Some(name) = super::nominal_name(body, path) else {
+                        continue;
+                    };
+                    let value = inner(nullable);
+                    let args = arguments(args);
+                    match (name.as_str(), args.as_slice()) {
+                        (_, []) => {
+                            if type_params.contains(&name) {
+                                bound.entry(name).or_insert(value);
                             }
                         }
-                    }
-                    ("VirtualAdapter", &[elem_hir]) => {
-                        if let TypeKind::VirtualAdapter(elem_val) = *self.get(inner_val) {
-                            self.infer_from_hir_type(
-                                body,
-                                elem_hir,
-                                elem_val,
-                                type_params,
-                                bound,
-                                resolve_nominal,
-                            );
+                        ("List", &[arg]) => {
+                            if let TypeKind::List(t) = *self.get(value) {
+                                work.push((arg, t));
+                            }
                         }
-                    }
-                    ("Secret", &[elem_hir]) => {
-                        let unwrapped = self.secret_inner(inner_val).unwrap_or(inner_val);
-                        self.infer_from_hir_type(
-                            body,
-                            elem_hir,
-                            unwrapped,
-                            type_params,
-                            bound,
-                            resolve_nominal,
-                        );
-                    }
-                    _ => {
-                        if let Some(expected_origin) = resolve_nominal(&name)
-                            && let TypeKind::Nominal(def) = self.get(inner_val).clone()
-                            && def.origin == Some(expected_origin)
-                            && def.type_args.len() == arg_types.len()
-                        {
-                            for (arg_hir, arg_val) in arg_types.into_iter().zip(def.type_args) {
-                                self.infer_from_hir_type(
-                                    body,
-                                    arg_hir,
-                                    arg_val,
-                                    type_params,
-                                    bound,
-                                    resolve_nominal,
+                        ("KeyedTable", &[k, v]) => {
+                            if let TypeKind::KeyedTable(key, val) = *self.get(value) {
+                                work.extend([(v, val), (k, key)]);
+                            }
+                        }
+                        ("VirtualAdapter", &[arg]) => {
+                            if let TypeKind::VirtualAdapter(t) = *self.get(value) {
+                                work.push((arg, t));
+                            }
+                        }
+                        ("Secret", &[arg]) => {
+                            work.push((arg, self.secret_inner(value).unwrap_or(value)))
+                        }
+                        _ => {
+                            if let Some(origin) = resolve_nominal(&name)
+                                && let TypeKind::Nominal(def) = self.get(value)
+                                && def.origin == Some(origin)
+                                && def.type_args.len() == args.len()
+                            {
+                                work.extend(
+                                    args.into_iter().zip(def.type_args.iter().copied()).rev(),
                                 );
                             }
                         }
                     }
                 }
+                Some(HirType::Error) | None => {}
             }
-            HirType::Error => {}
         }
     }
 }
@@ -1455,4 +1500,167 @@ fn deep_const_value_hash_clone_drop_on_one_mib() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+impl TypeArena {
+    /// Re-intern a graph into this arena, preserving nominal identity and specializing parameters.
+    pub(crate) fn import(&mut self, src: &TypeArena, ty: TypeId, subst: &TypeSubst) -> TypeId {
+        let dst = self;
+        crate::hir::worklist::run(dst, ty, async |mut dst, ty| match src.get(ty).clone() {
+            TypeKind::Primitive(p) => dst.primitive(p),
+            TypeKind::Error => TypeId::ERROR,
+            TypeKind::Unknown => dst.unknown(),
+            TypeKind::TypeParam {
+                owner,
+                position,
+                name,
+            } => subst
+                .get(&name)
+                .copied()
+                .unwrap_or_else(|| dst.type_param(owner, position, name)),
+            TypeKind::Option(inner) => {
+                let i = dst.child(inner).await;
+                dst.option(i)
+            }
+            TypeKind::List(elem) => {
+                let e = dst.child(elem).await;
+                dst.list(e)
+            }
+            TypeKind::KeyedTable(k, v) => {
+                let k = dst.child(k).await;
+                let v = dst.child(v).await;
+                dst.keyed_table(k, v).unwrap_or(TypeId::ERROR)
+            }
+            TypeKind::VirtualAdapter(elem) => {
+                let e = dst.child(elem).await;
+                dst.virtual_adapter(e)
+            }
+            TypeKind::Secret(inner) => {
+                let i = dst.child(inner).await;
+                dst.secret(i).unwrap_or(TypeId::ERROR)
+            }
+            TypeKind::Tuple(items) => {
+                let mut mapped = Vec::with_capacity(items.len());
+                for t in items {
+                    mapped.push(dst.child(t).await);
+                }
+                dst.tuple(mapped)
+            }
+            TypeKind::Record(fields) => {
+                let mut mapped = Vec::with_capacity(fields.len());
+                for (n, t) in fields {
+                    mapped.push((n, dst.child(t).await));
+                }
+                dst.record(mapped)
+            }
+            TypeKind::Nominal(def) => {
+                let mut args = Vec::with_capacity(def.type_args.len());
+                for t in def.type_args {
+                    args.push(dst.child(t).await);
+                }
+                if let Some(origin) = def.origin {
+                    let (id, fresh) = dst.begin_nominal(origin, args, def.kind, def.name);
+                    if fresh {
+                        let mut members = Vec::with_capacity(def.members.len());
+                        for (n, t) in def.members {
+                            members.push((
+                                n,
+                                if let Some(t) = t {
+                                    Some(dst.child(t).await)
+                                } else {
+                                    None
+                                },
+                            ));
+                        }
+                        dst.finish_nominal(id, members);
+                    }
+                    id
+                } else {
+                    let mut members = Vec::with_capacity(def.members.len());
+                    for (n, t) in def.members {
+                        members.push((
+                            n,
+                            if let Some(t) = t {
+                                Some(dst.child(t).await)
+                            } else {
+                                None
+                            },
+                        ));
+                    }
+                    dst.intern(TypeKind::Nominal(crate::sema::types::NominalDef {
+                        kind: def.kind,
+                        name: def.name,
+                        origin: None,
+                        type_args: args,
+                        members,
+                    }))
+                }
+            }
+        })
+    }
+}
+
+#[test]
+fn poison_is_distinct_from_inference_and_absorbs_composites() {
+    fn shareable<T: Send + Sync>() {}
+    shareable::<super::TypedBody>();
+    let mut a = TypeArena::new();
+    let hole = a.unknown();
+    let int = a.primitive(PrimitiveType::Int);
+    let error = a.error();
+    assert_eq!(error, TypeId::ERROR);
+    assert_eq!(a.get(error), &TypeKind::Error);
+    assert_ne!(a.get(error), &TypeKind::Unknown);
+    assert!(!a.is_unknown(error));
+    assert_eq!(a.intern(TypeKind::Error), error);
+    assert_eq!(a.merge_branch_types(hole, int), Some(int));
+    for t in [hole, int, error] {
+        assert_eq!(a.merge_branch_types(t, error), Some(error));
+        assert_eq!(a.merge_branch_types(error, t), Some(error));
+    }
+    assert_eq!(a.list(error), error);
+    assert_eq!(a.option(error), error);
+    assert_eq!(a.secret(error), Ok(error));
+    assert_eq!(a.keyed_table(error, int), Ok(error));
+    assert_eq!(a.tuple(vec![int, error]), error);
+    assert_eq!(TypeArena::new().import(&a, error, &TypeSubst::new()), error);
+}
+
+#[test]
+fn layout_holes_follow_nested_types_and_stop_at_nominal_cycles() {
+    use crate::hir::{ItemKind, LocalDefId};
+    let owner = OwnerId::new(
+        Default::default(),
+        LocalDefId {
+            kind: ItemKind::Struct,
+            canonical_name: 1,
+            disambiguator: 0,
+        },
+    );
+    let mut a = TypeArena::new();
+    let param = a.type_param(owner, 0, "T".into());
+    let mut deep = param;
+    for _ in 0..4096 {
+        deep = a.list(deep);
+    }
+    assert!(a.contains_unknown(deep));
+    assert!(!a.contains_unknown(TypeId::ERROR));
+    let (id, _) = a.begin_nominal(
+        NominalOrigin::new(owner, Default::default()),
+        vec![],
+        NominalKind::Struct,
+        "Node".into(),
+    );
+    a.finish_nominal(id, vec![("next".into(), Some(id))]);
+    assert!(!a.contains_unknown(id));
+    let unknown = a.unknown();
+    a.finish_nominal(
+        id,
+        vec![("next".into(), Some(id)), ("data".into(), Some(unknown))],
+    );
+    assert!(a.contains_unknown(id));
+    a.finish_nominal(id, vec![("data".into(), Some(TypeId::ERROR))]);
+    assert!(a.contains_error());
+    a.rollback_nominal(id);
+    assert!(!a.contains_error());
 }

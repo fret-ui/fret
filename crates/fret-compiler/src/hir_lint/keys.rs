@@ -83,8 +83,8 @@ impl Walk<'_> {
                 .iter()
                 .filter_map(arg_value)
                 .any(|h| {
-                    let label = t.expr_type_labels.get(h.index()).and_then(Option::as_deref);
-                    matches!(label, Some("u64" | "RowKey"))
+                    t.expr_type(h).and_then(|ty| t.types.as_primitive(ty))
+                        == Some(sema::types::PrimitiveType::U64)
                 })
         });
         if loses

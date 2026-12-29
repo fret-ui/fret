@@ -360,23 +360,37 @@ pub(crate) fn pseudo<M: PseudoBits>(name: &str) -> Option<M> {
 // An explicit enabled-only conjunct is equivalent to the
 // implicit gate. It cannot contribute any disabled-state styles.
 pub(crate) fn enabled_only(b: &BodyHir, e: ExprId) -> bool {
-    match b.exprs().get(super::unwrap_group(b, e)) {
-        Some(&HirExpr::Unary {
-            op: UnaryOp::Not,
-            expr,
-        }) => super::dot_member_name(b, expr) == Some("disabled"),
-        Some(&HirExpr::Binary {
-            op: BinaryOp::And,
-            lhs,
-            rhs,
-        }) => enabled_only(b, lhs) || enabled_only(b, rhs),
-        Some(&HirExpr::Binary { op: op @ (BinaryOp::Equal | BinaryOp::NotEqual), lhs, rhs }) => {
-            [(lhs,rhs),(rhs,lhs)].into_iter().any(|(state, value)| {
-                super::dot_member_name(b,state) == Some("disabled") && matches!(b.exprs().get(super::unwrap_group(b,value)), Some(HirExpr::Literal(Literal::Bool(v))) if *v == (op == BinaryOp::NotEqual))
-            })
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        match b.exprs().get(super::unwrap_group(b, e)) {
+            Some(&HirExpr::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+            }) => work.extend([rhs, lhs]),
+            Some(&HirExpr::Unary {
+                op: UnaryOp::Not,
+                expr,
+            }) if super::dot_member_name(b, expr) == Some("disabled") => return true,
+            Some(&HirExpr::Binary {
+                op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                lhs,
+                rhs,
+            }) => {
+                for (state, value) in [(lhs, rhs), (rhs, lhs)] {
+                    if super::dot_member_name(b, state) == Some("disabled")
+                        && let Some(HirExpr::Literal(Literal::Bool(v))) =
+                            b.exprs().get(super::unwrap_group(b, value))
+                        && *v == (op == BinaryOp::NotEqual)
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
         }
-        _ => false,
     }
+    false
 }
 pub(crate) fn is_env_preference_token(b: &BodyHir, s: Slice<Symbol>) -> bool {
     let Some(segs) = s.get(b.names()) else {

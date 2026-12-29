@@ -79,7 +79,6 @@ impl Image {
             .filter(|o| o.local.kind == ItemKind::Tokens)
             .collect();
         for &o in &all_schemas {
-            let scope = i.scopes.get(&o.file).ok_or(INVALID)?;
             let table = i.tables.get(&o.file).ok_or(INVALID)?;
             let Some(schema) = table.tokens.get(&o) else {
                 continue;
@@ -89,27 +88,17 @@ impl Image {
                 continue;
             }
             for field in schema.slots.values() {
-                if field.ty_label == "TextStyle" {
+                if table.types.opaque_style(field.ty) {
                     if owned {
                         self.text_style_ty = Some(self.types.text_style().map_err(|_| CAP)?);
                     }
-                } else if let Some(sym) = scope.resolve(&field.ty_label)
-                    && sym.kind == ItemKind::Enum
-                {
-                    let def = i
-                        .tables
-                        .get(&sym.owner.file)
-                        .and_then(|t| t.enums.get(&sym.owner))
-                        .ok_or(INVALID)?;
-                    if def.variants.iter().any(|(_, p)| p.is_some()) {
-                        return Err(INVALID);
-                    }
+                } else if table.types.is_unit_enum(field.ty) {
                     let id = projection
                         .0
-                        .resolve_nominal_decl(&sym, &[])
-                        .map_err(|_| INVALID)?;
+                        .types
+                        .import(&table.types, field.ty, &BTreeMap::new());
                     let ty = self.project(i, &projection.0.types, id, 0)?;
-                    enums.insert((o.file, field.ty_label.clone()), ty);
+                    enums.insert((o.file, field.ty), ty);
                 }
             }
         }
@@ -121,7 +110,7 @@ impl Image {
         // unreferenced non-exported schemas, whereas Mod numbers only root-owned schemas from 3.
         let mut next_mod_schema = 0usize;
         for (pos, &owner) in all_schemas.iter().enumerate() {
-            let scope = i.scopes.get(&owner.file).ok_or(INVALID)?;
+            let table = i.tables.get(&owner.file).ok_or(INVALID)?;
             let schema = i
                 .tables
                 .get(&owner.file)
@@ -144,15 +133,15 @@ impl Image {
                 let mut next = 0usize;
                 for (key, field) in &schema.slots {
                     let index = short(next)?;
-                    if field.ty_label == "TextStyle" {
+                    if table.types.opaque_style(field.ty) {
                         let ty = self.text_style_ty.ok_or(INVALID)?;
                         self.token_ids.insert((owner, key.clone()), (id, index, ty));
                         next += 4;
-                    } else if let Some(&ty) = enums.get(&(owner.file, field.ty_label.clone())) {
+                    } else if let Some(&ty) = enums.get(&(owner.file, field.ty)) {
                         self.token_ids.insert((owner, key.clone()), (id, index, ty));
                         next += 1;
                     } else {
-                        let ty = expression::ty(&field.ty_label)?;
+                        let ty = table.types.as_primitive(field.ty).ok_or(INVALID)?.abi();
                         self.token_ids.insert((owner, key.clone()), (id, index, ty));
                         next += 1;
                     }
@@ -160,7 +149,7 @@ impl Image {
             } else if role == BundleRole::Mod {
                 let mut slots = BTreeMap::new();
                 for (key, field) in &schema.slots {
-                    if field.ty_label == "TextStyle" {
+                    if table.types.opaque_style(field.ty) {
                         let ty = self.types.text_style().map_err(|_| CAP)?;
                         slots.insert(
                             key.clone(),
@@ -170,7 +159,7 @@ impl Image {
                                 type_abi_hash: 0,
                             },
                         );
-                    } else if let Some(&ty) = enums.get(&(owner.file, field.ty_label.clone())) {
+                    } else if let Some(&ty) = enums.get(&(owner.file, field.ty)) {
                         let def = self.types.get(ty).ok_or(INVALID)?;
                         let hash = discrete_enum_abi_hash(
                             &def.name,
@@ -185,7 +174,7 @@ impl Image {
                                 type_abi_hash: hash,
                             },
                         );
-                    } else if let Ok(ty) = expression::ty(&field.ty_label)
+                    } else if let Some(ty) = table.types.as_primitive(field.ty).map(|p| p.abi())
                         && let Ok(tag) = slot_kind(ty)
                     {
                         slots.insert(
@@ -198,7 +187,6 @@ impl Image {
                         );
                     }
                 }
-                let _ = scope;
                 self.host_schemas.insert(
                     owner,
                     HostSchemaMeta {

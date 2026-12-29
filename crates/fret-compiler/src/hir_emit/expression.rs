@@ -1,34 +1,6 @@
 use super::*;
 use crate::hir::BinaryOp as Op;
 
-pub(super) fn ty(label: &str) -> Result<u16> {
-    let base = match label.trim_end_matches('?') {
-        "Bool" => TY_BOOL_ID,
-        "Int" => TY_INT_ID,
-        "Number" => TY_NUMBER_ID,
-        "u64" => TY_U64_ID,
-        "String" => TY_STRING_ID,
-        "Ratio" => TY_RATIO_ID,
-        "RatioScale" => TY_RATIO_SCALE_ID,
-        "AssetRef<Icon>" => TY_ASSET_ICON_ID,
-        "AssetRef<Image>" => TY_ASSET_IMAGE_ID,
-        "AssetRef<Cue>" => TY_ASSET_CUE_ID,
-        "AssetRef<Font>" => TY_ASSET_FONT_ID,
-        "Color" => TY_COLOR_ID,
-        "Length" | "NonPercentLength" => TY_LENGTH_ID,
-        "Duration" => TY_DURATION_ID,
-        "Angle" => TY_ANGLE_ID,
-        "Size" => TY_SIZE_SPEC_ID,
-        "RowKey" => TY_U64_ID,
-        "AssetRef<Cursor>" => TY_ASSET_CURSOR_ID,
-        other => crate::model::types::builtin(other).ok_or(INVALID)?,
-    };
-    Ok(if label.ends_with('?') {
-        base | NULLABLE_TYPE_BIT
-    } else {
-        base
-    })
-}
 pub(super) fn as_size(value: Expr) -> Expr {
     if value.ty == TY_LENGTH_ID {
         if let E::Constant(Constant::Bits(raw)) = value.kind {

@@ -1,6 +1,6 @@
 //! Parse snapshots live exclusively on the frontend side of the database.
 use super::*;
-use fret_syntax::{BuiltinDirective, Diagnostic, DiagnosticCode as D, Parse};
+use fret_syntax::{Diagnostic, DiagnosticCode as D, Parse};
 /// Strict consumers must check this projection before using recovered headers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrontendStatus {
@@ -27,27 +27,6 @@ impl Snapshot {
     pub fn lower(&self, previous: Option<(&Lowered, &str)>) -> Result<Lowered, QueryError> {
         hir::lower_incremental(self.0.cursor(), previous).map_err(QueryError::Arena)
     }
-    // The parser records duplicate local binders without recovering any syntax.
-    // Function parameters have a complete HIR validation path, including defaults.
-    // Keep all other binder errors (patterns, fills, etc.) on the strict path.
-    fn only_duplicate_parameters(&self) -> bool {
-        use fret_syntax::SyntaxKind as K;
-        let diagnostics = self.0.diagnostics();
-        if diagnostics.iter().any(|d| d.code != D::DuplicateBinding) {
-            return false;
-        }
-        let parameters: std::collections::BTreeSet<_> = self
-            .0
-            .root()
-            .descendants()
-            .filter(|n| n.kind() == K::FnParam)
-            .filter_map(|n| n.children().find(|child| child.kind() == K::LocalBind))
-            .map(|n| n.range().start)
-            .collect();
-        diagnostics
-            .iter()
-            .all(|d| parameters.contains(&d.range.start))
-    }
     pub fn status(&self) -> FrontendStatus {
         let ds = self.0.diagnostics();
         if ds.iter().any(|d| {
@@ -62,7 +41,7 @@ impl Snapshot {
             FrontendStatus::BudgetExceeded
         } else if ds.iter().any(|d| d.code == D::UnsupportedGrammarRevision) {
             FrontendStatus::UnsupportedVersion
-        } else if !ds.is_empty() && !self.only_duplicate_parameters() {
+        } else if !ds.is_empty() {
             FrontendStatus::Recovered
         } else {
             FrontendStatus::Valid
@@ -93,38 +72,7 @@ impl QueryDb {
         let mod_source = role == crate::PackageRole::Mod;
         Ok(crate::module_syntax_diagnostics(&parsed)
             .into_iter()
-            .map(|diagnostic| {
-                let (code, message, range) = match diagnostic {
-                    crate::ModuleSyntaxDiagnostic::Fill { error, range } => {
-                        (error.code(), error.message(), range)
-                    }
-                    crate::ModuleSyntaxDiagnostic::Parser(d) => (
-                        if mod_source
-                            && d.code == D::ForbiddenSkinDirective
-                            && matches!(
-                                parsed
-                                    .source()
-                                    .get(d.range.start as usize..d.range.end as usize)
-                                    .and_then(BuiltinDirective::from_name),
-                                Some(
-                                    BuiltinDirective::Wire
-                                        | BuiltinDirective::ItemGroup
-                                        | BuiltinDirective::Theme
-                                )
-                            )
-                        {
-                            "E507"
-                        } else if d.code == D::UnsupportedGrammarRevision {
-                            "E102"
-                        } else {
-                            d.spec_code().unwrap_or("E101")
-                        },
-                        d.message.as_str(),
-                        d.range,
-                    ),
-                };
-                CompilerDiagnostic::error(code, path, Some((range.start, range.end)), message)
-            })
+            .map(|diagnostic| diagnostic.into_compiler(path, &parsed, mod_source))
             .collect())
     }
 }

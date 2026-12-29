@@ -334,13 +334,21 @@ fn inspect_projection(
     diagnostics.extend(syntax.into_iter().filter_map(|diagnostic| {
         let syntax = match diagnostic {
             ModuleSyntaxDiagnostic::Parser(syntax) => syntax,
-            ModuleSyntaxDiagnostic::Fill { error, range } => {
-                return Some(SourceDiagnostic::new(
+            ModuleSyntaxDiagnostic::Fill {
+                error,
+                range,
+                first,
+            } => {
+                let mut diagnostic = SourceDiagnostic::new(
                     index,
                     SourceDiagnosticCode::FillSyntax(error),
                     index.span(range)?,
                     error.message().to_owned(),
-                ));
+                );
+                if let Some(span) = first.and_then(|range| index.span(range)) {
+                    diagnostic.related.push(Location::new(index, span));
+                }
+                return Some(diagnostic);
             }
         };
         let mut diagnostic = SourceDiagnostic::new(

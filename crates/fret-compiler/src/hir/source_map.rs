@@ -897,3 +897,125 @@ export component Panel(x: Int = 1, inout n: Int = state(2), ...root: Props<Surfa
         reject(|s| s.patch_entries[0].value = ThemePatchValue::Group(Handle::new(0).unwrap()));
     }
 }
+
+#[test]
+fn generic_inference_walks_deep_synthetic_type_groups() {
+    use crate::sema::{TypeArena, types::PrimitiveType};
+    let parsed = fret_syntax::parse("@fret(1)\ncomponent Wrap<T>(x: T) { row }");
+    let lowered = lower(parsed.cursor()).unwrap();
+    let (item, _) = lowered.items.items().iter().next().unwrap();
+    let body = lowered.hir.body(item).unwrap();
+    let mut cols = Columns::default();
+    cols.append(body);
+    let mut ty = body.params().values()[0].ty.unwrap();
+    for _ in 0..16_384 {
+        let block = Block((cols.stmts.len() as u32) << 8 | 1);
+        cols.stmts.push(HirStmt::Type(ty));
+        ty = Handle::new(cols.types.len()).unwrap();
+        cols.types.push(HirType::Group(block, false));
+    }
+    cols.start.types = cols.types.len() as u32;
+    cols.start.stmts = cols.stmts.len() as u32;
+    let body = BodyHir {
+        storage: cols.freeze(),
+        index: 0,
+        root: body.root(),
+        fingerprint: 0,
+        eval_fingerprint: 0,
+    };
+    let mut arena = TypeArena::new();
+    let int = arena.primitive(PrimitiveType::Int);
+    let mut bound = Default::default();
+    arena.infer_from_hir_type(&body, ty, int, &["T".into()], &mut bound, &|_| None);
+    assert_eq!(bound.get("T"), Some(&int));
+}
+
+#[test]
+fn deep_skin_predicates_reach_sema_lut_and_lints_on_one_mib() {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(|| {
+            use crate::{MemoryPackageFs, query::QueryDb, sema};
+            let mut fs = MemoryPackageFs::new();
+            fs.insert_text(
+                "app/fret.toml",
+                "[package]\nname='app'\nversion='1.0.0'\nrole='app'\nentry='main.fret'\n",
+            );
+            let source = "@fret(1)\nexport skin Deep() { when !.disabled { opacity: 0.5 } }\n";
+            fs.insert_text("app/main.fret", source);
+            let (mut inputs, root) = QueryDb::editor_inputs(&fs, "app").unwrap();
+            let file = *inputs.snapshots.keys().next().unwrap();
+            let mut lowered = lower(fret_syntax::parse(source).cursor()).unwrap();
+            let (item, header) = lowered
+                .items
+                .items()
+                .iter()
+                .find(|(_, h)| h.key.kind == ItemKind::Skin)
+                .unwrap();
+            let owner = OwnerId::new(file, header.key);
+            // Grow the lowered arena past the parser's resource limit. Synthetic
+            // expressions have no source spans, like other compiler-created nodes.
+            let body = lowered.hir.body(item).unwrap();
+            let mut cols = Columns::default();
+            cols.append(body);
+            let leaf = cols.rules[0].condition;
+            let mut condition = leaf;
+            let mut append = |expr| {
+                let id = Handle::new(cols.exprs.len()).unwrap();
+                cols.exprs.push(expr);
+                id
+            };
+            for _ in 0..512 {
+                condition = append(HirExpr::Ternary {
+                    cond: leaf,
+                    then_expr: condition,
+                    else_expr: leaf,
+                });
+                condition = append(HirExpr::Group(condition));
+            }
+            for _ in 0..512 {
+                condition = append(HirExpr::Binary {
+                    op: BinaryOp::And,
+                    lhs: condition,
+                    rhs: leaf,
+                });
+                condition = append(HirExpr::Group(condition));
+            }
+            cols.rules[0].condition = condition;
+            cols.start.exprs = cols.exprs.len() as u32;
+            let replacement = Arc::new(BodyHir {
+                storage: cols.freeze(),
+                index: 0,
+                root: body.root(),
+                fingerprint: 0,
+                eval_fingerprint: 0,
+            });
+            Arc::get_mut(&mut lowered.hir).unwrap().bodies[item.index()] =
+                ItemBody::Shared(replacement);
+            inputs
+                .snapshots
+                .insert(file, ModuleSnapshot::new(file, Arc::new(lowered)));
+            let universe = inputs.universe();
+            let table = sema::HirResolver::new(&universe).build_module_item_table(file, root);
+            let checked = sema::expr::check_non_component_body(&universe, owner);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            assert_eq!(
+                checked.typed.expr_type_label(condition).as_deref(),
+                Some("Bool")
+            );
+            inputs.typed.insert(owner, Arc::new(checked.typed));
+            inputs.tables.insert(file, Arc::new(table));
+            let lut = sema::lut::specialize(root, &inputs).unwrap();
+            assert_eq!(lut.states[&owner].guards, [(condition, None)]);
+            let report = crate::hir_lint::check(root, &inputs, &lut);
+            assert!(
+                !report
+                    .diagnostics()
+                    .iter()
+                    .any(|d| d.severity == crate::Severity::Error)
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

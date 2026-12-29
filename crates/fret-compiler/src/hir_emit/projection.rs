@@ -384,7 +384,7 @@ impl Image {
                 return Err(CAP);
             }
             let ty = match arena.get(id) {
-                TypeKind::Primitive(p) => expression::ty(p.label())?,
+                TypeKind::Primitive(p) => p.abi(),
                 TypeKind::Option(t) => frame.child((*t, depth + 1)).await? | NULLABLE_TYPE_BIT,
                 TypeKind::KeyedTable(key, value) => {
                     let k = frame.child((*key, depth + 1)).await?;
@@ -779,6 +779,7 @@ impl Image {
             Layout {
                 slot: self.next_slot,
                 state: self.next_state,
+                subst: subst.clone(),
                 depth: rec_depth,
                 pruned_ifs: pruned_ifs.clone(),
                 ..Layout::default()
@@ -792,12 +793,7 @@ impl Image {
             .get(&scope.package)
             .and_then(|lib| lib.component(origin))
             .and_then(|c| c.wraps());
-        if !subst.is_empty() {
-            self.substitutions.insert(origin, subst.clone());
-            for (t, _) in b.types().iter() {
-                self.annotations.remove(&(origin, t));
-            }
-        }
+        self.select_layout(origin, rank);
         let mut params = BTreeMap::new();
         for p in b.params().values() {
             if !sema::resolve::is_root_props_param(p)
@@ -857,27 +853,29 @@ impl Image {
                 );
         }
         self.layouts(i, r, origin, b)?;
-        if let Some(contract) = i.contracts.get(&origin) {
+        if let Some(payloads) = i.contracts.get(&origin).and_then(|c| c.payloads.as_deref()) {
             // A relayed slot can be consumed before the defining template is emitted.
-            for (name, slot) in &contract.slots {
+            for (name, fields) in &payloads.fields.slots {
                 let mut payload = Vec::new();
-                for (field, label, _) in &slot.fields {
-                    let Some(id) = resolve_label(r, file, label, subst, 0) else {
+                for (field, ty) in fields {
+                    let id = r.types.import(&payloads.types, *ty, subst);
+                    if r.types.is_unknown(id) {
                         break;
-                    };
+                    }
                     payload.push((Some(field.clone()), self.project(i, &r.types, id, 0)?));
                 }
-                if payload.len() == slot.fields.len() && !payload.is_empty() {
+                if payload.len() == fields.len() && !payload.is_empty() {
                     self.slot_fields.insert((origin, name.clone()), payload);
                 }
             }
-            for (event, fields) in &contract.events {
+            for (event, fields) in &payloads.fields.events {
                 let mut payload = Vec::new();
-                for field in fields {
-                    let Some(id) = resolve_label(r, file, &field.ty_label, subst, 0) else {
+                for (name, ty) in fields {
+                    let id = r.types.import(&payloads.types, *ty, subst);
+                    if r.types.is_unknown(id) {
                         break;
-                    };
-                    payload.push((field.name.clone(), self.project(i, &r.types, id, 0)?));
+                    }
+                    payload.push((name.clone(), self.project(i, &r.types, id, 0)?));
                 }
                 if payload.len() == fields.len() {
                     self.events.insert((origin, event.clone()), payload);
@@ -886,7 +884,38 @@ impl Image {
         }
         let local_start = self.next_slot;
         let active_stmts = collect_active_stmts(b, &pruned_ifs)?;
+        let mut local_reads = None;
         for st in &active_stmts {
+            // A pure, unread initializer with inference holes has no runtime
+            // representation. Omit its slot and its DAG together. A read in
+            // any scope conservatively keeps all bindings of that name.
+            if let HirStmt::Declare(Declaration::Let, block) = *st
+                && let Some(typed) = i.typed.get(&origin)
+                && let Some((name, None, value)) = records::local_parts(b, block)
+                && let Some(ty) = typed.expr_type(value)
+                && typed.types.contains_unknown(ty)
+                && !local_reads
+                    .get_or_insert_with(|| {
+                        typed
+                            .binding_targets
+                            .values()
+                            .filter_map(|target| match target {
+                                sema::BindingTarget::Local(name) => Some(name.as_str()),
+                                _ => None,
+                            })
+                            .collect::<BTreeSet<_>>()
+                    })
+                    .contains(name)
+                && let imported = r.types.import(&typed.types, ty, subst)
+                && r.types.contains_unknown(imported)
+            {
+                self.projections
+                    .get_mut(&rank)
+                    .ok_or(INVALID)?
+                    .omitted_lets
+                    .insert(block);
+                continue;
+            }
             if let HirStmt::Declare(Declaration::Event, block) = *st {
                 let event = records::target(b, block).ok_or(INVALID)?;
                 let payload = self.payload(i, r, origin, b, b.block(block).ok_or(INVALID)?)?;
@@ -1020,7 +1049,13 @@ impl Image {
                     .insert(field_name.to_owned(), (slot, ty));
             }
         }
-        self.projections.get_mut(&rank).ok_or(INVALID)?.annotations = b
+        let projection = self.projections.get_mut(&rank).ok_or(INVALID)?;
+        projection.layouts = b
+            .exprs()
+            .iter()
+            .filter_map(|(id, _)| self.layouts.get(&(origin, id)).map(|&ty| (id, ty)))
+            .collect();
+        projection.annotations = b
             .types()
             .iter()
             .filter_map(|(h, _)| self.annotations.get(&(origin, h)).map(|&ty| (h, ty)))
@@ -1045,7 +1080,6 @@ impl Image {
         (step, before): (Step, u16),
     ) -> Result<Option<LayoutCall<'a>>> {
         let (origin, ref subst, _, rec_depth) = *key;
-        let file = origin.file;
         let LayoutPlan {
             body: b,
             scope,
@@ -1253,15 +1287,10 @@ impl Image {
                     value = value.and_then(|ty| writable_type(&mut r.types, b, path, ty));
                 }
                 if value.is_none()
-                    && let Some(label) = e.and_then(|id| {
-                        i.typed
-                            .get(&origin)?
-                            .expr_type_labels
-                            .get(id.index())?
-                            .as_deref()
-                    })
+                    && let Some(typed) = i.typed.get(&origin)
+                    && let Some(ty) = e.and_then(|id| typed.expr_type(id))
                 {
-                    value = resolve_label(r, file, label, subst, 0);
+                    value = Some(r.types.import(&typed.types, ty, subst));
                 }
                 if let Some(value) = value
                     && !r.types.is_unknown(value)
@@ -1289,7 +1318,7 @@ impl Image {
         } else {
             0
         };
-        let native = native_inputs(i, origin, b, n, callee);
+        let native = native_inputs(i, origin, b, n, callee, &mut r.types, subst);
         let key = (sym.owner, bound, native, callee_depth);
         let fresh = !self.instances.contains_key(&key);
         // Allocate a new callee after its actuals, before any caller handlers or fills.
@@ -1588,6 +1617,8 @@ pub(super) fn native_inputs(
     b: &BodyHir,
     node: &HirNode,
     callee: &BodyHir,
+    types: &mut TypeArena,
+    subst: &sema::types::TypeSubst,
 ) -> NativeInputs {
     let params = callee.params().values();
     let mut inputs = BTreeMap::new();
@@ -1616,18 +1647,16 @@ pub(super) fn native_inputs(
                 )
                 && !params.iter().any(|p| callee.text(p.name) == Some(key))
             {
-                let label = i
+                let ty = i
                     .typed
                     .get(&owner)
-                    .and_then(|t| t.expr_type_labels.get(e.index()))
-                    .and_then(Option::as_deref)
-                    .unwrap_or_default();
+                    .and_then(|t| Some(types.import(&t.types, t.expr_type(e)?, subst)));
                 let mode = match b.exprs().get(e) {
                     Some(HirExpr::Literal(Literal::Bool(true))) => "true",
                     Some(HirExpr::Literal(Literal::Bool(false))) => "false",
                     _ => sema::dot_member_name(b, e).unwrap_or_default(),
                 };
-                inputs.insert(key.to_owned(), format!("{label}:{mode}"));
+                inputs.insert(key.to_owned(), (ty, mode.to_owned()));
             }
         }
     }
@@ -1663,74 +1692,39 @@ fn writable_type(
     Some(ty)
 }
 
-fn resolve_label(
-    r: &mut HirResolver<'_>,
-    file: crate::query::FileId,
-    label: &str,
-    subst: &sema::types::TypeSubst,
-    depth: u8,
-) -> Option<TypeId> {
-    if depth >= 32 {
-        return None;
-    }
-    if let Some(inner) = label.strip_suffix('?') {
-        let ty = resolve_label(r, file, inner, subst, depth + 1)?;
-        return Some(r.types.option(ty));
-    }
-    if let Some(inner) = label
-        .strip_prefix("List<")
-        .and_then(|s| s.strip_suffix('>'))
-    {
-        let ty = resolve_label(r, file, inner, subst, depth + 1)?;
-        return Some(r.types.list(ty));
-    }
-    if let Some(record) = label.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-        let mut fields = Vec::new();
-        let mut nesting = 0usize;
-        for field in record.split(|ch| match ch {
-            '{' | '<' | '(' => {
-                nesting += 1;
-                false
-            }
-            '}' | '>' | ')' => {
-                nesting = nesting.saturating_sub(1);
-                false
-            }
-            ',' => nesting == 0,
-            _ => false,
-        }) {
-            let (name, ty) = field.split_once(':')?;
-            fields.push((
-                name.trim().to_owned(),
-                resolve_label(r, file, ty.trim(), subst, depth + 1)?,
-            ));
-        }
-        return Some(r.types.record(fields));
-    }
-    if let Some((name, arguments)) = label.strip_suffix('>').and_then(|s| s.split_once('<')) {
-        let mut depth_in_args = 0usize;
-        let args = arguments
-            .split(|c| match c {
-                '<' | '{' | '(' => {
-                    depth_in_args += 1;
-                    false
-                }
-                '>' | '}' | ')' => {
-                    depth_in_args = depth_in_args.saturating_sub(1);
-                    false
-                }
-                ',' => depth_in_args == 0,
-                _ => false,
-            })
-            .map(|arg| resolve_label(r, file, arg.trim(), subst, depth + 1))
-            .collect::<Option<Vec<_>>>()?;
-        return r.resolve_named_type(file, name, &args, subst).ok();
-    }
-    r.resolve_named_type(file, label, &[], subst).ok()
-}
-
 impl Image {
+    // Only the previous specialization's entries can be stale. Avoid scanning
+    // every other component's expressions when switching an owner.
+    fn select_layout(&mut self, origin: OwnerId, rank: usize) {
+        let previous = self.active_ranks.insert(origin, rank);
+        if previous == Some(rank) {
+            return;
+        }
+        if let Some(old) = previous.and_then(|r| self.projections.get(&r)) {
+            for &(id, _) in &old.layouts {
+                self.layouts.remove(&(origin, id));
+            }
+            for &(h, _) in &old.annotations {
+                self.annotations.remove(&(origin, h));
+            }
+        }
+        if let Some(p) = self.projections.get(&rank) {
+            if p.subst.is_empty() {
+                self.substitutions.remove(&origin);
+            } else {
+                self.substitutions.insert(origin, p.subst.clone());
+            }
+            for &(id, ty) in &p.layouts {
+                self.layouts.insert((origin, id), ty);
+            }
+            for &(t, ty) in &p.annotations {
+                self.annotations.insert((origin, t), ty);
+            }
+        }
+    }
+
     pub(super) fn activate(&mut self, origin: OwnerId, rank: usize) {
+        self.select_layout(origin, rank);
         if let Some(p) = self.projections.get(&rank) {
             self.next_slot = p.slot;
             self.next_state = p.state.max(self.global_state_end);
@@ -1740,9 +1734,6 @@ impl Image {
             for (handle, outputs) in &p.outputs {
                 self.outputs
                     .insert((origin, handle.clone()), outputs.clone());
-            }
-            for &(t, ty) in &p.annotations {
-                self.annotations.insert((origin, t), ty);
             }
         }
     }

@@ -1,4 +1,4 @@
-use super::{expr::Binders, *};
+use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Visibility {
@@ -278,11 +278,10 @@ impl Parser<'_> {
         self.bump();
         self.decl_value_name(public);
         self.type_params();
-        let mut binders = Binders::new();
         self.node(K::FnParams, |p| {
             p.args(K::LParen, K::RParen, true, |p| {
                 p.node(K::FnParam, |p| {
-                    let binder = p.binder(&mut binders);
+                    let binder = p.binder();
                     p.no_leading_underscore(binder.filter(|&tok| p.text(tok) != "_"));
                     p.expect_cont(K::Colon);
                     p.type_expr();
@@ -451,7 +450,7 @@ impl Parser<'_> {
     }
 
     fn let_tail(&mut self) {
-        self.let_pattern(&mut Binders::new());
+        self.let_pattern();
         if self.eat_cont(K::Colon) {
             self.type_expr();
         }

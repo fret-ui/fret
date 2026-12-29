@@ -1029,7 +1029,6 @@ fn ll2_case_and_pat_arg_dispatch() {
         "match v { .Pair(..., ...) => x }",
         "match v { pkg::lower => 0 }",
         "match v { (x,) => x }",
-        "match v { .One(x) | .Two(y) => 0 }",
     ] {
         invalid(parse_expr, source);
     }
@@ -1669,25 +1668,16 @@ fn record_context_and_explicit_spreads() {
 }
 
 #[test]
-fn duplicate_binders_carry_both_source_ranges() {
+fn binder_uniqueness_and_alternative_names_are_semantic() {
+    ok(parse_expr, "match v { .One(x) | .Two(y) => 0 }");
+    ok(parse_expr, "match v { (x, x) => x }");
     for source in [
         "let (x, (y, x)) = pair",
         "for (x, y), x in rows key x { text(x) }",
         "box { on change(x, x) => emit save() }",
         "if let .Pair(left: x, right: x) = value { text(x) }",
     ] {
-        let parsed = invalid(parse_body_item, source);
-        let duplicate = expect_code(&parsed, D::DuplicateBinding);
-        assert_eq!(duplicate.spec_code(), Some("E207"));
-        assert_eq!(
-            &source[duplicate.range.start as usize..duplicate.range.end as usize],
-            "x"
-        );
-        let [first] = duplicate.related.as_slice() else {
-            panic!("missing first binding")
-        };
-        assert_eq!(&source[first.start as usize..first.end as usize], "x");
-        assert!(first.start < duplicate.range.start);
+        ok(parse_body_item, source);
     }
 }
 

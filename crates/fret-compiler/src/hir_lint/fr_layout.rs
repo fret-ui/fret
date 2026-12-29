@@ -344,10 +344,17 @@ pub(super) fn collect_block_provides(
     ctx_env: &ContextEnv,
     out: &mut ContextEnv,
 ) {
-    for &stmt in b.block(block).unwrap_or_default() {
+    let mut work: Vec<_> = b
+        .block(block)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    while let Some(stmt) = work.pop() {
         match stmt {
             HirStmt::Control(Control::Scope, inner) => {
-                collect_block_provides(u, owner, b, inner, env, ctx_env, out);
+                work.extend(b.block(inner).unwrap_or_default().iter().rev().copied());
             }
             HirStmt::Control(Control::Provide(_), pb) => {
                 if let Some((name, _, val_expr)) = channel_stmt(b, pb)
@@ -964,52 +971,56 @@ pub(super) fn is_zero_length(
     lut: &ThemeSkinLut<u32>,
     resolver: &mut HirResolver<'_>,
 ) -> bool {
-    let e = sema::unwrap_group(v.b, v.e);
-    if v.number().is_some_and(|(n, _)| n == 0.) {
-        return true;
-    }
-    if let Some(folded) = resolver.eval_const_expr(v.owner, v.b, e, &BTreeMap::new(), None) {
-        match folded {
-            V::Length { value_bits, .. } => return f32::from_bits(value_bits) == 0.0,
-            V::Int(0) => return true,
-            V::FloatBits(bits) => return f64::from_bits(bits) == 0.0,
-            _ => return false,
+    crate::hir::worklist::run(resolver, v, async |mut frame, v| {
+        let e = sema::unwrap_group(v.b, v.e);
+        if v.number().is_some_and(|(n, _)| n == 0.) {
+            return true;
         }
-    }
-    if let Some(&HirExpr::TokenRef(keys, n)) = v.b.exprs().get(e)
-        && let Some(vals) = resolve_token_values(v.b, v.owner, keys, n, lut, resolver)
-    {
-        return !vals.is_empty()
-            && vals.iter().all(|tv| {
-                matches!(
-                    tv,
-                    V::Length { value_bits, .. } if f32::from_bits(*value_bits) == 0.0
-                )
-            });
-    }
-    if let Some(&HirExpr::Call { callee, args }) = v.b.exprs().get(e)
-        && let Some(name) = sema::body_path_string(v.b, callee)
-    {
-        let items: Vec<ExprId> = args
-            .get(v.b.args())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(arg_value)
-            .collect();
-        if items.is_empty() {
-            return false;
+        if let Some(folded) = frame.eval_const_expr(v.owner, v.b, e, &BTreeMap::new(), None) {
+            match folded {
+                V::Length { value_bits, .. } => return f32::from_bits(value_bits) == 0.0,
+                V::Int(0) => return true,
+                V::FloatBits(bits) => return f64::from_bits(bits) == 0.0,
+                _ => return false,
+            }
         }
-        return match name.as_str() {
-            "max" => items
-                .into_iter()
-                .all(|sub| is_zero_length(Value { e: sub, ..v }, lut, resolver)),
-            "min" => items
-                .into_iter()
-                .any(|sub| is_zero_length(Value { e: sub, ..v }, lut, resolver)),
-            _ => false,
-        };
-    }
-    false
+        if let Some(&HirExpr::TokenRef(keys, n)) = v.b.exprs().get(e)
+            && let Some(vals) = resolve_token_values(v.b, v.owner, keys, n, lut, &frame)
+        {
+            return !vals.is_empty()
+                && vals.iter().all(|tv| {
+                    matches!(
+                        tv,
+                        V::Length { value_bits, .. } if f32::from_bits(*value_bits) == 0.0
+                    )
+                });
+        }
+        if let Some(&HirExpr::Call { callee, args }) = v.b.exprs().get(e)
+            && let Some(name) = sema::body_path_string(v.b, callee)
+        {
+            let items: Vec<ExprId> = args
+                .get(v.b.args())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(arg_value)
+                .collect();
+            if items.is_empty() {
+                return false;
+            }
+            let all = match name.as_str() {
+                "max" => true,
+                "min" => false,
+                _ => return false,
+            };
+            for sub in items {
+                if frame.child(Value { e: sub, ..v }).await != all {
+                    return !all;
+                }
+            }
+            return all;
+        }
+        false
+    })
 }
 
 fn resolve_token_values<'a>(
@@ -1125,19 +1136,26 @@ pub(super) fn is_fr_variant(
     lut: &ThemeSkinLut<u32>,
     resolver: &mut HirResolver<'_>,
 ) -> bool {
-    v.dot() == Some("fill")
-        || v.number().is_some_and(|(_, u)| u == "fr")
-        || is_fr_call(v)
-        || v.clamp().is_some_and(|[lo, mid, _]| {
-            is_zero_length(lo, lut, resolver) && is_fr_variant(mid, lut, resolver)
-        })
+    fr_variant(v, |lo| is_zero_length(lo, lut, resolver))
 }
 
 fn is_any_fr_variant(v: Value<'_>) -> bool {
-    v.dot() == Some("fill")
-        || v.number().is_some_and(|(_, u)| u == "fr")
-        || is_fr_call(v)
-        || v.clamp().is_some_and(|[_, mid, _]| is_any_fr_variant(mid))
+    fr_variant(v, |_| true)
+}
+
+fn fr_variant(mut v: Value<'_>, mut accept_min: impl FnMut(Value<'_>) -> bool) -> bool {
+    loop {
+        if v.dot() == Some("fill") || v.number().is_some_and(|(_, u)| u == "fr") || is_fr_call(v) {
+            return true;
+        }
+        let Some([lo, mid, _]) = v.clamp() else {
+            return false;
+        };
+        if !accept_min(lo) {
+            return false;
+        }
+        v = mid;
+    }
 }
 
 /// P1-5: Classifies a single resolved variant of an axis sizing expression into

@@ -18,6 +18,7 @@ pub use component::{
     ForwardedRootSummary, OutputSummary, ParamSummary, ScopeContract, SlotContractSummary,
     SlotHostSemantics, WrappedControllerSummary,
 };
+pub(crate) use declarations::UniqueDeclTable;
 pub use expr::{BindingTarget, BodyCheckOutput, TypedBody};
 pub use resolve::{
     BusMemberSummary, ConstSummary, EnumSummary, FnParamSummary, FnSummary, HirResolver,
@@ -85,47 +86,21 @@ pub fn sort_dedup_diagnostics(diagnostics: &mut Vec<crate::CompilerDiagnostic>) 
 
 /// Reconstructs a `::`-joined path spelling from a path expression inside a body.
 pub(crate) fn body_path_string(body: &BodyHir, expr_id: ExprId) -> Option<String> {
-    let expr = body.exprs().get(expr_id)?;
-    match *expr {
-        HirExpr::Ident(sym) => body.text(sym).map(str::to_owned),
-        HirExpr::Path(segs) => {
-            let names = segs.get(body.names())?;
-            let mut out = String::new();
-            for (i, &sym) in names.iter().enumerate() {
-                if i > 0 {
-                    out.push_str("::");
-                }
-                out.push_str(body.text(sym)?);
-            }
-            Some(out)
+    let names = match *body.exprs().get(unwrap_group(body, expr_id))? {
+        HirExpr::Ident(sym) => return body.text(sym).map(str::to_owned),
+        HirExpr::Path(segs) => segs.get(body.names())?,
+        HirExpr::Specialized(path) => body.paths().get(path)?.segments.get(body.names())?,
+        HirExpr::TokenRef(segs, ns) => segs.get(body.names())?.get(..=usize::from(ns))?,
+        _ => return None,
+    };
+    let mut out = String::new();
+    for (i, &sym) in names.iter().enumerate() {
+        if i != 0 {
+            out.push_str("::");
         }
-        HirExpr::Specialized(path_id) => {
-            let path = body.paths().get(path_id)?;
-            let names = path.segments.get(body.names())?;
-            let mut out = String::new();
-            for (i, &sym) in names.iter().enumerate() {
-                if i > 0 {
-                    out.push_str("::");
-                }
-                out.push_str(body.text(sym)?);
-            }
-            Some(out)
-        }
-        HirExpr::TokenRef(segs, ns) => {
-            let names = segs.get(body.names())?;
-            let head_len = usize::from(ns) + 1;
-            let mut out = String::new();
-            for (i, &sym) in names.iter().take(head_len).enumerate() {
-                if i > 0 {
-                    out.push_str("::");
-                }
-                out.push_str(body.text(sym)?);
-            }
-            Some(out)
-        }
-        HirExpr::Group(inner) => body_path_string(body, inner),
-        _ => None,
+        out.push_str(body.text(sym)?);
     }
+    Some(out)
 }
 
 /// Extracts explicit turbofish type arguments from a specialized path expression.

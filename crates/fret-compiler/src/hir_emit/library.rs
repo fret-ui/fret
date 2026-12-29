@@ -93,11 +93,19 @@ pub(crate) fn library_interface(inputs: &Inputs, root: PackageId) -> PublicInter
                     continue;
                 }
                 let mut hash = Blake3Hasher::new();
-                match resolver.eval_const_expr(owner, body, expr, &BTreeMap::new(), None) {
-                    Some(V::String(ref raw)) if resources::asset_label(&p.ty).is_some() => {
-                        let Some(kind) = resources::asset_label(&p.ty) else {
-                            continue;
-                        };
+                let asset = param
+                    .ty
+                    .and_then(|h| {
+                        resolver
+                            .resolve_hir_type(owner, body, h, &BTreeMap::new())
+                            .ok()
+                    })
+                    .and_then(|id| resources::asset_type(&resolver.types, id));
+                match (
+                    resolver.eval_const_expr(owner, body, expr, &BTreeMap::new(), None),
+                    asset,
+                ) {
+                    (Some(V::String(ref raw)), Some(kind)) => {
                         let path = inputs
                             .asset_paths
                             .get(&(pkg, raw.clone(), kind))
@@ -107,7 +115,7 @@ pub(crate) fn library_interface(inputs: &Inputs, root: PackageId) -> PublicInter
                         hash_text(&mut hash, instance);
                         hash_text(&mut hash, path);
                     }
-                    Some(V::Enum { .. })
+                    (Some(V::Enum { .. }), _)
                         if digest == "expression-only"
                             && hash_variant(&mut hash, &resolver, owner, body, expr, 0)
                                 .is_some() => {}

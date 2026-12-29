@@ -1,47 +1,69 @@
 //! Visible content, labels and surface placement through component calls.
 use super::*;
 use sema::component::{node_body_block as body, node_prop_expr as prop};
-fn copy_count(b: &BodyHir, a: Block, branches: bool) -> usize {
-    let mut count = 0;
-    for s in b.block(a).unwrap_or_default() {
-        let n = match *s {
-            HirStmt::Node(h) => b.nodes().get(h).map_or(0, |n| content_count(b, n)),
-            HirStmt::Slot(h) => usize::from(!matches!(
-                b.slots()
-                    .get(h)
-                    .and_then(|s| s.name)
-                    .and_then(|k| b.text(k)),
-                Some("actions" | "icon" | "trigger")
-            )),
-            HirStmt::Control(c, a) => copy_count(
-                b,
-                a,
-                matches!(c, Control::If | Control::IfLet | Control::Match),
-            ),
-            _ => 0,
-        };
-        count = if branches { count.max(n) } else { count + n };
-    }
-    count
-}
 pub(super) fn content_count(b: &BodyHir, n: &HirNode) -> usize {
+    crate::hir::worklist::run(
+        &mut (),
+        (Some(n), Block::default(), false),
+        async |mut frame, (node, a, branches)| {
+            let a = if let Some(n) = node {
+                if let Some(count) = leaf_count(b, n) {
+                    return count;
+                }
+                let Some(a) = body(b, n) else { return 0 };
+                a
+            } else {
+                a
+            };
+            let mut count = 0;
+            for s in b.block(a).unwrap_or_default() {
+                let n = match *s {
+                    HirStmt::Node(h) => {
+                        let Some(n) = b.nodes().get(h) else { continue };
+                        frame.child((Some(n), Block::default(), false)).await
+                    }
+                    HirStmt::Slot(h) => usize::from(!matches!(
+                        b.slots()
+                            .get(h)
+                            .and_then(|s| s.name)
+                            .and_then(|k| b.text(k)),
+                        Some("actions" | "icon" | "trigger")
+                    )),
+                    HirStmt::Control(c, a) => {
+                        frame
+                            .child((
+                                None,
+                                a,
+                                matches!(c, Control::If | Control::IfLet | Control::Match),
+                            ))
+                            .await
+                    }
+                    _ => 0,
+                };
+                count = if branches { count.max(n) } else { count + n };
+            }
+            count
+        },
+    )
+}
+fn leaf_count(b: &BodyHir, n: &HirNode) -> Option<usize> {
     if prop(b, n, "a11y").and_then(|e| sema::dot_member_name(b, e)) == Some("decorative")
         || matches!(
             prop(b, n, "visible").and_then(|e| b.exprs().get(e)),
             Some(HirExpr::Literal(Literal::Bool(false)))
         )
     {
-        return 0;
+        return Some(0);
     }
     if matches!(
         sema::nominal_name(b, n.tag).as_deref(),
         Some("text" | "rich_text")
     ) {
-        return usize::from(
+        return Some(usize::from(
             !matches!(first_arg(b,n).and_then(|e|b.exprs().get(e)),Some(HirExpr::Literal(Literal::Str(k)|Literal::RawStr(k))) if b.text(*k).and_then(sema::decode_literal_string).is_some_and(|s|s.trim().is_empty())),
-        );
+        ));
     }
-    body(b, n).map_or(0, |a| copy_count(b, a, false))
+    None
 }
 fn unlabelled(
     u: &sema::SemaUniverse<'_>,

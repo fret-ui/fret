@@ -184,7 +184,8 @@ impl TaintFirewall {
         span: Option<(u32, u32)>,
         diagnostics: &mut Vec<CompilerDiagnostic>,
     ) -> bool {
-        if actual == expected || types.is_unknown(actual) || types.is_unknown(expected) {
+        if actual == expected || types.is_indeterminate(actual) || types.is_indeterminate(expected)
+        {
             return true;
         }
         let (code, message) = if types.taint(actual) == types.taint(expected) {

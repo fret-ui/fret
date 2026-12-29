@@ -61,8 +61,10 @@ pub enum BindingTarget {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TypedBody {
-    /// Per-expression resolved type label indexed by `ExprId::index()`.
-    pub expr_type_labels: Vec<Option<String>>,
+    /// The immutable arena owning all expression type handles in this body.
+    pub types: std::sync::Arc<TypeArena>,
+    /// Resolved expression types, indexed by expression handle.
+    pub expr_types: Vec<Option<TypeId>>,
     /// Concrete scalar operands before any widening at the use site.
     pub(crate) operand_types: Vec<Option<PrimitiveType>>,
     /// Per-expression taint level indexed by `ExprId::index()`.
@@ -76,6 +78,17 @@ pub struct TypedBody {
     pub(crate) message_fields: BTreeMap<usize, Vec<String>>,
     /// Secret text layout requirements `(width_from_parent, height_from_parent)`.
     pub secret_layout_requirements: (bool, bool),
+}
+
+impl TypedBody {
+    /// Looks up the local type handle for a checked expression.
+    pub fn expr_type(&self, id: ExprId) -> Option<TypeId> {
+        self.expr_types.get(id.index()).copied().flatten()
+    }
+    /// Formats an expression type for diagnostics and editor display.
+    pub fn expr_type_label(&self, id: ExprId) -> Option<String> {
+        Some(self.types.label(self.expr_type(id)?))
+    }
 }
 
 /// Complete output of checking one body (typed map + taint facts + diagnostics).
@@ -129,7 +142,10 @@ pub(super) fn valid_token_expr(
         return false;
     };
     let mut checker = ExprChecker::new(universe, owner, snapshot, body, 0);
-    let target = copy_type_between(types, expected, &mut checker.resolver.types);
+    let target = checker
+        .resolver
+        .types
+        .import(types, expected, &TypeSubst::new());
     checker.check_expr_assigned(expr, &LocalEnv::default(), target);
     let valid = checker.resolver.diagnostics.is_empty();
     diagnostics.extend(checker.resolver.diagnostics);
@@ -249,20 +265,20 @@ type Events = BTreeMap<String, Vec<(Option<String>, TypeId)>>;
 // Preserve nominal identity across component boundaries without retaining unrelated
 // expression temporaries in contracts or parsing display labels back into types.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Payloads {
-    pub(super) events: Events,
-    slots: BTreeMap<String, Vec<(String, TypeId)>>,
+pub(crate) struct Payloads {
+    pub(crate) events: Events,
+    pub(crate) slots: BTreeMap<String, Vec<(String, TypeId)>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct ContractPayloads {
-    pub(super) types: TypeArena,
-    pub(super) fields: Payloads,
+pub(crate) struct ContractPayloads {
+    pub(crate) types: TypeArena,
+    pub(crate) fields: Payloads,
 }
 
 impl Payloads {
     fn copy_into(&self, src: &TypeArena, dst: &mut TypeArena) -> Self {
-        let mut copy = |t| copy_type_between(src, t, dst);
+        let mut copy = |t| dst.import(src, t, &TypeSubst::new());
         Self {
             events: self
                 .events
@@ -478,11 +494,6 @@ impl<'a> ExprChecker<'a> {
             .iter()
             .map(|t| t.map_or(Taint::Public, |ty| self.resolver.types.taint(ty)))
             .collect();
-        let expr_type_labels: Vec<Option<String>> = self
-            .expr_types
-            .iter()
-            .map(|t| t.map(|ty| self.resolver.types.label(ty)))
-            .collect();
         let payloads = if self.payloads.slots.is_empty() && self.payloads.events.is_empty() {
             None
         } else {
@@ -511,9 +522,8 @@ impl<'a> ExprChecker<'a> {
         let diagnostics = std::mem::take(&mut self.resolver.diagnostics);
         BodyCheckOutput {
             typed: TypedBody {
-                // Component typed maps are also computed without a verified
-                // forwarding root. Their authoritative diagnostics live on the
-                // component summary, never on this contextual recheck.
+                // Component diagnostics are reprojected by the component summary.
+                // Keep its shared typed body position independent.
                 emission_error: diagnostics
                     .iter()
                     .filter(|_| self.body.root().kind != ItemKind::Component)
@@ -521,7 +531,8 @@ impl<'a> ExprChecker<'a> {
                     .cloned()
                     .map(Box::new),
                 operand_types: self.operand_types,
-                expr_type_labels,
+                types: std::sync::Arc::new(self.resolver.types),
+                expr_types: self.expr_types,
                 expr_taints: expr_taints.clone(),
                 binding_targets: self.binding_targets,
                 inset_sources: self.inset_sources,
@@ -1074,7 +1085,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                     let ty = self.check_expr(e, &guard, Some(boolean));
                     self.check_sink(e, ty, TaintSink::ControlFlowCondition);
                     if self.resolver.types.taint(ty) == Taint::Public
-                        && !self.resolver.types.is_unknown(ty)
+                        && !self.resolver.types.is_indeterminate(ty)
                         && ty != boolean
                     {
                         self.expr_error(e, "E205", "when guard must be Bool");
@@ -1372,11 +1383,12 @@ impl<'a> ExprChecker<'a> {
                             "secret values cannot drive an impulse",
                         );
                     } else if field == "delay" {
-                        if !t.is_unknown(ty) && t.as_primitive(ty) != Some(PrimitiveType::Duration)
+                        if !t.is_indeterminate(ty)
+                            && t.as_primitive(ty) != Some(PrimitiveType::Duration)
                         {
                             self.push_error(self.expr_span(e), "E205", "delay expects Duration");
                         }
-                    } else if !t.is_unknown(ty)
+                    } else if !t.is_indeterminate(ty)
                         && !(t.is_enum(inner)
                             || matches!(
                                 t.as_primitive(inner),
@@ -2007,7 +2019,9 @@ impl<'a> ExprChecker<'a> {
                 let mut sub_subst = TypeSubst::new();
                 for (k, &v) in &callee_subst {
                     let copied =
-                        copy_type_between(&self.resolver.types, v, &mut sub.resolver.types);
+                        sub.resolver
+                            .types
+                            .import(&self.resolver.types, v, &TypeSubst::new());
                     sub_subst.insert(k.clone(), copied);
                 }
                 sub.check_component_with_subst(
@@ -2149,7 +2163,7 @@ impl<'a> ExprChecker<'a> {
     }
 
     fn check_secret_sink_type(&mut self, eid: ExprId, ty: TypeId, sink_ty: TypeId) {
-        if self.resolver.types.is_unknown(ty) {
+        if self.resolver.types.is_indeterminate(ty) {
             return;
         }
         let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
@@ -2491,7 +2505,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                             ) && let Some(p) = pat
                             {
                                 let bare = matches!(self.body.patterns().get(p),Some(HirPattern::Bind(name)) if self.body.text(*name)!=Some("_"));
-                                if !self.resolver.types.is_unknown(scr_ty)
+                                if !self.resolver.types.is_indeterminate(scr_ty)
                                     && !(bare && self.resolver.types.is_option(scr_ty))
                                     && self.patterns_cover(scr_ty, &[p])
                                 {
@@ -2753,7 +2767,7 @@ impl<'a> StatementFrame<'_, '_, 'a> {
                 self.reject_scroll(eid, env);
                 let iter_ty = self.check_expr(eid, env, None);
                 if virtual_att.is_some()
-                    && !self.resolver.types.is_unknown(iter_ty)
+                    && !self.resolver.types.is_indeterminate(iter_ty)
                     && !self.resolver.types.is_virtual_adapter(iter_ty)
                 {
                     self.expr_error(eid, "E205", "@virtual expects a VirtualAdapter");
@@ -3627,7 +3641,7 @@ impl<'a> ExprChecker<'a> {
                 self.resolver.types.label(right)
             ),
         );
-        self.resolver.types.unknown()
+        TypeId::ERROR
     }
 
     fn check_expr(&mut self, id: ExprId, env: &LocalEnv, expected: Option<TypeId>) -> TypeId {
@@ -4490,7 +4504,8 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             .resolver
             .types
             .strip_option(self.resolver.types.secret_inner(left_ty).unwrap_or(left_ty));
-        let right_hint = if !self.resolver.types.is_null(left_ty)
+        let right_hint = if left_ty != TypeId::ERROR
+            && !self.resolver.types.is_null(left_ty)
             && !matches!(op, Op::Multiply | Op::Divide | Op::Remainder)
         {
             Some(left_inner)
@@ -4691,7 +4706,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     Op::Add | Op::Subtract,
                 ) => self.prim(PrimitiveType::Length),
                 _ if [left_inner, right_inner].iter().any(|&ty| {
-                    self.resolver.types.is_unknown(ty)
+                    self.resolver.types.is_indeterminate(ty)
                         || matches!(self.resolver.types.get(ty), TypeKind::TypeParam { .. })
                 }) =>
                 {
@@ -4775,7 +4790,7 @@ impl<'a> ExprChecker<'a> {
         false
     }
 
-    fn check_bus_dot(&mut self, base: ExprId, member: &str, env: &LocalEnv) {
+    fn check_bus_dot(&mut self, base: ExprId, member: &str, env: &LocalEnv) -> bool {
         if let Some(path) = body_path_string(self.body, base)
             && !env.locals.contains_key(&path)
             && self
@@ -4794,7 +4809,9 @@ impl<'a> ExprChecker<'a> {
                     "Use `{path}::{member}` (with `::`) to access a `bus` member."
                 )),
             );
+            return false;
         }
+        true
     }
 }
 
@@ -4827,15 +4844,18 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             if super::lut::pseudo::<u32>(member).is_some() {
                 if self.body.root().kind != ItemKind::Component {
                     self.expr_error(expr_id, "E310", "state receivers require a component tree");
+                    return TypeId::ERROR;
                 }
                 return self.prim(PrimitiveType::Bool);
             }
             if matches!(receiver, crate::hir::StateReceiver::Scope(_)) {
                 self.expr_error(expr_id, "E205", format!("unknown scope state {member}"));
-                return self.resolver.types.unknown();
+                return TypeId::ERROR;
             }
         }
-        self.check_bus_dot(base, member, env);
+        if !self.check_bus_dot(base, member, env) {
+            return TypeId::ERROR;
+        }
         if let Some(HirExpr::Ident(sym)) = self.body.exprs().get(unwrap_group(self.body, base)) {
             match self.body.text(*sym) {
                 Some("scroll") => {
@@ -4843,7 +4863,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                         return self.type_from_abi_id(f.type_id);
                     }
                     self.expr_error(expr_id, "E202", format!("unknown scroll field {member}"));
-                    return self.resolver.types.unknown();
+                    return TypeId::ERROR;
                 }
                 Some("container") => {
                     if let Some(f) = AuthoringSchema::query_field(QueryRoot::Container, member) {
@@ -4871,6 +4891,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                     "E202",
                     format!("unknown component output {member}"),
                 );
+                return TypeId::ERROR;
             }
             return self.controller_output(*sym, member, env);
         }
@@ -4879,7 +4900,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             return recv_ty;
         }
         if !self.check_receiver(expr_id, recv_ty) {
-            return self.resolver.types.unknown();
+            return TypeId::ERROR;
         }
         for seg in member.split('.') {
             let inner = self.resolver.types.secret_inner(recv_ty).unwrap_or(recv_ty);
@@ -4892,18 +4913,25 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 return TypeId::ERROR;
             }
             if let Some((_, field_ty)) = self.resolver.types.field(inner, seg) {
-                recv_ty =
-                    TaintFirewall::project_field_type(&mut self.resolver.types, recv_ty, field_ty)
-                        .unwrap_or_else(|err| {
-                            self.expr_error(expr_id, err.code(), err.message());
-                            field_ty
-                        });
+                recv_ty = match TaintFirewall::project_field_type(
+                    &mut self.resolver.types,
+                    recv_ty,
+                    field_ty,
+                ) {
+                    Ok(TypeId::ERROR) => return TypeId::ERROR,
+                    Ok(ty) => ty,
+                    Err(err) => {
+                        self.expr_error(expr_id, err.code(), err.message());
+                        return TypeId::ERROR;
+                    }
+                };
             } else {
                 if (self.body.root().kind == ItemKind::Fn
                     || matches!(self.resolver.types.get(inner), TypeKind::Nominal(def) if def.kind == NominalKind::Struct))
-                    && !self.resolver.types.is_unknown(inner)
+                    && !self.resolver.types.is_indeterminate(inner)
                 {
                     self.expr_error(expr_id, "E205", format!("unknown field `{seg}`"));
+                    return TypeId::ERROR;
                 }
                 return self.resolver.types.unknown();
             }
@@ -4931,21 +4959,22 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         let idx_ok = self.check_sink(expr_id, idx_ty, TaintSink::KeyOrIndex("a list index"));
         let receiver_ok = self.check_receiver(expr_id, list_ty);
         if idx_ok
-            && !self.resolver.types.is_unknown(idx_ty)
+            && !self.resolver.types.is_indeterminate(idx_ty)
             && !matches!(
                 self.resolver.types.as_primitive(idx_ty),
                 Some(PrimitiveType::Int | PrimitiveType::U64)
             )
         {
             self.expr_error(index, "E205", "list index must be Int or u64");
-            return self.resolver.types.unknown();
+            return TypeId::ERROR;
         }
         if !receiver_ok || !list_ok || !idx_ok {
-            return self.resolver.types.unknown();
+            return TypeId::ERROR;
         }
         let Some(elem) = self.resolver.types.list_elem(list_ty) else {
-            if !self.resolver.types.is_unknown(list_ty) {
+            if !self.resolver.types.is_indeterminate(list_ty) {
                 self.expr_error(expr_id, "E205", "indexing requires a list");
+                return TypeId::ERROR;
             }
             return self.resolver.types.unknown();
         };
@@ -4970,10 +4999,13 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             let (site, ty) = match *arg {
                 HirArg::Spread(e) => {
                     let st = self.check_expr(e, env, want).await;
-                    poisoned |= st == TypeId::ERROR;
-                    if !self.check_sink(e, st, TaintSink::CollectionStructure("a list spread"))
-                        || self.resolver.types.is_unknown(st)
+                    if st == TypeId::ERROR
+                        || !self.check_sink(e, st, TaintSink::CollectionStructure("a list spread"))
                     {
+                        poisoned = true;
+                        continue;
+                    }
+                    if self.resolver.types.is_indeterminate(st) {
                         continue;
                     }
                     let Some(inner) = self
@@ -4983,10 +5015,11 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                         .filter(|_| !self.resolver.types.is_option(st))
                     else {
                         self.expr_error(e, "E205", "spread requires a non-null list");
+                        poisoned = true;
                         continue;
                     };
                     if let Some(target) = expected {
-                        if target != inner && !self.resolver.types.is_unknown(inner) {
+                        if target != inner && !self.resolver.types.is_indeterminate(inner) {
                             let code = if self.resolver.types.taint(inner)
                                 != self.resolver.types.taint(target)
                             {
@@ -4999,6 +5032,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                                 code,
                                 "list spread element type must match the destination",
                             );
+                            poisoned = true;
                         }
                         continue;
                     }
@@ -5022,7 +5056,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             || elem.is_some_and(|ty| self.resolver.types.is_null(ty))
         {
             self.expr_error(expr_id, "E205", "list requires an expected element type");
-            return self.resolver.types.unknown();
+            return TypeId::ERROR;
         }
         let elem_ty = elem.unwrap_or_else(|| self.resolver.types.unknown());
         self.resolver.types.list(elem_ty)
@@ -5081,6 +5115,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             });
         let mut fields = BTreeMap::new();
         let mut spread_sources = BTreeMap::new();
+        let mut spread_poisoned = false;
         let mut explicit = UniqueDeclTable::default();
         for (i, arg) in args
             .get(self.body.args())
@@ -5127,11 +5162,21 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 HirArg::Spread(e) => {
                     explicit = UniqueDeclTable::default();
                     let st = self.check_expr(e, env, None).await;
-                    self.check_sink(e, st, TaintSink::CollectionStructure("a record spread"));
+                    if st == TypeId::ERROR
+                        || !self.check_sink(
+                            e,
+                            st,
+                            TaintSink::CollectionStructure("a record spread"),
+                        )
+                    {
+                        spread_poisoned = true;
+                        continue;
+                    }
                     let types = &self.resolver.types;
                     let base = types.strip_option(types.secret_inner(st).unwrap_or(st));
                     if types.opaque_style(st) {
                         self.expr_error(e, "E205", "TextStyle is opaque and cannot be spread");
+                        spread_poisoned = true;
                         continue;
                     }
                     let mut insert = |name: &String, ty| {
@@ -5156,6 +5201,9 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
                 _ => {}
             }
+        }
+        if spread_poisoned {
+            return TypeId::ERROR;
         }
         if let Some(w) = want
             && let Some(expected) = want_fields
@@ -5218,7 +5266,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         {
             if let HirArg::Interpolate(eid, precision) = *arg {
                 let ty = self.check_expr(eid, env, None).await;
-                if !self.resolver.types.is_unknown(ty) {
+                if !self.resolver.types.is_indeterminate(ty) {
                     let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
                     let prim = self.resolver.types.as_primitive(inner);
                     let valid_scalar =
@@ -5367,17 +5415,26 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             "lookup" => {
                 let [HirArg::Value(table), HirArg::Value(key)] = arg_slice.as_slice() else {
                     self.expr_error(expr_id, "E205", "lookup expects a table and a key");
-                    return self.resolver.types.unknown();
+                    return TypeId::ERROR;
                 };
                 let table_ty = self.check_expr(*table, env, None).await;
+                if table_ty == TypeId::ERROR {
+                    return TypeId::ERROR;
+                }
                 let types = &self.resolver.types;
                 let TypeKind::KeyedTable(k, v) = *types.get(types.strip_option(table_ty)) else {
                     self.expr_error(*table, "E205", "lookup expects a KeyedTable");
-                    return self.resolver.types.unknown();
+                    return TypeId::ERROR;
                 };
                 let actual = self.check_expr(*key, env, Some(k)).await;
-                if self.check_sink(*key, actual, TaintSink::KeyOrIndex("lookup")) && actual != k {
+                if actual == TypeId::ERROR
+                    || !self.check_sink(*key, actual, TaintSink::KeyOrIndex("lookup"))
+                {
+                    return TypeId::ERROR;
+                }
+                if actual != k {
                     self.expr_error(*key, "E205", "lookup key must match the table key type");
+                    return TypeId::ERROR;
                 }
                 self.binding_targets
                     .insert(expr_id.index(), BindingTarget::Builtin(name));
@@ -5481,7 +5538,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             if key == "text" {
                 let ty = self.check_expr(eid, env, None).await;
                 let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
-                if !self.resolver.types.is_unknown(ty)
+                if !self.resolver.types.is_indeterminate(ty)
                     && (self.resolver.types.is_any_nullable(ty)
                         || self.resolver.types.as_primitive(inner) != Some(PrimitiveType::String))
                 {
@@ -5518,7 +5575,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 if let HirArg::Value(e) = *item {
                     let ty = self.check_expr(e, env, None).await;
                     let inner = self.resolver.types.secret_inner(ty).unwrap_or(ty);
-                    if !self.resolver.types.is_unknown(ty)
+                    if !self.resolver.types.is_indeterminate(ty)
                         && (self.resolver.types.is_any_nullable(ty)
                             || self.resolver.types.as_primitive(inner)
                                 != Some(PrimitiveType::RichSpan))
@@ -5562,6 +5619,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             ItemKind::Skin | ItemKind::Keyframes | ItemKind::ModOverride
         ) {
             self.push_error(span, "E610", format!("{name} requires an App component"));
+            return TypeId::ERROR;
         }
         let (list, selector, target) = match (name, args) {
             ("contains", [HirArg::Value(l), HirArg::Value(k)]) => (*l, None, *k),
@@ -5570,7 +5628,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             }
             _ => {
                 self.push_error(span, "E205", format!("invalid arguments for {name}"));
-                return self.resolver.types.unknown();
+                return TypeId::ERROR;
             }
         };
         let empty = matches!(self.body.exprs().get(unwrap_group(self.body,list)),Some(HirExpr::List(a)) if a.get(self.body.args()).is_some_and(<[_]>::is_empty));
@@ -5579,16 +5637,23 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
         } else {
             None
         };
+        if inferred == Some(TypeId::ERROR) {
+            return TypeId::ERROR;
+        }
         let hint = empty.then(|| inferred.or(want)).flatten().map(|t| {
             let elem = self.resolver.types.strip_option(t);
             self.resolver.types.list(elem)
         });
         let list_ty = self.check_expr(list, env, hint).await;
-        self.check_sink(
-            list,
-            list_ty,
-            TaintSink::CollectionStructure("bounded lookup"),
-        );
+        if list_ty == TypeId::ERROR
+            || !self.check_sink(
+                list,
+                list_ty,
+                TaintSink::CollectionStructure("bounded lookup"),
+            )
+        {
+            return TypeId::ERROR;
+        }
         let Some(elem) = self
             .resolver
             .types
@@ -5596,11 +5661,12 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             .filter(|_| !self.resolver.types.is_option(list_ty))
         else {
             self.expr_error(list, "E205", "bounded lookup requires a non-null list");
-            return self.resolver.types.unknown();
+            return TypeId::ERROR;
         };
         let key = if let Some(s) = selector {
             if self.resolver.types.taint(elem) == Taint::OuterSecret {
                 self.expr_error(s, "E501", "find_key cannot inspect a secret record");
+                return TypeId::ERROR;
             }
             let field = match self.body.exprs().get(unwrap_group(self.body, s)) {
                 Some(HirExpr::DotMember {
@@ -5615,7 +5681,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             };
             let Some((_, key)) = field else {
                 self.expr_error(s, "E205", "find_key requires a field of a non-null record");
-                return self.resolver.types.unknown();
+                return TypeId::ERROR;
             };
             key
         } else {
@@ -5625,16 +5691,21 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             Some(t) => t,
             None => self.check_expr(target, env, Some(key)).await,
         };
+        if actual == TypeId::ERROR {
+            return TypeId::ERROR;
+        }
         if self.resolver.types.taint(key) != Taint::Public
             || self.resolver.types.taint(actual) != Taint::Public
         {
             self.push_error(span, "E501", "a bounded lookup key must be public");
+            return TypeId::ERROR;
         } else if actual != key || !self.resolver.types.is_discrete_key(key) {
             self.push_error(
                 span,
                 "E205",
                 "lookup keys must match and be non-null Int, u64, String, or unit enum values",
             );
+            return TypeId::ERROR;
         }
         if selector.is_some() {
             self.resolver.types.option(elem)
@@ -5736,7 +5807,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             // Copy concrete substituted types into sub's arena.
             let mut sub_subst = TypeSubst::new();
             for (k, &v) in &subst {
-                let copied = copy_type_between(&self.resolver.types, v, &mut sub.resolver.types);
+                let copied = sub
+                    .resolver
+                    .types
+                    .import(&self.resolver.types, v, &TypeSubst::new());
                 sub_subst.insert(k.clone(), copied);
             }
             sub.inferred_values = self.inferred_values.as_ref().map(|_| BTreeMap::new());
@@ -5820,12 +5894,10 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 let HirArg::Value(e) = *arg else { continue };
                 let types = &self.resolver.types;
                 let inner = types.secret_inner(ty).unwrap_or(ty);
-                if ty == TypeId::ERROR || types.is_unknown(inner) {
+                if types.is_indeterminate(inner) {
                     continue;
                 }
-                let wire = types
-                    .as_primitive(inner)
-                    .and_then(|p| crate::model::types::builtin(p.label()));
+                let wire = types.as_primitive(inner).map(PrimitiveType::abi);
                 if !wire.is_some_and(|id| signature.input_types().contains(&id)) {
                     let expected = if signature.input_types().contains(&fret_loader::TY_ANGLE_ID) {
                         "Int, Number, Ratio or Angle"
@@ -5894,7 +5966,7 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
             let fit = matches!(args.get(1), Some(HirArg::Value(e)) if dot_member_name(self.body,unwrap_group(self.body,*e))==Some("fit"));
             for (i, (&ty, arg)) in val_tys.iter().zip(args).enumerate() {
                 let HirArg::Value(e) = *arg else { continue };
-                if self.resolver.types.is_unknown(ty)
+                if self.resolver.types.is_indeterminate(ty)
                     || self.resolver.types.taint(ty) != Taint::Public
                 {
                     continue;
@@ -6157,6 +6229,9 @@ impl<'a, 'e> CheckFrame<'_, '_, 'a, 'e> {
                 }
             }
         }
+        if scr_ty == TypeId::ERROR {
+            return TypeId::ERROR;
+        }
         self.check_match_exhaustiveness(input, scr_ty, &arm_pats);
         joined.unwrap_or_else(|| self.resolver.types.unknown())
     }
@@ -6169,7 +6244,7 @@ impl<'a> ExprChecker<'a> {
         scr_ty: TypeId,
         pats: &[Handle<HirPattern>],
     ) {
-        if !self.resolver.types.is_unknown(scr_ty) && !self.patterns_cover(scr_ty, pats) {
+        if !self.resolver.types.is_indeterminate(scr_ty) && !self.patterns_cover(scr_ty, pats) {
             self.expr_error(
                 scrutinee,
                 "E213",
@@ -6392,6 +6467,15 @@ impl<'a> ExprChecker<'a> {
             checker: &'r mut ExprChecker<'a>,
             bindings: BTreeMap<String, TypeId>,
         }
+        impl PatternBindings<'_, '_> {
+            fn missing_child(&mut self, parent: TypeId) -> TypeId {
+                if parent == TypeId::ERROR {
+                    TypeId::ERROR
+                } else {
+                    self.checker.resolver.types.unknown()
+                }
+            }
+        }
         let mut context = PatternBindings {
             checker: self,
             bindings: BTreeMap::new(),
@@ -6445,7 +6529,7 @@ impl<'a> ExprChecker<'a> {
                                     )
                                     .unwrap_or(ft)
                                 })
-                                .unwrap_or_else(|| frame.checker.resolver.types.unknown());
+                                .unwrap_or_else(|| frame.missing_child(scr_ty));
                             frame.child((p, field_ty)).await;
                         }
                     }
@@ -6466,16 +6550,32 @@ impl<'a> ExprChecker<'a> {
                             if let HirStmt::Pattern(p) = *s {
                                 frame.child((p, scr_ty)).await;
                                 let trial = std::mem::take(&mut frame.bindings);
-                                if let Some(first) = &common {
+                                if let Some(first) = &mut common {
                                     let owner = frame.checker.owner;
                                     if first.keys().ne(trial.keys()) {
                                         frame.checker.resolver.error_at(
                                             owner,
                                             p,
-                                            "E205",
-                                            "or-pattern alternatives must bind the same names",
+                                            "E101",
+                                            "or-pattern alternatives must bind identical names",
                                         );
-                                    } else if first != &trial {
+                                        continue;
+                                    }
+                                    let types = &mut frame.checker.resolver.types;
+                                    let mut mismatch = false;
+                                    for (ty, other) in first.values_mut().zip(trial.into_values()) {
+                                        if types.is_indeterminate(*ty)
+                                            || types.is_indeterminate(other)
+                                        {
+                                            *ty = types
+                                                .merge_branch_types(*ty, other)
+                                                .unwrap_or(TypeId::ERROR);
+                                        } else if *ty != other {
+                                            mismatch = true;
+                                            *ty = TypeId::ERROR;
+                                        }
+                                    }
+                                    if mismatch {
                                         frame.checker.resolver.error_at(
                                             owner,
                                             p,
@@ -6516,15 +6616,14 @@ impl<'a> ExprChecker<'a> {
                                             })
                                             .map(|(_, t)| t)
                                             .unwrap_or_else(|| {
-                                                frame.checker.resolver.types.unknown()
+                                                frame.missing_child(payload_ty.unwrap_or(scr_ty))
                                             });
                                         frame.child((inner_p, fty)).await;
                                     }
                                     Some(HirPattern::Rest) => {}
                                     Some(_) => {
-                                        let fty = payload_ty.unwrap_or_else(|| {
-                                            frame.checker.resolver.types.unknown()
-                                        });
+                                        let fty = payload_ty
+                                            .unwrap_or_else(|| frame.missing_child(scr_ty));
                                         frame.child((arg_p, fty)).await;
                                     }
                                     None => {}
@@ -6578,6 +6677,9 @@ impl TypeArena {
         let is_opt = abi & NULLABLE_TYPE_BIT != 0;
         let base = abi & !NULLABLE_TYPE_BIT;
         let prim = match base {
+            TY_ASSET_CUE_ID => PrimitiveType::AssetCue,
+            TY_ASSET_FONT_ID => PrimitiveType::AssetFont,
+            TY_ASSET_CURSOR_ID => PrimitiveType::AssetCursor,
             TY_ASSET_IMAGE_ID => PrimitiveType::AssetImage,
             TY_ASSET_ICON_ID => PrimitiveType::AssetIcon,
             TY_BOOL_ID => PrimitiveType::Bool,
@@ -6724,96 +6826,6 @@ pub(super) fn infer_initializer(
         values.insert(current, ty);
     }
     values.get(&owner).copied().unwrap_or_else(|| dst.unknown())
-}
-
-fn copy_type_between(src: &TypeArena, ty: TypeId, dst: &mut TypeArena) -> TypeId {
-    crate::hir::worklist::run(dst, ty, async |mut dst, ty| match src.get(ty).clone() {
-        TypeKind::Primitive(p) => dst.primitive(p),
-        TypeKind::Unknown => dst.unknown(),
-        TypeKind::TypeParam {
-            owner,
-            position,
-            name,
-        } => dst.type_param(owner, position, name),
-        TypeKind::Option(inner) => {
-            let i = dst.child(inner).await;
-            dst.option(i)
-        }
-        TypeKind::List(elem) => {
-            let e = dst.child(elem).await;
-            dst.list(e)
-        }
-        TypeKind::KeyedTable(k, v) => {
-            let k = dst.child(k).await;
-            let v = dst.child(v).await;
-            dst.keyed_table(k, v).unwrap_or_else(|_| dst.unknown())
-        }
-        TypeKind::VirtualAdapter(elem) => {
-            let e = dst.child(elem).await;
-            dst.virtual_adapter(e)
-        }
-        TypeKind::Secret(inner) => {
-            let i = dst.child(inner).await;
-            dst.secret(i).unwrap_or(i)
-        }
-        TypeKind::Tuple(items) => {
-            let mut mapped = Vec::with_capacity(items.len());
-            for t in items {
-                mapped.push(dst.child(t).await);
-            }
-            dst.tuple(mapped)
-        }
-        TypeKind::Record(fields) => {
-            let mut mapped = Vec::with_capacity(fields.len());
-            for (n, t) in fields {
-                mapped.push((n, dst.child(t).await));
-            }
-            dst.record(mapped)
-        }
-        TypeKind::Nominal(def) => {
-            let mut args = Vec::with_capacity(def.type_args.len());
-            for t in def.type_args {
-                args.push(dst.child(t).await);
-            }
-            if let Some(origin) = def.origin {
-                let (id, fresh) = dst.begin_nominal(origin, args, def.kind, def.name);
-                if fresh {
-                    let mut members = Vec::with_capacity(def.members.len());
-                    for (n, t) in def.members {
-                        members.push((
-                            n,
-                            if let Some(t) = t {
-                                Some(dst.child(t).await)
-                            } else {
-                                None
-                            },
-                        ));
-                    }
-                    dst.finish_nominal(id, members);
-                }
-                id
-            } else {
-                let mut members = Vec::with_capacity(def.members.len());
-                for (n, t) in def.members {
-                    members.push((
-                        n,
-                        if let Some(t) = t {
-                            Some(dst.child(t).await)
-                        } else {
-                            None
-                        },
-                    ));
-                }
-                dst.intern(TypeKind::Nominal(crate::sema::types::NominalDef {
-                    kind: def.kind,
-                    name: def.name,
-                    origin: None,
-                    type_args: args,
-                    members,
-                }))
-            }
-        }
-    })
 }
 
 #[test]

@@ -71,33 +71,6 @@ impl Image {
         fields.sort_unstable();
         self.structure(&fields)
     }
-    fn named_layout(
-        &mut self,
-        i: &Inputs,
-        r: &mut HirResolver<'_>,
-        origin: OwnerId,
-        label: &str,
-    ) -> Result<Option<u16>> {
-        if let Ok(t) = expression::ty(label) {
-            return Ok(Some(t));
-        }
-        let Ok(t) = r.resolve_named_type(
-            origin.file,
-            label.trim_end_matches('?'),
-            &[],
-            &BTreeMap::new(),
-        ) else {
-            return Ok(None);
-        };
-        Ok(Some(
-            self.project(i, &r.types, t, 0)?
-                | if label.ends_with('?') {
-                    NULLABLE_TYPE_BIT
-                } else {
-                    0
-                },
-        ))
-    }
     pub(super) fn layouts(
         &mut self,
         i: &Inputs,
@@ -187,16 +160,26 @@ impl Image {
             }
         }
         let typed = i.typed.get(&origin);
-        let label = |id: ExprId| typed?.expr_type_labels.get(id.index())?.as_deref();
+        let resolved = |id: ExprId| {
+            let t = typed?;
+            Some((&*t.types, t.expr_type(id)?))
+        };
+        let subst = self.substitutions.get(&origin).cloned().unwrap_or_default();
+        let scalar = |e| {
+            let (arena, id) = resolved(e)?;
+            Some(
+                arena.as_primitive(arena.strip_option(id))?.abi()
+                    | if arena.is_option(id) {
+                        NULLABLE_TYPE_BIT
+                    } else {
+                        0
+                    },
+            )
+        };
         let mut known = BTreeMap::new();
         for (id, &expr) in b.exprs().iter() {
             let key = keys.get(&id).copied().unwrap_or_default();
-            let infer = |e: ExprId| {
-                known
-                    .get(&e)
-                    .copied()
-                    .or_else(|| expression::ty(label(e)?).ok())
-            };
+            let infer = |e: ExprId| known.get(&e).copied().or_else(|| scalar(e));
             if key == "placement"
                 && matches!(expr, HirExpr::DotMember { .. } | HirExpr::Ternary { .. })
                 && b.stmts().iter().any(|s| matches!(s, HirStmt::Wraps(..)))
@@ -267,19 +250,6 @@ impl Image {
                         self.tuple([yes | NULLABLE_TYPE_BIT, no | NULLABLE_TYPE_BIT])?
                     }
                 }
-                HirExpr::Field { field, .. }
-                    if b.text(field) == Some("selected_labels")
-                        && b.stmts().iter().any(|s| {
-                            matches!(
-                                *s,
-                                HirStmt::Wraps(e, _)
-                                    if sema::body_path_string(b, e).as_deref()
-                                        == Some("headless::Combobox")
-                            )
-                        }) =>
-                {
-                    self.list(TY_STRING_ID | NULLABLE_TYPE_BIT)? | NULLABLE_TYPE_BIT
-                }
                 HirExpr::Record(args) => {
                     let args = args.get(b.args()).ok_or(INVALID)?;
                     if fret_loader::schema::BuiltinProp::from_name(key).is_some_and(|p| {
@@ -304,26 +274,16 @@ impl Image {
                             | "slice"
                     );
                     if !dynamic
-                        && let Some(fields) = label(id)
-                            .and_then(|s| s.strip_prefix('{'))
-                            .and_then(|s| s.strip_suffix('}'))
+                        && let Some((arena, ty)) = resolved(id)
+                        && let sema::TypeKind::Record(fields) = arena.get(ty)
+                        && fields.len() == args.len()
+                        && let ty = r.types.import(arena, ty, &subst)
+                        && !r.types.contains_unknown(ty)
                     {
-                        let mut members = Vec::new();
-                        for field in fields.split(", ") {
-                            let Some((name, ty)) = field.split_once(": ") else {
-                                break;
-                            };
-                            let Some(t) = self.named_layout(i, r, origin, ty)? else {
-                                break;
-                            };
-                            members.push((name, t));
-                        }
-                        if members.len() == args.len() {
-                            let t = self.structure(&members)?;
-                            known.insert(id, t);
-                            self.layouts.insert((origin, id), t);
-                            continue;
-                        }
+                        let t = self.project(i, &r.types, ty, 0)?;
+                        known.insert(id, t);
+                        self.layouts.insert((origin, id), t);
+                        continue;
                     }
                     if !dynamic && !matches!(key, "params" | "file_picker") {
                         continue;
@@ -449,7 +409,10 @@ impl Image {
                 HirExpr::List(args) => {
                     let args = args.get(b.args()).ok_or(INVALID)?;
                     match key {
-                        "cols" | "rows" if label(id) != Some("List<Int>") => {
+                        "cols" | "rows"
+                            if resolved(id).and_then(|(a, t)| a.as_primitive(a.list_elem(t)?))
+                                != Some(sema::types::PrimitiveType::Int) =>
+                        {
                             self.list(TY_TRACK_SIZE_ID)?
                         }
                         "skin" => {
@@ -485,17 +448,20 @@ impl Image {
                             self.list(t | NULLABLE_TYPE_BIT)?
                         }
                         _ if !args.is_empty() => {
-                            let Some(elem) = label(id)
-                                .and_then(|s| s.strip_prefix("List<"))
-                                .and_then(|s| s.strip_suffix('>'))
-                            else {
+                            let Some((arena, ty)) = resolved(id) else {
                                 continue;
                             };
-                            let Some(t) = self
-                                .named_layout(i, r, origin, elem)?
-                                .or_else(|| args.first().and_then(operand).and_then(infer))
-                            else {
+                            let sema::TypeKind::List(elem) = *arena.get(ty) else {
                                 continue;
+                            };
+                            let elem = r.types.import(arena, elem, &subst);
+                            let t = if r.types.contains_unknown(elem) {
+                                let Some(t) = args.first().and_then(operand).and_then(infer) else {
+                                    continue;
+                                };
+                                t
+                            } else {
+                                self.project(i, &r.types, elem, 0)?
                             };
                             self.list(t)?
                         }

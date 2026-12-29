@@ -292,7 +292,7 @@ pub struct ComponentTaintSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ComponentContract {
-    pub(super) payloads: Option<Arc<super::expr::ContractPayloads>>,
+    pub(crate) payloads: Option<Arc<super::expr::ContractPayloads>>,
     /// Owning declaration identity.
     pub owner: OwnerId,
     /// Owning package identity.
@@ -396,6 +396,7 @@ pub struct ScopeContract {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ComponentSummary {
+    pub(crate) typed: Arc<super::TypedBody>,
     /// Canonical nodes referenced by this component’s public ports.
     pub type_graph: PublicTypeGraph,
     /// Body-fingerprint-independent contract (parameters, outputs, events, slots, parts, flow roots, wraps, taint).
@@ -1128,6 +1129,7 @@ pub fn compute_component_summary(
 
     let digest = digest_component_summary(&contract, &slot_host_projections);
     Some(ComponentSummary {
+        typed: Arc::new(body_out.typed),
         type_graph: public_graph,
         contract,
         slot_host_projections,

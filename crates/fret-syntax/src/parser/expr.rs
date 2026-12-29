@@ -1,7 +1,5 @@
 use super::*;
 
-pub(super) type Binders<'a> = std::collections::BTreeMap<&'a str, TextRange>;
-
 #[derive(Default)]
 pub(super) enum ArgumentStyle {
     #[default]
@@ -271,47 +269,28 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn arm_pattern(&mut self) {
-        self.pattern(&mut Binders::new());
-    }
-
-    fn pattern(&mut self, enclosing: &mut Binders<'a>) {
         self.node(K::Pattern, |p| {
-            let mut first = Binders::new();
-            p.case(&mut first);
+            p.case();
             while p.eat(K::Pipe) {
-                let start = p.peek(0).range.start;
-                let mut alternative = Binders::new();
-                p.case(&mut alternative);
-                if first.len() != alternative.len()
-                    || first.keys().any(|key| !alternative.contains_key(key))
-                {
-                    p.error_at(
-                        D::UnexpectedToken,
-                        TextRange::new(start, p.previous.max(start)),
-                        "or-pattern alternatives must bind identical names",
-                    );
-                }
-            }
-            for (name, range) in first {
-                p.record_binder(enclosing, name, range);
+                p.case();
             }
         });
     }
 
-    fn case(&mut self, binders: &mut Binders<'a>) {
+    fn case(&mut self) {
         self.node(K::Case, |p| match p.kind() {
             K::LParen => p.node(K::TuplePattern, |p| {
                 p.delimited(K::LParen, K::RParen, |p| {
-                    p.pattern(binders);
+                    p.arm_pattern();
                     if p.expect(K::Comma) {
-                        p.list(K::RParen, false, |p| p.pattern(binders));
+                        p.list(K::RParen, false, |p| p.arm_pattern());
                     }
                 });
             }),
             K::Dot => p.node(K::DotCase, |p| {
                 p.bump();
                 p.ident(member);
-                p.pattern_arguments(binders);
+                p.pattern_arguments();
             }),
             K::Minus => {
                 p.bump();
@@ -335,16 +314,16 @@ impl<'a> Parser<'a> {
                             );
                         }
                     });
-                    p.pattern_arguments(binders);
+                    p.pattern_arguments();
                 } else {
-                    p.binder(binders);
+                    p.binder();
                 }
             }
             _ => p.literal(),
         });
     }
 
-    fn pattern_arguments(&mut self, binders: &mut Binders<'a>) {
+    fn pattern_arguments(&mut self) {
         if self.kind() != K::LParen {
             return;
         }
@@ -360,7 +339,7 @@ impl<'a> Parser<'a> {
                     p.key();
                     p.expect_cont(K::Colon);
                 }
-                p.pattern(binders);
+                p.arm_pattern();
             });
         });
     }
@@ -384,46 +363,27 @@ impl<'a> Parser<'a> {
         false
     }
 
-    pub(super) fn let_pattern(&mut self, binders: &mut Binders<'a>) {
+    pub(super) fn let_pattern(&mut self) {
         self.node(K::LetPattern, |p| {
             if p.kind() == K::LParen {
                 p.delimited(K::LParen, K::RParen, |p| {
-                    p.let_pattern(binders);
+                    p.let_pattern();
                     if p.expect(K::Comma) {
-                        p.list(K::RParen, false, |p| p.let_pattern(binders));
+                        p.list(K::RParen, false, |p| p.let_pattern());
                     }
                 });
             } else {
-                p.binder(binders);
+                p.binder();
             }
         });
     }
 
-    pub(super) fn binder(&mut self, binders: &mut Binders<'a>) -> Option<LexToken> {
+    pub(super) fn binder(&mut self) -> Option<LexToken> {
         let mut binder = None;
         self.node(K::LocalBind, |p| {
             binder = p.ident(local_bind);
-            if let Some(token) = binder.filter(|&token| p.text(token) != "_") {
-                p.record_binder(binders, p.text(token), token.range);
-            }
         });
         binder
-    }
-
-    fn record_binder(&mut self, binders: &mut Binders<'a>, name: &'a str, range: TextRange) {
-        use std::collections::btree_map::Entry;
-        match binders.entry(name) {
-            Entry::Occupied(first) => {
-                let before = self.diagnostics.len();
-                self.error_at(D::DuplicateBinding, range, "duplicate binding");
-                if let Some(diagnostic) = self.diagnostics.get_mut(before) {
-                    diagnostic.related.push(*first.get());
-                }
-            }
-            Entry::Vacant(entry) => {
-                entry.insert(range);
-            }
-        }
     }
 
     pub(super) fn writable(&mut self) {

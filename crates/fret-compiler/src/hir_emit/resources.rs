@@ -467,11 +467,7 @@ pub(crate) fn source_assets(
                                             .copied()
                                             .or_else(|| literal_asset_kind(body, *e))
                                             .or_else(|| {
-                                                typed?
-                                                    .expr_type_labels
-                                                    .get(id.index())?
-                                                    .as_deref()
-                                                    .and_then(asset_label)
+                                                asset_type(&typed?.types, typed?.expr_type(id)?)
                                             })
                                             .unwrap_or(2);
                                         targets.insert(*e, kind);
@@ -549,10 +545,9 @@ pub(crate) fn source_assets(
                         }
                         HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) => {
                             if !invalid_sources.contains(&id)
-                                && let Some(label) = typed
-                                    .and_then(|t| t.expr_type_labels.get(id.index()))
-                                    .and_then(Option::as_deref)
-                                && let Some(kind) = asset_label(label)
+                                && let Some(t) = typed
+                                && let Some(kind) =
+                                    t.expr_type(id).and_then(|id| asset_type(&t.types, id))
                             {
                                 targets.entry(id).or_insert(kind);
                             }
@@ -578,14 +573,15 @@ pub(crate) fn source_assets(
                     .flat_map(|schema| schema.slots.values())
                 {
                     if let (Some(kind), Some(V::String(raw))) =
-                        (asset_label(&slot.ty_label), &slot.value)
+                        (asset_type(&table.types, slot.ty), &slot.value)
                         && seen.insert((raw.clone(), kind))
                     {
                         references.push((raw.clone(), kind));
                     }
                 }
                 for c in table.consts.values() {
-                    if let (Some(kind), Some(V::String(raw))) = (asset_label(&c.ty_label), &c.value)
+                    if let (Some(kind), Some(V::String(raw))) =
+                        (asset_type(&table.types, c.ty), &c.value)
                         && seen.insert((raw.clone(), kind))
                     {
                         references.push((raw.clone(), kind));
@@ -715,13 +711,14 @@ pub(super) fn literal_asset_kind(body: &BodyHir, e: ExprId) -> Option<u8> {
     asset_kind(&sema::decode_literal_string(body.text(*k)?)?)
 }
 
-pub(super) fn asset_label(label: &str) -> Option<u8> {
-    Some(match label.trim_end_matches('?') {
-        "AssetRef<Icon>" => 1,
-        "AssetRef<Image>" => 2,
-        "AssetRef<Cue>" => 3,
-        "AssetRef<Font>" => 4,
-        "AssetRef<Cursor>" => 5,
+pub(super) fn asset_type(arena: &sema::TypeArena, id: sema::TypeId) -> Option<u8> {
+    use sema::types::PrimitiveType::*;
+    Some(match arena.as_primitive(arena.strip_option(id))? {
+        AssetIcon => 1,
+        AssetImage => 2,
+        AssetCue => 3,
+        AssetFont => 4,
+        AssetCursor => 5,
         _ => return None,
     })
 }

@@ -106,17 +106,22 @@ pub(super) fn descendants(b: &BodyHir, e: ExprId) -> Vec<ExprId> {
     }
     out
 }
-pub(super) fn numeric(b: &BodyHir, e: ExprId) -> Option<(f64, &str)> {
-    match *b.exprs().get(sema::unwrap_group(b, e))? {
-        HirExpr::Literal(Literal::Length(k) | Literal::Float(k) | Literal::Int(k)) => {
-            let (n, u) = sema::split_numeric(b.text(k)?)?;
-            Some((n.replace('_', "").parse().ok()?, u))
+pub(super) fn numeric(b: &BodyHir, mut e: ExprId) -> Option<(f64, &str)> {
+    let mut sign = 1.;
+    loop {
+        match *b.exprs().get(sema::unwrap_group(b, e))? {
+            HirExpr::Literal(Literal::Length(k) | Literal::Float(k) | Literal::Int(k)) => {
+                let (n, u) = sema::split_numeric(b.text(k)?)?;
+                return Some((sign * n.replace('_', "").parse::<f64>().ok()?, u));
+            }
+            HirExpr::Unary { expr, op } => {
+                if op == UnaryOp::Negate {
+                    sign = -sign;
+                }
+                e = expr;
+            }
+            _ => return None,
         }
-        HirExpr::Unary { expr, op } => {
-            let (n, u) = numeric(b, expr)?;
-            Some((if op == UnaryOp::Negate { -n } else { n }, u))
-        }
-        _ => None,
     }
 }
 pub(super) fn body_nodes(b: &BodyHir, n: &HirNode) -> Vec<NodeId> {

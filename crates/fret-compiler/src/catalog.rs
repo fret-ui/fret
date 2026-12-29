@@ -303,6 +303,28 @@ pub(crate) struct ValueType {
     pub(crate) nullable: bool,
 }
 
+impl ValueType {
+    pub(crate) fn abi(&self) -> Option<u16> {
+        use crate::sema::types::PrimitiveType;
+        let ty = match self.kind.as_str() {
+            "AssetRef<Icon>" => PrimitiveType::AssetIcon,
+            "AssetRef<Image>" => PrimitiveType::AssetImage,
+            "AssetRef<Cue>" => PrimitiveType::AssetCue,
+            "AssetRef<Font>" => PrimitiveType::AssetFont,
+            "AssetRef<Cursor>" => PrimitiveType::AssetCursor,
+            name => PrimitiveType::from_name(name)?,
+        };
+        Some(
+            ty.abi()
+                | if self.nullable {
+                    fret_loader::NULLABLE_TYPE_BIT
+                } else {
+                    0
+                },
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Event {
     pub(crate) key: String,

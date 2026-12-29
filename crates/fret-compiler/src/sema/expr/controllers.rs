@@ -158,6 +158,7 @@ impl ExprChecker<'_> {
                             "E205",
                             format!("unknown output `{member}`"),
                         );
+                        return TypeId::ERROR;
                     }
                 }
                 let controller = env
@@ -298,17 +299,11 @@ impl ExprChecker<'_> {
                     .fields()
                     .into_iter()
                     .map(|(name, t)| {
-                        let ty = crate::model::types::builtin(&t.kind)
+                        let ty = t
+                            .abi()
                             .map(|abi| self.type_from_abi_id(abi))
                             .unwrap_or_else(|| self.resolver.types.unknown());
-                        (
-                            name.map(str::to_owned),
-                            if t.nullable {
-                                self.resolver.types.option(ty)
-                            } else {
-                                ty
-                            },
-                        )
+                        (name.map(str::to_owned), ty)
                     })
                     .collect(),
             );
@@ -400,7 +395,7 @@ impl ExprChecker<'_> {
                 {
                     let ty = self.check_expr(k, env, None);
                     let t = self.resolver.types.strip_option(ty);
-                    if self.resolver.types.is_unknown(t) {
+                    if self.resolver.types.is_indeterminate(t) {
                         continue;
                     }
                     if slot.is_some_and(|prev| prev != t) {

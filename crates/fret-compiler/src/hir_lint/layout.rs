@@ -847,34 +847,29 @@ impl Walk<'_> {
         }
     }
 
-    fn positional_projection(&self, e: ExprId, resolver: &HirResolver<'_>) -> bool {
+    fn positional_projection(&self, e: ExprId) -> bool {
         if !matches!(self.b.exprs().get(e), Some(HirExpr::Field { .. })) {
             return false;
         }
-        let Some(elem) = self
-            .inputs
-            .typed
-            .get(&self.owner)
-            .and_then(|t| t.expr_type_labels.get(e.index()))
-            .and_then(Option::as_deref)
-            .and_then(|s| s.strip_prefix("List<"))
-            .and_then(|s| s.strip_suffix('>'))
-        else {
+        let Some(t) = self.inputs.typed.get(&self.owner) else {
             return false;
         };
-        if elem == "Color" {
-            return true;
+        let Some(elem) = t.expr_type(e).and_then(|id| t.types.list_elem(id)) else {
+            return false;
+        };
+        use sema::types::PrimitiveType as P;
+        match t.types.get(elem) {
+            sema::TypeKind::Primitive(P::Color) => true,
+            sema::TypeKind::Nominal(def) if def.kind == sema::types::NominalKind::Struct => {
+                def.members.iter().all(|(_, ty)| {
+                    matches!(
+                        ty.and_then(|id| t.types.as_primitive(id)),
+                        Some(P::Number | P::Color | P::Ratio | P::Length)
+                    )
+                })
+            }
+            _ => false,
         }
-        let Some(sym) = resolver.universe.resolve(self.owner.file, elem) else {
-            return false;
-        };
-        if sym.kind != ItemKind::Struct {
-            return false;
-        }
-        let Some((_, _, body)) = resolver.universe.body(sym.owner) else {
-            return false;
-        };
-        body.types().values().iter().all(|ty|matches!(ty,HirType::Named{path,..} if matches!(sema::nominal_name(body,*path).as_deref(),Some("Number"|"Color"|"Ratio"|"Length"))))
     }
     pub(super) fn list_loop(&mut self, body: Block, parent: Context, resolver: &HirResolver<'_>) {
         let b = self.b;
@@ -940,7 +935,7 @@ impl Walk<'_> {
         let key = exprs.next();
         let is_index = |e| matches!(b.exprs().get(sema::unwrap_group(b,e)),Some(HirExpr::Ident(k)) if Some(*k)==index);
         if !matches!(expr, HirExpr::List(_))
-            && !self.positional_projection(iterable, resolver)
+            && !self.positional_projection(iterable)
             && key.is_none_or(|e| {
                 branches(b, e)
                     .into_iter()
@@ -1046,78 +1041,99 @@ fn is_empty_text_literal(b: &BodyHir, node: &HirNode, text_prop: Option<ExprId>)
     }
 }
 fn shrinkable(v: Value<'_>) -> bool {
-    v.variants().any(|v| {
-        if let Some([lo, mid, _]) = v.clamp() {
-            let zero = match lo.b.exprs().get(lo.e) {
-                Some(HirExpr::Call { args, .. }) => args
-                    .get(lo.b.args())
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(arg_value)
-                    .all(|e| numeric(lo.b, e).is_some_and(|(n, _)| n == 0.)),
-                _ => lo.number().is_some_and(|(n, _)| n == 0.),
-            };
-            return zero && shrinkable(mid);
-        }
-        let flex = match v.b.exprs().get(v.e) {
-            Some(HirExpr::Call { callee, .. }) => {
-                sema::body_path_string(v.b, *callee).as_deref() == Some("flex_fit")
+    let mut work = vec![v];
+    while let Some(value) = work.pop() {
+        for v in value.variants() {
+            if let Some([lo, mid, _]) = v.clamp() {
+                let zero = match lo.b.exprs().get(lo.e) {
+                    Some(HirExpr::Call { args, .. }) => args
+                        .get(lo.b.args())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(arg_value)
+                        .all(|e| numeric(lo.b, e).is_some_and(|(n, _)| n == 0.)),
+                    _ => lo.number().is_some_and(|(n, _)| n == 0.),
+                };
+                if zero {
+                    work.push(mid);
+                }
+                continue;
             }
-            _ => false,
-        };
-        stretch(v) || v.dot() == Some("auto") || flex
-    })
+            let flex = match v.b.exprs().get(v.e) {
+                Some(HirExpr::Call { callee, .. }) => {
+                    sema::body_path_string(v.b, *callee).as_deref() == Some("flex_fit")
+                }
+                _ => false,
+            };
+            if stretch(v) || v.dot() == Some("auto") || flex {
+                return true;
+            }
+        }
+    }
+    false
 }
 pub(super) fn fixed_height(v: Value<'_>) -> bool {
-    v.variants().any(|v| {
-        definite(v)
-            || stretch(v)
-            || v.clamp().is_some_and(|[lo, mid, hi]| {
-                lo.number().is_some() && lo.number() == hi.number() || fixed_height(mid)
-            })
-    })
+    let mut work = vec![v];
+    while let Some(value) = work.pop() {
+        for v in value.variants() {
+            if definite(v) || stretch(v) {
+                return true;
+            }
+            if let Some([lo, mid, hi]) = v.clamp() {
+                if lo.number().is_some() && lo.number() == hi.number() {
+                    return true;
+                }
+                work.push(mid);
+            }
+        }
+    }
+    false
 }
 impl Walk<'_> {
     fn non_scaling(&self, v: Value<'_>, r: &mut HirResolver<'_>) -> bool {
-        if let Some([lo, mid, hi]) = v.clamp() {
-            return lo.number().is_some() && lo.number() == hi.number() && self.non_scaling(lo, r)
-                || self.non_scaling(mid, r);
-        }
-        if let Some(&HirExpr::TokenRef(keys, n)) = v.b.exprs().get(v.e)
-            && let Some(name) = sema::body_path_string(v.b, v.e)
-            && let Some(sym) = r.universe.resolve(v.owner.file, &name)
-        {
-            let key = keys
-                .get(v.b.names())
-                .unwrap_or_default()
-                .iter()
-                .skip(n as usize + 1)
-                .filter_map(|k| v.b.text(*k))
-                .collect::<Vec<_>>()
-                .join(".");
-            if self.lut.tokens.iter().any(|((_, owner), values)| {
-                *owner == sym.owner
-                    && values.iter().any(|(k, v)| {
-                        k.trim_start_matches('.') == key
-                            && matches!(
-                                v,
-                                V::Length {
-                                    unit_tag: fret_loader::LEN_TAG_REM,
-                                    ..
-                                }
-                            )
-                    })
-            }) {
-                return false;
+        crate::hir::worklist::run(r, v, async |mut frame, v| {
+            if let Some([lo, mid, hi]) = v.clamp() {
+                return lo.number().is_some()
+                    && lo.number() == hi.number()
+                    && frame.child(lo).await
+                    || frame.child(mid).await;
             }
-        }
-        matches!(
-            r.eval_const_expr(v.owner, v.b, v.e, &BTreeMap::new(), None),
-            Some(V::Length {
-                unit_tag: fret_loader::LEN_TAG_DP | fret_loader::LEN_TAG_PX,
-                ..
-            })
-        )
+            if let Some(&HirExpr::TokenRef(keys, n)) = v.b.exprs().get(v.e)
+                && let Some(name) = sema::body_path_string(v.b, v.e)
+                && let Some(sym) = frame.universe.resolve(v.owner.file, &name)
+            {
+                let key = keys
+                    .get(v.b.names())
+                    .unwrap_or_default()
+                    .iter()
+                    .skip(n as usize + 1)
+                    .filter_map(|k| v.b.text(*k))
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if self.lut.tokens.iter().any(|((_, owner), values)| {
+                    *owner == sym.owner
+                        && values.iter().any(|(k, v)| {
+                            k.trim_start_matches('.') == key
+                                && matches!(
+                                    v,
+                                    V::Length {
+                                        unit_tag: fret_loader::LEN_TAG_REM,
+                                        ..
+                                    }
+                                )
+                        })
+                }) {
+                    return false;
+                }
+            }
+            matches!(
+                frame.eval_const_expr(v.owner, v.b, v.e, &BTreeMap::new(), None),
+                Some(V::Length {
+                    unit_tag: fret_loader::LEN_TAG_DP | fret_loader::LEN_TAG_PX,
+                    ..
+                })
+            )
+        })
     }
 }
 

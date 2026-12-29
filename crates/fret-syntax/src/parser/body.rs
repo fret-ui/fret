@@ -1,7 +1,4 @@
-use super::{
-    expr::{ArgumentStyle, Binders},
-    *,
-};
+use super::{expr::ArgumentStyle, *};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum MatchBody {
@@ -417,9 +414,8 @@ impl<'a> Parser<'a> {
         self.optional_slot_name();
         if self.kind() == K::LParen {
             let mut style = ArgumentStyle::default();
-            let mut binders = Binders::new();
             self.args(K::LParen, K::RParen, false, |p| {
-                p.node(K::FillArg, |p| p.fill_arg(&mut style, &mut binders));
+                p.node(K::FillArg, |p| p.fill_arg(&mut style));
             });
         }
         if self.kind() == K::Arrow {
@@ -435,7 +431,7 @@ impl<'a> Parser<'a> {
         self.finish_body();
     }
 
-    fn fill_arg(&mut self, style: &mut ArgumentStyle, binders: &mut Binders<'a>) {
+    fn fill_arg(&mut self, style: &mut ArgumentStyle) {
         let mark = self.mark();
         let Some(head) = self.ident(local_bind) else {
             return;
@@ -447,7 +443,7 @@ impl<'a> Parser<'a> {
             self.finish(mark, K::SurfaceKey);
             self.expect_cont(K::Colon);
             if !(name == "relay" && self.eat_word("true")) {
-                self.binder(binders);
+                self.binder();
             }
         } else {
             self.finish(mark, K::LocalBind);
@@ -661,10 +657,9 @@ impl<'a> Parser<'a> {
 
     fn for_node(&mut self) {
         self.bump();
-        let mut binders = Binders::new();
-        self.let_pattern(&mut binders);
+        self.let_pattern();
         if self.eat(K::Comma) {
-            self.let_pattern(&mut binders);
+            self.let_pattern();
         }
         self.expect_word("in");
         let virtual_source = self.kind() == K::At;
@@ -739,7 +734,6 @@ impl<'a> Parser<'a> {
         });
         if self.kind() == K::LParen {
             let mut style = ArgumentStyle::default();
-            let mut binders = Binders::new();
             self.args(K::LParen, K::RParen, false, |p| {
                 p.node(K::BindField, |p| {
                     // BindField: a field selector has the form `V : LocalBind`.
@@ -751,7 +745,7 @@ impl<'a> Parser<'a> {
                         p.key();
                         p.expect_cont(K::Colon);
                     }
-                    p.binder(&mut binders);
+                    p.binder();
                 });
             });
         }

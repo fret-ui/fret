@@ -428,12 +428,9 @@ fn infer_library_params_ty(
                         }
                         if let Some(resolved) = resolver.universe.resolve(owner.file, name)
                             && resolved.kind == ItemKind::Const
-                            && let Some(c) = i
-                                .tables
-                                .get(&resolved.owner.file)
-                                .and_then(|t| t.consts.get(&resolved.owner))
-                            && let Some(tid) =
-                                resolve_type_label(resolver, resolved.owner.file, &c.ty_label, 0)
+                            && let Some(table) = i.tables.get(&resolved.owner.file)
+                            && let Some(c) = table.consts.get(&resolved.owner)
+                            && let tid = resolver.types.import(&table.types, c.ty, &BTreeMap::new())
                             && !contains_generic_param(&resolver.types, tid, generic_params)
                         {
                             return image.project(i, &resolver.types, tid, 0).ok();
@@ -457,13 +454,15 @@ fn infer_library_params_ty(
                             .collect();
                         if let Some(sym) = resolver.universe.resolve(owner.file, &schema_path)
                             && sym.kind == ItemKind::Tokens
-                            && let Some(slot) = i
-                                .tables
-                                .get(&sym.owner.file)
-                                .and_then(|t| t.tokens.get(&sym.owner))
+                            && let Some(table) = i.tables.get(&sym.owner.file)
+                            && let Some(slot) = table
+                                .tokens
+                                .get(&sym.owner)
                                 .and_then(|s| s.slots.get(&slot_key))
-                            && let Some(tid) =
-                                resolve_type_label(resolver, sym.owner.file, &slot.ty_label, 0)
+                            && let tid =
+                                resolver
+                                    .types
+                                    .import(&table.types, slot.ty, &BTreeMap::new())
                             && !contains_generic_param(&resolver.types, tid, generic_params)
                         {
                             return image.project(i, &resolver.types, tid, 0).ok();
@@ -508,15 +507,10 @@ fn infer_library_params_ty(
                 }
                 _ => {}
             }
-            let label = i
-                .typed
-                .get(&owner)
-                .and_then(|t| t.expr_type_labels.get(expr.index()))
-                .and_then(Option::as_deref)?;
-            if generic_params.contains(label) {
-                return None;
-            }
-            let tid = resolve_type_label(resolver, owner.file, label, 0)?;
+            let typed = i.typed.get(&owner)?;
+            let tid = resolver
+                .types
+                .import(&typed.types, typed.expr_type(expr)?, &BTreeMap::new());
             if contains_generic_param(&resolver.types, tid, generic_params) {
                 return None;
             }
@@ -524,44 +518,6 @@ fn infer_library_params_ty(
         })());
     }
     values.pop()?
-}
-
-fn resolve_type_label(
-    resolver: &mut HirResolver<'_>,
-    file: crate::query::FileId,
-    label: &str,
-    depth: u8,
-) -> Option<sema::TypeId> {
-    let mut label = label;
-    let mut wrappers = Vec::new();
-    loop {
-        if wrappers.len() + usize::from(depth) >= 32 {
-            return None;
-        }
-        if let Some(inner) = label.strip_suffix('?') {
-            wrappers.push(true);
-            label = inner;
-        } else if let Some(inner) = label
-            .strip_prefix("List<")
-            .and_then(|s| s.strip_suffix('>'))
-        {
-            wrappers.push(false);
-            label = inner;
-        } else {
-            break;
-        }
-    }
-    let mut ty = resolver
-        .resolve_named_type(file, label, &[], &BTreeMap::new())
-        .ok()?;
-    while let Some(nullable) = wrappers.pop() {
-        ty = if nullable {
-            resolver.types.option(ty)
-        } else {
-            resolver.types.list(ty)
-        };
-    }
-    Some(ty)
 }
 
 fn contains_generic_param(
@@ -580,7 +536,7 @@ fn contains_generic_param(
         }
         match arena.get(cur) {
             sema::TypeKind::TypeParam { name, .. } if generic_params.contains(name) => return true,
-            sema::TypeKind::Unknown => return true,
+            sema::TypeKind::Unknown | sema::TypeKind::Error => return true,
             sema::TypeKind::Option(inner)
             | sema::TypeKind::List(inner)
             | sema::TypeKind::Secret(inner)

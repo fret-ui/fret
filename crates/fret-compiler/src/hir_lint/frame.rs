@@ -30,118 +30,133 @@ struct Frame<'a> {
 }
 impl Frame<'_> {
     fn flow(&self, block: Block, alternatives: bool) -> Children {
-        let mut out = Children::default();
-        let b = self.b;
-        for &s in b.block(block).unwrap_or_default() {
-            let child = match s {
-                HirStmt::Node(h) => {
-                    let Some(n) = b.nodes().get(h) else { continue };
-                    let p = wire_role(b, n).or_else(|| {
-                        let tag = sema::nominal_name(b, n.tag)?;
-                        let owner = self.u.resolve(self.owner.file, &tag)?.owner;
-                        Some(
-                            self.u
-                                .component_contract(owner)?
-                                .wraps
-                                .as_ref()?
-                                .wire_role?
-                                .spec()?
-                                .name,
-                        )
-                    });
-                    use Controller::*;
-                    if matches!(
-                        (self.control, p),
-                        (Slider, Some("thumb" | "fill"))
-                            | (ScrollBar, Some("thumb"))
-                            | (Select | Combobox | Autocomplete, Some("content"))
-                            | (
-                                Sortable,
-                                Some("sortable_overlay" | "sortable_drop_indicator")
-                            )
-                    ) || self.viewport && p == Some("track")
-                        || self.control == ScrollArea
-                            && p.is_some_and(|k| k.ends_with("_thumb") || k.ends_with("_track"))
-                    {
-                        continue;
-                    }
-                    let exclusive = matches!(
-                        (self.control, p),
-                        (Tabs, Some("panel")) | (Combobox, Some("loading" | "empty"))
-                    ) || self.single && p == Some("slide");
-                    let styles = Styles::collect(
-                        self.u,
-                        self.owner,
-                        b,
-                        n.children,
-                        sema::component::node_prop_expr(b, n, "skin"),
-                    );
-                    let dot = |k: &str| styles.get(k).and_then(Value::dot);
-                    if dot("display") == Some("none")
-                        || styles.props.iter().any(|p| {
-                            matches!(
-                                p.key,
-                                "anchor" | "position" | "x" | "y" | "offset_x" | "offset_y"
-                            ) || p.key.starts_with("inset")
-                        })
-                        || [
-                            fret_syntax::BuiltinDirective::Portal,
-                            fret_syntax::BuiltinDirective::AnchorTo,
-                        ]
-                        .iter()
-                        .any(|&d| sema::component::node_has_directive(b, n, d))
-                    {
-                        continue;
-                    }
-                    if dot("display") == Some("contents") {
-                        self.flow(n.children, false)
-                    } else {
-                        let pos = ["self_align_x", "self_align_y"].map(|k| {
-                            dot(k)
-                                .or_else(|| {
-                                    if k == "self_align_y" {
-                                        dot("self_cross_align").or_else(|| dot("self_align"))
-                                    } else {
-                                        None
-                                    }
+        crate::hir::worklist::run(
+            &mut (),
+            (block, alternatives),
+            async |mut frame, (block, alternatives)| {
+                let mut out = Children::default();
+                let b = self.b;
+                for &s in b.block(block).unwrap_or_default() {
+                    let child = match s {
+                        HirStmt::Node(h) => {
+                            let Some(n) = b.nodes().get(h) else { continue };
+                            let p = wire_role(b, n).or_else(|| {
+                                let tag = sema::nominal_name(b, n.tag)?;
+                                let owner = self.u.resolve(self.owner.file, &tag)?.owner;
+                                Some(
+                                    self.u
+                                        .component_contract(owner)?
+                                        .wraps
+                                        .as_ref()?
+                                        .wire_role?
+                                        .spec()?
+                                        .name,
+                                )
+                            });
+                            use Controller::*;
+                            if matches!(
+                                (self.control, p),
+                                (Slider, Some("thumb" | "fill"))
+                                    | (ScrollBar, Some("thumb"))
+                                    | (Select | Combobox | Autocomplete, Some("content"))
+                                    | (
+                                        Sortable,
+                                        Some("sortable_overlay" | "sortable_drop_indicator")
+                                    )
+                            ) || self.viewport && p == Some("track")
+                                || self.control == ScrollArea
+                                    && p.is_some_and(|k| {
+                                        k.ends_with("_thumb") || k.ends_with("_track")
+                                    })
+                            {
+                                continue;
+                            }
+                            let exclusive = matches!(
+                                (self.control, p),
+                                (Tabs, Some("panel")) | (Combobox, Some("loading" | "empty"))
+                            ) || self.single && p == Some("slide");
+                            let styles = Styles::collect(
+                                self.u,
+                                self.owner,
+                                b,
+                                n.children,
+                                sema::component::node_prop_expr(b, n, "skin"),
+                            );
+                            let dot = |k: &str| styles.get(k).and_then(Value::dot);
+                            if dot("display") == Some("none")
+                                || styles.props.iter().any(|p| {
+                                    matches!(
+                                        p.key,
+                                        "anchor" | "position" | "x" | "y" | "offset_x" | "offset_y"
+                                    ) || p.key.starts_with("inset")
                                 })
-                                .filter(|d| matches!(*d, "start" | "center" | "end"))
-                                .map(str::to_owned)
-                        });
-                        Children {
-                            possible: vec![(pos, exclusive)],
-                            stacked: false,
+                                || [
+                                    fret_syntax::BuiltinDirective::Portal,
+                                    fret_syntax::BuiltinDirective::AnchorTo,
+                                ]
+                                .iter()
+                                .any(|&d| sema::component::node_has_directive(b, n, d))
+                            {
+                                continue;
+                            }
+                            if dot("display") == Some("contents") {
+                                frame.child((n.children, false)).await
+                            } else {
+                                let pos = ["self_align_x", "self_align_y"].map(|k| {
+                                    dot(k)
+                                        .or_else(|| {
+                                            if k == "self_align_y" {
+                                                dot("self_cross_align")
+                                                    .or_else(|| dot("self_align"))
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .filter(|d| matches!(*d, "start" | "center" | "end"))
+                                        .map(str::to_owned)
+                                });
+                                Children {
+                                    possible: vec![(pos, exclusive)],
+                                    stacked: false,
+                                }
+                            }
                         }
+                        HirStmt::Control(Control::For, a) => {
+                            let mut children = frame.child((a, false)).await;
+                            // The source block stores the iterable before the optional key.
+                            let iterable = b.block(a).unwrap_or_default().iter().find_map(|s| {
+                                let HirStmt::Control(Control::Source, z) = *s else {
+                                    return None;
+                                };
+                                b.block(z)?.iter().find_map(|s| match *s {
+                                    HirStmt::Expr(e) => b.exprs().get(sema::unwrap_group(b, e)),
+                                    _ => None,
+                                })
+                            });
+                            let single =
+                                matches!(iterable,Some(HirExpr::List(args)) if args.len()<=1);
+                            children.stacked |=
+                                !single && children.possible.iter().any(|(_, x)| !*x);
+                            children
+                        }
+                        HirStmt::Control(c, a) => {
+                            frame
+                                .child((
+                                    a,
+                                    matches!(c, Control::If | Control::IfLet | Control::Match),
+                                ))
+                                .await
+                        }
+                        _ => continue,
+                    };
+                    out.merge(child, !alternatives);
+                    if out.stacked {
+                        break;
                     }
                 }
-                HirStmt::Control(Control::For, a) => {
-                    let mut children = self.flow(a, false);
-                    // The source block stores the iterable before the optional key.
-                    let iterable = b.block(a).unwrap_or_default().iter().find_map(|s| {
-                        let HirStmt::Control(Control::Source, z) = *s else {
-                            return None;
-                        };
-                        b.block(z)?.iter().find_map(|s| match *s {
-                            HirStmt::Expr(e) => b.exprs().get(sema::unwrap_group(b, e)),
-                            _ => None,
-                        })
-                    });
-                    let single = matches!(iterable,Some(HirExpr::List(args)) if args.len()<=1);
-                    children.stacked |= !single && children.possible.iter().any(|(_, x)| !*x);
-                    children
-                }
-                HirStmt::Control(c, a) => self.flow(
-                    a,
-                    matches!(c, Control::If | Control::IfLet | Control::Match),
-                ),
-                _ => continue,
-            };
-            out.merge(child, !alternatives);
-            if out.stacked {
-                break;
-            }
-        }
-        out
+                out
+            },
+        )
     }
 }
 impl Walk<'_> {

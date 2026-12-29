@@ -11,25 +11,39 @@ const INPUTS: &[&str] = &[
     "key",
     "keys",
 ];
-fn path(b: &BodyHir, e: ExprId) -> Option<String> {
-    match *b.exprs().get(sema::unwrap_group(b, e))? {
-        HirExpr::Ident(k) => b.text(k).map(str::to_owned),
-        HirExpr::Field { base, field, .. } => {
-            Some(format!("{}.{}", path(b, base)?, b.text(field)?))
+fn path(b: &BodyHir, mut e: ExprId) -> Option<String> {
+    let mut fields = Vec::new();
+    loop {
+        match *b.exprs().get(sema::unwrap_group(b, e))? {
+            HirExpr::Ident(k) => {
+                fields.push(b.text(k)?);
+                fields.reverse();
+                return Some(fields.join("."));
+            }
+            HirExpr::Field { base, field, .. } => {
+                fields.push(b.text(field)?);
+                e = base;
+            }
+            _ => return None,
         }
-        _ => None,
     }
 }
 fn stale(b: &BodyHir, e: ExprId, old: &str, history: bool) -> bool {
-    branches(b, e).into_iter().any(|i| match b.exprs().get(i) {
-        Some(HirExpr::Record(args) | HirExpr::Tuple(args)) => {
-            args.get(b.args()).unwrap_or_default().iter().any(|arg| {
-                !(history && matches!(*arg,HirArg::Named(k,_) if b.text(k)==Some("previous")))
-                    && arg_value(arg).is_some_and(|e| stale(b, e, old, history))
-            })
+    let mut work = vec![e];
+    while let Some(e) = work.pop() {
+        for i in branches(b, e) {
+            match b.exprs().get(i) {
+                Some(HirExpr::Record(args) | HirExpr::Tuple(args)) => {
+                    work.extend(args.get(b.args()).unwrap_or_default().iter().filter(|arg| {
+                        !(history && matches!(**arg,HirArg::Named(k,_) if b.text(k)==Some("previous")))
+                    }).filter_map(arg_value));
+                }
+                _ if path(b, i).as_deref() == Some(old) => return true,
+                _ => {}
+            }
         }
-        _ => path(b, i).as_deref() == Some(old),
-    })
+    }
+    false
 }
 impl Walk<'_> {
     pub(super) fn edits(

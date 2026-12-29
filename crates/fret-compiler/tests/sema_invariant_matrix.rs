@@ -887,3 +887,223 @@ fn default_expressions_preserve_selection_and_formal_order() {
     };
     assert_eq!(dags(named), dags(&positional));
 }
+
+#[test]
+fn duplicate_local_binders_point_at_the_first_identifier() {
+    for decl in [
+        "fn pick(dup: Int, dup: Int) -> Int = dup",
+        "component Child(dup: Int, dup: Int) { row }",
+        "skin Base(dup: Bool, dup: Bool) { opacity: 1.0 }",
+        "component Child() { let (dup, (dup, dup)) = (1, (2, 3)); row }",
+        "component Child() { let (dup, (y, dup)) = (1, (2, 3)); row }",
+        "component Child() { for (dup, y), dup in [(1,2)] key y { row } }",
+        "component Child(items: VirtualAdapter<Int>) { scroll_view(h: 80dp) { for dup, dup in @virtual(items, extent: 24dp) { row } } }",
+        "component Child() { if let (dup, dup) = (1, 2) { row } }",
+        "enum Pair { Both(left: Int, right: Int) }\ncomponent Child(v: Pair) { if let .Both(left: dup, right: dup) = v { row } }",
+        "fn pick(v: (Int, Int)) -> Int = match v { (dup, dup) => dup }",
+        "component Child() { match (1, 2) { (dup, dup) => { row } } }",
+        "component Field() { row { slot edit(left: 1, right: 2) } }\ncomponent Child() { Field() { fill edit(dup, dup) { row } } }",
+        "component Field() { row { slot edit(left: 1, right: 2) } }\ncomponent Child() { Field() { fill edit(left: dup, right: dup) { row } } }",
+        "component Field() { row { slot edit(left: 1, right: 2) } }\ncomponent Child() { Field() { fill edit(dup, dup) => slot edit } }",
+        "component Field() { event edit(left: Int, right: Int); row }\naction save() = \"save\"\ncomponent Child() { Field() { on edit(dup, dup) => emit save() } }",
+    ] {
+        let source = format!("@fret(1)\n{decl}\nexport component Main() {{ row }}");
+        let parsed = fret_syntax::parse(&source);
+        assert!(parsed.is_ok(), "{decl}: {:?}", parsed.diagnostics());
+        let out = compile(&source);
+        let mut spans = source
+            .match_indices("dup")
+            .map(|(i, _)| (i as u32, i as u32 + 3));
+        let first = spans.next().unwrap();
+        let count = if decl.contains("(dup, (dup, dup))") {
+            2
+        } else {
+            1
+        };
+        let issues = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E207")
+            .collect::<Vec<_>>();
+        assert_eq!(issues.len(), count, "{decl}: {:?}", out.diagnostics);
+        for issue in issues {
+            assert_eq!(issue.span, spans.next(), "{decl}");
+            assert_eq!(
+                issue.related_spans.first().map(|r| r.span),
+                Some(first),
+                "{decl}"
+            );
+        }
+        assert!(out.fretb.is_none());
+    }
+}
+
+#[test]
+fn poison_does_not_cascade_across_calls_joins_or_members() {
+    for expr in [
+        "(true + 1).foo.bar",
+        "identity((true + 1)).foo",
+        "true ? (true + 1) : 1",
+        "contains((true + 1), 1)",
+        "(true + 1)[0] + 1",
+    ] {
+        let source = format!(
+            "@fret(1)\nfn identity<T>(v: T) -> T = v\nfn broken() -> Int = {expr}\nexport component Main() {{ row }}"
+        );
+        let out = compile(&source);
+        let errors: Vec<_> = out
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == fret_compiler::Severity::Error)
+            .collect();
+        assert_eq!(errors.len(), 1, "{expr}: {errors:?}");
+        assert_eq!(errors[0].code, "E205", "{expr}: {errors:?}");
+        assert!(
+            errors[0].message.contains("incompatible arithmetic"),
+            "{expr}: {errors:?}"
+        );
+        assert!(out.fretb.is_none());
+    }
+}
+
+#[test]
+fn generic_component_layouts_follow_each_instantiation() {
+    for calls in [
+        r#"Wrap(x: 1); Wrap(x: "hello")"#,
+        r#"Wrap(x: "hello"); Wrap(x: 1)"#,
+    ] {
+        verified(&format!(
+            r#"@fret(1)
+component Wrap<T>(x: T) {{
+    let xs = [x]
+    let record = {{ val: x }}
+    let group = {{ items: xs }}
+    col {{
+        for item in xs key 0 {{ row }}
+        for item in group.items key 0 {{ row }}
+    }}
+}}
+export component Main() {{ col {{ {calls} }} }}"#
+        ));
+    }
+}
+
+#[test]
+fn handlers_use_the_called_specialization_even_when_reused() {
+    verified(
+        r#"@fret(1)
+component Source<T>(x: T) { event edit(T); row }
+export component Main() {
+    state count: Int = 0
+    state label: String = ""
+    col {
+        Source(x: 1) { on edit(v) => set count = v + 1 }
+        Source(x: "hello") { on edit(v) => set label = v }
+        Source(x: 2) { on edit(v) => set count = v + 2 }
+    }
+}"#,
+    );
+}
+
+#[test]
+fn unresolved_nested_layouts_defer_to_expression_inference() {
+    verified(
+        "@fret(1)\nexport component Main() {
+        let base = { a: 1 }
+        let xs = [(1, base.missing)]
+        let r = { pair: (1, base.missing) }
+        row
+    }",
+    );
+}
+
+#[test]
+fn diagnosed_operands_do_not_trigger_secondary_errors() {
+    for (decl, message) in [
+        (
+            "fn broken() -> Int = lookup(true + 1, 0)",
+            "incompatible arithmetic",
+        ),
+        (
+            "extern readonly tab: KeyedTable<Int, Int>\ncomponent Broken() { let result = lookup(tab, true + 1); row }",
+            "incompatible arithmetic",
+        ),
+        (
+            "fn broken() -> List<Int> = (true + 1) ?? []",
+            "incompatible arithmetic",
+        ),
+        (
+            "struct Pair { a: Int, b: Int }\nfn broken() -> Pair = { ...(true + 1) }",
+            "incompatible arithmetic",
+        ),
+        (
+            r#"fn broken() -> Int = true ? 123[0] : "not_an_int""#,
+            "indexing requires a list",
+        ),
+        (
+            r#"fn broken() -> Int = true ? (1).missing : "hi""#,
+            "unknown field",
+        ),
+        (r#"fn broken() -> Int = true ? [] : "hi""#, "list requires"),
+        (
+            r#"fn broken() -> Int = true ? lookup(1, 2) : "hi""#,
+            "lookup expects a KeyedTable",
+        ),
+        (
+            r#"fn broken() -> Int = true ? contains(1, 2) : "hi""#,
+            "bounded lookup requires",
+        ),
+        (
+            r#"fn broken() -> Int = match (true + 1) { (a, b) => (true ? a : "hi") }"#,
+            "incompatible arithmetic",
+        ),
+        (
+            r#"fn broken() -> Int = match (true + 1) { .A(a) => (true ? a : "hi") }"#,
+            "incompatible arithmetic",
+        ),
+        (
+            "enum Bad { A(Missing), B(Int) }\nfn broken(v: Bad) -> Int = match v { .A(x) | .B(x) => x }",
+            "unknown type",
+        ),
+    ] {
+        let source = format!("@fret(1)\n{decl}\nexport component Main() {{ row }}");
+        let out = compile(&source);
+        assert_eq!(out.diagnostics.len(), 1, "{decl}: {:?}", out.diagnostics);
+        assert!(
+            out.diagnostics[0].message.contains(message),
+            "{decl}: {:?}",
+            out.diagnostics
+        );
+        assert!(out.fretb.is_none());
+    }
+}
+
+#[test]
+fn duplicate_binders_respect_alternatives_wildcards_and_scopes() {
+    for decl in [
+        "enum E { A(Int), B(Int) }\nfn pick(v: E) -> Int = match v { .A(x) | .B(x) => x }",
+        "fn f(_: Int, _: Int) -> Int = 1",
+        "fn f(v: (Int, Int)) -> Int = match v { (_, _) => 1 }",
+        "component Child() { let x = 1; row { let x = 2; row } }",
+    ] {
+        let out = verified(&format!(
+            "@fret(1)\n{decl}\nexport component Main() {{ row }}"
+        ));
+        assert!(out.diagnostics.iter().all(|d| d.code != "E207"));
+    }
+    for (ty, pattern) in [
+        ("E", ".A(x) | .B(x, x)"),
+        ("(Int, E)", "(x, .A(x) | .B(x))"),
+    ] {
+        let source = format!(
+            "@fret(1)\nenum E {{ A(Int), B(Int) }}\nfn pick(v: {ty}) -> Int = match v {{ {pattern} => x }}\nexport component Main() {{ row }}"
+        );
+        let out = rejected(&source, "E207");
+        assert_eq!(
+            out.diagnostics.iter().filter(|d| d.code == "E207").count(),
+            1,
+            "{source}: {:?}",
+            out.diagnostics
+        );
+    }
+}

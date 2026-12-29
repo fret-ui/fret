@@ -283,6 +283,17 @@ fn editor_diagnostics_classify_fill_syntax_at_the_conflicting_token() {
                 panic!("{fill}: {issues:#?}");
             };
             assert_eq!(issue.code.as_str(), code, "{issue:?}");
+            if code == "E207" {
+                let first = source.rfind(fill).unwrap() + fill.find(token).unwrap();
+                assert_eq!(issue.related.len(), 1, "{issue:?}");
+                assert_eq!(
+                    issue.related[0].span.bytes,
+                    ByteSpan {
+                        start: first,
+                        end: first + token.len()
+                    }
+                );
+            }
             let offset = source.rfind(fill).unwrap() + fill.rfind(token).unwrap();
             assert_eq!(
                 issue.primary.bytes,

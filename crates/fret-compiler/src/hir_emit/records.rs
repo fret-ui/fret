@@ -91,12 +91,23 @@ fn portal(b: &BodyHir, st: HirStmt) -> Option<Handle<Attachment>> {
 }
 type StyleArm = (Option<ExprId>, Option<Handle<HirPattern>>, Block);
 
-type NodeContext<'a> = (&'a str, &'a mut BTreeMap<String, u32>, Option<Block>, bool);
+#[derive(Clone, Copy)]
+struct NodeSite {
+    root: bool,
+    callee_rank: Option<usize>,
+}
+
+type NodeContext<'a> = (
+    &'a str,
+    &'a mut BTreeMap<String, u32>,
+    Option<Block>,
+    NodeSite,
+);
 struct NodeFields {
     name: String,
     values: BTreeMap<String, u32>,
     children: Option<Block>,
-    root: bool,
+    site: NodeSite,
 }
 enum RecordJob<'d> {
     Build(&'d str, &'d [String], bool),
@@ -124,7 +135,7 @@ impl Owner<'_, '_> {
                 RecordJob::Block(block, tag, mut fields) => {
                     let context = fields
                         .as_mut()
-                        .map(|f| (f.name.as_str(), &mut f.values, f.children, f.root));
+                        .map(|f| (f.name.as_str(), &mut f.values, f.children, f.site));
                     frame.emit_block(block, tag, context).await?;
                     if let Some(f) = fields {
                         return Ok(f.values);
@@ -136,6 +147,15 @@ impl Owner<'_, '_> {
         .map(drop)
     }
 }
+impl Image {
+    // Handlers and forwarded events belong to the call site. The callee may
+    // have been emitted earlier, or another specialization may be active.
+    fn call_event(&self, owner: OwnerId, rank: Option<usize>, event: &str) -> Option<&Payload> {
+        rank.and_then(|r| self.projections.get(&r)?.events.get(event))
+            .or_else(|| self.events.get(&(owner, event.to_owned())))
+    }
+}
+
 type DelayedHandler = (usize, Block, BTreeMap<String, Expr>, usize);
 struct NodeRecord {
     idx: usize,
@@ -275,12 +295,12 @@ impl Owner<'_, '_> {
 
 impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
     async fn block(&mut self, block: Block, tag: Tag, node: Option<NodeContext<'_>>) -> Result<()> {
-        if let Some((name, values, children, root)) = node {
+        if let Some((name, values, children, site)) = node {
             let context = NodeFields {
                 name: name.to_owned(),
                 values: std::mem::take(values),
                 children,
-                root,
+                site,
             };
             *values = self
                 .child(RecordJob::Block(block, tag, Some(Box::new(context))))
@@ -871,12 +891,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 ));
                 Ok(())
             }
-            HirStmt::Control(Control::On(_), block) => {
-                let ctx = node
-                    .as_ref()
-                    .map(|(t, vals, children, _)| (*t, &**vals, *children));
-                self.on(block, ctx).await
-            }
+            HirStmt::Control(Control::On(_), block) => self.on(block, node.as_ref()).await,
             HirStmt::Control(Control::Set, block) => self.set(block),
             HirStmt::Control(Control::Spread(_), fields) => self.skin_spread(fields),
             HirStmt::Declare(Declaration::Event, fields) => self.event(fields),
@@ -886,9 +901,9 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 self.fill(block, node.as_ref().map(|v| v.0)).await
             }
             HirStmt::Slot(id) => self.slot(id).await,
-            HirStmt::Forward(h) => self.forward(h, node.as_ref().map(|v| v.0)).await,
+            HirStmt::Forward(h) => self.forward(h, node.as_ref()).await,
             HirStmt::Control(Control::ExportGroup(_), block) => {
-                self.export_group(block, node.as_ref().map(|v| v.0)).await
+                self.export_group(block, node.as_ref()).await
             }
             HirStmt::Declare(
                 kind @ (Declaration::Let
@@ -959,13 +974,13 @@ impl Owner<'_, '_> {
 }
 
 impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
-    async fn export_group(&mut self, block: Block, tag: Option<&str>) -> Result<()> {
+    async fn export_group(&mut self, block: Block, node: Option<&NodeContext<'_>>) -> Result<()> {
         let b = self.body;
         for s in b.block(block).ok_or(INVALID)? {
             let HirStmt::Forward(h) = *s else {
                 return Err(INVALID);
             };
-            self.forward(h, tag).await?;
+            self.forward(h, node).await?;
         }
         Ok(())
     }
@@ -1038,6 +1053,11 @@ impl Owner<'_, '_> {
                         .iter()
                         .find(|p| p.caps.is_none() && callee.text(p.name) == Some(label))?
                         .ty?;
+                    if let Some(rank) = node.as_ref()?.3.callee_rank {
+                        let annotations = &self.image.projections.get(&rank)?.annotations;
+                        let index = annotations.binary_search_by_key(&ty, |&(h, _)| h).ok()?;
+                        return annotations.get(index).map(|&(_, ty)| ty);
+                    }
                     self.image.annotations.get(&(sym.owner, ty)).copied()
                 })
         } else {
@@ -1046,10 +1066,10 @@ impl Owner<'_, '_> {
         let native = node
             .as_ref()
             .filter(|_| param.is_none())
-            .and_then(|(tag, _, _, root)| {
+            .and_then(|(tag, _, _, site)| {
                 Controller::for_node_tag(tag)
                     .or_else(|| {
-                        if !root {
+                        if !site.root {
                             return None;
                         }
                         Controller::for_tag(self.image.controllers.get(&self.origin)?)
@@ -1555,7 +1575,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             let mut conditional = BTreeMap::new();
             let child_ctx = node
                 .as_ref()
-                .map(|(n, _, children, root)| (*n, &mut conditional, *children, *root));
+                .map(|(n, _, children, site)| (*n, &mut conditional, *children, *site));
             self.block(effects, Tag::WhenBlock, child_ctx).await?;
             self.style.cascade = parent;
             self.inherit_secret_style(node, conditional);
@@ -1600,10 +1620,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             self.locals = env;
             let at = at.checked_add(offset).ok_or(CAP)?;
             let begin = self.records.len();
-            let ctx = node
-                .as_ref()
-                .map(|(t, vals, children, _)| (*t, &**vals, *children));
-            self.on(block, ctx).await?;
+            self.on(block, node.as_ref()).await?;
             let len = self.records.len().checked_sub(begin).ok_or(INVALID)?;
             for (i, rec) in self
                 .records
@@ -1682,6 +1699,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
         let (snap, item, body) = self.resolver.universe.body(origin).ok_or(INVALID)?;
         let base_name = snap.items().name(item).ok_or(INVALID)?;
         let slots = (self.image.next_slot, self.image.next_state);
+        let previous = self.image.active_ranks.get(&origin).copied();
         self.image.activate(origin, rank);
         let caller = self.enter_owner(origin, body);
         self.id = id;
@@ -1694,6 +1712,9 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             std::mem::take(&mut self.records),
         );
         self.resume_owner(caller);
+        if let Some(previous) = previous.filter(|&old| old != rank) {
+            self.image.activate(origin, previous);
+        }
         built?;
         self.image.staged.insert(id, staged);
         self.image.next_slot = slots.0.checked_add(reserved).ok_or(CAP)?;
@@ -1821,7 +1842,10 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                         &record.tag,
                         &mut record.values,
                         Some(n.children),
-                        record.wrapper_root,
+                        NodeSite {
+                            root: record.wrapper_root,
+                            callee_rank: record.variant.map(|(rank, _)| rank),
+                        },
                     )),
                 )
                 .await?;
@@ -1841,7 +1865,10 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                         &record.tag,
                         &mut record.values,
                         Some(n.children),
-                        record.wrapper_root,
+                        NodeSite {
+                            root: record.wrapper_root,
+                            callee_rank: record.variant.map(|(rank, _)| rank),
+                        },
                     )),
                 )
                 .await?;
@@ -2985,33 +3012,49 @@ impl Image {
     }
 }
 
+pub(super) fn local_parts(
+    b: &BodyHir,
+    block: Block,
+) -> Option<(&str, Option<Handle<HirType>>, ExprId)> {
+    let mut ty = None;
+    let mut name = None;
+    let mut value = None;
+    for &s in b.block(block)? {
+        match s {
+            HirStmt::Binder(k) | HirStmt::Label(k) => name = b.text(k),
+            HirStmt::Type(t) => ty = Some(t),
+            HirStmt::Pattern(p) => {
+                if let Some(HirPattern::Bind(sym)) = b.patterns().get(p) {
+                    name = b.text(*sym);
+                }
+            }
+            HirStmt::Expr(e) => value = Some(e),
+            _ => {}
+        }
+    }
+    Some((name?, ty, value?))
+}
+
 impl Owner<'_, '_> {
     fn local(&mut self, kind: Declaration, block: Block) -> Result<()> {
-        let b = self.body;
-        let mut ty = None;
-        let mut name = None;
-        let mut value = None;
-        for &s in b.block(block).ok_or(INVALID)? {
-            match s {
-                HirStmt::Binder(k) | HirStmt::Label(k) => name = b.text(k),
-                HirStmt::Type(t) => ty = self.image.annotations.get(&(self.origin, t)).copied(),
-                HirStmt::Pattern(p) => {
-                    if let Some(HirPattern::Bind(sym)) = b.patterns().get(p) {
-                        name = b.text(*sym)
-                    }
-                }
-                HirStmt::Expr(e) => value = Some(e),
-                _ => {}
-            }
+        if kind == Declaration::Let
+            && self
+                .image
+                .owner_ranks
+                .get(&self.id)
+                .and_then(|rank| self.image.projections.get(rank))
+                .is_some_and(|p| p.omitted_lets.contains(&block))
+        {
+            return Ok(());
         }
-        let name = name.ok_or(INVALID)?;
+        let (name, annotation, value) = local_parts(self.body, block).ok_or(INVALID)?;
+        let ty = annotation.and_then(|t| self.image.annotations.get(&(self.origin, t)).copied());
         let tag = match kind {
             Declaration::Let => Tag::Let,
             Declaration::State => Tag::State,
             Declaration::Output => Tag::Out,
             _ => Tag::Computed,
         };
-        let value = value.ok_or(INVALID)?;
         let (root, v) = if tag == Tag::Let {
             let v = self.expr(value, ty)?;
             let root = self.start(tag, None);
@@ -3237,7 +3280,8 @@ impl Owner<'_, '_> {
 }
 
 impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
-    async fn forward(&mut self, h: Handle<Forward>, tag: Option<&str>) -> Result<()> {
+    async fn forward(&mut self, h: Handle<Forward>, node: Option<&NodeContext<'_>>) -> Result<()> {
+        let tag = node.map(|n| n.0);
         let b = self.body;
         let f = b.forwards().get(h).ok_or(INVALID)?;
         let inner = f.inner.and_then(|n| b.text(n));
@@ -3319,7 +3363,10 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                 let r = self.start(Tag::On, inner);
                 let signature = tag
                     .and_then(|tag| self.resolver.universe.resolve(self.origin.file, tag))
-                    .and_then(|c| self.image.events.get(&(c.owner, inner?.to_owned())))
+                    .and_then(|c| {
+                        self.image
+                            .call_event(c.owner, node.and_then(|n| n.3.callee_rank), inner?)
+                    })
                     .or_else(|| self.image.events.get(&(self.origin, outer?.to_owned())))
                     .cloned()
                     .unwrap_or_default();
@@ -3833,26 +3880,17 @@ impl Owner<'_, '_> {
 
     fn checked_key_expr_ty(&self, e: ExprId) -> Option<u16> {
         let e = sema::unwrap_group(self.body, e);
-        let label = self
-            .image
-            .typed
-            .get(&self.origin)?
-            .expr_type_labels
-            .get(e.index())?
-            .as_deref()?;
-        if label == "null" {
-            return Some(TY_NULL_LITERAL);
-        }
-        let nullable = label.ends_with('?');
-        let base_label = label.trim_end_matches('?');
-        let base_ty = expression::ty(base_label).ok().or_else(|| {
-            let subst_id = self
-                .image
-                .substitutions
-                .get(&self.origin)?
-                .get(base_label)?;
-            self.image.projected.get(subst_id).copied()
-        })?;
+        let typed = self.image.typed.get(&self.origin)?;
+        let id = typed.expr_type(e)?;
+        let nullable = typed.types.is_option(id);
+        let base_ty = match typed.types.get(typed.types.strip_option(id)) {
+            sema::TypeKind::Primitive(p) => p.abi(),
+            sema::TypeKind::TypeParam { name, .. } => {
+                let subst_id = self.image.substitutions.get(&self.origin)?.get(name)?;
+                *self.image.projected.get(subst_id)?
+            }
+            _ => return None,
+        };
         Some(if nullable {
             base_ty | NULLABLE_TYPE_BIT
         } else {
@@ -4098,11 +4136,7 @@ impl Owner<'_, '_> {
 }
 
 impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
-    async fn on(
-        &mut self,
-        block: Block,
-        node: Option<(&str, &BTreeMap<String, u32>, Option<Block>)>,
-    ) -> Result<()> {
+    async fn on(&mut self, block: Block, node: Option<&NodeContext<'_>>) -> Result<()> {
         let b = self.body;
         let name = b
             .block(block)
@@ -4144,7 +4178,9 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             .collect();
 
         let signature: Option<Payload> = if let Some(c) = callee {
-            self.image.events.get(&(c.owner, event.to_owned())).cloned()
+            self.image
+                .call_event(c.owner, node.and_then(|n| n.3.callee_rank), event)
+                .cloned()
         } else if let Some(event) = tag
             .and_then(|tag| self.resolver.universe.control(self.origin.file, tag))
             .and_then(|c| c.events.iter().find(|e| e.key == event))
@@ -4154,13 +4190,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
                     .payload
                     .fields()
                     .into_iter()
-                    .map(|(name, t)| {
-                        Ok((
-                            name.map(str::to_owned),
-                            expression::ty(&t.kind)?
-                                | if t.nullable { NULLABLE_TYPE_BIT } else { 0 },
-                        ))
-                    })
+                    .map(|(name, t)| Ok((name.map(str::to_owned), t.abi().ok_or(INVALID)?)))
                     .collect::<Result<Payload>>()?,
             )
         } else if let Some(controller) = tag
@@ -4168,7 +4198,7 @@ impl<'d, 'a: 'd, 'u> RecordFrame<'_, '_, 'a, 'u, 'd> {
             .or_else(|| self.wrapped_controller())
         {
             let empty = BTreeMap::new();
-            let values = node.map_or(&empty, |n| n.1);
+            let values = node.map_or(&empty, |n| &*n.1);
             let children = node.and_then(|n| n.2);
             self.native_event_signature(controller, event, values, children, &bind_fields)?
         } else {

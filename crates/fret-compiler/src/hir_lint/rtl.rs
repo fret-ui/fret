@@ -47,30 +47,32 @@ fn directional(r: &mut HirResolver<'_>, owner: OwnerId, b: &BodyHir, expr: ExprI
 }
 impl Cascade {
     fn guard(&mut self, b: &BodyHir, e: ExprId, scope: OwnerId) -> Option<u64> {
-        let atom = match *b.exprs().get(sema::unwrap_group(b, e))? {
-            HirExpr::DotMember { name, .. } => match b.text(name)? {
-                "rtl" => return Some(RTL),
-                n => format!(".{n}"),
-            },
-            HirExpr::Ident(n) => format!("{scope:?}:{}", b.text(n)?),
-            HirExpr::Literal(Literal::Bool(v)) => return Some(if v { u64::MAX } else { 0 }),
-            HirExpr::Unary {
-                op: UnaryOp::Not,
-                expr,
-            } => return Some(!self.guard(b, expr, scope)?),
-            HirExpr::Binary { op, lhs, rhs } => {
-                let l = self.guard(b, lhs, scope)?;
-                let r = self.guard(b, rhs, scope)?;
-                return match op {
-                    BinaryOp::And => Some(l & r),
-                    BinaryOp::Or => Some(l | r),
-                    _ => None,
-                };
-            }
-            _ => return None,
-        };
-        let next = self.axes.len() + 1;
-        AXES.get(*self.axes.entry(atom).or_insert(next)).copied()
+        crate::hir::worklist::run(self, e, async |mut frame, e| {
+            let atom = match *b.exprs().get(sema::unwrap_group(b, e))? {
+                HirExpr::DotMember { name, .. } => match b.text(name)? {
+                    "rtl" => return Some(RTL),
+                    n => format!(".{n}"),
+                },
+                HirExpr::Ident(n) => format!("{scope:?}:{}", b.text(n)?),
+                HirExpr::Literal(Literal::Bool(v)) => return Some(if v { u64::MAX } else { 0 }),
+                HirExpr::Unary {
+                    op: UnaryOp::Not,
+                    expr,
+                } => return Some(!frame.child(expr).await?),
+                HirExpr::Binary { op, lhs, rhs } => {
+                    let l = frame.child(lhs).await?;
+                    let r = frame.child(rhs).await?;
+                    return match op {
+                        BinaryOp::And => Some(l & r),
+                        BinaryOp::Or => Some(l | r),
+                        _ => None,
+                    };
+                }
+                _ => return None,
+            };
+            let next = frame.axes.len() + 1;
+            AXES.get(*frame.axes.entry(atom).or_insert(next)).copied()
+        })
     }
     fn read(
         &mut self,

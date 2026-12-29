@@ -47,13 +47,16 @@ struct Layout {
     depth: u16,
     pruned_ifs: HashMap<Block, bool>,
     annotations: Vec<(Handle<HirType>, u16)>,
+    layouts: Vec<(ExprId, u16)>,
+    omitted_lets: std::collections::HashSet<Block>,
+    subst: sema::types::TypeSubst,
     calls: BTreeMap<Handle<HirNode>, usize>,
     caller: Option<(usize, NodeId)>,
     reserved: u16,
     events: BTreeMap<String, Payload>,
     outputs: BTreeMap<String, BTreeMap<String, (u16, u16)>>,
 }
-type NativeInputs = BTreeMap<String, String>;
+type NativeInputs = BTreeMap<String, (Option<sema::TypeId>, String)>;
 
 const INVALID: LoadError = LoadError::InvalidHeaderOrDigest;
 const CAP: LoadError = LoadError::QuotaExceededFailClosed;
@@ -136,6 +139,7 @@ struct Image {
     layouts: BTreeMap<(OwnerId, ExprId), u16>,
     instances: BTreeMap<InstanceKey, usize>,
     projections: BTreeMap<usize, Layout>,
+    active_ranks: BTreeMap<OwnerId, usize>,
     rank_ids: BTreeMap<usize, u16>,
     owner_ranks: BTreeMap<u16, usize>,
     next_rank: usize,
@@ -301,6 +305,40 @@ pub(crate) fn encode(
         .collect();
     if !diagnostics.is_empty() {
         return Err(QueryError::PackageLoad(diagnostics));
+    }
+    // Diagnostics normally carry the failure. Fail closed if a cached semantic
+    // projection retained poison without its originating diagnostic.
+    let poison = sema::TypeId::ERROR;
+    if i.typed
+        .values()
+        .any(|body| body.types.contains_error() || body.expr_types.contains(&Some(poison)))
+        || i.tables.values().any(|table| {
+            table.types.contains_error()
+                || table.consts.values().any(|c| c.ty == poison)
+                || table
+                    .tokens
+                    .values()
+                    .flat_map(|s| s.slots.values())
+                    .any(|s| s.ty == poison)
+        })
+        || i.contracts
+            .values()
+            .filter_map(|c| c.payloads.as_ref())
+            .any(|p| {
+                p.types.contains_error()
+                    || p.fields
+                        .events
+                        .values()
+                        .flatten()
+                        .any(|(_, ty)| *ty == poison)
+                    || p.fields
+                        .slots
+                        .values()
+                        .flatten()
+                        .any(|(_, ty)| *ty == poison)
+            })
+    {
+        return Err(QueryError::InconsistentValue);
     }
     if i.specs
         .get(&pkg)
@@ -1612,4 +1650,60 @@ fn encode_rejects_failed_sema_before_building_an_image() {
         matches!(encode(PackageId::new(1),&inputs,&ThemeSkinLut::default()),
         Err(QueryError::PackageLoad(errors)) if errors == [diagnostic])
     );
+    inputs.typed.insert(
+        owner,
+        std::sync::Arc::new(sema::TypedBody {
+            expr_types: vec![Some(sema::TypeId::ERROR)],
+            ..Default::default()
+        }),
+    );
+    assert!(matches!(
+        encode(PackageId::new(1), &inputs, &ThemeSkinLut::default()),
+        Err(QueryError::InconsistentValue)
+    ));
+    inputs.typed.clear();
+    let mut table = sema::ModuleItemTable::default();
+    table.consts.insert(
+        owner,
+        sema::ConstSummary {
+            ty: sema::TypeId::ERROR,
+            ..Default::default()
+        },
+    );
+    inputs.tables.insert(owner.file, std::sync::Arc::new(table));
+    assert!(matches!(
+        encode(PackageId::new(1), &inputs, &ThemeSkinLut::default()),
+        Err(QueryError::InconsistentValue)
+    ));
+}
+
+#[test]
+fn encode_rejects_imported_nominal_poison_without_diagnostics() {
+    let package = PackageId::new(1);
+    let owner = OwnerId::new(
+        crate::query::FileId::new(1),
+        LocalDefId {
+            kind: ItemKind::Enum,
+            canonical_name: 1,
+            disambiguator: 0,
+        },
+    );
+    let mut arena = sema::TypeArena::new();
+    let (id, _) = arena.begin_nominal(
+        sema::NominalOrigin::new(owner, package),
+        vec![],
+        sema::types::NominalKind::Enum,
+        "Bad".into(),
+    );
+    arena.finish_nominal(id, vec![("A".into(), Some(sema::TypeId::ERROR))]);
+    assert!(arena.contains_error());
+    let mut table = sema::ModuleItemTable::default();
+    table.types.import(&arena, id, &Default::default());
+    assert!(table.types.contains_error());
+    let mut inputs = Inputs::default();
+    inputs.tables.insert(owner.file, std::sync::Arc::new(table));
+    assert!(matches!(
+        encode(package, &inputs, &ThemeSkinLut::default()),
+        Err(QueryError::InconsistentValue)
+    ));
 }

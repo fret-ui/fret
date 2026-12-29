@@ -144,88 +144,90 @@ impl<'a> Styles<'a> {
             .any(|(k, m)| k.starts_with('.') && (g & m == 0 || g & !m == 0))
     }
     fn guard(&mut self, b: &BodyHir, e: ExprId, env: &Bindings) -> u64 {
-        let e = sema::unwrap_group(b, e);
-        let mut negate = false;
-        let key = match b.exprs().get(e) {
-            Some(&HirExpr::Unary {
-                op: UnaryOp::Not,
-                expr,
-            }) => return !self.guard(b, expr, env),
-            Some(&HirExpr::Binary {
-                op: BinaryOp::And,
-                lhs,
-                rhs,
-            }) => return self.guard(b, lhs, env) & self.guard(b, rhs, env),
-            Some(&HirExpr::Binary {
-                op: BinaryOp::Or,
-                lhs,
-                rhs,
-            }) => return self.guard(b, lhs, env) | self.guard(b, rhs, env),
-            Some(&HirExpr::Binary {
-                op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
-                lhs,
-                rhs,
-            }) => {
-                negate = op == BinaryOp::NotEqual;
-                if let (Some(a), Some(z)) = (discrete(b, lhs, env), discrete(b, rhs, env))
-                    && (a.starts_with('.') || matches!(a.as_str(), "true" | "false"))
-                {
-                    return if (a == z) == (op == BinaryOp::Equal) {
-                        ALL
-                    } else {
-                        0
-                    };
+        crate::hir::worklist::run::<_, _, u64>(self, e, async |mut frame, e| {
+            let e = sema::unwrap_group(b, e);
+            let mut negate = false;
+            let key = match b.exprs().get(e) {
+                Some(&HirExpr::Unary {
+                    op: UnaryOp::Not,
+                    expr,
+                }) => return !frame.child(expr).await,
+                Some(&HirExpr::Binary {
+                    op: BinaryOp::And,
+                    lhs,
+                    rhs,
+                }) => return frame.child(lhs).await & frame.child(rhs).await,
+                Some(&HirExpr::Binary {
+                    op: BinaryOp::Or,
+                    lhs,
+                    rhs,
+                }) => return frame.child(lhs).await | frame.child(rhs).await,
+                Some(&HirExpr::Binary {
+                    op: op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                    lhs,
+                    rhs,
+                }) => {
+                    negate = op == BinaryOp::NotEqual;
+                    if let (Some(a), Some(z)) = (discrete(b, lhs, env), discrete(b, rhs, env))
+                        && (a.starts_with('.') || matches!(a.as_str(), "true" | "false"))
+                    {
+                        return if (a == z) == (op == BinaryOp::Equal) {
+                            ALL
+                        } else {
+                            0
+                        };
+                    }
+                    format!(
+                        "{:?}={:?}",
+                        sema::body_path_string(b, lhs),
+                        discrete(b, rhs, env)
+                    )
                 }
-                format!(
-                    "{:?}={:?}",
-                    sema::body_path_string(b, lhs),
-                    discrete(b, rhs, env)
-                )
+                Some(&HirExpr::Binary {
+                    op:
+                        op @ (BinaryOp::Less
+                        | BinaryOp::LessEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterEqual),
+                    lhs,
+                    rhs,
+                }) => {
+                    let side = |x| {
+                        discrete(b, x, env)
+                            .or_else(|| sema::body_path_string(b, x))
+                            .or_else(|| match *b.exprs().get(sema::unwrap_group(b, x))? {
+                                HirExpr::Literal(
+                                    Literal::Color(k)
+                                    | Literal::Length(k)
+                                    | Literal::Int(k)
+                                    | Literal::Float(k)
+                                    | Literal::Str(k),
+                                ) => b.text(k).map(str::to_owned),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| format!("?{}", x.index()))
+                    };
+                    format!("{op:?}({},{})", side(lhs), side(rhs))
+                }
+                Some(&HirExpr::TokenRef(s, _))
+                    if s.get(b.names())
+                        .and_then(|s| s.last())
+                        .and_then(|k| b.text(*k))
+                        == Some("prefers_high_contrast") =>
+                {
+                    ".high_contrast".into()
+                }
+                _ => discrete(b, e, env)
+                    .or_else(|| sema::body_path_string(b, e))
+                    .unwrap_or_else(|| format!("?{}", e.index())),
+            };
+            match key.as_str() {
+                "true" => return ALL,
+                "false" => return 0,
+                _ => {}
             }
-            Some(&HirExpr::Binary {
-                op:
-                    op @ (BinaryOp::Less
-                    | BinaryOp::LessEqual
-                    | BinaryOp::Greater
-                    | BinaryOp::GreaterEqual),
-                lhs,
-                rhs,
-            }) => {
-                let side = |x| {
-                    discrete(b, x, env)
-                        .or_else(|| sema::body_path_string(b, x))
-                        .or_else(|| match *b.exprs().get(sema::unwrap_group(b, x))? {
-                            HirExpr::Literal(
-                                Literal::Color(k)
-                                | Literal::Length(k)
-                                | Literal::Int(k)
-                                | Literal::Float(k)
-                                | Literal::Str(k),
-                            ) => b.text(k).map(str::to_owned),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| format!("?{}", x.index()))
-                };
-                format!("{op:?}({},{})", side(lhs), side(rhs))
-            }
-            Some(&HirExpr::TokenRef(s, _))
-                if s.get(b.names())
-                    .and_then(|s| s.last())
-                    .and_then(|k| b.text(*k))
-                    == Some("prefers_high_contrast") =>
-            {
-                ".high_contrast".into()
-            }
-            _ => discrete(b, e, env)
-                .or_else(|| sema::body_path_string(b, e))
-                .unwrap_or_else(|| format!("?{}", e.index())),
-        };
-        match key.as_str() {
-            "true" => return ALL,
-            "false" => return 0,
-            _ => {}
-        }
-        self.axis_mask(key, negate)
+            frame.axis_mask(key, negate)
+        })
     }
     fn axis_mask(&mut self, key: String, negate: bool) -> u64 {
         let n = self.axes.len();
@@ -638,13 +640,16 @@ fn pattern(b: &BodyHir, p: Handle<HirPattern>, input: ExprId, env: &Bindings) ->
                 _ => None,
             })
     };
-    match *b.patterns().get(p)? {
+    crate::hir::worklist::run(&mut (), (p, input), async |mut frame, (p, input)| match *b
+        .patterns()
+        .get(p)?
+    {
         HirPattern::Bind(_) => Some(true),
         HirPattern::Variant(e, _, _) => Some(discrete(b, input, env)? == discrete(b, e, env)?),
         HirPattern::Literal(Literal::Bool(v), _) => Some(discrete(b, input, env)? == v.to_string()),
         HirPattern::Alternative(a) => {
             for p in pats(a) {
-                if pattern(b, p, input, env)? {
+                if frame.child((p, input)).await? {
                     return Some(true);
                 }
             }
@@ -656,12 +661,12 @@ fn pattern(b: &BodyHir, p: Handle<HirPattern>, input: ExprId, env: &Bindings) ->
             };
             for (p, arg) in pats(a).zip(args.get(b.args())?) {
                 let HirArg::Value(e) = *arg else { return None };
-                if !pattern(b, p, e, env)? {
+                if !frame.child((p, e)).await? {
                     return Some(false);
                 }
             }
             Some(true)
         }
         _ => None,
-    }
+    })
 }

@@ -32,7 +32,7 @@ use crate::{
     model::{
         Taint,
         expr::{branch, constant, length_bits, scalar, text},
-        types::{Ty, Types, base, builtin, nullable},
+        types::{Ty, Types, base, nullable},
     },
     query::{FileId, Inputs, PackageId, QueryDb},
     sema::{
@@ -465,7 +465,7 @@ impl<'a> Builder<'a> {
             }
             let kind = frame.resolver.types.get(id).clone();
             let ty = match kind {
-                TypeKind::Primitive(p) => primitive_ty(p.label())?,
+                TypeKind::Primitive(p) => p.abi(),
                 TypeKind::TypeParam { name, .. } => *generic_tys.get(&name)?,
                 TypeKind::Option(inner) => nullable(frame.child((inner, depth + 1)).await?),
                 TypeKind::KeyedTable(key, value) => {
@@ -548,7 +548,7 @@ impl<'a> Builder<'a> {
                     frame.types.define_nominal(ty, members, units).ok()?;
                     ty
                 }
-                TypeKind::Unknown => return None,
+                TypeKind::Error | TypeKind::Unknown => return None,
             };
             frame.projected.insert(projection, ty);
             Some(ty)
@@ -611,239 +611,17 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn resolve_label_ty(
+    fn project_imported(
         &mut self,
-        file: FileId,
-        label: &str,
-        sema_subst: &sema::types::TypeSubst,
+        arena: &sema::TypeArena,
+        id: TypeId,
         generic_tys: &BTreeMap<String, Ty>,
-        depth: u8,
     ) -> Option<(Ty, bool)> {
-        let label = label.trim();
-        if depth >= 32 || label.is_empty() {
-            return None;
-        }
-        if let Some(inner) = label.strip_suffix('?') {
-            let (ty, np) =
-                self.resolve_label_ty(file, inner, sema_subst, generic_tys, depth + 1)?;
-            return Some((nullable(ty), np));
-        }
-        if label == "NonPercentLength" {
-            return Some((TY_LENGTH_ID, true));
-        }
-        if let Some(&ty) = generic_tys.get(label) {
-            return Some((ty, false));
-        }
-        if let Some(ty) = primitive_ty(label) {
-            return Some((ty, false));
-        }
-        if let Some(inner) = label.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            let mut elems = Vec::new();
-            for part in split_top_level_label(inner, ',') {
-                let (t, _) =
-                    self.resolve_label_ty(file, part, sema_subst, generic_tys, depth + 1)?;
-                elems.push(t);
-            }
-            return Some((self.types.tuple(elems).ok()?, false));
-        }
-        if let Some(inner) = label.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            let mut fields = Vec::new();
-            for entry in split_top_level_label(inner, ',') {
-                let (k, v) = entry.split_once(':')?;
-                let (t, _) =
-                    self.resolve_label_ty(file, v.trim(), sema_subst, generic_tys, depth + 1)?;
-                fields.push((k.trim().to_owned(), t));
-            }
-            fields.sort_by(|a, b| a.0.cmp(&b.0));
-            return Some((
-                self.types.anonymous(NominalTypeKind::Struct, fields).ok()?,
-                false,
-            ));
-        }
-        if let Some(open) = label.find('<')
-            && label.ends_with('>')
-        {
-            let head = label[..open].trim();
-            let inner = &label[open + 1..label.len() - 1];
-            match head {
-                "List" => {
-                    let (elem, _) =
-                        self.resolve_label_ty(file, inner, sema_subst, generic_tys, depth + 1)?;
-                    return Some((self.types.list(elem).ok()?, false));
-                }
-                "Secret" => {
-                    let (elem, _) =
-                        self.resolve_label_ty(file, inner, sema_subst, generic_tys, depth + 1)?;
-                    return Some((self.types.secret(elem).ok()?, false));
-                }
-                "KeyedTable" => {
-                    let parts = split_top_level_label(inner, ',');
-                    let [k, v] = parts.as_slice() else {
-                        return None;
-                    };
-                    let (k, _) =
-                        self.resolve_label_ty(file, k, sema_subst, generic_tys, depth + 1)?;
-                    let (v, _) =
-                        self.resolve_label_ty(file, v, sema_subst, generic_tys, depth + 1)?;
-                    return Some((self.types.keyed_table(k, v).ok()?, false));
-                }
-                "VirtualAdapter" => {
-                    let (elem, _) =
-                        self.resolve_label_ty(file, inner, sema_subst, generic_tys, depth + 1)?;
-                    return Some((self.types.virtual_adapter(elem).ok()?, false));
-                }
-                _ => {
-                    let mut sema_args = Vec::new();
-                    for part in split_top_level_label(inner, ',') {
-                        let tid = self.resolve_label_sema_ty(file, part, sema_subst, depth + 1)?;
-                        sema_args.push(tid);
-                    }
-                    let tid = self
-                        .resolver
-                        .resolve_named_type(file, head, &sema_args, sema_subst)
-                        .ok()
-                        .or_else(|| self.resolve_nominal_fallback(file, head, &sema_args))?;
-                    let ty = self.project_sema_type(tid, generic_tys, 0)?;
-                    return Some((ty, false));
-                }
-            }
-        }
-        let tid = self
-            .resolver
-            .resolve_named_type(file, label, &[], sema_subst)
-            .ok()
-            .or_else(|| self.resolve_nominal_fallback(file, label, &[]))?;
+        let tid = self.resolver.types.import(arena, id, &BTreeMap::new());
         let ty = self.project_sema_type(tid, generic_tys, 0)?;
-        Some((ty, false))
-    }
-
-    fn resolve_label_sema_ty(
-        &mut self,
-        file: FileId,
-        label: &str,
-        sema_subst: &sema::types::TypeSubst,
-        depth: u8,
-    ) -> Option<TypeId> {
-        let label = label.trim();
-        if depth >= 32 || label.is_empty() {
-            return None;
-        }
-        if let Some(inner) = label.strip_suffix('?') {
-            let t = self.resolve_label_sema_ty(file, inner, sema_subst, depth + 1)?;
-            return Some(self.resolver.types.option(t));
-        }
-        if let Some(&tid) = sema_subst.get(label) {
-            return Some(tid);
-        }
-        if let Some(inner) = label.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
-            let elements = split_top_level_label(inner, ',')
-                .into_iter()
-                .map(|part| self.resolve_label_sema_ty(file, part, sema_subst, depth + 1))
-                .collect::<Option<Vec<_>>>()?;
-            return Some(self.resolver.types.tuple(elements));
-        }
-        if let Some(inner) = label.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-            let mut fields = Vec::new();
-            for entry in split_top_level_label(inner, ',') {
-                let (name, value) = entry.split_once(':')?;
-                fields.push((
-                    name.trim().to_owned(),
-                    self.resolve_label_sema_ty(file, value, sema_subst, depth + 1)?,
-                ));
-            }
-            fields.sort_by(|a, b| a.0.cmp(&b.0));
-            return Some(self.resolver.types.record(fields));
-        }
-        if let Some(open) = label.find('<')
-            && label.ends_with('>')
-        {
-            let head = label[..open].trim();
-            let inner = &label[open + 1..label.len() - 1];
-            match head {
-                "List" => {
-                    let t = self.resolve_label_sema_ty(file, inner, sema_subst, depth + 1)?;
-                    return Some(self.resolver.types.list(t));
-                }
-                "Secret" => {
-                    let t = self.resolve_label_sema_ty(file, inner, sema_subst, depth + 1)?;
-                    return self.resolver.types.secret(t).ok();
-                }
-                "KeyedTable" => {
-                    let parts = split_top_level_label(inner, ',');
-                    let [k, v] = parts.as_slice() else {
-                        return None;
-                    };
-                    let k = self.resolve_label_sema_ty(file, k, sema_subst, depth + 1)?;
-                    let v = self.resolve_label_sema_ty(file, v, sema_subst, depth + 1)?;
-                    return self.resolver.types.keyed_table(k, v).ok();
-                }
-                "VirtualAdapter" => {
-                    let t = self.resolve_label_sema_ty(file, inner, sema_subst, depth + 1)?;
-                    return Some(self.resolver.types.virtual_adapter(t));
-                }
-                _ => {
-                    let mut args = Vec::new();
-                    for part in split_top_level_label(inner, ',') {
-                        args.push(self.resolve_label_sema_ty(file, part, sema_subst, depth + 1)?);
-                    }
-                    return self
-                        .resolver
-                        .resolve_named_type(file, head, &args, sema_subst)
-                        .ok()
-                        .or_else(|| self.resolve_nominal_fallback(file, head, &args));
-                }
-            }
-        }
-        self.resolver
-            .resolve_named_type(file, label, &[], sema_subst)
-            .ok()
-            .or_else(|| self.resolve_nominal_fallback(file, label, &[]))
-    }
-
-    fn resolve_nominal_fallback(
-        &mut self,
-        file: FileId,
-        name: &str,
-        args: &[TypeId],
-    ) -> Option<TypeId> {
-        let pkg_id = self.inputs.scopes.get(&file).map(|sc| sc.package);
-        let mut fallback: Option<(OwnerId, ItemKind, PackageId)> = None;
-        let mut same_pkg: Option<(OwnerId, ItemKind, PackageId)> = None;
-        for (&f, table) in &self.inputs.tables {
-            let Some(f_pkg) = self.inputs.scopes.get(&f).map(|sc| sc.package) else {
-                continue;
-            };
-            let found = table
-                .structs
-                .iter()
-                .find(|(_, s)| s.name == name)
-                .map(|(&o, _)| (o, ItemKind::Struct))
-                .or_else(|| {
-                    table
-                        .enums
-                        .iter()
-                        .find(|(_, e)| e.name == name)
-                        .map(|(&o, _)| (o, ItemKind::Enum))
-                });
-            if let Some((owner, kind)) = found {
-                if Some(f_pkg) == pkg_id {
-                    same_pkg = Some((owner, kind, f_pkg));
-                    break;
-                }
-                if fallback.is_none() {
-                    fallback = Some((owner, kind, f_pkg));
-                }
-            }
-        }
-        let (owner, kind, package) = same_pkg.or(fallback)?;
-        let sym = ResolvedSymbol {
-            owner,
-            kind,
-            package,
-            name: name.to_owned(),
-            bus_member: None,
-        };
-        self.resolver.resolve_nominal_decl(&sym, args).ok()
+        let np = arena.as_primitive(arena.strip_option(id))
+            == Some(sema::types::PrimitiveType::NonPercentLength);
+        Some((ty, np))
     }
 
     fn build_model(&mut self) -> PublicInterfaceModel {
@@ -1303,16 +1081,18 @@ impl<'a> Builder<'a> {
 
         // Include forwarded (`export on`) events from the component contract.
         if let Some(contract) = contract {
-            for (ename, efields) in &contract.events {
+            for ename in contract.events.keys() {
                 if event_fields_ty.contains_key(ename) {
                     continue;
                 }
                 let mut resolved = Vec::new();
-                for f in efields {
-                    if let Some((ty, _)) =
-                        self.resolve_label_ty(owner.file, &f.ty_label, &sema_subst, &generic_tys, 0)
-                    {
-                        resolved.push((f.name.clone(), ty));
+                if let Some(p) = &contract.payloads
+                    && let Some(fields) = p.fields.events.get(ename)
+                {
+                    for (name, id) in fields {
+                        if let Some((ty, _)) = self.project_imported(&p.types, *id, &generic_tys) {
+                            resolved.push((name.clone(), ty));
+                        }
                     }
                 }
                 port_order.push((ename.clone(), EntryPortKind::Event));
@@ -1428,17 +1208,16 @@ impl<'a> Builder<'a> {
         if let Some(contract) = contract {
             for (slot_name, slot_summary) in &contract.slots {
                 let mut slot = slot_summary.to_slot_contract();
-                for field in &mut slot.fields {
-                    if field.ty != "<unresolved>"
-                        && let Some((ty, np)) = self.resolve_label_ty(
-                            owner.file,
-                            &field.ty,
-                            &sema_subst,
-                            &generic_tys,
-                            0,
-                        )
-                    {
-                        field.ty = self.label(ty, np, api);
+                if let Some(p) = &contract.payloads
+                    && let Some(fields) = p.fields.slots.get(slot_name)
+                {
+                    for field in &mut slot.fields {
+                        if let Some((_, id)) = fields.iter().find(|(name, _)| *name == field.name)
+                            && let Some((ty, np)) =
+                                self.project_imported(&p.types, *id, &generic_tys)
+                        {
+                            field.ty = self.label(ty, np, api);
+                        }
                     }
                 }
                 slots.insert(slot_name.clone(), slot);
@@ -1601,19 +1380,21 @@ impl<'a> Builder<'a> {
                         self.resolve_hir_ty(owner, body, ty_h, &sema_subst, &generic_tys)?;
                     self.label(ty, np, api)
                 } else {
-                    let label = self
-                        .inputs
-                        .tables
-                        .get(&owner.file)
-                        .and_then(|t| t.consts.get(&owner))
-                        .map(|c| c.ty_label.as_str())
-                        .unwrap_or("Unknown");
-                    if let Some((ty, np)) =
-                        self.resolve_label_ty(owner.file, label, &sema_subst, &generic_tys, 0)
+                    let typed = self.inputs.typed.get(&owner);
+                    let inferred = body
+                        .block(body.root().fields)?
+                        .iter()
+                        .find_map(|s| match *s {
+                            HirStmt::Expr(e) => typed?.expr_type(e),
+                            _ => None,
+                        });
+                    if let Some((ty, np)) = typed
+                        .zip(inferred)
+                        .and_then(|(t, id)| self.project_imported(&t.types, id, &generic_tys))
                     {
                         self.label(ty, np, api)
                     } else {
-                        label.to_owned()
+                        "Unknown".to_owned()
                     }
                 };
                 LibrarySymbol::Constant { ty: ty_label }
@@ -1738,21 +1519,12 @@ impl<'a> Builder<'a> {
                 }
             }
             ItemKind::Tokens => {
-                let schema = self.inputs.tables.get(&owner.file)?.tokens.get(&owner)?;
+                let table = self.inputs.tables.get(&owner.file)?;
+                let schema = table.tokens.get(&owner)?;
                 let mut fields = BTreeMap::new();
                 for (path, slot) in &schema.slots {
-                    let ty_label = if let Some((ty, _)) = self.resolve_label_ty(
-                        owner.file,
-                        &slot.ty_label,
-                        &sema_subst,
-                        &generic_tys,
-                        0,
-                    ) {
-                        self.label(ty, false, api)
-                    } else {
-                        slot.ty_label.clone()
-                    };
-                    fields.insert(path.clone(), ty_label);
+                    let (ty, np) = self.project_imported(&table.types, slot.ty, &generic_tys)?;
+                    fields.insert(path.clone(), self.label(ty, np, api));
                 }
                 LibrarySymbol::Tokens { fields }
             }
@@ -2772,10 +2544,8 @@ impl<'a> Builder<'a> {
             .tokens
             .get(&sym.owner)?;
         let slot = schema.slots.get(&key)?;
-        let empty_sema = BTreeMap::new();
-        let empty_tys = BTreeMap::new();
-        let (slot_ty, _) =
-            self.resolve_label_ty(sym.owner.file, &slot.ty_label, &empty_sema, &empty_tys, 0)?;
+        let table = self.inputs.tables.get(&sym.owner.file)?;
+        let (slot_ty, _) = self.project_imported(&table.types, slot.ty, &BTreeMap::new())?;
         let idx = u16::try_from(self.symbolic_tokens.len()).ok()?;
         self.symbolic_tokens
             .push((sym.owner, schema.name.clone(), key));
@@ -3956,21 +3726,6 @@ fn hash_text(hash: &mut Blake3Hasher, text: &str) {
     hash.update(text.as_bytes());
 }
 
-fn primitive_ty(label: &str) -> Option<Ty> {
-    if let Some(ty) = builtin(label) {
-        return Some(ty);
-    }
-    match label {
-        "AssetRef<Icon>" => Some(TY_ASSET_ICON_ID),
-        "AssetRef<Image>" => Some(TY_ASSET_IMAGE_ID),
-        "AssetRef<Cue>" => Some(TY_ASSET_CUE_ID),
-        "AssetRef<Font>" => Some(TY_ASSET_FONT_ID),
-        "AssetRef<Cursor>" => Some(TY_ASSET_CURSOR_ID),
-        "null" => Some(TY_NULL_LITERAL),
-        _ => None,
-    }
-}
-
 fn binary_op_info(op: BinaryOp, left_ty: Ty) -> Option<(u8, u16, Ty)> {
     use crate::emit::dag::*;
     use fret_loader::{OP_EQ_NE_CMP, OP_PURE_ARITH};
@@ -4007,28 +3762,6 @@ fn as_size_expr(value: Expr) -> Expr {
     } else {
         value
     }
-}
-
-fn split_top_level_label(s: &str, sep: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    for (idx, ch) in s.char_indices() {
-        match ch {
-            '<' | '(' | '{' => depth += 1,
-            '>' | ')' | '}' => depth = depth.saturating_sub(1),
-            c if c == sep && depth == 0 => {
-                parts.push(s[start..idx].trim());
-                start = idx + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    let tail = s[start..].trim();
-    if !tail.is_empty() {
-        parts.push(tail);
-    }
-    parts
 }
 
 fn decl_kind_label(kind: ItemKind) -> &'static str {
@@ -4261,27 +3994,28 @@ fn keyed_table_projects_nested_public_labels() {
     );
     fs.insert_text("app/main.fret", "@fret(1)\nexport component Main() { row }");
     let (inputs, root) = QueryDb::editor_inputs(&fs, "app").unwrap();
-    let file = *inputs.paths.keys().next().unwrap();
     let universe = inputs.universe();
     let mut builder = Builder::new(&inputs, root, HirResolver::new(&universe));
-    let subst = BTreeMap::new();
-    for label in [
-        "KeyedTable<RowKey, (Int, String)>",
-        "KeyedTable<RowKey, { x: Int }>",
-    ] {
-        let direct = builder
-            .resolve_label_ty(file, label, &subst, &BTreeMap::new(), 0)
+    let mut arena = sema::TypeArena::new();
+    use sema::types::PrimitiveType as P;
+    let key = arena.primitive(P::U64);
+    let int = arena.primitive(P::Int);
+    let string = arena.primitive(P::String);
+    let tuple = arena.tuple(vec![int, string]);
+    let record = arena.record(vec![("x".into(), int)]);
+    let mut projected = Vec::new();
+    for value in [tuple, record] {
+        let table = arena.keyed_table(key, value).unwrap();
+        let (ty, _) = builder
+            .project_imported(&arena, table, &BTreeMap::new())
             .unwrap();
-        let ty = builder
-            .resolve_label_sema_ty(file, label, &subst, 0)
-            .unwrap();
-        assert!(matches!(
-            builder.resolver.types.get(ty),
-            TypeKind::KeyedTable(..)
-        ));
-        assert_eq!(
-            builder.project_sema_type(ty, &BTreeMap::new(), 0),
-            Some(direct.0)
-        );
+        projected.push(builder.types.type_label(ty));
     }
+    assert_eq!(
+        projected,
+        [
+            "KeyedTable<u64, (Int, String)>",
+            "KeyedTable<u64, {x: Int}>"
+        ]
+    );
 }

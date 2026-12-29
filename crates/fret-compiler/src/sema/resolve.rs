@@ -508,6 +508,7 @@ pub struct TypeAliasSummary {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ConstSummary {
+    pub(crate) ty: TypeId,
     /// Owning declaration identity.
     pub owner: Option<OwnerId>,
     /// Constant name.
@@ -562,6 +563,7 @@ pub struct FnSummary {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TokenSlotSummary {
+    pub(crate) ty: TypeId,
     /// Dot-prefixed token path (e.g. `.surface.base`).
     pub path: String,
     /// Resolved type label.
@@ -673,6 +675,7 @@ impl BusMemberSummary {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ModuleItemTable {
+    pub(crate) types: TypeArena,
     /// Owning file identity.
     pub file: FileId,
     /// Owning package identity.
@@ -999,7 +1002,10 @@ impl<'a> HirResolver<'a> {
         ) {
             let resolver = ctx.resolver;
             let body = ctx.body;
-            if depth >= 32 || resolver.types.is_null(value) || resolver.types.is_unknown(value) {
+            if depth >= 32
+                || resolver.types.is_null(value)
+                || resolver.types.is_indeterminate(value)
+            {
                 return;
             }
             let Some(ty) = body.types().get(hir_ty) else {
@@ -1285,7 +1291,7 @@ impl<'a> HirResolver<'a> {
                         let (_, body, _) = scope()?;
                         let ty = *body.types().get(id).ok_or(TypeError::Unknown)?;
                         match ty {
-                            HirType::Error => values.push(self.types.unknown()),
+                            HirType::Error => values.push(TypeId::ERROR),
                             HirType::Group(block, nullable)
                             | HirType::Tuple(block, nullable)
                             | HirType::Named {
@@ -1367,14 +1373,27 @@ impl<'a> HirResolver<'a> {
                     }
                     Named(name, start) => {
                         let (owner, _, subst) = scope()?;
-                        match self.lookup_type(owner.file, &name, &values[start..], subst)? {
-                            NameResolution::Ready(id) => {
+                        match self.lookup_type(owner.file, &name, &values[start..], subst) {
+                            Ok(NameResolution::Ready(id)) => {
                                 values.truncate(start);
                                 values.push(id);
                             }
-                            NameResolution::Decl(sym) => {
+                            Ok(NameResolution::Decl(sym)) => {
                                 tasks.push(Decl(Box::new(sym), values.split_off(start)))
                             }
+                            // The declaration checks each member at its own source span.
+                            // Keep the other members available when expanding a use site.
+                            Err(TypeError::Unknown)
+                                if !scopes.is_empty()
+                                    && matches!(
+                                        owner.local.kind,
+                                        ItemKind::Struct | ItemKind::Enum
+                                    ) =>
+                            {
+                                values.truncate(start);
+                                values.push(TypeId::ERROR);
+                            }
+                            Err(err) => return Err(err),
                         }
                     }
                     Decl(sym, args) => {
@@ -2824,6 +2843,16 @@ impl<'a> HirResolver<'a> {
                 );
             }
         }
+        // Keep the declaration projection independent of private expression temporaries.
+        let subst = TypeSubst::new();
+        for ty in table.consts.values_mut().map(|c| &mut c.ty).chain(
+            table
+                .tokens
+                .values_mut()
+                .flat_map(|s| s.slots.values_mut().map(|slot| &mut slot.ty)),
+        ) {
+            *ty = table.types.import(&self.types, *ty, &subst);
+        }
         table.diagnostics = std::mem::take(&mut self.diagnostics);
         table
     }
@@ -2839,7 +2868,7 @@ impl<'a> HirResolver<'a> {
             Ok(ty) => ty,
             Err(err) => {
                 self.error_at(owner, ty_id, err.code(), err.message());
-                self.types.unknown()
+                TypeId::ERROR
             }
         }
     }
@@ -2994,6 +3023,7 @@ impl<'a> HirResolver<'a> {
             .unwrap_or_else(|| self.types.unknown());
         let value = self.eval_const_item(owner);
         ConstSummary {
+            ty,
             owner: Some(owner),
             name: name.to_owned(),
             visibility: Some(visibility),
@@ -3113,6 +3143,7 @@ impl<'a> HirResolver<'a> {
             if let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(path.clone()) {
                 let value = self.eval_token_slot(owner, &path, Some((owner, expr_id)));
                 entry.insert(TokenSlotSummary {
+                    ty,
                     path,
                     ty_label: self.types.label(ty),
                     value,
@@ -3131,7 +3162,7 @@ impl<'a> HirResolver<'a> {
     }
 
     fn is_allowed_token_type(&self, ty: TypeId) -> bool {
-        if self.types.is_unknown(ty) {
+        if self.types.is_indeterminate(ty) {
             return true;
         }
         if self.types.is_option(ty) {

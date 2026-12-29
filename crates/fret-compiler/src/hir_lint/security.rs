@@ -17,14 +17,12 @@ impl Walk<'_> {
                 }
             }
         }
-        let label = |e: ExprId| {
+        let primitive = |e| typed.types.as_primitive(typed.expr_type(e)?);
+        let nonnull = |e| {
             typed
-                .expr_type_labels
-                .get(e.index())
-                .and_then(Option::as_deref)
+                .expr_type(e)
+                .is_some_and(|ty| !typed.types.is_option(ty) && !typed.types.is_indeterminate(ty))
         };
-        let nonnull =
-            |e| label(e).is_some_and(|n| !n.ends_with('?') && !n.starts_with('<') && n != "null");
         for (t, ty) in b.types().iter() {
             if let HirType::Named { path, .. } = *ty
                 && sema::nominal_name(b, path).as_deref() == Some("Secret")
@@ -63,7 +61,10 @@ impl Walk<'_> {
                     if sema::body_path_string(b, callee).as_deref() == Some("secret") =>
                 {
                     if let Some([HirArg::Value(value)]) = args.get(b.args())
-                        && label(*value).is_some_and(|ty| ty.starts_with("Secret<"))
+                        && typed
+                            .expr_type(*value)
+                            .and_then(|ty| typed.types.secret_inner(ty))
+                            .is_some()
                     {
                         self.lint(
                             id,
@@ -85,15 +86,18 @@ impl Walk<'_> {
                     .block(arms)
                     .and_then(|s| s.first())
                     .and_then(|s| match *s {
-                        HirStmt::Expr(e) => label(e),
+                        HirStmt::Expr(e) => primitive(e),
                         _ => None,
                     });
-                self.arms(arms, input == Some("Bool"));
+                self.arms(arms, input == Some(sema::types::PrimitiveType::Bool));
             }
         }
         for expr in b.exprs().values() {
             if let HirExpr::Match { arms, input } = *expr {
-                self.arms(arms, label(input) == Some("Bool"));
+                self.arms(
+                    arms,
+                    primitive(input) == Some(sema::types::PrimitiveType::Bool),
+                );
             }
         }
     }
@@ -161,12 +165,14 @@ fn patterns(b: &BodyHir, block: Block) -> impl DoubleEndedIterator<Item = Handle
             _ => None,
         })
 }
-fn wildcard(b: &BodyHir, id: Handle<HirPattern>) -> bool {
-    match b.patterns().get(id) {
-        Some(HirPattern::Bind(_) | HirPattern::Rest) => true,
-        Some(HirPattern::Named(_, p)) => wildcard(b, *p),
-        _ => false,
+fn wildcard(b: &BodyHir, mut id: Handle<HirPattern>) -> bool {
+    while let Some(HirPattern::Named(_, p)) = b.patterns().get(id) {
+        id = *p;
     }
+    matches!(
+        b.patterns().get(id),
+        Some(HirPattern::Bind(_) | HirPattern::Rest)
+    )
 }
 fn variant_name(b: &BodyHir, path: ExprId) -> Option<String> {
     let name = sema::dot_member_name(b, path)
@@ -178,39 +184,47 @@ fn variant_name(b: &BodyHir, path: ExprId) -> Option<String> {
 enum PatternKey {
     Any,
     Literal(String),
-    Tuple(Vec<Self>),
-    Variant(String, Vec<Self>),
-    Named(String, Box<Self>),
+    Tuple(usize),
+    Variant(String, usize),
+    Named(String),
 }
-fn pattern_key(b: &BodyHir, id: Handle<HirPattern>) -> Option<PatternKey> {
-    let children = |a| {
-        patterns(b, a)
-            .map(|p| pattern_key(b, p))
-            .collect::<Option<Vec<_>>>()
-    };
-    Some(match *b.patterns().get(id)? {
-        HirPattern::Bind(_) | HirPattern::Rest => PatternKey::Any,
-        HirPattern::Named(k, p) => {
-            PatternKey::Named(b.text(k)?.into(), Box::new(pattern_key(b, p)?))
-        }
-        HirPattern::Tuple(a) => PatternKey::Tuple(children(a)?),
-        HirPattern::Variant(path, a, _) => {
-            PatternKey::Variant(variant_name(b, path)?, children(a)?)
-        }
-        HirPattern::Literal(l, negative) => PatternKey::Literal(match l {
-            Literal::Bool(v) => v.to_string(),
-            Literal::Null => "null".into(),
-            Literal::Str(k) | Literal::RawStr(k) => {
-                format!("str:{}", sema::decode_literal_string(b.text(k)?)?)
+// Prefix order with arities keeps comparison and destruction stack independent.
+fn pattern_key(b: &BodyHir, id: Handle<HirPattern>) -> Option<Vec<PatternKey>> {
+    let mut key = Vec::new();
+    let mut work = vec![id];
+    while let Some(id) = work.pop() {
+        key.push(match *b.patterns().get(id)? {
+            HirPattern::Bind(_) | HirPattern::Rest => PatternKey::Any,
+            HirPattern::Named(k, p) => {
+                work.push(p);
+                PatternKey::Named(b.text(k)?.into())
             }
-            Literal::Int(k)
-            | Literal::U64(k)
-            | Literal::Float(k)
-            | Literal::Length(k)
-            | Literal::Color(k) => format!("{negative}:{}", b.text(k)?.replace('_', "")),
-        }),
-        _ => return None,
-    })
+            HirPattern::Tuple(a) => {
+                let start = work.len();
+                work.extend(patterns(b, a).rev());
+                PatternKey::Tuple(work.len() - start)
+            }
+            HirPattern::Variant(path, a, _) => {
+                let start = work.len();
+                work.extend(patterns(b, a).rev());
+                PatternKey::Variant(variant_name(b, path)?, work.len() - start)
+            }
+            HirPattern::Literal(l, negative) => PatternKey::Literal(match l {
+                Literal::Bool(v) => v.to_string(),
+                Literal::Null => "null".into(),
+                Literal::Str(k) | Literal::RawStr(k) => {
+                    format!("str:{}", sema::decode_literal_string(b.text(k)?)?)
+                }
+                Literal::Int(k)
+                | Literal::U64(k)
+                | Literal::Float(k)
+                | Literal::Length(k)
+                | Literal::Color(k) => format!("{negative}:{}", b.text(k)?.replace('_', "")),
+            }),
+            _ => return None,
+        });
+    }
+    Some(key)
 }
 
 const PRECISION: &str = "int_to_number_precision_loss";
@@ -224,10 +238,11 @@ impl Walk<'_> {
     fn precision(&mut self, t: &sema::TypedBody, resolver: &HirResolver<'_>) {
         let b = self.b;
         let number = |e: ExprId| {
-            t.expr_type_labels
-                .get(e.index())
-                .and_then(Option::as_deref)
-                .is_some_and(|s| matches!(s, "Number" | "Secret<Number>"))
+            t.expr_type(e).is_some_and(|ty| {
+                !t.types.is_any_nullable(ty)
+                    && t.types.as_primitive(t.types.secret_inner(ty).unwrap_or(ty))
+                        == Some(sema::types::PrimitiveType::Number)
+            })
         };
         let mut work = Vec::new();
         for stmt in b.stmts() {
@@ -316,15 +331,19 @@ impl Walk<'_> {
 }
 
 fn number_type(b: &BodyHir, a: Block) -> bool {
-    b.block(a).unwrap_or_default().iter().any(|s| {
-        let HirStmt::Type(h) = *s else { return false };
-        let Some(&HirType::Named { path, args, .. }) = b.types().get(h) else {
-            return false;
-        };
-        match sema::nominal_name(b, path).as_deref() {
-            Some("Number") => true,
-            Some("Secret") => number_type(b, args),
-            _ => false,
+    let mut work = vec![a];
+    while let Some(a) = work.pop() {
+        for s in b.block(a).unwrap_or_default() {
+            let HirStmt::Type(h) = *s else { continue };
+            let Some(&HirType::Named { path, args, .. }) = b.types().get(h) else {
+                continue;
+            };
+            match sema::nominal_name(b, path).as_deref() {
+                Some("Number") => return true,
+                Some("Secret") => work.push(args),
+                _ => {}
+            }
         }
-    })
+    }
+    false
 }

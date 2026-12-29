@@ -200,7 +200,7 @@ impl ExprChecker<'_> {
     fn field_type_valid(&self, ty: TypeId, abi: u16) -> bool {
         use PrimitiveType as P;
         let t = &self.resolver.types;
-        if t.is_unknown(ty) || ty == TypeId::ERROR {
+        if t.is_indeterminate(ty) {
             return true;
         }
         if t.is_option(ty) {
@@ -714,7 +714,7 @@ impl ExprChecker<'_> {
             Some(PrimitiveType::Number | PrimitiveType::Int | PrimitiveType::Ratio)
         );
         // The taint sink below the property check owns secret diagnostics.
-        let valid = if ty == TypeId::ERROR || t.is_unknown(ty) || t.taint(ty) != Taint::Public {
+        let valid = if t.is_indeterminate(ty) || t.taint(ty) != Taint::Public {
             true
         } else if t.is_null(ty) {
             property.is_none_or(|p| p.source_nullable() && p.accepts_host(tag.unwrap_or_default()))

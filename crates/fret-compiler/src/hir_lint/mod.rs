@@ -212,13 +212,10 @@ impl Walk<'_> {
                     HirExpr::Literal(Literal::Str(_) | Literal::RawStr(_)) | HirExpr::FmtString(_)
                 )
             )
-        }) || self
-            .inputs
-            .typed
-            .get(&self.owner)
-            .and_then(|t| t.expr_type_labels.get(expr.index()))
-            .and_then(Option::as_deref)
-            .is_some_and(|t| matches!(t, "String" | "String?")))
+        }) || self.inputs.typed.get(&self.owner).and_then(|t| {
+            t.types
+                .as_primitive(t.types.strip_option(t.expr_type(expr)?))
+        }) == Some(sema::types::PrimitiveType::String))
         {
             self.lint(
                 expr,

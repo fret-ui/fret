@@ -66,26 +66,9 @@ fn diagnose_module(
     path: &str,
     parsed: fret_syntax::Parse,
 ) -> (fret_syntax::Parse, Vec<CompilerDiagnostic>) {
-    use fret_syntax::DiagnosticCode;
     let diags = module_syntax_diagnostics(&parsed)
         .into_iter()
-        .map(|diagnostic| {
-            let (code, message, range) = match diagnostic {
-                ModuleSyntaxDiagnostic::Fill { error, range } => {
-                    (error.code(), error.message(), range)
-                }
-                ModuleSyntaxDiagnostic::Parser(d) => (
-                    if d.code == DiagnosticCode::UnsupportedGrammarRevision {
-                        "E102"
-                    } else {
-                        d.spec_code().unwrap_or("E101")
-                    },
-                    d.message.as_str(),
-                    d.range,
-                ),
-            };
-            CompilerDiagnostic::error(code, path, Some((range.start, range.end)), message)
-        })
+        .map(|d| d.into_compiler(path, &parsed, false))
         .collect();
     (parsed, diags)
 }
@@ -135,7 +118,65 @@ pub enum ModuleSyntaxDiagnostic<'a> {
         error: FillSyntaxError,
         /// The relevant argument or closing parenthesis.
         range: fret_syntax::TextRange,
+        /// First occurrence when two arguments introduce the same binding.
+        first: Option<fret_syntax::TextRange>,
     },
+}
+
+impl ModuleSyntaxDiagnostic<'_> {
+    fn into_compiler(
+        self,
+        path: &str,
+        parsed: &fret_syntax::Parse,
+        mod_source: bool,
+    ) -> CompilerDiagnostic {
+        use fret_syntax::{BuiltinDirective, DiagnosticCode as D};
+        let (code, message, range, first) = match self {
+            Self::Fill {
+                error,
+                range,
+                first,
+            } => (error.code(), error.message(), range, first),
+            Self::Parser(d) => {
+                let code = if mod_source
+                    && d.code == D::ForbiddenSkinDirective
+                    && matches!(
+                        parsed
+                            .source()
+                            .get(d.range.start as usize..d.range.end as usize)
+                            .and_then(BuiltinDirective::from_name),
+                        Some(
+                            BuiltinDirective::Wire
+                                | BuiltinDirective::ItemGroup
+                                | BuiltinDirective::Theme
+                        )
+                    ) {
+                    "E507"
+                } else if d.code == D::UnsupportedGrammarRevision {
+                    "E102"
+                } else {
+                    d.spec_code().unwrap_or("E101")
+                };
+                (
+                    code,
+                    d.message.as_str(),
+                    d.range,
+                    d.related.first().copied(),
+                )
+            }
+        };
+        let mut diagnostic =
+            CompilerDiagnostic::error(code, path, Some((range.start, range.end)), message);
+        if let Some(first) = first {
+            diagnostic.related_spans = RelatedSpan {
+                path: path.into(),
+                span: (first.start, first.end),
+                message: "first declaration here".into(),
+            }
+            .into();
+        }
+        diagnostic
+    }
 }
 
 /// Classifies fill binder syntax consistently for compilation, formatting, and editor feedback.
@@ -150,7 +191,6 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
     let mut diagnostics = Vec::new();
     let mut empty = BTreeSet::new();
     let mut mixed = BTreeSet::new();
-    let mut binders = BTreeSet::new();
     for fill in parsed.root().descendants().filter_map(ast::FillSlot::cast) {
         let mut items = fill
             .syntax()
@@ -163,12 +203,13 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
             empty.insert(range.start);
             diagnostics.push(ModuleSyntaxDiagnostic::Fill {
                 error: F::EmptyBinders,
+                first: None,
                 range,
             });
             continue;
         }
         let mut fields = BTreeSet::new();
-        let mut locals = BTreeSet::new();
+        let mut locals = sema::UniqueDeclTable::default();
         let mut previous_named = None;
         for arg in fill.arguments() {
             let field = arg.key().and_then(|key| key.identifier());
@@ -184,28 +225,27 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
                 mixed.insert(range.start);
                 diagnostics.push(ModuleSyntaxDiagnostic::Fill {
                     error: F::MixedBinders,
+                    first: None,
                     range,
                 });
             }
-            let duplicate_binder = binder
-                .as_ref()
-                .filter(|token| token.text() != "_")
-                .filter(|token| !locals.insert(token.text().to_owned()));
             if let Some(field) = field.filter(|token| !fields.insert(token.text().to_owned())) {
-                if let Some(binder) = duplicate_binder {
-                    binders.insert(binder.range().start);
-                }
                 diagnostics.push(ModuleSyntaxDiagnostic::Fill {
                     error: F::DuplicateField,
                     range: field.range(),
+                    first: None,
                 });
-            } else if let Some(binder) = duplicate_binder {
+            } else if let Some(binder) = binder {
                 let range = binder.range();
-                binders.insert(range.start);
-                diagnostics.push(ModuleSyntaxDiagnostic::Fill {
-                    error: F::DuplicateBinder,
-                    range,
-                });
+                if let Some((start, end)) =
+                    locals.bind(binder.text().to_owned(), (range.start, range.end))
+                {
+                    diagnostics.push(ModuleSyntaxDiagnostic::Fill {
+                        error: F::DuplicateBinder,
+                        range,
+                        first: Some(fret_syntax::TextRange::new(start, end)),
+                    });
+                }
             }
         }
     }
@@ -220,7 +260,6 @@ pub fn module_syntax_diagnostics(parsed: &fret_syntax::Parse) -> Vec<ModuleSynta
                     D::UnexpectedToken => {
                         mixed.contains(start) && diagnostic.message == F::MixedBinders.message()
                     }
-                    D::DuplicateBinding => binders.contains(start),
                     _ => false,
                 }
             })

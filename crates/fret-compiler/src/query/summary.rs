@@ -16,7 +16,7 @@ use crate::{
         ComponentContract, ComponentSummary, HirResolver, ModuleItemTable, ModuleScope,
         ModuleSemantics, SemaUniverse, SkinSummary,
         component::{analyze_component_dag, compute_component_summary, direct_component_callees},
-        expr::{TypedBody, check_component_body, check_non_component_body},
+        expr::{TypedBody, check_non_component_body},
         resolve::build_module_scope,
         sort_dedup_diagnostics,
     },
@@ -630,14 +630,7 @@ impl QueryDb {
             for owner in comp_owners {
                 if let Some(summary) = comp_summaries.get(&owner) {
                     diagnostics.extend(summary.diagnostics.iter().cloned());
-                    let out = check_component_body(
-                        &universe,
-                        owner,
-                        &BTreeMap::new(),
-                        summary.wraps(),
-                        None,
-                    );
-                    bodies.insert(owner, Arc::new(out.typed));
+                    bodies.insert(owner, summary.typed.clone());
                 }
             }
             sort_dedup_diagnostics(&mut diagnostics);
