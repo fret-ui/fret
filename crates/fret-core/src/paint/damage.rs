@@ -484,7 +484,7 @@ struct CommandScan {
     transforms: Vec<Transform>,
     clips: Vec<Clip>,
     layers: Vec<Layer>,
-    fonts: FontBounds,
+    fonts: PaintBoundsCache,
 }
 
 impl CommandScan {
@@ -756,7 +756,7 @@ impl Commands<'_> {
         command: &DrawCmd,
         transform: Transform,
         clip: Footprint,
-        fonts: &mut FontBounds,
+        fonts: &mut PaintBoundsCache,
     ) -> Footprint {
         let pixel = self.pixel();
         let snap = self.snap(transform);
@@ -851,13 +851,35 @@ impl Commands<'_> {
     }
 }
 
+/// Reusable font metrics for conservative bounds of standalone draw commands.
 #[derive(Debug, Default)]
-struct FontBounds {
+pub struct PaintBoundsCache {
     scope: Option<FontScope>,
     em_bounds: FxHashMap<u32, Option<Rect>>,
 }
 
-impl FontBounds {
+impl PaintBoundsCache {
+    /// Local ink bounds before clipping or transforms. `None` requires full damage.
+    /// The command must belong to `list`, with the same font scope as `text`.
+    pub fn local_bounds(
+        &mut self,
+        list: &DrawList,
+        command: &DrawCmd,
+        text: &TextLayoutCache,
+        scale: f32,
+    ) -> Option<Rect> {
+        if list.font_scope() != text.font_scope() {
+            return None;
+        }
+        self.bind(list.font_scope());
+        let frame = Commands { list, text, scale };
+        match frame.paint_bounds(command, Transform::ROOT, Footprint::Unbounded, self) {
+            Footprint::Empty => Some(Rect::default()),
+            Footprint::Rect(rect) => Some(rect),
+            Footprint::Unbounded => None,
+        }
+    }
+
     fn bind(&mut self, scope: FontScope) {
         if self.scope != Some(scope) {
             self.em_bounds.clear();

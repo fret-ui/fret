@@ -419,6 +419,8 @@ export class PlayerView {
           this.toggle.setAttribute('aria-label', `WebGPU ⇄ Canvas2D. Active renderer ${name}`);
           this.status.textContent = pending.note ? `${pending.note}. Rendering with ${name}.` : `Rendering with ${name}.`;
           this.lastSampleAt = -Infinity;
+          try { this.onBackendChange?.(this.active); }
+          catch (error) { showError(this.status, error); }
           return;
         }
         pending.remaining -= Math.min(50, now - (this.previousFrame ?? now));

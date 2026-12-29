@@ -43,6 +43,7 @@ HARNESS_HTML = r"""<!doctype html>
     <textarea id="source"></textarea><div id="gutter"></div>
     <canvas id="editor-canvas"></canvas><textarea id="editor-input"></textarea>
   </div>
+  <pre id="source-code" hidden></pre>
   <span id="editor-cursor"></span><span id="editor-mode"></span><span id="source-status"></span>
   <button id="copy-source"></button><button id="drawer-toggle"></button><div id="splitter"></div>
   <script type="module">
@@ -375,22 +376,49 @@ export component Demo() {
       await runCheck('wasm_playground_editor_dom', async () => {
         const { replay } = await import('./test_playground_editor_dom.mjs');
         const editor = await import('./demos/playground/editor.js');
-        return replay(editor, { PlaygroundEditor }, new Uint8Array(monoFontBuf));
+        return replay(editor, { PlaygroundEditor, CpuPresenter }, new Uint8Array(monoFontBuf));
       });
+
+      function presentEditor(editor, presenter) {
+        assert(editor.prepare(), 'editor paint was skipped');
+        assert(presenter.present_editor(editor) > 0, 'editor draw was skipped');
+      }
+
+      function checkEditorScroll(editor, presenter, canvas) {
+        editor.set_source('alpha beta gamma\n'.repeat(100));
+        editor.set_focused(true);
+        presentEditor(editor, presenter);
+        const [x, y, h] = editor.caret_position();
+        assert(editor.pointer_down(x + 4, y + h / 2, 1, false, false, false), 'press rejected');
+        assert(editor.pointer_move(x + 44, y + 2.5 * h), 'drag rejected');
+        presentEditor(editor, presenter);
+        const [anchor, head] = editor.selection_utf16();
+        assert(editor.can_scroll(0, 80) && editor.wheel(0, 80), 'wheel rejected');
+        presentEditor(editor, presenter);
+        editor.pointer_up();
+        const [start, end] = editor.selection_utf16();
+        assert(start === anchor && end > head, `drag did not advance ${head} -> ${end}`);
+        editor.wheel(0, 20);
+        presentEditor(editor, presenter);
+        editor.resize(360, 200, 2);
+        presentEditor(editor, presenter);
+        assert(canvas.width === 720 && canvas.height === 400, 'editor canvas resize failed');
+        return `selection=${start}..${end} resized=${canvas.width}x${canvas.height}`;
+      }
 
       await runCheck('wasm_playground_editor_surface', async () => {
         const edCanvas = document.createElement('canvas');
         edCanvas.setAttribute('aria-hidden', 'true');
         document.body.appendChild(edCanvas);
         const editor = new PlaygroundEditor(420, 260, 1.5, true);
+        const presenter = new CpuPresenter(edCanvas);
         try {
           editor.register_font(new Uint8Array(monoFontBuf));
           editor.register_font(new Uint8Array(uiFontBuf));
           editor.set_source(SCENE_V1);
           editor.set_focused(true);
           const edCtx = edCanvas.getContext('2d', { willReadFrequently: true });
-          const painted = editor.render_to_canvas(edCtx);
-          assert(painted === true, 'PlaygroundEditor initial render_to_canvas must paint');
+          presentEditor(editor, presenter);
           assert(edCanvas.width === 630 && edCanvas.height === 390,
             `expected 630x390 physical editor canvas at 1.5x DPI, got ${edCanvas.width}x${edCanvas.height}`);
           const pixels = edCtx.getImageData(0, 0, edCanvas.width, edCanvas.height).data;
@@ -406,10 +434,12 @@ export component Demo() {
           assert(editor.source().startsWith('// live\n'), 'PlaygroundEditor source did not update');
           assert(editor.revision() > revBefore, 'PlaygroundEditor revision did not advance');
           editor.set_diagnostics(new Uint32Array([0, 7]));
-          assert(editor.render_to_canvas(edCtx) === true, 'PlaygroundEditor diagnostic repaint failed');
-          return `canvas=${edCanvas.width}x${edCanvas.height} colors=${colors.size} rev=${editor.revision()}`;
+          presentEditor(editor, presenter);
+          const result = checkEditorScroll(editor, presenter, edCanvas);
+          return `canvas=${edCanvas.width}x${edCanvas.height} colors=${colors.size} rev=${editor.revision()} ${result}`;
         } finally {
-          editor.free?.();
+          presenter.free();
+          editor.free();
           edCanvas.remove();
         }
       });
@@ -583,6 +613,7 @@ export component Demo() {
       });
 
       if (!webgpuAdapter) {
+        addSkippedCheck('webgpu_shared_editor', 'SKIPPED (no WebGPU adapter)');
         addSkippedCheck('webgpu_gpu_presenter_render_resize', 'SKIPPED (no WebGPU adapter)');
       } else {
         await runCheck('webgpu_gpu_presenter_render_resize', async () => {
@@ -633,6 +664,26 @@ export component Demo() {
             const first = await render(400, 260, 1.5);
             assert(observedGpuDevice, 'GpuPresenter did not expose a configured GPU device');
             await settleGpuWork();
+            await runCheck('webgpu_shared_editor', async () => {
+              const canvas = document.createElement('canvas');
+              document.body.appendChild(canvas);
+              const editor = new PlaygroundEditor(420, 260, 1.5, true);
+              const sibling = gpuPresenter.create_shared(canvas);
+              try {
+                editor.register_font(new Uint8Array(monoFontBuf));
+                const result = checkEditorScroll(editor, sibling, canvas);
+                const device = canvas.getContext('webgpu').getConfiguration().device;
+                assert(device === observedGpuDevice, 'editor used a different GPU device');
+                assert(gpuCanvas.width === 600 && gpuCanvas.height === 390, 'editor resized the preview');
+                await settleGpuWork();
+                assertNoNewErrors(browserErrorStart, gpuErrorStart);
+                return result;
+              } finally {
+                sibling.free();
+                editor.free();
+                canvas.remove();
+              }
+            });
             const resized = await render(280, 180, 2.0);
             await settleGpuWork();
             assertNoNewErrors(browserErrorStart, gpuErrorStart);

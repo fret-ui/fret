@@ -544,3 +544,902 @@ fn minimap_uses_frozen_fold_rows_and_hover_before_press() {
     ));
     assert!(v.pointer_move([0., 0.], &mut cache).needs_repaint);
 }
+
+#[test]
+fn held_pointer_tracks_the_new_projection_before_caret_publication() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let text = "alpha beta gamma\n".repeat(100);
+    let bounds = Rect::new(0., 0., 540., 270.);
+    for (clicks, column) in [(1, false), (2, false), (3, false), (1, true)] {
+        for via_point in [false, true] {
+            let mut v = long_line(&text, false);
+            let f = v.prepare_frame(bounds, &mut cache);
+            let x = f.primary_caret().unwrap().x;
+            let h = f.display_map().paragraphs().next().unwrap().2.height();
+            v.set_scroll(0., f64::from(12. * h));
+            v.pointer_down(
+                [x + 8., 1.5 * h],
+                clicks,
+                EditorModifiers::new(false, false, column),
+                0,
+                &mut cache,
+            );
+            let held = [x + 60., 8.5 * h];
+            v.pointer_move(held, &mut cache);
+            let before = v.selection().primary();
+            let line = |n| v.rope().line_start_byte(n).unwrap();
+            let expected = if clicks == 3 {
+                line(32)
+            } else {
+                before.head + line(31) - line(20)
+            };
+            assert_eq!(
+                v.rope().byte_to_line(before.head),
+                if clicks == 3 { 21 } else { 20 }
+            );
+            if via_point {
+                assert_eq!(v.scroll_at(held, [0., 11. * h]), [0., 0.]);
+            } else {
+                v.scroll_by(0., f64::from(11. * h));
+            }
+            let f = v.prepare_frame(bounds, &mut cache);
+            assert_eq!(f.active_line(), if clicks == 3 { 32 } else { 31 });
+            let caret = f.primary_caret().unwrap();
+            assert!((caret.y - if clicks == 3 { 9. * h } else { 8. * h }).abs() < 1.);
+            assert_eq!(v.selection().primary().head, expected);
+            if column {
+                assert_eq!(v.selection().len(), 19);
+                assert_eq!(v.rope().byte_to_line(v.selection().ranges()[0].anchor), 13);
+            } else {
+                assert_eq!(v.selection().primary().anchor, before.anchor);
+                assert_eq!(v.rope().byte_to_line(before.anchor), 13);
+            }
+            assert!(!v.sync_drag_selection(&mut cache));
+        }
+    }
+}
+
+#[test]
+fn release_between_frames_keeps_the_last_wheel_and_idle_scroll_allocates_nothing() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = long_line(&"alpha beta\n".repeat(100), false);
+    let x = v
+        .prepare_frame(bounds(), &mut cache)
+        .primary_caret()
+        .unwrap()
+        .x;
+    v.pointer_down([x, 6.], 1, EditorModifiers::default(), 0, &mut cache);
+    v.pointer_move([x + 30., 48.], &mut cache);
+    let before = v.selection().primary();
+    v.scroll_by(0., 90.);
+    assert!(v.sync_drag_selection(&mut cache));
+    v.pointer_up();
+    let end = v.selection().primary();
+    assert!(end.head > before.head);
+    let mut scroll = || {
+        for delta in [-90., 90.] {
+            v.scroll_by(0., delta);
+            v.prepare_frame(bounds(), &mut cache);
+            assert_eq!(v.selection().primary(), end);
+        }
+    };
+    scroll();
+    assert_eq!(allocation_counter::measure(scroll).bytes_total, 0);
+}
+
+fn begin_drag(v: &mut EditorView, cache: &mut TextLayoutCache) -> [f32; 2] {
+    v.set_scroll(0., 0.);
+    let code = v.prepare_frame(bounds(), cache).regions().code_rect;
+    let pos = [code.x + 12., code.y + 7.];
+    assert!(
+        v.pointer_down(pos, 1, EditorModifiers::default(), 0, cache)
+            .handled
+    );
+    pos
+}
+
+#[test]
+fn commands_edits_and_programmatic_reveal_cannot_rehit_a_stale_pointer() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let text = "first line\n".repeat(100);
+    let mut v = long_line(&text, false);
+    begin_drag(&mut v, &mut cache);
+    v.scroll_line_to_viewport_y(40, 0.);
+    let original = v.selection().clone();
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.selection(), &original);
+    v.scroll_by(0., 80.);
+    v.scroll_line_to_viewport_y(20, 0.);
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.selection(), &original);
+    v.scroll_by(0., 80.);
+    v.ensure_primary_caret_visible(&mut cache);
+    assert_eq!(v.selection(), &original);
+    v.scroll_by(0., 60.);
+    v.execute_command(CommandId::SelectAll, 1).unwrap();
+    v.ensure_primary_caret_visible(&mut cache);
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.selection().primary().range(), 0..text.len());
+    let held = begin_drag(&mut v, &mut cache);
+    let start = v.selection().primary().head;
+    let paste = "pasted\n".repeat(80);
+    assert!(v.paste(&paste, 2).unwrap());
+    v.ensure_primary_caret_visible(&mut cache);
+    assert!(v.scroll_offset().1 > 0.);
+    v.scroll_by(0., -60.);
+    v.prepare_frame(bounds(), &mut cache);
+    v.pointer_move(held, &mut cache);
+    assert_eq!(v.selection().primary().head, start + paste.len());
+    assert!(matches!(
+        v.last_commit_result(),
+        Some(Ok(TransactionOutcome::Committed(_)))
+    ));
+    begin_drag(&mut v, &mut cache);
+    v.scroll_by(0., 90.);
+    assert!(v.undo().unwrap());
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.rope().to_string(), text);
+    assert_eq!(v.selection().primary().head, start);
+    assert!(v.last_commit_result().is_some());
+    begin_drag(&mut v, &mut cache);
+    v.move_vertical(1, false, &mut cache);
+    v.scroll_by(0., 70.);
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.snapshot().active_line(), 1);
+}
+
+fn shared_drag_view() -> (SharedEditorStore, EditorView) {
+    let store = SharedEditorStore::default();
+    let doc = store
+        .borrow_mut()
+        .open_document(&"alpha beta\n".repeat(120), SettlementMode::Standalone);
+    let key = store.borrow_mut().open_view(doc).unwrap();
+    let view = EditorView::from_store(store.clone(), key).unwrap();
+    (store, view)
+}
+
+#[test]
+fn shared_selection_revision_and_imported_composition_retire_held_drag() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let (store, mut v) = shared_drag_view();
+    let key = v.view_key();
+    begin_drag(&mut v, &mut cache);
+    v.scroll_by(0., 80.);
+    store
+        .borrow_mut()
+        .set_selection(key, SelectionSet::caret(23))
+        .unwrap();
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.selection().primary().head, 23);
+    begin_drag(&mut v, &mut cache);
+    v.scroll_by(0., 80.);
+    let other = store.borrow_mut().open_view(v.document_key()).unwrap();
+    let mut other = EditorView::from_store(store.clone(), other).unwrap();
+    other.set_selection(SelectionSet::caret(other.rope().len_bytes()));
+    let expected = v.selection().clone();
+    other.paste("more", 1).unwrap();
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.revision(), other.revision());
+    assert_eq!(v.selection(), &expected);
+    let held = begin_drag(&mut v, &mut cache);
+    v.prepare_frame(bounds(), &mut cache);
+    other.paste("again", 2).unwrap();
+    assert!(!v.pointer_move([held[0], held[1] + 60.], &mut cache).handled);
+    assert_eq!(v.revision(), other.revision());
+    assert_eq!(v.selection(), &expected);
+    begin_drag(&mut v, &mut cache);
+    v.scroll_by(0., 80.);
+    store
+        .borrow_mut()
+        .start_composition(key, None, vec![])
+        .unwrap();
+    v.prepare_frame(bounds(), &mut cache);
+    assert!(v.active_preedit().is_some());
+    assert!(store.borrow().view(key).unwrap().composition().is_some());
+}
+
+#[test]
+fn drag_rehit_defers_store_write_until_read_borrow_ends() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for via_sync in [false, true] {
+        let (store, mut v) = shared_drag_view();
+        let pos = begin_drag(&mut v, &mut cache);
+        let read = store.borrow();
+        let stored = read.view(v.view_key()).unwrap().selection();
+        v.pointer_move([pos[0] + 24., 46.], &mut cache);
+        let before = v.selection().primary().head;
+        v.scroll_by(0., 110.);
+        if via_sync {
+            assert!(v.sync_drag_selection(&mut cache));
+        } else {
+            v.prepare_frame(bounds(), &mut cache);
+        }
+        let expected = v.selection().clone();
+        assert!(expected.primary().head > before);
+        assert_ne!(stored, &expected);
+        drop(read);
+        v.prepare_frame(bounds(), &mut cache);
+        assert_eq!(
+            store.borrow().view(v.view_key()).unwrap().selection(),
+            &expected
+        );
+    }
+}
+
+#[test]
+fn new_store_revision_or_composition_supersedes_deferred_drag() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for composing in [false, true] {
+        let (store, mut v) = shared_drag_view();
+        begin_drag(&mut v, &mut cache);
+        let read = store.borrow();
+        v.scroll_by(0., 110.);
+        assert!(v.sync_drag_selection(&mut cache));
+        drop(read);
+        if composing {
+            store
+                .borrow_mut()
+                .start_composition(v.view_key(), None, vec![])
+                .unwrap();
+        } else {
+            let peer = store.borrow_mut().open_view(v.document_key()).unwrap();
+            EditorView::from_store(store.clone(), peer)
+                .unwrap()
+                .paste("changed", 2)
+                .unwrap();
+        }
+        let expected = store
+            .borrow()
+            .view(v.view_key())
+            .unwrap()
+            .selection()
+            .clone();
+        assert_ne!(v.selection(), &expected);
+        v.prepare_frame(bounds(), &mut cache);
+        assert_eq!(v.selection(), &expected);
+        assert_eq!(v.active_preedit().is_some(), composing);
+        let read = store.borrow();
+        let stored = read.view(v.view_key()).unwrap();
+        assert_eq!(stored.selection(), &expected);
+        assert_eq!(stored.composition().is_some(), composing);
+    }
+}
+
+#[test]
+fn scrolling_during_a_drag_started_composition_keeps_the_mark_and_commit() {
+    let mut v = long_line(&"abcd\n".repeat(100), false);
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    begin_drag(&mut v, &mut cache);
+    let start = v.selection().primary().head;
+    v.scroll_by(0., 30.);
+    v.ime_begin_or_update(ActivePreedit::new(start, "", 0..0))
+        .unwrap();
+    let g = v
+        .ime_begin_or_update(ActivePreedit::new(start, "ni", 2..2))
+        .unwrap();
+    v.scroll_by(0., 24.);
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.active_preedit().unwrap().text, "ni");
+    assert!(public(&v).text().contains("ni"));
+    assert!(v.ime_commit_for_generation(g, "你", 2).unwrap());
+    v.prepare_frame(bounds(), &mut cache);
+    assert!(v.active_preedit().is_none());
+    assert_eq!(&v.rope().to_string()[start..start + 3], "你");
+    assert_eq!(public(&v).text(), v.rope().to_string());
+    assert_eq!(v.snapshot().active_line(), 0);
+}
+
+#[test]
+fn stationary_drag_hits_the_final_layer_band_geometry() {
+    struct GrowingBand(f32, bool);
+    impl EditorLayer for GrowingBand {
+        fn pass(&self) -> EditorLayerPass {
+            EditorLayerPass::ForegroundOverlay
+        }
+        fn prepare(&mut self, ctx: &mut LayerPreparation<'_>, _: &mut TextLayoutCache) {
+            if ctx.snapshot().scroll_offset().1 > 0.
+                && (!self.1 || ctx.snapshot().active_line() == 10)
+            {
+                ctx.resize(
+                    BlockBand::new(
+                        BlockId::new(1),
+                        BlockOwnerId::new(1),
+                        BlockPlacement::BeforeLine(4),
+                        self.0,
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        fn paint(
+            &self,
+            _: &PreparedViewportSnapshot,
+            _: &mut fret_core::paint::EditorPaintContext<'_>,
+        ) {
+        }
+    }
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for depends_on_selection in [false, true] {
+        let mut v = long_line(&"alpha beta\n".repeat(100), false);
+        let [x, _] = begin_drag(&mut v, &mut cache);
+        let h = v.snapshot().primary_caret().unwrap().height;
+        let held = [x + 10., 8.5 * h];
+        v.pointer_move(held, &mut cache);
+        v.add_layer(GrowingBand(4. * h, depends_on_selection));
+        v.scroll_by(0., f64::from(2. * h));
+        let f = v.prepare_frame(bounds(), &mut cache);
+        assert_eq!(f.bands().len(), 1);
+        let EditorViewHit::Text { byte, doc_line, .. } = f.hit_test(held) else {
+            panic!("expected text")
+        };
+        assert_eq!(doc_line, 6);
+        assert_eq!(f.active_line(), doc_line);
+        assert_eq!(v.selection().primary().head, byte);
+    }
+}
+
+#[test]
+fn line_drag_selects_fold_units_and_projects_hidden_eof_to_the_header() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for eof in [false, true] {
+        let text = if eof {
+            "before\nheader\ninside\ntail"
+        } else {
+            "before\nheader\ninside\ntail\nafter"
+        };
+        let mut v = long_line(text, false);
+        v.set_focused(true, 0);
+        v.toggle_fold_range(FoldRange::new(2, 3));
+        v.toggle_fold_range(FoldRange::new(1, 3));
+        let f = v.prepare_frame(bounds(), &mut cache);
+        let point = |line| [12., f.line_screen_y_range(line).unwrap().start + 5.];
+        let (above, header) = (point(0), point(1));
+        let end = text.find("after").unwrap_or(text.len());
+        v.pointer_down(above, 3, EditorModifiers::default(), 0, &mut cache);
+        v.pointer_move(header, &mut cache);
+        v.prepare_frame(bounds(), &mut cache);
+        assert_eq!(v.selection().primary().range(), 0..end);
+        let line = if eof { 1 } else { 4 };
+        assert_eq!(v.snapshot().active_line(), line);
+        let caret = v.snapshot().primary_caret().unwrap();
+        assert!(
+            v.snapshot()
+                .line_screen_y_range(line)
+                .unwrap()
+                .contains(&caret.y)
+        );
+        let p = fret_a11y::TextA11yAdapter::default().publish(&v).unwrap();
+        let focus = p.nodes()[0].1.text_selection().unwrap().focus;
+        let node = p.nodes().iter().find(|n| n.0 == focus.node).unwrap();
+        assert_eq!(node.1.value(), Some(if eof { "header" } else { "after" }));
+        assert_eq!(focus.character_index, if eof { 6 } else { 0 });
+        let window = v.project_windowed_a11y(&mut cache);
+        assert_eq!(
+            window.runs()[window.focus_run_index().unwrap()].doc_line,
+            line
+        );
+        assert_eq!(public(&v).selection_utf16(), [0, end]);
+        assert_eq!(
+            v.bounds_for_range(Utf16Range::new(end, end))
+                .unwrap()
+                .rect(),
+            caret
+        );
+        v.pointer_up();
+        v.pointer_down(header, 3, EditorModifiers::default(), 0, &mut cache);
+        assert_eq!(v.selection().primary().range(), 7..end);
+        v.pointer_move(above, &mut cache);
+        assert_eq!(v.selection().primary(), SelectionRange::new(end, 0));
+        v.prepare_frame(bounds(), &mut cache);
+        assert!(v.a11y_selection().is_some());
+        if !eof {
+            v.pointer_up();
+            let after = [12., v.snapshot().line_screen_y_range(4).unwrap().start + 5.];
+            v.pointer_down(after, 3, EditorModifiers::default(), 0, &mut cache);
+            v.pointer_move(header, &mut cache);
+            assert_eq!(v.selection().primary(), SelectionRange::new(text.len(), 7));
+        }
+    }
+}
+
+#[test]
+fn drag_reprojects_wrapped_ghost_on_both_selection_transitions() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = long_line(&"line\n".repeat(80), true);
+    let rect = Rect::new(0., 0., 165., 220.);
+    let x = v.prepare_frame(rect, &mut cache).primary_caret().unwrap().x;
+    v.pointer_down([x, 5.], 1, EditorModifiers::default(), 0, &mut cache);
+    v.set_ghost_text("sample ".repeat(5));
+    let inspect = |f: &PreparedViewportSnapshot, expected| {
+        let (_, map, para, _) = f.display_map().paragraphs().next().unwrap();
+        assert_eq!(
+            map.runs().iter().any(|r| r.kind() == TransformKind::Ghost),
+            expected
+        );
+        assert_eq!(
+            para.height(),
+            f.line_screen_y_range(0).unwrap().end - f.line_screen_y_range(0).unwrap().start
+        );
+        para.height()
+    };
+    let tall = inspect(v.prepare_frame(rect, &mut cache), true);
+    v.scroll_by(0., f64::from(tall));
+    let short = inspect(v.prepare_frame(rect, &mut cache), false);
+    assert!(short < tall);
+    assert!(!v.selection().primary().is_collapsed());
+    v.set_scroll(0., 0.);
+    let f = v.prepare_frame(rect, &mut cache);
+    assert_eq!(inspect(f, true), tall);
+    assert!(matches!(
+        f.hit_test([x, short + 2.]),
+        EditorViewHit::Text { doc_line: 0, .. }
+    ));
+    assert!(v.selection().primary().is_collapsed());
+}
+
+#[test]
+fn warmed_column_scroll_reuses_ranges_across_the_inline_threshold() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = long_line(&"alpha beta\n".repeat(120), false);
+    let x = v
+        .prepare_frame(bounds(), &mut cache)
+        .primary_caret()
+        .unwrap()
+        .x;
+    v.pointer_down(
+        [x, 4.],
+        1,
+        EditorModifiers::new(false, false, true),
+        0,
+        &mut cache,
+    );
+    v.pointer_move([x + 30., 45.], &mut cache);
+    let h = f64::from(v.snapshot().primary_caret().unwrap().height);
+    let mut scroll = || {
+        for dy in [3. * h, -3. * h, 160., -160.] {
+            v.scroll_by(0., dy);
+            v.prepare_frame(bounds(), &mut cache);
+            assert_eq!(v.selection().len() > 4, dy > 0.);
+            assert!(v.selection().len() > 1);
+            if dy == 3. * h {
+                assert_eq!(v.selection().len(), 6);
+            }
+        }
+    };
+    scroll();
+    assert_eq!(allocation_counter::measure(scroll).bytes_total, 0);
+}
+
+fn deferred_drag(cache: &mut TextLayoutCache) -> (SharedEditorStore, EditorView) {
+    let (store, mut v) = shared_drag_view();
+    begin_drag(&mut v, cache);
+    let read = store.borrow();
+    for _ in 0..2 {
+        v.scroll_by(0., 110.);
+        assert!(v.sync_drag_selection(cache));
+    }
+    assert_ne!(read.view(v.view_key()).unwrap().selection(), v.selection());
+    drop(read);
+    (store, v)
+}
+
+#[test]
+fn deferred_drag_fences_same_revision_selection_writes_including_aba() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for aba in [false, true] {
+        for via_flush in [false, true] {
+            let (store, mut v) = deferred_drag(&mut cache);
+            let k = v.view_key();
+            let original = store.borrow().view(k).unwrap().selection().clone();
+            let expected = if aba {
+                original
+            } else {
+                SelectionSet::caret(23)
+            };
+            store
+                .borrow_mut()
+                .set_selection(k, SelectionSet::caret(7))
+                .unwrap();
+            store
+                .borrow_mut()
+                .set_selection(k, expected.clone())
+                .unwrap();
+            let gen_before = store.borrow().view(k).unwrap().selection_generation();
+            if via_flush {
+                v.sync_drag_selection(&mut cache);
+            }
+            v.prepare_frame(bounds(), &mut cache);
+            assert!(!v.pointer_move([120., 70.], &mut cache).handled);
+            assert_eq!(v.selection(), &expected);
+            let read = store.borrow();
+            assert_eq!(read.view(k).unwrap().selection(), &expected);
+            assert_eq!(read.view(k).unwrap().selection_generation(), gen_before);
+        }
+    }
+}
+
+#[test]
+fn release_and_explicit_sync_publish_deferred_selection_without_preparing() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for sync in [false, true] {
+        let (store, mut v) = deferred_drag(&mut cache);
+        if sync {
+            v.sync_drag_selection(&mut cache);
+        } else {
+            v.pointer_up();
+        }
+        let mounted = EditorView::from_store(store, v.view_key()).unwrap();
+        assert_eq!(mounted.selection(), v.selection());
+        v.pointer_up();
+    }
+}
+
+#[test]
+fn direct_edits_import_store_state_before_planning() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for op in 0..4 {
+        let (store, mut v) = deferred_drag(&mut cache);
+        let k = v.view_key();
+        store
+            .borrow_mut()
+            .set_selection(k, SelectionSet::caret(7))
+            .unwrap();
+        let g = store
+            .borrow_mut()
+            .start_composition(k, None, vec![])
+            .unwrap();
+        store
+            .borrow_mut()
+            .update_composition(k, g, "ni", None)
+            .unwrap();
+        let changes =
+            ChangeSet::from_edits(v.rope().len_bytes(), [TextEdit::insert(1, "!")]).unwrap();
+        match op {
+            0 => assert!(!v.paste("!", 1).unwrap()),
+            1 => assert!(!v.insert_text("!", BeforeInputKind::InsertText, 1).unwrap()),
+            2 => assert!(
+                !v.apply_change_set(&changes, SelectionSet::caret(2), 1, Default::default())
+                    .unwrap()
+            ),
+            _ => assert!(matches!(
+                v.apply_change_set_with_outcome(
+                    &changes,
+                    SelectionSet::caret(2),
+                    1,
+                    EditOrigin::UserInput,
+                    HistoryPolicy::RecordSeparate
+                ),
+                Ok(TransactionOutcome::Rejected)
+            )),
+        }
+        assert_eq!(v.active_preedit().unwrap().text, "ni");
+        let read = store.borrow();
+        let view = read.view(k).unwrap();
+        assert_eq!(view.composition().unwrap().generation(), g);
+        assert_eq!(view.selection(), &SelectionSet::caret(7));
+        assert_eq!(v.rope().to_string(), "alpha beta\n".repeat(120));
+    }
+    let (store, mut v) = deferred_drag(&mut cache);
+    let changes = ChangeSet::from_edits(v.rope().len_bytes(), [TextEdit::insert(1, "!")]).unwrap();
+    store
+        .borrow_mut()
+        .set_selection(v.view_key(), SelectionSet::caret(7))
+        .unwrap();
+    assert!(
+        !v.apply_change_set(&changes, SelectionSet::caret(2), 1, Default::default())
+            .unwrap()
+    );
+    assert_eq!(v.selection(), &SelectionSet::caret(7));
+    assert_eq!(v.rope().to_string(), "alpha beta\n".repeat(120));
+    for paste in [false, true] {
+        let (store, mut v) = deferred_drag(&mut cache);
+        store
+            .borrow_mut()
+            .set_selection(v.view_key(), SelectionSet::caret(7))
+            .unwrap();
+        if paste {
+            assert!(v.paste("!", 1).unwrap());
+        } else {
+            assert!(v.insert_text("!", BeforeInputKind::InsertText, 1).unwrap());
+        }
+        assert!(v.rope().to_string().starts_with("alpha b!eta"));
+    }
+}
+
+#[test]
+fn accessible_drag_pins_both_ends_outside_overscan_and_keeps_focus_when_clipped() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for (from, to) in [(0., 1200.), (1200., 0.), (1800., 600.), (0., 50000.)] {
+        let mut v = long_line(&"alpha beta\n".repeat(4000), false);
+        v.set_config(v.config().clone().with(|c| c.projection.max_runs = 2));
+        v.set_focused(true, 0);
+        v.set_scroll(0., from);
+        let code = v.prepare_frame(bounds(), &mut cache).regions().code_rect;
+        let pos = [code.x + 16., code.y + 7.];
+        assert!(
+            v.pointer_down(pos, 1, EditorModifiers::default(), 0, &mut cache)
+                .handled
+        );
+        v.set_scroll(0., to);
+        v.prepare_frame(bounds(), &mut cache);
+        let r = v.selection().primary();
+        assert_eq!(r.is_reversed(), from > to);
+        let published = fret_a11y::TextA11yAdapter::default().publish(&v).unwrap();
+        let sel = published.nodes()[0].1.text_selection().unwrap();
+        let window = v.project_windowed_a11y(&mut cache);
+        assert_eq!(
+            window.runs()[window.focus_run_index().unwrap()].doc_line,
+            v.rope().byte_to_line(r.head)
+        );
+        if to <= 1200. {
+            assert_ne!(sel.anchor.node, sel.focus.node);
+            assert_eq!(
+                window.runs()[window.anchor_run_index().unwrap()].doc_line,
+                v.rope().byte_to_line(r.anchor)
+            );
+        } else {
+            assert_eq!(sel.anchor.node, sel.focus.node);
+        }
+    }
+}
+
+#[test]
+fn empty_fold_headers_have_a_window_text_stop_in_both_directions() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for (text, line) in [("\nbody", 0), ("before\n\nbody", 1), ("\nbody\nafter", 0)] {
+        let mut v = long_line(text, false);
+        v.toggle_fold_range(FoldRange::new(line, line + 1));
+        let at = v.rope().line_start_byte(line).unwrap();
+        for (a, b) in [(0, text.len()), (text.len(), 0)] {
+            v.set_selection(SelectionSet::single(SelectionRange::new(a, b)));
+            v.prepare_frame(bounds(), &mut cache);
+            assert!(v.a11y_selection().is_some());
+            let window = v.project_windowed_a11y(&mut cache);
+            for (byte, i) in [
+                (a, window.anchor_run_index()),
+                (b, window.focus_run_index()),
+            ] {
+                let run = &window.runs()[i.unwrap()];
+                if (line..=line + 1).contains(&v.rope().byte_to_line(byte)) {
+                    assert_eq!(run.doc_line, line);
+                    assert_eq!(run.rope_bytes, at..at);
+                    assert_eq!(run.window_bytes, at..at);
+                    assert!(run.bounds.height > 0.);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn warmed_word_drag_across_rope_leaves_preserves_unicode_without_allocating() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let line = format!("cafe\u{301} {}\n", "word ".repeat(900));
+    let mut v = long_line(&line.repeat(32), false);
+    let x = v
+        .prepare_frame(bounds(), &mut cache)
+        .primary_caret()
+        .unwrap()
+        .x;
+    assert!(
+        v.pointer_down([x + 8., 5.], 2, Default::default(), 0, &mut cache)
+            .handled
+    );
+    let word = "cafe\u{301}".len();
+    assert_eq!(v.selection().primary().range(), 0..word);
+    let mut scroll = || {
+        for y in [110., 0.] {
+            v.set_scroll(0., y);
+            v.prepare_frame(bounds(), &mut cache);
+            let head = v.selection().primary().head;
+            assert_eq!(head % line.len(), word);
+            assert_eq!(head > word, y > 0.);
+        }
+    };
+    scroll();
+    assert_eq!(allocation_counter::measure(scroll).bytes_total, 0);
+}
+
+#[test]
+fn external_same_value_and_aba_writes_retire_published_drag_before_rehit() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for aba in [false, true] {
+        let (store, mut v) = shared_drag_view();
+        let key = v.view_key();
+        let held = begin_drag(&mut v, &mut cache);
+        v.prepare_frame(bounds(), &mut cache);
+        let original = v.selection().clone();
+        assert_eq!(store.borrow().view(key).unwrap().selection(), &original);
+        v.scroll_by(0., 110.);
+        if aba {
+            store
+                .borrow_mut()
+                .set_selection(key, SelectionSet::caret(37))
+                .unwrap();
+        }
+        store
+            .borrow_mut()
+            .set_selection_ref(key, &original)
+            .unwrap();
+        let generation = store.borrow().view(key).unwrap().selection_generation();
+        v.prepare_frame(bounds(), &mut cache);
+        assert_eq!(v.selection(), &original);
+        assert!(!v.pointer_move([held[0], held[1] + 30.], &mut cache).handled);
+        let read = store.borrow();
+        let view = read.view(key).unwrap();
+        assert_eq!(view.selection(), &original);
+        assert_eq!(view.selection_generation(), generation);
+    }
+}
+
+#[test]
+fn explicit_selection_uses_current_store_generation_and_reports_borrow_conflicts() {
+    let request = |v: &EditorView, at| {
+        let s = stamp(v);
+        TextInputRequest::SetSelection {
+            expected_target: s.target,
+            expected_content: s.content,
+            selection_utf16: [at, at],
+        }
+    };
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    for native in [false, true] {
+        let (store, mut v) = shared_drag_view();
+        let k = v.view_key();
+        v.prepare_frame(bounds(), &mut cache);
+        store
+            .borrow_mut()
+            .set_selection_ref(k, v.selection())
+            .unwrap();
+        if native {
+            assert_eq!(v.apply_input(request(&v, 7)), Ok(TextInputOutcome::Applied));
+            assert_eq!(public(&v).selection_utf16(), [7, 7]);
+        } else {
+            v.set_selection(SelectionSet::caret(7));
+        }
+        assert_eq!(v.selection(), &SelectionSet::caret(7));
+        assert_eq!(store.borrow().view(k).unwrap().selection(), v.selection());
+        v.prepare_frame(bounds(), &mut cache);
+        let read = store.borrow();
+        assert_eq!(
+            v.apply_input(request(&v, 9)),
+            Err(TextInputError::Unavailable)
+        );
+        assert_eq!(v.selection(), &SelectionSet::caret(7));
+        drop(read);
+        v.prepare_frame(bounds(), &mut cache);
+        assert_eq!(
+            store.borrow().view(k).unwrap().selection(),
+            &SelectionSet::caret(7)
+        );
+        assert_eq!(v.apply_input(request(&v, 9)), Ok(TextInputOutcome::Applied));
+        assert_eq!(
+            store.borrow().view(k).unwrap().selection(),
+            &SelectionSet::caret(9)
+        );
+    }
+}
+
+#[test]
+fn wrapped_ghost_removal_rehits_the_stationary_pointer_on_shorter_geometry() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = long_line(&"line\n".repeat(80), true);
+    let rect = Rect::new(0., 0., 165., 220.);
+    let caret = v.prepare_frame(rect, &mut cache).primary_caret().unwrap();
+    let held = [caret.x + 16., caret.height * 0.5];
+    assert!(
+        v.pointer_down(held, 1, Default::default(), 0, &mut cache)
+            .handled
+    );
+    assert!(v.selection().primary().is_collapsed());
+    v.set_ghost_text("sample ".repeat(5));
+    let line = v
+        .prepare_frame(rect, &mut cache)
+        .line_screen_y_range(0)
+        .unwrap();
+    assert_eq!(line.end - line.start, 3. * caret.height);
+    v.scroll_by(0., f64::from(2.75 * caret.height));
+    let f = v.prepare_frame(rect, &mut cache);
+    let EditorViewHit::Text { byte, doc_line, .. } = f.hit_test(held) else {
+        panic!("expected text after ghost removal")
+    };
+    assert!(v.ghost_text().is_none());
+    assert_eq!(v.selection().primary().head, byte);
+    assert_eq!(v.snapshot().active_line(), doc_line);
+}
+
+#[test]
+fn deferred_band_rehit_wakes_until_stationary_selection_settles() {
+    struct ResizingBand(f32);
+    impl EditorLayer for ResizingBand {
+        fn pass(&self) -> EditorLayerPass {
+            EditorLayerPass::ForegroundOverlay
+        }
+        fn prepare(&mut self, ctx: &mut LayerPreparation<'_>, _: &mut TextLayoutCache) {
+            let lines = match ctx.snapshot().active_line() {
+                10 => 1.,
+                9 => 2.,
+                _ => return,
+            };
+            ctx.resize(
+                BlockBand::new(
+                    BlockId::new(1),
+                    BlockOwnerId::new(1),
+                    BlockPlacement::BeforeLine(4),
+                    self.0 * lines,
+                )
+                .unwrap(),
+            );
+        }
+        fn paint(
+            &self,
+            _: &PreparedViewportSnapshot,
+            _: &mut fret_core::paint::EditorPaintContext<'_>,
+        ) {
+        }
+    }
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = long_line(&"alpha beta\n".repeat(100), false);
+    v.set_config(v.config().clone().with(|c| c.caret_blink_interval_ms = 0));
+    let [x, _] = begin_drag(&mut v, &mut cache);
+    let h = v.snapshot().primary_caret().unwrap().height;
+    let held = [x + 10., 8.5 * h];
+    v.pointer_move(held, &mut cache);
+    v.add_layer(ResizingBand(h));
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.wake_demand(0), WakeDemand::Parked);
+    v.scroll_by(0., f64::from(2. * h));
+    v.prepare_frame(bounds(), &mut cache);
+    assert_eq!(v.snapshot().active_line(), 9);
+    assert!(v.needs_layout());
+    assert!(!v.background_pending());
+    assert_eq!(v.snapshot().pending_measurements(), 0);
+    assert_eq!(v.wake_demand(0), WakeDemand::ContinuousFrame);
+    let f = v.prepare_frame(bounds(), &mut cache);
+    let EditorViewHit::Text { byte, doc_line, .. } = f.hit_test(held) else {
+        panic!("expected settled text")
+    };
+    assert_eq!(doc_line, 8);
+    assert_eq!(v.selection().primary().head, byte);
+    assert!(!v.needs_layout());
+    assert_eq!(v.wake_demand(0), WakeDemand::Parked);
+}
+
+#[test]
+fn bounded_accessibility_window_keeps_both_directed_endpoints_when_the_span_fits() {
+    let mut cache = TextLayoutCache::with_bundled_fonts();
+    let mut v = long_line(&"abc\n".repeat(32), false);
+    v.set_config(v.config().clone().with(|c| {
+        c.projection.max_window_bytes = 16;
+        c.projection.max_runs = 2;
+    }));
+    v.set_focused(true, 0);
+    for (a, b) in [
+        (1, 13),
+        (13, 1),
+        (41, 57),
+        (57, 41),
+        (0, 16),
+        (16, 0),
+        (3, 19),
+        (19, 3),
+    ] {
+        v.set_selection(SelectionSet::single(SelectionRange::new(a, b)));
+        v.prepare_frame(bounds(), &mut cache);
+        let published = fret_a11y::TextA11yAdapter::default().publish(&v).unwrap();
+        let sel = published.nodes()[0].1.text_selection().unwrap();
+        assert_ne!(sel.anchor.node, sel.focus.node);
+        let window = v.project_windowed_a11y(&mut cache);
+        let range = window.ime().window_rope_bytes();
+        assert!(range.len() <= 16 && range.start <= a.min(b) && range.end >= a.max(b));
+        assert_eq!(window.runs().len(), 2);
+        assert_eq!(
+            window.runs()[window.anchor_run_index().unwrap()].doc_line,
+            a / 4
+        );
+        assert_eq!(
+            window.runs()[window.focus_run_index().unwrap()].doc_line,
+            b / 4
+        );
+    }
+}

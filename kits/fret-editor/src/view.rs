@@ -104,7 +104,8 @@ pub struct EditorView {
     target_life: Rc<()>,
     last_commit_result: Option<EditorCommitResult>,
     detached: bool,
-    pending_selection: bool,
+    store_selection_gen: u64,
+    pending_selection: Option<(u64, u64)>,
     isolate: bool,
     store: SharedEditorStore,
     key: ViewKey,
@@ -195,6 +196,7 @@ impl EditorView {
         let d = state.document(doc)?;
         let rope = d.rope().clone();
         let selection = view.selection().clone();
+        let store_selection_gen = view.selection_generation();
         let revision = d.revision();
         let default_line_height =
             config.effective_font_size() * config.effective_line_height_mult();
@@ -217,6 +219,7 @@ impl EditorView {
             doc_id,
             pointer: input::PointerState {
                 drag_mode: DragMode::None,
+                drag_rehit_pending: false,
                 last_pointer_pos: None,
                 minimap_interaction: Default::default(),
             },
@@ -259,7 +262,8 @@ impl EditorView {
             },
             last_commit_result: None,
             detached: false,
-            pending_selection: false,
+            store_selection_gen,
+            pending_selection: None,
             isolate: false,
             store,
             key,
@@ -598,6 +602,7 @@ impl EditorView {
         self.blink.caret_blink_visible = focused;
         self.blink.last_blink_ns = now_ns;
         if !focused {
+            self.cancel_selection_drag();
             self.pointer.drag_mode = DragMode::None;
             self.pointer.minimap_interaction.pointer_up();
             self.pointer.last_pointer_pos = None;
@@ -641,7 +646,8 @@ impl EditorView {
     }
 
     /// Reports the exact [`WakeDemand`] needed by the host scheduler:
-    /// - [`WakeDemand::ContinuousFrame`] during active drag edge-scrolling when the dragged edge
+    /// - [`WakeDemand::ContinuousFrame`] while a drag hit still needs to settle, or
+    ///   during active drag edge-scrolling when the dragged edge
     ///   still has remaining scroll travel;
     /// - [`WakeDemand::OneShotDeadline`] for active caret blinking while focused;
     /// - [`WakeDemand::ContinuousFrame`] during cooperative background work, even without focus.
@@ -651,7 +657,8 @@ impl EditorView {
         if !self.is_attached() {
             return WakeDemand::Parked;
         }
-        if self.work.pending_sizing
+        if self.pointer.drag_rehit_pending
+            || self.work.pending_sizing
             || self.background.pending()
             || (self.blink.focused
                 && self.config.max_off_viewport_measurements_per_frame > 0
@@ -777,9 +784,18 @@ impl EditorView {
         (max_x, max_y)
     }
 
+    /// Maximum horizontal and vertical offsets for the current document and viewport.
+    pub fn current_scroll_limits(&self) -> (f64, f64) {
+        self.scroll_limits(&self.layout_regions())
+    }
+
+    /// Whether a change to this view still needs a layout pass.
+    pub fn needs_layout(&self) -> bool {
+        self.needs_layout
+    }
+
     fn clamp_scroll_to_extents(&mut self) {
-        let regions = self.layout_regions();
-        let (max_x, max_y) = self.scroll_limits(&regions);
+        let (max_x, max_y) = self.current_scroll_limits();
         self.scroll_x = if self.config.word_wrap || !self.scroll_x.is_finite() {
             0.0
         } else {
@@ -792,7 +808,7 @@ impl EditorView {
     /// Align a logical line with a viewport-relative Y, preserving the input session.
     pub fn scroll_line_to_viewport_y(&mut self, line: usize, offset_y: f64) {
         if line < self.rope.line_count() {
-            self.set_scroll(self.scroll_x, self.anchor_origin(line) - offset_y);
+            self.set_scroll_internal(self.scroll_x, self.anchor_origin(line) - offset_y, false);
         }
     }
     /// Set hover feedback for a currently published sticky action.
@@ -828,7 +844,12 @@ impl EditorView {
     }
     /// Set a clamped document-space origin.
     pub fn set_scroll(&mut self, scroll_x: f64, scroll_y: f64) {
+        self.set_scroll_internal(scroll_x, scroll_y, true);
+    }
+
+    fn set_scroll_internal(&mut self, scroll_x: f64, scroll_y: f64, mark_drag_rehit: bool) {
         self.needs_layout = true;
+        let old = self.scroll_offset();
         self.scroll_x = if scroll_x.is_finite() {
             scroll_x.max(0.0)
         } else {
@@ -842,6 +863,14 @@ impl EditorView {
         let previous = self.work.compensation;
         self.clamp_scroll_to_extents();
         self.work.compensation = previous;
+        if !mark_drag_rehit {
+            self.pointer.drag_rehit_pending = false;
+        } else if self.pointer.drag_mode.selecting()
+            && self.input.ime_preedit.is_none()
+            && self.scroll_offset() != old
+        {
+            self.pointer.drag_rehit_pending = true;
+        }
     }
 
     /// Applies incremental wheel/trackpad scroll deltas `(delta_x, delta_y)`.
@@ -851,6 +880,8 @@ impl EditorView {
 
     /// Scrolls smoothly just enough to bring the primary caret into the visible code viewport.
     pub fn ensure_primary_caret_visible(&mut self, text_cache: &mut TextLayoutCache) {
+        // The initial caret query can itself prepare the queued user scroll.
+        self.pointer.drag_rehit_pending = false;
         for _ in 0..2 {
             let Some(caret) = self.primary_caret_rect(text_cache) else {
                 return;
@@ -864,7 +895,7 @@ impl EditorView {
             } else {
                 break;
             };
-            self.set_scroll(self.scroll_x, self.scroll_y + f64::from(delta));
+            self.set_scroll_internal(self.scroll_x, self.scroll_y + f64::from(delta), false);
         }
         let Some(caret) = self.primary_caret_rect(text_cache) else {
             return;
@@ -875,10 +906,10 @@ impl EditorView {
         if !self.config.word_wrap && code_right > code_left {
             if caret.x < code_left {
                 let delta = f64::from(caret.x - code_left);
-                self.set_scroll(self.scroll_x + delta, self.scroll_y);
+                self.set_scroll_internal(self.scroll_x + delta, self.scroll_y, false);
             } else if caret.x + caret.width > code_right {
                 let delta = f64::from((caret.x + caret.width) - code_right);
-                self.set_scroll(self.scroll_x + delta, self.scroll_y);
+                self.set_scroll_internal(self.scroll_x + delta, self.scroll_y, false);
             }
         }
     }

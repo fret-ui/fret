@@ -408,7 +408,8 @@ impl EditorView {
                 s.id() == id
                     && s.view(self.key).is_some_and(|v| {
                         v.document() == self.doc
-                            && (self.pending_selection || v.selection() == &self.selection)
+                            && (self.pending_matches(self.revision, v)
+                                || v.selection() == &self.selection)
                     })
                     && s.document(self.doc).is_some_and(|d| {
                         d.revision() == self.revision && d.rope().id() == self.rope.id()

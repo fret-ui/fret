@@ -46,6 +46,9 @@ fn offset(text: &str, units: usize) -> Result<usize, Error> {
 }
 impl PreparedViewportSnapshot {
     fn ime(&self) -> WindowedImeSnapshot {
+        self.ime_for_selection(self.primary)
+    }
+    fn ime_for_selection(&self, selection: SelectionRange) -> WindowedImeSnapshot {
         if self.protected {
             return WindowedImeSnapshot::project(
                 WindowedImeRequest::new(&Rope::new(), self.revision, SelectionRange::default())
@@ -53,7 +56,7 @@ impl PreparedViewportSnapshot {
             );
         }
         WindowedImeSnapshot::project(
-            WindowedImeRequest::new(&self.rope, self.revision, self.primary)
+            WindowedImeRequest::new(&self.rope, self.revision, selection)
                 .with_visible_bytes(self.window.clone())
                 .with_caret_rect(self.caret.unwrap_or_default())
                 .with_preedit(self.preedit.as_ref(), self.mark)
@@ -391,7 +394,10 @@ impl EditorView {
             .map_err(|_| Error::Rejected)?;
         Ok(handled)
     }
-    fn select_primary(&mut self, a: usize, b: usize) {
+    fn select_primary(&mut self, a: usize, b: usize) -> Result<(), Error> {
+        self.synchronize();
+        let shared = Rc::clone(&self.store);
+        let mut store = shared.try_borrow_mut().map_err(|_| Error::Unavailable)?;
         let primary = self.selection.primary_index();
         let set = SelectionSet::from_ranges(
             self.selection.iter().enumerate().map(|(i, r)| {
@@ -404,7 +410,11 @@ impl EditorView {
             primary,
             &self.rope,
         );
-        self.set_selection(set);
+        self.commit_selection(&mut store, set)
+            .map_err(|error| match error {
+                TransactionError::InvalidComposition => Error::StaleComposition,
+                _ => Error::Unavailable,
+            })
     }
     fn check_current(&self) -> Result<(), Error> {
         self.check_input_state(true)
@@ -430,7 +440,8 @@ impl EditorView {
                         self.input.selection_gen,
                         self.input.composition_gen,
                     )
-                    || !self.pending_selection && view.selection() != &self.selection)
+                    || !self.pending_matches(doc.revision(), view)
+                        && view.selection() != &self.selection)
         {
             return Err(Error::StaleComposition);
         }
@@ -623,7 +634,9 @@ impl TextInputTarget for EditorView {
             } else {
                 VisualAffinity::Downstream
             };
-            let caret = f.byte_rect(start, affinity).ok_or(Error::PendingLayout)?;
+            let caret = f
+                .byte_rect(f.visible_endpoint(start), affinity)
+                .ok_or(Error::PendingLayout)?;
             return Ok(TextRangeBounds::new(caret, range, precision(caret)));
         }
         for s in f
@@ -768,9 +781,9 @@ impl TextInputTarget for EditorView {
             } => {
                 let r = self.original(Utf16Range::new(a.min(b), a.max(b)))?;
                 if a <= b {
-                    self.select_primary(r.start, r.end)
+                    self.select_primary(r.start, r.end)?
                 } else {
-                    self.select_primary(r.end, r.start)
+                    self.select_primary(r.end, r.start)?
                 }
             }
             SetMarkedText {
@@ -1089,8 +1102,12 @@ impl SemanticLine<'_> {
         if matches!(kind, TransformKind::Inlay | TransformKind::Ghost) {
             return None;
         }
-        let placeholder = kind == TransformKind::Fold;
-        if placeholder && (!self.accesskit || !part.contains(&(segment?.display.start + 1))) {
+        let fold = kind == TransformKind::Fold;
+        let placeholder = fold && self.accesskit;
+        if fold
+            && (!part.contains(&(segment?.display.start + 1))
+                || !self.accesskit && !s.source.is_empty())
+        {
             return None;
         }
         let doc_edge = |p, end| {
@@ -1098,7 +1115,11 @@ impl SemanticLine<'_> {
                 .transform_to_doc(DisplayByte(p), if end { Bias::Left } else { Bias::Right })
                 .0
         };
-        let doc = if let Some(seg) = segment
+        // An empty header still owns a text stop before the ellipsis. The
+        // window has no placeholder bytes, so expose just that stop there.
+        let doc = if fold && !placeholder {
+            s.source.clone()
+        } else if let Some(seg) = segment
             && !matches!(seg.kind, TransformKind::Text)
         {
             seg.doc.clone()
@@ -1106,17 +1127,41 @@ impl SemanticLine<'_> {
             doc_edge(part.start, false)..doc_edge(part.end, true)
         };
         let edge = |p, end| self.edge(segment, p, end);
-        let start = edge(part.start, false);
-        let end = if placeholder {
-            start
+        let start = if fold {
+            edge(segment?.display.start, false)
         } else {
-            edge(part.end, true)
+            edge(part.start, false)
         };
+        let end = if fold { start } else { edge(part.end, true) };
         let text = ime.window_text().get(start..end)?;
-        if !placeholder && text.is_empty() && !part.is_empty() {
-            return None;
-        }
         let mut bounds = original.bounds;
+        // When the selection fills the window exactly, a line can touch it
+        // at just one endpoint. Keep that caret stop without exporting text
+        // from outside the window (including across a hard line break).
+        let doc = if !fold && text.is_empty() && !part.is_empty() {
+            if self.frame.preedit.is_some()
+                || ![
+                    ime.selection_anchor_window_byte(),
+                    ime.selection_focus_window_byte(),
+                ]
+                .contains(&Some(start))
+            {
+                return None;
+            }
+            let window = ime.window_rope_bytes();
+            let (byte, display, affinity) = if doc.start == window.end {
+                (doc.start, part.start, VisualAffinity::Downstream)
+            } else if doc.end == window.start {
+                (doc.end, part.end, VisualAffinity::Upstream)
+            } else {
+                return None;
+            };
+            bounds = s.display_caret(display, affinity)?;
+            bounds.width = 0.;
+            byte..byte
+        } else {
+            doc
+        };
         let mut positions = Vec::new();
         let mut widths = Vec::new();
         let mut lengths = Vec::new();
@@ -1143,7 +1188,9 @@ impl SemanticLine<'_> {
         if cursor != end {
             return None;
         }
-        if placeholder {
+        if fold && !placeholder {
+            bounds.width = 0.;
+        } else if placeholder {
             lengths.push(3);
             positions.push(0.);
             if let Some(rect) = s.paragraph.selection_bounds(part.clone()) {
@@ -1194,7 +1241,12 @@ impl SemanticLine<'_> {
 }
 impl PreparedViewportSnapshot {
     fn publication(&self, accesskit: bool) -> Publication {
-        let ime = self.ime();
+        let mut selection = self.primary;
+        if self.preedit.is_none() {
+            selection.anchor = self.visible_endpoint(selection.anchor);
+            selection.head = self.visible_endpoint(selection.head);
+        }
+        let ime = self.ime_for_selection(selection);
         let mut runs = Vec::new();
         let mut base = 0;
         let mut scratch = Vec::new();
@@ -1256,7 +1308,23 @@ impl PreparedViewportSnapshot {
             let focus = ime.selection_focus_window_byte().unwrap_or_default();
             let pos = Publication::endpoint_index(&runs, focus, self.primary.affinity)
                 .unwrap_or_else(|| runs.partition_point(|r| r.run.bytes.end < focus));
-            let start = pos.saturating_sub(limit / 2).min(runs.len() - limit);
+            let mut start = pos.saturating_sub(limit / 2).min(runs.len() - limit);
+            // Reserve the far edge of the focus window for the anchor. Both
+            // endpoints stay addressable even with only two runs available.
+            if limit > 1
+                && let Some(anchor) = ime
+                    .selection_anchor_window_byte()
+                    .and_then(|b| Publication::endpoint_index(&runs, b, self.primary.affinity))
+            {
+                if anchor < start {
+                    runs.swap(anchor, start);
+                } else if anchor >= start + limit {
+                    if pos == start + limit - 1 {
+                        start += 1;
+                    }
+                    runs.swap(anchor, start + limit - 1);
+                }
+            }
             runs.drain(..start);
             runs.truncate(limit);
         }
@@ -1326,16 +1394,11 @@ impl TextA11ySource for EditorView {
             return None;
         }
         let p = self.frame.publication(true);
-        Some(TextA11ySelection::new(
-            p.endpoint(
-                p.ime.selection_anchor_window_byte()?,
-                self.frame.primary.affinity,
-            )?,
-            p.endpoint(
-                p.ime.selection_focus_window_byte()?,
-                self.frame.primary.affinity,
-            )?,
-        ))
+        let endpoint = |byte| p.endpoint(byte, self.frame.primary.affinity);
+        let focus = p.ime.selection_focus_window_byte().and_then(endpoint);
+        let anchor = p.ime.selection_anchor_window_byte().and_then(endpoint);
+        // A clipped endpoint must not erase the other, addressable caret.
+        Some(TextA11ySelection::new(anchor.or(focus)?, focus.or(anchor)?))
     }
     fn apply_a11y_action(&mut self, action: TextA11yAction) -> Result<TextInputOutcome, Error> {
         self.last_commit_result = None;
@@ -1350,7 +1413,7 @@ impl TextA11ySource for EditorView {
         match action {
             TextA11yAction::SetSelection { selection, .. } => {
                 let p = self.frame.publication(true);
-                self.select_primary(p.byte(selection.anchor)?, p.byte(selection.focus)?);
+                self.select_primary(p.byte(selection.anchor)?, p.byte(selection.focus)?)?;
             }
             TextA11yAction::ReplaceSelectedText { text, .. } => {
                 self.replace_absolute(self.selection.primary().range(), text.as_str(), None)?;

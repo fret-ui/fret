@@ -1,6 +1,6 @@
 import {PlayerView, bindCommandPalette, bindPreferences, params, primaryModifier, readAsset, routeMode, showError} from '../../assets/player.js';
 
-import {jump, maxSourceBytes as maxBytes, mountEditor, report, selectSample, setDiagnostics, setSource, setSourceReadOnly} from './editor.js';
+import {jump, maxSourceBytes as maxBytes, mountEditor, report, selectSample, setDiagnostics, setEditorBackend, setSource, setSourceReadOnly} from './editor.js';
 import {bindViewport, sidebar, playable, previewParams, storyFile, storyManifest} from '../../assets/stories.js';
 
 const source = document.querySelector('#source');
@@ -449,6 +449,7 @@ async function main() {
     preferences();
     const result = update();
     mountEditor(view.wasm, view.monoBytes);
+    view.onBackendChange = ({kind, renderer}) => setEditorBackend(kind, renderer);
     if (result?.diagnostics.length) {
       // An unfinished draft still opens alongside a running preset.
       const generation = loadGeneration;

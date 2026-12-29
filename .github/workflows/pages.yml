@@ -16,6 +16,8 @@ on:
       - 'crates/**'
       - 'kits/Cargo.toml'
       - 'kits/fret-dockspace/**'
+      - 'kits/fret-editor/**'
+      - 'kits/fret-editor-core/**'
       - 'kits/fret-ui-assets/**'
       - 'kits/fret-test/tests/goldens/dual-dark.png'
       - 'Cargo.toml'

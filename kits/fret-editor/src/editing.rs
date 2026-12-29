@@ -45,13 +45,14 @@ impl EditorView {
         self.detached = true;
         self.advance_input_session();
         self.pointer.drag_mode = DragMode::None;
+        self.pointer.drag_rehit_pending = false;
         self.ide.transition = None;
         self.input.pending = None;
         self.input.ime_preedit = None;
         self.input.ime_saved_folds = None;
         self.input.clauses.clear();
         self.input.linked.clear();
-        self.pending_selection = false;
+        self.pending_selection = None;
         self.blink.focused = false;
         self.background = Default::default();
         self.work = Default::default();
@@ -70,6 +71,7 @@ impl EditorView {
         Err(TransactionError::InvalidHandle)
     }
     fn map_revision(&mut self, rope: Rope, revision: u64, desc: &ChangeDesc, mapping: EditMapping) {
+        self.cancel_selection_drag();
         if let Some(folds) = self.input.ime_saved_folds.take() {
             self.change_folds(|f| *f = folds);
         }
@@ -79,7 +81,7 @@ impl EditorView {
         self.revision = revision;
         self.ide.completion.take_if(|s| s.snapshot.is_some());
         self.invalidate_overview_cache();
-        self.pending_selection = false;
+        self.pending_selection = None;
         let recovered = if matches!(mapping, EditMapping::Endings(_)) {
             None
         } else {
@@ -123,10 +125,21 @@ impl EditorView {
         };
         let mut approved_write = None;
         let changed = self.revision != d.revision();
-        if changed {
-            self.pending_selection = false;
+        if self.pending_selection.is_some() && !self.pending_matches(d.revision(), view) {
+            self.pending_selection = None;
+            self.cancel_selection_drag();
         }
-        if !self.pending_selection && self.selection != *view.selection() {
+        // Even a same-value write supersedes the pointer's selection authority.
+        let external_selection_changed = view.selection_generation() != self.store_selection_gen;
+        if self.pending_selection.is_none()
+            && external_selection_changed
+            && (self.pointer.drag_mode.selecting() || self.pointer.drag_rehit_pending)
+        {
+            self.cancel_selection_drag();
+        }
+        self.store_selection_gen = view.selection_generation();
+        if self.pending_selection.is_none() && self.selection != *view.selection() {
+            self.cancel_selection_drag();
             self.input.receipt = None;
             if !changed {
                 self.ide.snippet.move_selection(view.selection());
@@ -223,6 +236,9 @@ impl EditorView {
             self.refresh_input();
         }
         drop(store);
+        if self.pending_selection.is_some() && !self.detached {
+            let _ = self.try_flush_selection();
+        }
         if self.background.revision != self.revision {
             self.reset_language();
         }
@@ -242,31 +258,93 @@ impl EditorView {
             && c.relative_selection()
                 .is_none_or(|r| (r.start.0..r.end.0) == pre.cursor_utf8)
     }
-    pub(super) fn flush_selection(&mut self) -> Result<(), TransactionError> {
+    pub(super) fn pending_matches(&self, revision: u64, view: &View) -> bool {
+        self.pending_selection == Some((revision, view.selection_generation()))
+            && view.composition().is_none()
+    }
+    // A read borrow may span several drag updates. Compare the original base
+    // under the same exclusive borrow that publishes the final selection.
+    pub(super) fn try_flush_selection(&mut self) -> Result<bool, TransactionError> {
         self.require_attachment()?;
-        if self.pending_selection {
-            self.store
-                .borrow_mut()
-                .set_selection_ref(self.key, &self.selection)?;
-            self.pending_selection = false;
+        if self.pending_selection.is_none() {
+            return Ok(true);
         }
-        Ok(())
+        let Ok(mut store) = self.store.try_borrow_mut() else {
+            return Ok(false);
+        };
+        let doc = store
+            .document(self.doc)
+            .ok_or(TransactionError::InvalidHandle)?;
+        let view = store
+            .view(self.key)
+            .ok_or(TransactionError::InvalidHandle)?;
+        if !self.pending_matches(doc.revision(), view) {
+            drop(store);
+            self.pending_selection = None;
+            self.cancel_selection_drag();
+            self.synchronize();
+            return Ok(false);
+        }
+        store.set_selection_ref(self.key, &self.selection)?;
+        self.store_selection_gen = store.view(self.key).unwrap().selection_generation();
+        self.pending_selection = None;
+        Ok(true)
+    }
+    pub(super) fn flush_selection(&mut self) -> Result<(), TransactionError> {
+        self.try_flush_selection()?
+            .then_some(())
+            .ok_or(TransactionError::InvalidHandle)
     }
     /// Replace cursors and retire any current composition.
     pub fn set_selection(&mut self, s: SelectionSet) {
-        self.input.receipt = None;
-        self.last_commit_result = None;
-        self.cancel_preedit();
-        self.selection = s.normalize(&self.rope);
-        self.selection_changed();
+        self.synchronize();
+        let selection = s.normalize(&self.rope);
+        let shared = Rc::clone(&self.store);
+        if let Ok(mut store) = shared.try_borrow_mut() {
+            let _ = self.commit_selection(&mut store, selection);
+        } else if self.is_attached() && self.input.ime_preedit.is_none() {
+            // A local pointer press may run inside a host read borrow. It
+            // supersedes any older drag and starts from the synchronized base.
+            self.pending_selection = Some((self.revision, self.store_selection_gen));
+            self.install_selection(selection);
+        }
     }
-    pub(super) fn selection_changed(&mut self) {
+    // Native selection requests require synchronous publication. Acquire the
+    // writer before touching either the local selection or a live mark.
+    pub(super) fn commit_selection(
+        &mut self,
+        store: &mut EditorStore,
+        selection: SelectionSet,
+    ) -> Result<(), TransactionError> {
+        if let Some(g) = self.input.ime_preedit.as_ref().and(self.input.generation) {
+            if !store.cancel_composition(self.key, g) {
+                return Err(TransactionError::InvalidComposition);
+            }
+            self.restore_preedit();
+        }
+        store.set_selection_ref(self.key, &selection)?;
+        self.store_selection_gen = store.view(self.key).unwrap().selection_generation();
+        self.pending_selection = None;
+        self.install_selection(selection);
+        Ok(())
+    }
+    fn install_selection(&mut self, selection: SelectionSet) {
+        self.cancel_selection_drag();
+        self.last_commit_result = None;
+        self.selection = selection;
+        self.invalidate_selection();
+    }
+    fn invalidate_selection(&mut self) {
         self.input.receipt = None;
         self.ide.snippet.move_selection(&self.selection);
         self.input.selection_gen += 1;
         self.needs_layout = true;
-        self.pending_selection = true;
-        let _ = self.flush_selection();
+    }
+    pub(super) fn selection_changed(&mut self) {
+        self.invalidate_selection();
+        self.pending_selection
+            .get_or_insert((self.revision, self.store_selection_gen));
+        let _ = self.try_flush_selection();
     }
     /// Result of the current edit, including host correlation and reaction errors.
     pub fn last_commit_result(&self) -> Option<&EditorCommitResult> {
@@ -280,13 +358,23 @@ impl EditorView {
         self.last_commit_result = Some(result.clone());
         result
     }
+    // Never let an operation planned before a mark arrived retire that mark.
+    fn synchronize_edit(&mut self) -> bool {
+        let composition = self.input.composition_gen;
+        self.synchronize();
+        self.detached || composition == self.input.composition_gen
+    }
     pub(super) fn edit_operation(
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<bool, TransactionError>,
     ) -> Result<bool, TransactionError> {
         self.input.receipt = None;
         self.last_commit_result = None;
-        let result = op(self);
+        let result = if self.synchronize_edit() {
+            op(self)
+        } else {
+            self.reject_edit()
+        };
         self.ide.transition = None;
         if self.last_commit_result.is_none() {
             match &result {
@@ -391,11 +479,11 @@ impl EditorView {
             .document(self.doc)
             .ok_or(TransactionError::InvalidHandle)?;
         if doc.revision() == delta.revision() {
-            self.selection = store
+            let view = store
                 .view(self.key)
-                .ok_or(TransactionError::InvalidHandle)?
-                .selection()
-                .clone();
+                .ok_or(TransactionError::InvalidHandle)?;
+            self.store_selection_gen = view.selection_generation();
+            self.selection.clone_from(view.selection());
             self.input.selection_gen += 1;
             if self.ide.transition.is_none() {
                 self.ide.completion = None;
@@ -422,11 +510,17 @@ impl EditorView {
         time_ms: u64,
         group: HistoryGroupKind,
     ) -> Result<bool, TransactionError> {
+        // Unlike typing and paste, a caller-supplied plan cannot be rebuilt
+        // after importing another selection or document revision.
+        let planned = (self.revision, self.input.selection_gen);
         self.edit_operation(|view| {
+            if planned != (view.revision, view.input.selection_gen) {
+                return view.reject_edit();
+            }
             if changes.is_empty() {
                 return view.submit(changes, selection, time_ms, group, EditMapping::Ordinary);
             }
-            let outcome = view.apply_change_set_with_outcome(
+            let outcome = view.apply_synchronized_change_set(
                 changes,
                 selection,
                 time_ms,
@@ -453,6 +547,20 @@ impl EditorView {
     ) -> EditorCommitResult {
         self.input.receipt = None;
         self.last_commit_result = None;
+        let planned = (self.revision, self.input.selection_gen);
+        if !self.synchronize_edit() || planned != (self.revision, self.input.selection_gen) {
+            return self.record(Ok(TransactionOutcome::Rejected));
+        }
+        self.apply_synchronized_change_set(changes, selection, time_ms, origin, policy)
+    }
+    fn apply_synchronized_change_set(
+        &mut self,
+        changes: &ChangeSet,
+        selection: SelectionSet,
+        time_ms: u64,
+        origin: EditOrigin,
+        policy: HistoryPolicy,
+    ) -> EditorCommitResult {
         if !changes.is_empty() {
             if changes.inserted_text().len() > self.config.max_paste_expanded_bytes {
                 return self.record(Ok(TransactionOutcome::Rejected));
@@ -658,7 +766,6 @@ impl EditorView {
         time_ms: u64,
     ) -> Result<bool, TransactionError> {
         self.edit_operation(|view| {
-            view.synchronize();
             view.require_attachment()?;
             if view.ide.snippet.linked(&view.selection) {
                 let insert = match command {
@@ -1082,7 +1189,10 @@ impl EditorView {
     pub(super) fn cancel_preedit(&mut self) {
         if self.input.ime_preedit.is_some() {
             if let Some(g) = self.input.generation {
-                self.store.borrow_mut().cancel_composition(self.key, g);
+                let mut store = self.store.borrow_mut();
+                if store.cancel_composition(self.key, g) {
+                    self.store_selection_gen = store.view(self.key).unwrap().selection_generation();
+                }
             }
             self.restore_preedit();
         }
@@ -1114,10 +1224,14 @@ impl EditorView {
                     .input
                     .generation
                     .ok_or(TransactionError::InvalidComposition)?;
-                if !self.store.borrow_mut().cancel_composition(self.key, g) {
+                let mut store = self.store.borrow_mut();
+                if !store.cancel_composition(self.key, g) {
+                    drop(store);
                     self.synchronize();
                     return Err(TransactionError::InvalidComposition);
                 }
+                self.store_selection_gen = store.view(self.key).unwrap().selection_generation();
+                drop(store);
                 self.restore_preedit();
             }
             return Ok(());
@@ -1210,6 +1324,7 @@ impl EditorView {
             Some(DocByte(cur_s)..DocByte(cur_e)),
             pre.reversed,
         )?;
+        self.store_selection_gen = store.view(self.key).unwrap().selection_generation();
         drop(store);
         self.install_preedit(pre, g, linked);
         Ok(g.get())
@@ -1220,6 +1335,7 @@ impl EditorView {
         g: CompositionGeneration,
         linked: Vec<Range<DocByte>>,
     ) {
+        self.cancel_selection_drag();
         if self
             .input
             .ime_preedit

@@ -4,7 +4,7 @@ use fret_core::text::{
     Affinity, Alignment, ParagraphMetricSpan, ParagraphPaintSpan, ParagraphShapeRequest,
     ShapedParagraph, TextLayoutCache, TextStyle,
 };
-use fret_render::{Color, FontScope, Rect};
+use fret_render::{Color, DamageRegion, FontScope, Rect};
 use std::{collections::VecDeque, ops::Range};
 
 /// Largest UTF-8 paragraph with whole-line bidi and line breaking.
@@ -873,6 +873,7 @@ pub struct PreparedViewportSnapshot {
     pub(crate) regions: EditorLayoutRegions,
     pub(crate) scope: Option<FontScope>,
     pub(crate) scroll: (f64, f64),
+    pub(crate) scroll_limits: (f64, f64),
     pub(crate) completion: crate::layers::CompletionMenu,
     pub(crate) scrollbars: [Option<Rect>; 2],
     pub(crate) pending: usize,
@@ -931,6 +932,20 @@ impl PreparedViewportSnapshot {
     pub fn is_line_folded(&self, line: usize) -> bool {
         let i = self.collapsed.partition_point(|f| f.end_line < line);
         self.collapsed.get(i).is_some_and(|f| f.start_line <= line)
+    }
+    // Keep the logical selection intact. Hidden endpoints share the last visible
+    // text stop on their outermost header, even when the fold includes EOF.
+    pub(super) fn visible_endpoint(&self, byte: usize) -> usize {
+        if self.collapsed.is_empty() {
+            return byte;
+        }
+        let line = self.rope.byte_to_line(byte);
+        let i = self.collapsed.partition_point(|f| f.end_line < line);
+        self.collapsed
+            .get(i)
+            .filter(|f| f.start_line < line)
+            .and_then(|f| self.rope.line_content_range(f.start_line))
+            .map_or(byte, |r| r.end)
     }
     /// Projected text bounds, combining all resident chunks of a logical line.
     pub fn line_screen_y_range(&self, line: usize) -> Option<Range<f32>> {
@@ -1028,6 +1043,40 @@ impl PreparedViewportSnapshot {
     /// Document-space pixel origin.
     pub fn scroll_offset(&self) -> (f64, f64) {
         self.scroll
+    }
+    /// Maximum logical offsets computed for this viewport.
+    pub fn scroll_limits(&self) -> (f64, f64) {
+        self.scroll_limits
+    }
+    /// Visible document line of the primary selection head or its fold header.
+    pub fn active_line(&self) -> usize {
+        self.active_line
+    }
+    /// Built-in selection, highlight and caret ink, including the active gutter row.
+    /// Union the previous and current regions for selection-only changes.
+    pub fn selection_damage(&self) -> DamageRegion {
+        let mut damage = DamageRegion::EMPTY;
+        let bounds = self.regions.surface_bounds;
+        if self.regions.minimap_rect.width > 0. {
+            damage.add(self.regions.minimap_rect);
+        }
+        if let Some(y) = self.line_screen_y_range(self.active_line) {
+            damage.add(Rect::new(
+                bounds.x,
+                y.start,
+                bounds.width - self.regions.minimap_rect.width,
+                y.end - y.start,
+            ));
+        }
+        for rect in self
+            .fills
+            .iter()
+            .map(|(r, _)| r)
+            .chain(self.carets.iter().map(|(r, _)| r))
+        {
+            damage.add(*rect);
+        }
+        damage.clip_to_bounds(bounds)
     }
     /// Current cache diagnostics.
     pub fn stats(&self) -> ShapedCacheStats {

@@ -3,10 +3,11 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+pub(crate) use crate::frame::Size;
 use fret_base::{BaseRuntime, CONTROL_TAGS, UiSurfaceRuntime};
 use fret_core::{
     FrameClockSample, InputEvent, InputResponse, NodeId, OccupantId, ShortcutPlatform, UiTree,
-    layout::{Direction, Length, ViewportMetrics},
+    layout::{Direction, Length},
     paint::PaintCache,
     text::{ImePurpose, TextLayoutCache, Utf16Range},
 };
@@ -21,7 +22,7 @@ use fret_data::{
     },
     schema::{AdapterDescriptor, AdapterTopology, TagDescriptor},
 };
-use fret_render::{DrawList, UiSurface};
+use fret_render::DrawList;
 use serde::Serialize;
 
 use crate::source::{Diagnostic, PARSE_LIMITS, grant_assets};
@@ -176,35 +177,9 @@ fn initial_virtual_adapters(
     adapters
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Size {
-    pub(crate) pixels: [u32; 2],
-    pub(crate) scale: f32,
-}
-
 impl Size {
     pub(crate) fn new(width: f32, height: f32, dpr: f32) -> Self {
-        let width = width.max(1.0);
-        let height = height.max(1.0);
-        let edge = MAX_PHYSICAL_EDGE as f32;
-        let scale = dpr.clamp(0.5, MAX_SCALE).min(edge / width.max(height));
-        Self {
-            pixels: [width, height].map(|side| (side * scale).round().clamp(1.0, edge) as u32),
-            scale,
-        }
-    }
-
-    pub(crate) fn viewport(self) -> ViewportMetrics {
-        ViewportMetrics::new(self.pixels.map(|side| side as f32 / self.scale))
-    }
-
-    pub(crate) fn surface(self) -> UiSurface {
-        let [width, height] = self.viewport().size;
-        UiSurface::ScreenOverlay {
-            width,
-            height,
-            scale_factor: self.scale,
-        }
+        Self::with_max_edge(width, height, dpr.min(MAX_SCALE), MAX_PHYSICAL_EDGE)
     }
 }
 

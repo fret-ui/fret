@@ -13,6 +13,7 @@ use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentati
 
 /// Number of cursors stored inline on the stack before spilling to a heap `Vec`.
 const INLINE_CURSORS: usize = 4;
+const MAX_RETAINED_HEAP_CAPACITY: usize = 256;
 
 /// Normalizes `goal_x` so non-finite floats become `None` and `-0.0` becomes `+0.0`.
 #[inline]
@@ -180,22 +181,36 @@ enum SelectionStorage {
 }
 
 impl SelectionStorage {
-    fn single(range: SelectionRange) -> Self {
+    fn inline(ranges: &[SelectionRange]) -> Self {
         let mut items = [SelectionRange::default(); INLINE_CURSORS];
-        items[0] = range;
-        Self::Inline { items, len: 1 }
+        items[..ranges.len()].copy_from_slice(ranges);
+        Self::Inline {
+            items,
+            len: ranges.len() as u8,
+        }
+    }
+
+    fn reusable_heap(&mut self, len: usize) -> Option<&mut Vec<SelectionRange>> {
+        let Self::Heap(buffer) = self else {
+            return None;
+        };
+        if len <= INLINE_CURSORS && buffer.capacity() > MAX_RETAINED_HEAP_CAPACITY {
+            return None;
+        }
+        buffer.clear();
+        // Avoid doubling past the retention cap during an ordinary column drag.
+        if len > buffer.capacity()
+            && len <= MAX_RETAINED_HEAP_CAPACITY
+            && buffer.capacity() > MAX_RETAINED_HEAP_CAPACITY / 2
+        {
+            buffer.reserve_exact(MAX_RETAINED_HEAP_CAPACITY);
+        }
+        Some(buffer)
     }
 
     fn from_vec(vec: Vec<SelectionRange>) -> Self {
         if vec.len() <= INLINE_CURSORS {
-            let mut items = [SelectionRange::default(); INLINE_CURSORS];
-            for (slot, range) in items.iter_mut().zip(vec.iter().copied()) {
-                *slot = range;
-            }
-            Self::Inline {
-                items,
-                len: vec.len() as u8,
-            }
+            Self::inline(&vec)
         } else {
             Self::Heap(vec)
         }
@@ -311,17 +326,22 @@ pub struct SelectionSet {
 impl Clone for SelectionSet {
     fn clone(&self) -> Self {
         Self {
-            storage: self.storage.clone(),
+            // A shrunken drag may retain spare capacity. Independent copies
+            // of small selections still belong inline.
+            storage: if self.len() <= INLINE_CURSORS {
+                SelectionStorage::inline(self.ranges())
+            } else {
+                self.storage.clone()
+            },
             primary_index: self.primary_index,
         }
     }
     fn clone_from(&mut self, other: &Self) {
-        self.primary_index = other.primary_index;
-        match (&mut self.storage, &other.storage) {
-            (SelectionStorage::Heap(target), SelectionStorage::Heap(source)) => {
-                target.clone_from(source)
-            }
-            (target, source) => *target = source.clone(),
+        if let Some(target) = self.storage.reusable_heap(other.len()) {
+            self.primary_index = other.primary_index;
+            target.extend_from_slice(other.ranges());
+        } else {
+            *self = other.clone();
         }
     }
 }
@@ -336,10 +356,10 @@ impl SelectionSet {
     #[must_use]
     pub fn single(range: SelectionRange) -> Self {
         Self {
-            storage: SelectionStorage::single(SelectionRange {
+            storage: SelectionStorage::inline(&[SelectionRange {
                 goal_x: normalize_goal_x(range.goal_x),
                 ..range
-            }),
+            }]),
             primary_index: 0,
         }
     }
@@ -600,7 +620,10 @@ impl SelectionSet {
         }
 
         self.primary_index = new_primary;
-        if write <= INLINE_CURSORS {
+        // Keep the reusable backing buffer when a column temporarily shrinks.
+        if let Some(vec) = self.storage.reusable_heap(write) {
+            vec.extend(tagged.iter().map(|&(r, _)| r));
+        } else if write <= INLINE_CURSORS {
             let mut items = [SelectionRange::default(); INLINE_CURSORS];
             for (slot, &(r, _)) in items.iter_mut().zip(tagged.iter()) {
                 *slot = r;
@@ -609,9 +632,6 @@ impl SelectionSet {
                 items,
                 len: write as u8,
             };
-        } else if let SelectionStorage::Heap(ref mut vec) = self.storage {
-            vec.clear();
-            vec.extend(tagged.iter().map(|&(r, _)| r));
         } else {
             let vec: Vec<SelectionRange> = tagged.iter().map(|&(r, _)| r).collect();
             self.storage = SelectionStorage::Heap(vec);
@@ -1316,13 +1336,28 @@ pub(crate) fn is_word_char(ch: char) -> bool {
 /// Finds the contiguous, extended-grapheme-aligned word range around `offset` inside `rope` for
 /// `Ctrl+D` collapsed seeding (never splitting combining marks like `e\u{0301}`).
 pub fn word_range_at(rope: &Rope, offset: usize) -> Option<Range<usize>> {
+    word_range_at_into(rope, offset, &mut String::new())
+}
+
+/// Like [`word_range_at`], reusing storage for lines spanning multiple leaves.
+pub fn word_range_at_into(
+    rope: &Rope,
+    offset: usize,
+    scratch: &mut String,
+) -> Option<Range<usize>> {
     let offset = snap_grapheme_floor_rope(rope, offset);
     let line = rope.byte_to_line(offset);
     let content = rope.line_content_range(line)?;
     if content.is_empty() {
         return None;
     }
-    let slice = rope.slice(content.clone()).ok()?.to_cow();
+    let line = rope.slice(content.clone()).ok()?;
+    let slice = line.as_str().unwrap_or_else(|| {
+        scratch.clear();
+        scratch.reserve(line.len_bytes());
+        line.append_to(scratch);
+        scratch.as_str()
+    });
     let mut previous = None;
     for (byte, word) in slice.split_word_bound_indices() {
         let start = content.start + byte;
@@ -1541,4 +1576,26 @@ impl std::fmt::Debug for ActiveComposition {
 /// Extended grapheme clusters and UTF-8 offsets using the same rules as cursor motion.
 pub fn grapheme_indices(text: &str) -> impl Iterator<Item = (usize, &str)> {
     unicode_segmentation::UnicodeSegmentation::grapheme_indices(text, true)
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn transient_large_selections_return_to_inline_storage() {
+        let rope = Rope::from_text(&"x".repeat(10000));
+        let mut tagged: Vec<_> = (0..10000)
+            .map(|i| (SelectionRange::caret(i), i == 0))
+            .collect();
+        let mut selection = SelectionSet::default();
+        selection.replace_from_tagged_in_place(&mut tagged, &rope);
+        assert_eq!(selection.len(), 10000);
+        let mut copied = selection.clone();
+        copied.clone_from(&SelectionSet::caret(5));
+        assert!(matches!(copied.storage, SelectionStorage::Inline { .. }));
+        tagged.truncate(4);
+        selection.replace_from_tagged_in_place(&mut tagged, &rope);
+        assert!(matches!(selection.storage, SelectionStorage::Inline { .. }));
+    }
 }

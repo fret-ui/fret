@@ -4,7 +4,7 @@ import {companions, storyManifest} from '../../assets/stories.js';
 const source = document.querySelector('#source');
 const gutter = document.querySelector('#gutter');
 const wrap = document.querySelector('.source-wrap');
-const canvas = document.querySelector('#editor-canvas');
+let canvas = document.querySelector('#editor-canvas');
 let proxy = document.querySelector('#editor-input');
 const cursor = document.querySelector('#editor-cursor');
 const mode = document.querySelector('#editor-mode');
@@ -27,7 +27,15 @@ let liveSelection;
 let errorLines = new Set();
 let spans = new Uint32Array();
 let live;
-let context;
+let CpuPresenter;
+let editorPresenter;
+let backend;
+let cachedWidth, cachedHeight;
+let caretLeft, caretTop;
+let footerLine, footerColumn;
+let pendingPointer = null;
+const pendingWheel = [0, 0];
+let virtualScroll = null;
 let revision;
 let frame = 0;
 let focusGen = 0;
@@ -63,13 +71,19 @@ function updateFooter() {
   if (mode.textContent !== label) mode.textContent = label;
   let position = '';
   if (!current) {
-    if (live) position = live.cursor_status();
-    else {
+    if (live) {
+      const metrics = live.cursor_metrics();
+      if (metrics[0] === footerLine && metrics[1] === footerColumn) return;
+      footerLine = metrics[0];
+      footerColumn = metrics[1];
+      if (footerLine) position = `Ln ${footerLine}, Col ${footerColumn}`;
+    } else {
       const prefix = source.value.slice(0, selectionOf(source)[1]);
       const lines = prefix.split('\n');
       position = 'Ln ' + lines.length + ', Col ' + (Array.from(lines.at(-1)).length + 1);
     }
   }
+  if (!live || current) footerLine = footerColumn = undefined;
   const status = position ? position + ' · UTF-8' : 'UTF-8';
   if (cursor.textContent !== status) cursor.textContent = status;
 }
@@ -110,7 +124,12 @@ function fallback(error) {
   const focused = document.activeElement === proxy;
   const selection = source.hidden ? liveSelection : selectionOf(source);
   const instance = live;
-  live = context = undefined;
+  live = undefined;
+  pendingPointer = null;
+  pendingWheel.fill(0);
+  virtualScroll = null;
+  try { editorPresenter?.free(); } catch { /* WASM may have trapped. */ }
+  editorPresenter = backend = undefined;
   invalidateInput();
   releasePointer();
   if (frame) cancelAnimationFrame(frame);
@@ -126,30 +145,105 @@ function fallback(error) {
 
 const darkTheme = () => document.documentElement.dataset.theme === 'dark';
 
-function viewport() {
-  const {width, height} = canvas.parentElement.getBoundingClientRect();
+function cacheViewport({width, height}) {
   const clamp = (side) => Math.min(16384, Math.max(side, 1));
-  return [clamp(width), clamp(height), window.devicePixelRatio || 1];
+  cachedWidth = clamp(width);
+  cachedHeight = clamp(height);
+}
+
+function flushPendingInput(discrete = false) {
+  if (!live) return;
+  const [dx, dy] = pendingWheel;
+  const pos = pendingPointer;
+  pendingWheel.fill(0);
+  virtualScroll = null;
+  pendingPointer = null;
+  if (dx || dy) live.wheel(dx, dy);
+  if (pos) live.pointer_move(...pos);
+  else if (discrete && pointer !== undefined && (dx || dy)) live.sync_drag_selection();
+}
+
+// Canvas contexts are permanent. Keep the document, proxy and its IME session
+// alive across backend changes, replacing only the drawing surface.
+function installPresenter(kind, shared) {
+  const next = editorPresenter ? canvas.cloneNode(false) : canvas;
+  const renderer = kind === 'wgpu' ? shared.create_shared(next) : new CpuPresenter(next);
+  if (next !== canvas) {
+    const old = canvas;
+    canvas = next;
+    bindCanvas();
+    old.replaceWith(next);
+    if (pointer !== undefined) {
+      try { canvas.setPointerCapture(pointer); } catch { releasePointer(); }
+    }
+  }
+  editorPresenter?.free();
+  editorPresenter = renderer;
+  backend = kind;
+}
+
+export function setEditorBackend(kind, shared) {
+  if (!live || (kind === 'cpu' && backend === 'cpu')) return;
+  try {
+    if (kind === 'wgpu' && shared) {
+      try { installPresenter('wgpu', shared); } catch (error) {
+        if (error instanceof WebAssembly.RuntimeError) throw error;
+        installPresenter('cpu');
+      }
+    } else installPresenter('cpu');
+    schedulePaint();
+  } catch (error) { reportEditorError(error); }
+}
+
+function reportEditorError(error) {
+  if (error instanceof WebAssembly.RuntimeError) fallback(error);
+  else showError(notice, error);
+}
+
+function presentEditor() {
+  if (backend === 'wgpu') {
+    try {
+      editorPresenter.present_editor(live);
+      return;
+    } catch (error) {
+      if (error instanceof WebAssembly.RuntimeError) throw error;
+      installPresenter('cpu');
+    }
+  }
+  try {
+    editorPresenter.present_editor(live);
+  } catch (error) {
+    if (error instanceof WebAssembly.RuntimeError) throw error;
+    editorPresenter.invalidate();
+    editorPresenter.present_editor(live);
+  }
 }
 
 function paint() {
   if (!live || current) return;
   try {
-    const [width, height, dpr] = viewport();
-    live.resize(width, height, dpr);
+    flushPendingInput();
+    live.resize(cachedWidth, cachedHeight, window.devicePixelRatio || 1);
     live.set_theme(darkTheme());
-    const repainted = live.render_to_canvas(context);
-    if (repainted && pointer !== undefined) {
-      syncProxy();
-      updateFooter();
+    const repainted = live.prepare();
+    try {
+      presentEditor();
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError)) liveSelection = live.selection_utf16();
+      fallback(error);
+      return;
     }
-    if (live.wake_pending()) schedulePaint();
+    if (repainted && pointer !== undefined) updateFooter();
+    if (live.wake_pending() || editorPresenter.needs_retry?.()) schedulePaint();
     if (document.activeElement === proxy) {
-      const [left = 0, top = 0, lineHeight = 0] = live.caret_position();
-      proxy.style.left = Math.max(0, Math.min(left, width - 1)) + 'px';
-      proxy.style.top = Math.max(0, Math.min(top + lineHeight, height - 1)) + 'px';
+      if (!composing() && pointer === undefined && (!mirror || !live.mirror_is_current(mirror))) syncProxy();
+      const [x, y, height] = live.caret_position();
+      const left = Math.round(Math.max(0, Math.min(x, cachedWidth - 1)));
+      const top = Math.round(Math.max(0, Math.min(y + height, cachedHeight - 1)));
+      if (left !== caretLeft) proxy.style.left = (caretLeft = left) + 'px';
+      if (top !== caretTop) proxy.style.top = (caretTop = top) + 'px';
     }
-  } catch (error) { fallback(error); }
+  } catch (error) { reportEditorError(error); }
 }
 
 function schedulePaint() {
@@ -161,7 +255,7 @@ function schedulePaint() {
 }
 
 function syncProxy() {
-  if (composing()) return;
+  if (composing() || pointer !== undefined) return;
   const next = live.dom_mirror();
   mirror?.free();
   mirror = next;
@@ -203,19 +297,20 @@ function edit(action) {
     showError(notice, error);
     handled = true;
   }
-  try { syncLive(); } catch (error) { fallback(error); }
+  try { syncLive(); } catch (error) { reportEditorError(error); }
   return handled;
 }
 
 export function mountEditor(wasm, monoBytes) {
   if (!wasm.PlaygroundEditor) return;
   try {
-    context = canvas.getContext('2d', {alpha: false});
-    if (!context) throw new Error('Editor Canvas2D is not available.');
+    CpuPresenter = wasm.CpuPresenter;
+    installPresenter('cpu');
     const focused = document.activeElement === source;
     liveSelection = selectionOf(source);
     setLiveVisibility(true);
-    live = new wasm.PlaygroundEditor(...viewport(), darkTheme());
+    cacheViewport(canvas.parentElement.getBoundingClientRect());
+    live = new wasm.PlaygroundEditor(cachedWidth, cachedHeight, window.devicePixelRatio || 1, darkTheme());
     live.register_font(monoBytes);
     live.set_source(source.value);
     live.select_utf16(...liveSelection);
@@ -234,7 +329,9 @@ export function setSource(text) {
   text = text.replace(/\r\n?/g, '\n');
   if (live) {
     try {
+      releasePointer();
       invalidateInput();
+      lastClick = null;
       live.set_source(text);
       revision = live.revision();
     } catch (error) {
@@ -258,8 +355,12 @@ export function setSourceReadOnly(locked) {
 export function setDiagnostics(bytePairs = [], lines = new Set()) {
   spans = Uint32Array.from(bytePairs);
   errorLines = lines;
-  if (live) edit((editor) => editor.set_diagnostics(spans));
-  else drawFallbackGutter();
+  if (live) {
+    try {
+      live.set_diagnostics(spans);
+      if (live.dirty()) schedulePaint();
+    } catch (error) { reportEditorError(error); }
+  } else drawFallbackGutter();
 }
 
 source.addEventListener('beforeinput', () => { fallbackSelection = selectionOf(source); });
@@ -292,8 +393,14 @@ source.addEventListener('input', (event) => {
 });
 source.addEventListener('selectionchange', () => { if (!live && !current) updateFooter(); });
 source.addEventListener('scroll', syncGutter);
-new ResizeObserver(() => { syncGutter(); paint(); }).observe(canvas.parentElement);
-new MutationObserver(paint).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+new ResizeObserver(([entry]) => {
+  flushPendingInput();
+  cacheViewport(entry.contentRect);
+  live?.resize(cachedWidth, cachedHeight, window.devicePixelRatio || 1);
+  syncGutter();
+  schedulePaint();
+}).observe(canvas.parentElement);
+new MutationObserver(schedulePaint).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
 
 function watchDpr() {
   const query = matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
@@ -306,13 +413,20 @@ function pointerPosition(event) {
   return [event.clientX - rect.left, event.clientY - rect.top];
 }
 
-function releasePointer() {
+function releasePointer(refresh = true) {
+  flushPendingInput();
   const id = pointer;
   const dragging = !touch;
   pointer = touch = undefined;
   if (id === undefined) return;
   if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
-  if (dragging) live?.pointer_up();
+  if (live && dragging) {
+    live.pointer_up();
+    if (refresh) {
+      syncProxy();
+      updateFooter();
+    }
+  }
 }
 
 function placeCaret(event) {
@@ -327,45 +441,83 @@ function placeCaret(event) {
   return edit((editor) => editor.pointer_down(left, top, clicks, event.shiftKey, primaryModifier(event), event.altKey));
 }
 
-canvas.addEventListener('pointerdown', (event) => {
-  if (!live || !event.isPrimary || event.button !== 0) return;
-  event.preventDefault();
-  if (event.pointerType === 'touch') {
-    touch = {x: event.clientX, y: event.clientY, panning: false};
-  } else if (!placeCaret(event) || !live) return;
-  pointer = event.pointerId;
-  try { canvas.setPointerCapture(pointer); } catch { /* The pointer may already be up. */ }
-});
-canvas.addEventListener('pointermove', (event) => {
-  if (pointer !== event.pointerId) return;
-  if (!touch) {
-    edit((editor) => editor.pointer_move(...pointerPosition(event)));
-    return;
-  }
-  const dx = event.clientX - touch.x;
-  const dy = event.clientY - touch.y;
-  if (!touch.panning && Math.hypot(dx, dy) < 6) return;
-  touch.panning = true;
-  touch.x = event.clientX;
-  touch.y = event.clientY;
-  // Native panning would cancel the pointer stream. Chain at the editor edge.
-  if (!edit((editor) => editor.wheel(-dx, -dy))) window.scrollBy({left: -dx, top: -dy, behavior: 'instant'});
-});
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-  canvas.addEventListener(type, (event) => {
-    if (pointer !== event.pointerId) return;
-    const tap = type === 'pointerup' && touch && !touch.panning;
-    releasePointer();
-    if (tap && placeCaret(event)) live?.pointer_up();
-  });
+function queueWheel(dx, dy, touchPan = false) {
+  if ((!dx && !dy) || !Number.isFinite(dx) || !Number.isFinite(dy)) return [0, 0, 0, 0];
+  const state = virtualScroll ?? live.scroll_state();
+  const [x, y, maxX, maxY] = state;
+  const nextX = Math.max(0, Math.min(maxX, x + dx));
+  const nextY = Math.max(0, Math.min(maxY, y + dy));
+  const consumedX = nextX - x;
+  const consumedY = nextY - y;
+  // Native wheel chaining is all-or-nothing. Leave incidental drift to the
+  // browser when the dominant axis cannot travel. Touch chains per axis.
+  const primary = Math.abs(dy) >= Math.abs(dx) ? consumedY : consumedX;
+  if ((!touchPan && !primary) || (!consumedX && !consumedY)) return [0, 0, dx, dy];
+  virtualScroll = state;
+  virtualScroll[0] = nextX;
+  virtualScroll[1] = nextY;
+  pendingWheel[0] += consumedX;
+  pendingWheel[1] += consumedY;
+  schedulePaint();
+  return [consumedX, consumedY, dx - consumedX, dy - consumedY];
 }
-canvas.addEventListener('wheel', (event) => {
-  if (!live || event.ctrlKey || event.metaKey) return;
-  const scale = event.deltaMode === 1 ? 22 : event.deltaMode === 2 ? canvas.clientHeight : 1;
-  const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
-  const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
-  if (edit((editor) => editor.wheel(dx * scale, dy * scale))) event.preventDefault();
-}, {passive: false});
+
+function bindCanvas() {
+  canvas.addEventListener('contextlost', (event) => {
+    if (event.currentTarget !== canvas) return;
+    // Canvas2D restores automatically unless the loss event is canceled.
+    editorPresenter?.invalidate?.();
+  });
+  canvas.addEventListener('contextrestored', (event) => {
+    if (event.currentTarget !== canvas) return;
+    editorPresenter?.invalidate?.();
+    schedulePaint();
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    if (!live || !event.isPrimary || event.button !== 0) return;
+    flushPendingInput();
+    event.preventDefault();
+    if (event.pointerType === 'touch') {
+      touch = {x: event.clientX, y: event.clientY, panning: false};
+    } else if (!placeCaret(event) || !live) return;
+    pointer = event.pointerId;
+    try { canvas.setPointerCapture(pointer); } catch { /* The pointer may already be up. */ }
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (event.currentTarget !== canvas || pointer !== event.pointerId) return;
+    if (!touch) {
+      pendingPointer = pointerPosition(event);
+      schedulePaint();
+      return;
+    }
+    const dx = event.clientX - touch.x;
+    const dy = event.clientY - touch.y;
+    if (!touch.panning && Math.hypot(dx, dy) < 6) return;
+    touch.panning = true;
+    touch.x = event.clientX;
+    touch.y = event.clientY;
+    // Native panning would cancel the pointer stream. Chain at the editor edge.
+    const [, , left, top] = queueWheel(-dx, -dy, true);
+    if (left || top) window.scrollBy({left, top, behavior: 'instant'});
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(type, (event) => {
+      if (event.currentTarget !== canvas || pointer !== event.pointerId) return;
+      const tap = type === 'pointerup' && touch && !touch.panning;
+      releasePointer();
+      if (tap && placeCaret(event)) live?.pointer_up();
+    });
+  }
+  canvas.addEventListener('wheel', (event) => {
+    if (!live || event.ctrlKey || event.metaKey) return;
+    const scale = event.deltaMode === 1 ? 22 : event.deltaMode === 2 ? cachedHeight : 1;
+    const dx = event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX;
+    const dy = event.shiftKey && !event.deltaX ? 0 : event.deltaY;
+    const [consumedX, consumedY] = queueWheel(dx * scale, dy * scale);
+    if (consumedX || consumedY) event.preventDefault();
+  }, {passive: false});
+}
+bindCanvas();
 
 function focusEditor() {
   if (document.activeElement !== proxy || proxyFocused || !document.hasFocus()) return;
@@ -401,6 +553,7 @@ function invalidateInput() {
     const restoreFocus = document.activeElement === old;
     proxyFocused = false;
     proxy = old.cloneNode(false);
+    caretLeft = caretTop = undefined;
     old.replaceWith(proxy);
     bindProxy();
     if (restoreFocus) proxy.focus({preventScroll: true});
@@ -432,12 +585,24 @@ function compositionInput(event) {
   const {inputType, data} = event;
   if (inputType === 'insertFromComposition') {
     if (data != null) settleComposition(data);
+    // This event is itself the trailing commit: either the browser finishes
+    // via `input`, or `beforeinput` is canceled so no `input` follows.
+    if (event.type === 'input' || (!composing() && event.cancelable)) lastSettledComp = undefined;
     return true;
   }
   if (inputType === 'insertCompositionText' && data != null) updateMark(event);
   if (composing() || event.isComposing || inputType?.includes('Composition')) return true;
   if (inputType === 'insertText' && lastSettledComp?.focusGen === focusGen &&
-      lastSettledComp.txId === txId && data === lastSettledComp.finalData) return true;
+      lastSettledComp.txId === txId && data === lastSettledComp.finalData) {
+    if (event.type === 'input') {
+      lastSettledComp = undefined;
+      return true;
+    }
+    if (!lastSettledComp.dedupedBeforeInput) {
+      lastSettledComp.dedupedBeforeInput = true;
+      return true;
+    }
+  }
   lastSettledComp = undefined;
   return false;
 }
@@ -458,6 +623,18 @@ function selectedReplacement() {
       proxy.value.endsWith(suffix)) return proxy.value.slice(start, proxy.value.length - suffix.length);
 }
 
+// A minimal diff cannot locate a deletion inside a run of equal characters.
+// Match the splice at the observed caret before dispatching to every cursor.
+function adjacentDeletion(kind) {
+  if (!/^delete(Content|Word)(Backward|Forward)$/.test(kind)) return false;
+  const [anchor, head] = mirrorSelection;
+  const count = mirrorText.length - proxy.value.length;
+  if (anchor !== head || count <= 0 || proxy.selectionStart !== proxy.selectionEnd) return false;
+  const start = kind.endsWith('Backward') ? head - count : head;
+  return start >= 0 && start + count <= mirrorText.length && proxy.selectionStart === start &&
+    proxy.value === mirrorText.slice(0, start) + mirrorText.slice(start + count);
+}
+
 function replacement(before, after) {
   let start = 0;
   let oldEnd = before.length;
@@ -472,7 +649,17 @@ function replacement(before, after) {
 
 function bindProxy() {
   const listen = (type, handler) => proxy.addEventListener(type, (event) => {
-    if (event.currentTarget === proxy) handler(event);
+    if (event.currentTarget !== proxy) return;
+    const editingKey = type === 'keydown' && (event.key.length === 1 ||
+      ['Backspace', 'Delete', 'Enter', 'Tab', 'Dead'].includes(event.key));
+    const dragInput = type === 'input' && pointer !== undefined && !touch;
+    if (type === 'input' && pointer !== undefined) {
+      // Keep the browser's already-mutated field intact until the handler reads it.
+      releasePointer(false);
+    } else if (pointer !== undefined && (editingKey || ['compositionstart', 'beforeinput', 'paste', 'cut'].includes(type))) {
+      releasePointer();
+    } else if (type !== 'selectionchange') flushPendingInput(true);
+    handler(event, dragInput);
   });
   listen('focus', focusEditor);
   listen('blur', blurEditor);
@@ -516,9 +703,10 @@ function bindProxy() {
       event.preventDefault();
       return;
     }
+    if (!mirror || !live.mirror_is_current(mirror)) syncProxy();
     pendingInput = {data, focusGen, revision: mirror.doc_rev(), selection: mirror.selection_gen(), origin: mirrorOrigin};
   });
-  listen('input', (event) => {
+  listen('input', (event, dragInput) => {
     if (!live) return;
     const pending = pendingInput;
     pendingInput = undefined;
@@ -534,15 +722,27 @@ function bindProxy() {
       const covered = Math.min(a, b) >= mirrorOrigin && Math.max(a, b) <= mirror.end_utf16();
       const kind = event.inputType;
       const data = event.data ?? pending?.data;
+      const applySelection = (inserted) => {
+        if (!dragInput) return editor.mirror_input(mirror, kind, inserted, Math.min(a, b), Math.max(a, b));
+        // The field stayed frozen during capture. Apply its typing intent to
+        // the final drag selection using a fresh, strictly validated ticket.
+        const final = editor.dom_mirror();
+        try {
+          if (final.doc_rev() !== mirror.doc_rev()) return false;
+          const [anchor, head] = final.absolute_selection();
+          return editor.mirror_input(final, kind, inserted, Math.min(anchor, head), Math.max(anchor, head));
+        } finally { final.free(); }
+      };
       if (!covered) {
         // The browser only knows the clipped selection. The authoritative edit is semantic.
         if (data == null && kind.startsWith('insert') && proxy.value === mirrorText) return;
         const inserted = data ?? selectedReplacement() ?? replacement(mirrorText, proxy.value)[2];
-        return editor.mirror_input(mirror, kind, inserted, Math.min(a, b), Math.max(a, b));
+        return applySelection(inserted);
       }
+      if (adjacentDeletion(kind)) return applySelection('');
       const selected = selectedReplacement();
       if (selected != null && (proxy.value !== mirrorText || data != null)) {
-        return editor.mirror_input(mirror, kind, selected, Math.min(a, b), Math.max(a, b));
+        return applySelection(selected);
       }
       if (proxy.value === mirrorText) return;
       const [start, end, inserted] = replacement(mirrorText, proxy.value);
@@ -550,7 +750,7 @@ function bindProxy() {
     });
   });
   listen('selectionchange', () => {
-    if (!live || composing() || document.activeElement !== proxy || proxy.value !== mirrorText) return;
+    if (!live || pointer !== undefined || composing() || document.activeElement !== proxy || proxy.value !== mirrorText) return;
     const [anchor, head] = selectionOf(proxy);
     const [oldAnchor, oldHead] = mirrorSelection;
     if (anchor !== oldAnchor || head !== oldHead) {
@@ -650,6 +850,7 @@ export function selectSample(key) {
 export function jump({start, end, line, byteStart, byteEnd}) {
   selectFile(0);
   if (live) {
+    releasePointer();
     if (activeComp || pendingInput) invalidateInput();
     lastSettledComp = undefined;
     proxy.focus({preventScroll: true});

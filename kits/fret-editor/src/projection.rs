@@ -961,20 +961,18 @@ pub(crate) fn compute_bounded_window_bytes(
         sel_hi
     };
 
-    let (raw_start, raw_end) = if union_end.saturating_sub(union_start) <= budget {
-        let extra = budget - (union_end - union_start);
-        let half = extra / 2;
-        let s = union_start.saturating_sub(half);
-        let e = s.saturating_add(budget).min(doc_len);
-        let s = e.saturating_sub(budget);
-        (s, e)
+    // Reserve both endpoints before spending space on padding. Only a
+    // selection larger than the whole window must collapse to its focus.
+    let required = if union_end - union_start <= budget {
+        union_start..union_end
+    } else if sel_to - sel_from <= budget {
+        sel_from..sel_to
     } else {
-        let half = budget / 2;
-        let s = head.saturating_sub(half);
-        let e = s.saturating_add(budget).min(doc_len);
-        let s = e.saturating_sub(budget);
-        (s, e)
+        head..head
     };
+    let left = (budget - required.len()) / 2;
+    let raw_start = required.start.saturating_sub(left).min(doc_len - budget);
+    let raw_end = raw_start + budget;
 
     let mut start = snap_grapheme_ceil_rope(rope, raw_start);
     let mut end = snap_grapheme_floor_rope(rope, raw_end);

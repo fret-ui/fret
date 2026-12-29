@@ -1,9 +1,10 @@
+#![forbid(unsafe_code)]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering::Relaxed},
 };
+use std::{cell::RefCell, rc::Rc};
 
-use fret_cpu::{CpuPixelFormat, CpuTarget, CpuUiRenderer};
 use fret_render::{ColorTransfer, DamageRegion};
 use fret_wgpu::{
     BackdropSource, BatchBreakReason, PassTargetKey, SdrPresentationAlpha, UiPassState,
@@ -12,7 +13,26 @@ use fret_wgpu::{
 use wasm_bindgen::{Clamped, JsCast, prelude::*};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
-use crate::{WebPlayer, error, session::Size};
+use crate::{
+    WebPlayer,
+    editor::PlaygroundEditor,
+    error,
+    frame::{CpuFrame, PresentableFrame, Size},
+};
+
+impl WebPlayer {
+    fn frame_for_present(&self) -> PresentableFrame<'_> {
+        let ui = &self.session;
+        PresentableFrame {
+            source: self.source_id,
+            size: ui.size,
+            painted: ui.painted,
+            list: &ui.list,
+            text: &ui.text,
+            damage: ui.paint.damage_region(),
+        }
+    }
+}
 
 #[wasm_bindgen]
 pub struct DrawStats {
@@ -24,9 +44,8 @@ pub struct DrawStats {
 pub struct CpuPresenter {
     canvas: HtmlCanvasElement,
     context: CanvasRenderingContext2d,
-    renderer: CpuUiRenderer,
-    pixels: Vec<u8>,
-    last: Option<(Size, u64)>,
+    frame: CpuFrame,
+    rect_pixels: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -41,87 +60,133 @@ impl CpuPresenter {
         Ok(Self {
             canvas,
             context,
-            renderer: CpuUiRenderer::default(),
-            pixels: Vec::new(),
-            last: None,
+            frame: CpuFrame::default(),
+            rect_pixels: Vec::new(),
         })
     }
 
     pub fn invalidate(&mut self) {
-        self.last = None;
+        self.frame.last = None;
     }
 
     pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
-        let ui = &player.session;
-        let size = ui.size;
-        let current = (size, ui.painted);
-        if ui.painted == 0 || self.last == Some(current) {
-            return Ok(None);
-        }
-        let [width, height] = size.pixels;
-        let stride = width as usize * 4;
-        if self.canvas.width() != width {
+        self.present_frame(player.frame_for_present())
+    }
+
+    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
+        Ok(self
+            .present_frame(editor.frame_for_present())?
+            .map_or(0, |stats| stats.draw_calls))
+    }
+}
+
+impl CpuPresenter {
+    fn present_frame(
+        &mut self,
+        mut frame: PresentableFrame<'_>,
+    ) -> Result<Option<DrawStats>, JsError> {
+        let [width, height] = frame.size.pixels;
+        if self.canvas.width() != width || self.canvas.height() != height {
+            self.invalidate();
             self.canvas.set_width(width);
-        }
-        if self.canvas.height() != height {
             self.canvas.set_height(height);
         }
-        let len = stride * height as usize;
-        self.pixels
-            .try_reserve(len.saturating_sub(self.pixels.len()))
-            .map_err(error)?;
-        self.pixels.resize(len, 0);
-        let damage = if self.last == Some((size, ui.painted - 1)) {
-            ui.paint.damage_region()
-        } else {
-            DamageRegion::FULL
-        };
-        if damage == DamageRegion::EMPTY {
-            self.last = Some(current);
+        let Some(commands) = self.frame.render(&mut frame).map_err(error)? else {
             return Ok(None);
+        };
+        if let Err(e) = self.put_pixels(frame.size, frame.damage) {
+            self.invalidate();
+            return Err(e);
         }
-        let stats = self
-            .renderer
-            .render(
-                &ui.list,
-                CpuTarget {
-                    pixels: &mut self.pixels,
-                    width,
-                    height,
-                    stride,
-                    format: CpuPixelFormat::Rgba8Srgb,
-                    scale_factor: size.scale,
-                },
-                damage,
-                &ui.text,
-            )
-            .map_err(error)?;
-        let image =
-            ImageData::new_with_u8_clamped_array_and_sh(Clamped(&self.pixels), width, height)
-                .map_err(|e| error(format!("{e:?}")))?;
-        self.context
-            .put_image_data(&image, 0.0, 0.0)
-            .map_err(|e| error(format!("{e:?}")))?;
-        self.last = Some(current);
         Ok(Some(DrawStats {
-            draw_calls: stats.commands_drawn as u32,
+            draw_calls: commands as u32,
             pso_switches: None,
         }))
+    }
+
+    fn put_pixels(&mut self, size: Size, damage: DamageRegion) -> Result<(), JsError> {
+        let put = |bytes: &[u8], [w, h]: [u32; 2], x, y| {
+            let image = ImageData::new_with_u8_clamped_array_and_sh(Clamped(bytes), w, h)
+                .map_err(|e| error(format!("{e:?}")))?;
+            self.context
+                .put_image_data(&image, x, y)
+                .map_err(|e| error(format!("{e:?}")))
+        };
+        if damage.is_full() {
+            return put(&self.frame.pixels, size.pixels, 0., 0.);
+        }
+        let stride = size.pixels[0] as usize * 4;
+        for [x, y, width, height] in pixel_rects(&damage, size.pixels, size.scale) {
+            let row_bytes = width as usize * 4;
+            self.rect_pixels.clear();
+            self.rect_pixels
+                .try_reserve(row_bytes * height as usize)
+                .map_err(error)?;
+            let offset = y as usize * stride + x as usize * 4;
+            for row in 0..height as usize {
+                let start = offset + row * stride;
+                self.rect_pixels
+                    .extend_from_slice(&self.frame.pixels[start..start + row_bytes]);
+            }
+            put(
+                &self.rect_pixels,
+                [width, height],
+                f64::from(x),
+                f64::from(y),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn pixel_rects(
+    damage: &DamageRegion,
+    [w, h]: [u32; 2],
+    scale: f32,
+) -> impl Iterator<Item = [u32; 4]> + '_ {
+    damage.iter().filter_map(move |rect| {
+        // Match the rasterizer's outward rounding at fractional scales.
+        let edge = |value| f64::from(value) * f64::from(scale);
+        let x = (edge(rect.x).floor() as u32).min(w);
+        let y = (edge(rect.y).floor() as u32).min(h);
+        let right = (edge(rect.x + rect.width).ceil() as u32).min(w);
+        let bottom = (edge(rect.y + rect.height).ceil() as u32).min(h);
+        let width = right.saturating_sub(x);
+        let height = bottom.saturating_sub(y);
+        (width != 0 && height != 0).then_some([x, y, width, height])
+    })
+}
+
+struct SharedGpuState {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: RefCell<WgpuUiRenderer>,
+    lost: Arc<AtomicBool>,
+    device_error: Arc<AtomicBool>,
+}
+
+impl SharedGpuState {
+    fn check(&self) -> Result<(), JsError> {
+        if self.lost.load(Relaxed) {
+            return Err(error("WebGPU device lost"));
+        }
+        if self.device_error.load(Relaxed) {
+            return Err(error("WebGPU reported an uncaptured device error"));
+        }
+        Ok(())
     }
 }
 
 #[wasm_bindgen]
 pub struct GpuPresenter {
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    shared: Rc<SharedGpuState>,
     config: wgpu::SurfaceConfiguration,
     target: PassTargetKey,
-    renderer: WgpuUiRenderer,
     pass: UiPassState,
-    lost: Arc<AtomicBool>,
-    device_error: Arc<AtomicBool>,
-    last: Option<(Size, u64)>,
+    last: Option<(u64, Size, u64)>,
     configured: bool,
 }
 
@@ -156,9 +221,60 @@ impl GpuPresenter {
         let device_error = Arc::new(AtomicBool::new(false));
         let signal = Arc::clone(&device_error);
         device.on_uncaptured_error(Arc::new(move |_| signal.store(true, Relaxed)));
-        let capabilities = surface.get_capabilities(&adapter);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
+        let shared = Rc::new(SharedGpuState {
+            instance,
+            adapter,
+            device,
+            queue,
+            renderer: RefCell::new(renderer),
+            lost,
+            device_error,
+        });
+        let presenter = Self::bind(shared, surface)?;
+        if let Some(failure) = validation.pop().await {
+            return Err(error(failure));
+        }
+        Ok(presenter)
+    }
+
+    pub fn create_shared(&self, canvas: HtmlCanvasElement) -> Result<GpuPresenter, JsError> {
+        self.shared.check()?;
+        let surface = self
+            .shared
+            .instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
+            .map_err(error)?;
+        Self::bind(Rc::clone(&self.shared), surface)
+    }
+
+    pub fn invalidate(&mut self) {
+        self.last = None;
+        self.configured = false;
+    }
+
+    pub fn needs_retry(&self) -> bool {
+        !self.configured || self.pass.has_deferred_glyphs()
+    }
+
+    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
+        self.present_frame(player.frame_for_present())
+    }
+
+    pub fn present_editor(&mut self, editor: &PlaygroundEditor) -> Result<u32, JsError> {
+        Ok(self
+            .present_frame(editor.frame_for_present())?
+            .map_or(0, |stats| stats.draw_calls))
+    }
+}
+
+impl GpuPresenter {
+    fn bind(shared: Rc<SharedGpuState>, surface: wgpu::Surface<'static>) -> Result<Self, JsError> {
+        let adapter = &shared.adapter;
+        let capabilities = surface.get_capabilities(adapter);
         let mut config = surface
-            .get_default_config(&adapter, 1, 1)
+            .get_default_config(adapter, 1, 1)
             .ok_or_else(|| error("WebGPU canvas format unavailable"))?;
         // wgpu's WebGPU backend currently reports only `RENDER_ATTACHMENT` in
         // `SurfaceCapabilities::usages`, even though WebGPU canvas formats
@@ -176,8 +292,7 @@ impl GpuPresenter {
         if srgb_view {
             config.view_formats.push(srgb);
         }
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let renderer = WgpuUiRenderer::new(&device, &adapter).map_err(error)?;
+        let renderer = shared.renderer.borrow();
         let alpha = presentation_alpha(config.alpha_mode);
         let can_linear_sdr =
             supports_linear_sdr_presentation(srgb_view, renderer.capabilities().rgba16float);
@@ -208,40 +323,22 @@ impl GpuPresenter {
             }
             (pass, PassTargetKey::new(format))
         };
-        if let Some(failure) = validation.pop().await {
-            return Err(error(failure));
-        }
+        drop(renderer);
         Ok(Self {
             surface,
-            device,
-            queue,
+            shared,
             config,
             target,
-            renderer,
             pass,
-            lost,
-            device_error,
             last: None,
             configured: false,
         })
     }
 
-    pub fn invalidate(&mut self) {
-        self.last = None;
-        self.configured = false;
-    }
-
-    pub fn present(&mut self, player: &WebPlayer) -> Result<Option<DrawStats>, JsError> {
+    fn present_frame(&mut self, ui: PresentableFrame<'_>) -> Result<Option<DrawStats>, JsError> {
         use wgpu::CurrentSurfaceTexture::*;
-
-        if self.lost.load(Relaxed) {
-            return Err(error("WebGPU device lost"));
-        }
-        if self.device_error.load(Relaxed) {
-            return Err(error("WebGPU reported an uncaptured device error"));
-        }
-        let ui = &player.session;
-        let current = (ui.size, ui.painted);
+        self.shared.check()?;
+        let current = (ui.source, ui.size, ui.painted);
         // The player polls on requestAnimationFrame even when layout and paint are idle.
         if !gpu_needs_frame(
             ui.painted,
@@ -254,34 +351,36 @@ impl GpuPresenter {
         if !self.configured || [self.config.width, self.config.height] != [width, height] {
             self.config.width = width;
             self.config.height = height;
-            self.surface.configure(&self.device, &self.config);
+            self.surface.configure(&self.shared.device, &self.config);
             self.configured = true;
         }
         self.pass.set_sdr_surface_extent([width, height]);
         let (frame, suboptimal) = match self.surface.get_current_texture() {
             Success(frame) => (frame, false),
             Suboptimal(frame) => (frame, true),
-            Outdated => {
-                self.configured = false;
-                return Ok(None);
-            }
             Lost => return Err(error("WebGPU canvas surface lost")),
             Validation => return Err(error("WebGPU canvas configuration rejected")),
-            _ => return Ok(None),
+            _ => {
+                self.invalidate();
+                return Ok(None);
+            }
         };
-        let stats = self
-            .renderer
+        let mut renderer = self.shared.renderer.borrow_mut();
+        let stats = renderer
             .prepare_with_resolver(
                 &mut self.pass,
-                &self.queue,
-                &ui.list,
+                &self.shared.queue,
+                ui.list,
                 self.target,
                 ui.size.surface(),
-                &ui.text,
+                ui.text,
             )
             .map_err(error)?;
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.renderer
+        let mut encoder = self
+            .shared
+            .device
+            .create_command_encoder(&Default::default());
+        renderer
             .prepare_layers(
                 &mut self.pass,
                 &mut encoder,
@@ -290,7 +389,7 @@ impl GpuPresenter {
             )
             .map_err(error)?;
         if self.pass.sdr_surface_format().is_some() {
-            self.renderer
+            renderer
                 .render_screen_to_texture_with_slots(
                     &self.pass,
                     &mut encoder,
@@ -316,15 +415,16 @@ impl GpuPresenter {
                 })],
                 ..Default::default()
             });
-            self.renderer
+            renderer
                 .render_screen(
                     &self.pass,
                     &mut UiRenderPass::new(&mut pass, [width, height]),
                 )
                 .map_err(error)?;
         }
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
+        self.shared.queue.submit([encoder.finish()]);
+        self.shared.queue.present(frame);
+        drop(renderer);
         if suboptimal {
             self.invalidate();
         } else {

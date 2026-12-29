@@ -134,6 +134,7 @@ impl EditorStore {
                 s.value = None;
             }
         }
+        self.trim_selection_scratch();
         true
     }
     /// Retires a view and its pending proposals.
@@ -143,7 +144,20 @@ impl EditorStore {
         }
         self.cancel_view_proposals(key);
         self.views[key.index].value = None;
+        self.trim_selection_scratch();
         true
+    }
+    fn trim_selection_scratch(&mut self) {
+        const SCRATCH_RETAIN_LIMIT: usize = 1024;
+        if self.selection_scratch.capacity() > SCRATCH_RETAIN_LIMIT
+            && !self.views.iter().any(|s| {
+                s.value
+                    .as_ref()
+                    .is_some_and(|v| v.selection.len() > SCRATCH_RETAIN_LIMIT)
+            })
+        {
+            self.selection_scratch = Vec::new();
+        }
     }
     /// Revoke pending host proposals from this view only.
     pub fn cancel_view_proposals(&mut self, key: ViewKey) -> usize {
@@ -261,15 +275,16 @@ impl EditorStore {
         let mut scratch = std::mem::take(&mut self.selection_scratch);
         let v = self.view_mut(k).unwrap();
         let source = selection.unwrap_or(&v.selection);
+        let source_len = source.len();
         v.selection_generation += 1;
-        let moved = if source.len() <= 4 {
+        let moved = if source_len <= 4 {
             let next = SelectionSet::from_ranges(
                 source.iter().map(|r| map(&rope, r)),
                 source.primary_index(),
                 &rope,
             );
             let changed = next != v.selection;
-            v.selection = next;
+            v.selection.clone_from(&next);
             changed
         } else {
             scratch.clear();
@@ -286,7 +301,10 @@ impl EditorStore {
             v.composition = None;
             self.doc_mut(doc).unwrap().history.break_history_group();
         }
-        self.selection_scratch = scratch;
+        scratch.clear();
+        if source_len > 1024 || scratch.capacity() <= 1024 {
+            self.selection_scratch = scratch;
+        }
         Ok(())
     }
     /// Register a synchronous read-only observer.
@@ -1024,5 +1042,78 @@ impl EditorStore {
         d.syntax.source_revision = result_rev;
         d.syntax.result = Some(result);
         outcome
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn active_large_selection_reuses_scratch_until_it_shrinks() {
+        let mut store = EditorStore::new();
+        let d = store.open_document(&"x".repeat(1025), SettlementMode::Standalone);
+        let k = store.open_view(d).unwrap();
+        let cursors = SelectionSet::from_ranges(
+            (0..1025).map(SelectionRange::caret),
+            0,
+            store.document(d).unwrap().rope(),
+        );
+        store.set_selection_ref(k, &cursors).unwrap();
+        let measured = allocation_counter::measure(|| {
+            for _ in 0..8 {
+                store.set_selection_ref(k, &cursors).unwrap();
+            }
+        });
+        assert_eq!(measured.bytes_total, 0);
+        assert_eq!(store.view(k).unwrap().selection().len(), 1025);
+        assert!(store.selection_scratch.capacity() >= 1025);
+        store.set_selection(k, SelectionSet::caret(5)).unwrap();
+        assert!(store.selection_scratch.capacity() <= 1024);
+    }
+
+    #[test]
+    fn large_normalization_scratch_does_not_outlive_transient_cursors() {
+        let mut store = EditorStore::new();
+        let d = store.open_document(&"x".repeat(10000), SettlementMode::Standalone);
+        let k = store.open_view(d).unwrap();
+        let cursors = SelectionSet::from_ranges(
+            (0..10000).map(SelectionRange::caret),
+            0,
+            store.document(d).unwrap().rope(),
+        );
+        store.set_selection(k, cursors).unwrap();
+        assert_eq!(store.view(k).unwrap().selection().len(), 10000);
+        store.set_selection(k, SelectionSet::caret(0)).unwrap();
+        assert!(store.selection_scratch.capacity() <= 1024);
+    }
+
+    #[test]
+    fn closing_large_selection_view_or_document_releases_excess_scratch() {
+        let mut store = EditorStore::new();
+        let d1 = store.open_document(&"x".repeat(1025), SettlementMode::Standalone);
+        let d2 = store.open_document(&"x".repeat(1025), SettlementMode::Standalone);
+        let k1 = store.open_view(d1).unwrap();
+        let k2 = store.open_view(d2).unwrap();
+        let cursors = SelectionSet::from_ranges(
+            (0..1025).map(SelectionRange::caret),
+            0,
+            store.document(d1).unwrap().rope(),
+        );
+        store.set_selection_ref(k1, &cursors).unwrap();
+        store.set_selection_ref(k2, &cursors).unwrap();
+        assert!(store.selection_scratch.capacity() >= 1025);
+        // Closing one view keeps scratch warm while another live view still needs it.
+        assert!(store.close_view(k1));
+        assert!(store.selection_scratch.capacity() >= 1025);
+        // Closing the last large-selection view releases excess scratch.
+        assert!(store.close_view(k2));
+        assert!(store.selection_scratch.capacity() <= 1024);
+
+        let k3 = store.open_view(d1).unwrap();
+        store.set_selection_ref(k3, &cursors).unwrap();
+        assert!(store.selection_scratch.capacity() >= 1025);
+        assert!(store.close_document(d1));
+        assert!(store.selection_scratch.capacity() <= 1024);
     }
 }

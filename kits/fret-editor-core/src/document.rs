@@ -133,6 +133,10 @@ impl View {
     pub fn document(&self) -> DocumentKey {
         self.doc
     }
+    /// Monotonic cursor and composition version, including same-value writes.
+    pub fn selection_generation(&self) -> u64 {
+        self.selection_generation
+    }
     /// Local cursors.
     pub fn selection(&self) -> &SelectionSet {
         &self.selection

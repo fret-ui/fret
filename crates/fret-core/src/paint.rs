@@ -148,6 +148,7 @@ mod subtree_cache;
 mod text_runs;
 #[cfg(any(test, feature = "test-support"))]
 mod verify;
+pub use damage::PaintBoundsCache;
 use damage::{PaintDamage, PaintKey};
 use focus_ring::FocusClip;
 use isolation::Footprints;

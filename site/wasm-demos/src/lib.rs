@@ -3,6 +3,8 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod editor;
 #[cfg(any(target_arch = "wasm32", test))]
+mod frame;
+#[cfg(any(target_arch = "wasm32", test))]
 mod input_roles;
 
 #[cfg(target_arch = "wasm32")]
@@ -48,6 +50,7 @@ fn error(message: impl Display) -> JsError {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub struct WebPlayer {
+    source_id: u64,
     session: Session,
     performance: Performance,
     ui_font: Arc<[u8]>,
@@ -99,6 +102,7 @@ impl WebPlayer {
             return Err(error("Fret font registration failed"));
         }
         Ok(Self {
+            source_id: frame::next_frame_source_id(),
             session: Session::new(text, mac_keys, trusted),
             performance,
             ui_font: Arc::from(ui_font),

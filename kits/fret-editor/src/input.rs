@@ -1,5 +1,8 @@
 //! Frozen hit testing and pointer/visual cursor interaction.
 use super::*;
+
+const MAX_RETAINED_WORD_SCRATCH: usize = 4096;
+
 pub(super) struct CaretBlink {
     pub(super) focused: bool,
     pub(super) caret_blink_visible: bool,
@@ -7,6 +10,7 @@ pub(super) struct CaretBlink {
 }
 pub(super) struct PointerState {
     pub(super) drag_mode: DragMode,
+    pub(super) drag_rehit_pending: bool,
     pub(super) last_pointer_pos: Option<[f32; 2]>,
     pub(super) minimap_interaction: MinimapInteraction,
 }
@@ -160,7 +164,7 @@ impl EditorView {
         self.ensure_frame(cache);
         self.frame
             .caret
-            .or_else(|| self.estimate(self.selection.primary().head))
+            .or_else(|| self.estimate(self.frame.visible_endpoint(self.selection.primary().head)))
     }
     /// Bounds of visible primary fragments.
     pub fn selection_bounds(&mut self, cache: &mut TextLayoutCache) -> Option<Rect> {
@@ -232,8 +236,8 @@ impl EditorView {
             .translated(s.origin);
         Some((range, rect))
     }
-    fn word_range_at_byte(&self, byte: usize) -> Range<usize> {
-        word_range_at(&self.rope, byte)
+    fn word_range_at_byte(&mut self, byte: usize) -> Range<usize> {
+        word_range_at_into(&self.rope, byte, &mut self.work.word_scratch)
             .unwrap_or(byte..next_grapheme_boundary_rope(&self.rope, byte))
     }
     /// Route normalized wheel input through frozen popup geometry, then the
@@ -303,6 +307,7 @@ impl EditorView {
         now_ns: u64,
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
+        self.cancel_selection_drag();
         self.last_commit_result = None;
         let painted_row = self.published_completion.get().and_then(|m| m.hit(pos));
         // A press can refer to the last painted menu while preedit is starting.
@@ -456,7 +461,7 @@ impl EditorView {
                 }
             }
             EditorViewHit::GutterLineNumber { doc_line } => {
-                if let Some(range) = self.rope().line_range(doc_line) {
+                if let Some(range) = self.visible_line_range(doc_line) {
                     self.set_selection(SelectionSet::single(SelectionRange::new(
                         range.start,
                         range.end,
@@ -487,17 +492,17 @@ impl EditorView {
                 let doc_x = (pos[0] - code_origin_x).max(0.0);
 
                 if modifiers.alt && click_count == 1 {
+                    self.set_selection(SelectionSet::single(
+                        SelectionRange::caret(byte)
+                            .with_affinity(affinity)
+                            .with_goal_x(Some(doc_x)),
+                    ));
                     self.pointer.drag_mode = DragMode::Column {
                         anchor_doc_x: doc_x,
                         anchor: self
                             .pointer_row(pos)
                             .expect("text hit has a resident visual row"),
                     };
-                    self.set_selection(SelectionSet::single(
-                        SelectionRange::caret(byte)
-                            .with_affinity(affinity)
-                            .with_goal_x(Some(doc_x)),
-                    ));
                 } else if modifiers.primary && click_count == 1 {
                     // Toggle existing cursor at `byte` if >1 cursors, else add a new cursor.
                     let existing_idx = self
@@ -536,7 +541,7 @@ impl EditorView {
                         anchor_byte: anchor,
                     };
                 } else if click_count >= 3 {
-                    let line_range = self.rope().line_range(doc_line).unwrap_or(byte..byte);
+                    let line_range = self.visible_line_range(doc_line).unwrap_or(byte..byte);
                     self.set_selection(SelectionSet::single(SelectionRange::new(
                         line_range.start,
                         line_range.end,
@@ -585,8 +590,13 @@ impl EditorView {
         pos: [f32; 2],
         text_cache: &mut TextLayoutCache,
     ) -> EditorInputOutcome {
-        self.last_commit_result = None;
+        self.pointer.drag_rehit_pending = false;
         self.pointer.last_pointer_pos = Some(pos);
+        // A peer may have edited the document between two pointer events,
+        // without invalidating this view's local layout yet.
+        if self.pointer.drag_mode.selecting() && !self.needs_layout {
+            self.synchronize();
+        }
         self.ensure_frame(text_cache);
         let regions = self.frame.regions;
 
@@ -655,18 +665,11 @@ impl EditorView {
 
         // Edge auto-scroll when dragging past code viewport edges.
         let scroll_changed = self.apply_drag_edge_scroll(pos, regions.code_rect, 16.0);
-        let clamped_pos = [
-            pos[0].clamp(
-                regions.code_rect.x,
-                (regions.code_rect.x + regions.code_rect.width - 1.0).max(regions.code_rect.x),
-            ),
-            pos[1].clamp(
-                regions.code_rect.y,
-                (regions.code_rect.y + regions.code_rect.height - 1.0).max(regions.code_rect.y),
-            ),
-        ];
-
-        let selection_changed = self.update_drag_selection(clamped_pos, text_cache);
+        let selection_changed = if scroll_changed {
+            self.sync_drag_selection(text_cache)
+        } else {
+            self.update_drag_selection(text_cache)
+        };
         EditorInputOutcome {
             handled: true,
             needs_repaint: selection_changed || scroll_changed,
@@ -695,17 +698,7 @@ impl EditorView {
         if !scroll_changed {
             return EditorInputOutcome::default();
         }
-        let clamped_pos = [
-            pos[0].clamp(
-                regions.code_rect.x,
-                (regions.code_rect.x + regions.code_rect.width - 1.0).max(regions.code_rect.x),
-            ),
-            pos[1].clamp(
-                regions.code_rect.y,
-                (regions.code_rect.y + regions.code_rect.height - 1.0).max(regions.code_rect.y),
-            ),
-        ];
-        let selection_changed = self.update_drag_selection(clamped_pos, text_cache);
+        let selection_changed = self.sync_drag_selection(text_cache);
         EditorInputOutcome {
             handled: true,
             needs_repaint: true,
@@ -723,8 +716,9 @@ impl EditorView {
     }
     /// Release the current capture, returning the still live overlay action, if any.
     pub fn release_pointer(&mut self) -> Option<OverlayHitRegion> {
+        let _ = self.try_flush_selection();
         let captured = self.captured_overlay();
-        self.last_commit_result = None;
+        self.cancel_selection_drag();
         self.needs_layout |= self.pointer.drag_mode == DragMode::Minimap;
         self.pointer.drag_mode = DragMode::None;
         self.pointer.minimap_interaction.pointer_up();
@@ -766,15 +760,69 @@ impl EditorView {
         (self.scroll_x, self.scroll_y) != prev
     }
 
-    fn update_drag_selection(&mut self, pos: [f32; 2], text_cache: &mut TextLayoutCache) -> bool {
+    /// Resolve a held pointer after scrolling, before reading or releasing the selection.
+    /// Normal frame preparation already does this. Returns whether the selection changed.
+    pub fn sync_drag_selection(&mut self, text_cache: &mut TextLayoutCache) -> bool {
+        let _ = self.try_flush_selection();
+        if !self.pointer.drag_rehit_pending {
+            return false;
+        }
+        let previous = self.input.selection_gen;
         self.ensure_frame(text_cache);
-        let prev = self.selection().clone();
-        let regions = self.layout_regions();
+        self.input.selection_gen != previous
+    }
+
+    fn clamped_code_pos(&self, pos: [f32; 2], code_rect: Rect) -> [f32; 2] {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = code_rect;
+        [
+            pos[0].clamp(x, (x + width - 1.).max(x)),
+            pos[1].clamp(y, (y + height - 1.).max(y)),
+        ]
+    }
+
+    pub(super) fn cancel_selection_drag(&mut self) {
+        if matches!(self.pointer.drag_mode, DragMode::Word { .. })
+            && self.work.word_scratch.capacity() > MAX_RETAINED_WORD_SCRATCH
+        {
+            self.work.word_scratch = String::new();
+        }
+        if self.pointer.drag_mode.selecting() {
+            self.pointer.drag_mode = DragMode::None;
+        }
+        self.pointer.drag_rehit_pending = false;
+    }
+
+    // Adjacent visible rows delimit an entire collapsed unit, including nested folds.
+    fn visible_line_range(&self, line: usize) -> Option<Range<usize>> {
+        let folds = self.viewport.folds();
+        let row = folds.doc_line_to_visible(line);
+        let start = self.rope.line_start_byte(folds.visible_line_to_doc(row))?;
+        let end = self
+            .rope
+            .line_start_byte(folds.visible_line_to_doc(row + 1))
+            .unwrap_or(self.rope.len_bytes());
+        Some(start..end)
+    }
+
+    // Hit the settled projection without issuing a new selection command.
+    pub(super) fn update_drag_selection(&mut self, text_cache: &mut TextLayoutCache) -> bool {
+        let Some(pos) = self.pointer.last_pointer_pos else {
+            return false;
+        };
+        let regions = self.frame.regions;
+        let pos = self.clamped_code_pos(pos, regions.code_rect);
+        self.work.move_tagged.clear();
         match self.pointer.drag_mode {
             DragMode::Char { anchor_byte } => {
                 if let EditorViewHit::Text { byte, affinity, .. } = self.frame.document_hit(pos) {
-                    self.set_selection(SelectionSet::single(
+                    self.work.move_tagged.push((
                         SelectionRange::new(anchor_byte, byte).with_affinity(affinity),
+                        true,
                     ));
                 }
             }
@@ -789,11 +837,12 @@ impl EditorView {
                     } else {
                         SelectionRange::new(anchor_start, word.end.max(anchor_end))
                     };
-                    self.set_selection(SelectionSet::single(range));
+                    self.work.move_tagged.push((range, true));
                 }
             }
             DragMode::Line { anchor_line } => {
                 if let EditorViewHit::Text { doc_line, .. }
+                | EditorViewHit::FoldPlaceholder { doc_line, .. }
                 | EditorViewHit::GutterLineNumber { doc_line } = self.frame.document_hit(pos)
                 {
                     let (lo, hi) = if doc_line < anchor_line {
@@ -802,14 +851,14 @@ impl EditorView {
                         (anchor_line, doc_line)
                     };
                     if let (Some(r_lo), Some(r_hi)) =
-                        (self.rope().line_range(lo), self.rope().line_range(hi))
+                        (self.visible_line_range(lo), self.visible_line_range(hi))
                     {
                         let sel = if doc_line < anchor_line {
                             SelectionRange::new(r_hi.end, r_lo.start)
                         } else {
                             SelectionRange::new(r_lo.start, r_hi.end)
                         };
-                        self.set_selection(SelectionSet::single(sel));
+                        self.work.move_tagged.push((sel, true));
                     }
                 }
             }
@@ -817,7 +866,6 @@ impl EditorView {
                 anchor_doc_x,
                 anchor,
             } => {
-                self.ensure_frame(text_cache);
                 let Some(target) = self.pointer_row(pos) else {
                     return false;
                 };
@@ -825,13 +873,15 @@ impl EditorView {
                     + self.scroll_x as f32;
                 let mut row = anchor.min(target);
                 let end = anchor.max(target);
-                let mut ranges = Vec::new();
                 loop {
                     if let (Some((a, _)), Some((b, affinity))) = (
                         self.row_hit(row, anchor_doc_x, text_cache),
                         self.row_hit(row, target_x, text_cache),
                     ) {
-                        ranges.push(SelectionRange::new(a, b).with_affinity(affinity));
+                        self.work.move_tagged.push((
+                            SelectionRange::new(a, b).with_affinity(affinity),
+                            row == target,
+                        ));
                     }
                     if row >= end {
                         break;
@@ -844,18 +894,26 @@ impl EditorView {
                     }
                     row = next;
                 }
-                if !ranges.is_empty() {
-                    let primary = if target >= anchor {
-                        ranges.len() - 1
-                    } else {
-                        0
-                    };
-                    self.set_selection(SelectionSet::from_ranges(ranges, primary, &self.rope));
-                }
             }
-            _ => {}
+            _ => return false,
         }
-        self.selection != prev
+        self.apply_drag_selection_from_tagged()
+    }
+
+    fn apply_drag_selection_from_tagged(&mut self) -> bool {
+        if self.input.ime_preedit.is_some() {
+            self.cancel_selection_drag();
+            return false;
+        }
+        if self.work.move_tagged.is_empty()
+            || !self
+                .selection
+                .replace_from_tagged_in_place(&mut self.work.move_tagged, &self.rope)
+        {
+            return false;
+        }
+        self.selection_changed();
+        true
     }
     fn pointer_row(&self, pos: [f32; 2]) -> Option<VisualRow> {
         let s = self.frame.nearest(pos)?;
@@ -1018,6 +1076,7 @@ impl EditorView {
         if delta == 0 {
             return;
         }
+        self.cancel_selection_drag();
         self.synchronize();
         self.cancel_preedit();
         self.ensure_frame(cache);
@@ -1116,4 +1175,51 @@ fn rect_contains(rect: Rect, pos: [f32; 2]) -> bool {
         && pos[0] < rect.x + rect.width
         && pos[1] >= rect.y
         && pos[1] < rect.y + rect.height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_drag_reuses_large_lines_only_during_capture() {
+        let mut cache = TextLayoutCache::with_bundled_fonts();
+        let bounds = Rect::new(0., 0., 680., 240.);
+        let line = format!("cafe\u{301} {}\n", "word ".repeat(1200));
+        for end in 0..4 {
+            let mut v = EditorView::from_text(&line.repeat(32));
+            let x = v
+                .prepare_frame(bounds, &mut cache)
+                .primary_caret()
+                .unwrap()
+                .x;
+            assert!(
+                v.pointer_down([x + 8., 5.], 2, Default::default(), 0, &mut cache)
+                    .handled
+            );
+            let mut scroll = || {
+                for y in [110., 0.] {
+                    v.set_scroll(0., y);
+                    v.prepare_frame(bounds, &mut cache);
+                    assert_eq!(
+                        v.selection().primary().head % line.len(),
+                        "cafe\u{301}".len()
+                    );
+                    assert!(v.work.word_scratch.capacity() >= line.len() - 1);
+                }
+            };
+            scroll();
+            assert_eq!(allocation_counter::measure(scroll).bytes_total, 0);
+            match end {
+                0 => v.pointer_up(),
+                1 => v.set_selection(SelectionSet::caret(1)),
+                2 => v.set_focused(false, 0),
+                _ => {
+                    assert!(v.store.borrow_mut().close_view(v.key));
+                    v.prepare_frame(bounds, &mut cache);
+                }
+            }
+            assert!(v.work.word_scratch.capacity() <= MAX_RETAINED_WORD_SCRATCH);
+        }
+    }
 }

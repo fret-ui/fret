@@ -38,6 +38,7 @@ pub(super) struct LayoutWork {
     chunks: BTreeMap<usize, Vec<Chunk>>,
     pub queue: OffViewportMeasureQueue,
     width: Option<f32>,
+    pub word_scratch: String,
     pub move_tagged: Vec<(SelectionRange, bool)>,
     pub standalone: Vec<(Rect, fret_render::Color)>,
     pub minimap: MinimapRenderer,
@@ -83,7 +84,11 @@ impl EditorView {
     }
     pub(super) fn ensure_frame(&mut self, cache: &mut TextLayoutCache) {
         self.dismiss_expired_completion();
-        if !self.is_attached() || self.needs_layout || !self.work.probe.is_compatible_with(cache) {
+        if !self.is_attached()
+            || self.needs_layout
+            || self.pointer.drag_rehit_pending
+            || !self.work.probe.is_compatible_with(cache)
+        {
             self.layout_frame(self.surface_bounds, cache);
         }
     }
@@ -116,9 +121,44 @@ impl EditorView {
                 }
                 self.reproject(bounds, cache);
             }
+            self.settle_drag(bounds, cache);
             self.finish_projection(cache);
         }
     }
+
+    // A selection-dependent band can move the row underneath a stationary
+    // pointer. Bound feedback and defer further oscillation to the next frame.
+    fn settle_drag(&mut self, bounds: Rect, cache: &mut TextLayoutCache) {
+        if !std::mem::take(&mut self.pointer.drag_rehit_pending)
+            || !self.pointer.drag_mode.selecting()
+            || self.input.ime_preedit.is_some()
+        {
+            return;
+        }
+        let ghost_anchor = |view: &Self| view.ghost_text().map(|_| view.selection.primary().head);
+        for _ in 0..2 {
+            let before = ghost_anchor(self);
+            if !self.update_drag_selection(cache) {
+                return;
+            }
+            let ghost_changed = before != ghost_anchor(self);
+            if ghost_changed {
+                self.reproject(bounds, cache);
+            } else {
+                let style = self.work.style.take().expect("prepared code style");
+                self.refresh_selection(style, cache);
+            }
+            self.prepare_layers(cache, false);
+            if self.needs_layout {
+                self.reproject(bounds, cache);
+            } else if !ghost_changed {
+                return;
+            }
+        }
+        self.pointer.drag_rehit_pending = true;
+        self.needs_layout = true;
+    }
+
     fn prepare_layers(&mut self, cache: &mut TextLayoutCache, read_only: bool) {
         let Some(style) = self.work.style.as_ref() else {
             return;
@@ -249,6 +289,7 @@ impl EditorView {
             return &self.frame;
         }
         if !self.needs_layout
+            && !self.pointer.drag_rehit_pending
             && bounds == self.surface_bounds
             && self.work.probe.is_compatible_with(cache)
             && self.work.queue.0.is_empty()
@@ -265,6 +306,9 @@ impl EditorView {
             return &self.frame;
         }
         self.work.move_tagged.clear();
+        if self.work.move_tagged.capacity() > 1024 && self.selection.len() <= 4 {
+            self.work.move_tagged = Vec::new();
+        }
         self.work.move_tagged.reserve(self.selection.len());
         self.surface_bounds = bounds;
         if !frozen {
@@ -314,8 +358,6 @@ impl EditorView {
             self.work.folds_dirty = false;
         }
         self.frame.revision = self.revision;
-        self.frame.primary = self.selection.primary();
-        self.frame.active_line = self.rope.byte_to_line(self.frame.primary.head);
         self.frame.projection = self.config.projection;
         if self.frame.preedit != self.input.ime_preedit {
             self.frame.preedit.clone_from(&self.input.ime_preedit);
@@ -454,6 +496,7 @@ impl EditorView {
         self.work.bands.freeze(&self.viewport, &mut self.frame);
         self.frame.pending = self.work.queue.0.len();
         let (mx, my) = self.scroll_limits(&self.frame.regions);
+        self.frame.scroll_limits = (mx, my);
         let thumb = |length: f32, limit: f64, pos: f64| {
             let size = (length * length / (limit as f32 + length))
                 .max(16.)
@@ -471,7 +514,25 @@ impl EditorView {
             }),
         ];
         self.frame.window = self.viewport.window_bytes();
-        self.pin_semantic_caret(&style, cache);
+        self.refresh_selection(style, cache);
+        let t = &mut self.frame.telemetry;
+        t.extent_rebuilds = self.viewport.extents().rebuilds;
+        t.paragraph_hits = (self.frame.map.cache.stats.hits - stats.hits) as usize;
+        t.paragraph_misses = (self.frame.map.cache.stats.misses - stats.misses) as usize;
+        t.anchor_compensation_px = std::mem::take(&mut self.work.compensation);
+        t.offscreen_measurements = self.frame.measured;
+        t.layout_generation += 1;
+        &self.frame
+    }
+
+    fn refresh_selection(&mut self, style: TextStyle, cache: &mut TextLayoutCache) {
+        let code = self.frame.regions.code_rect;
+        self.frame.map.semantic.clone_from(&self.frame.map.visible);
+        self.frame.primary = self.selection.primary();
+        self.frame.active_line = self
+            .rope
+            .byte_to_line(self.frame.visible_endpoint(self.frame.primary.head));
+        self.pin_semantic_selection(&style, cache);
         if self.search.is_active() {
             self.sync_visible_search();
         }
@@ -496,29 +557,38 @@ impl EditorView {
         self.frame.map.trim();
         self.freeze_minimap();
         self.freeze_target();
-        let t = &mut self.frame.telemetry;
-        t.extent_rebuilds = self.viewport.extents().rebuilds;
-        t.paragraph_hits = (self.frame.map.cache.stats.hits - stats.hits) as usize;
-        t.paragraph_misses = (self.frame.map.cache.stats.misses - stats.misses) as usize;
-        t.anchor_compensation_px = std::mem::take(&mut self.work.compensation);
-        t.offscreen_measurements = self.frame.measured;
-        t.layout_generation += 1;
         self.needs_layout = false;
-        &self.frame
     }
-    // Keep the primary TextRun alive as the viewport slides past it. A semantic
+    // Keep both endpoints alive as the viewport slides past them. A semantic
     // pin is intentionally excluded from drawing, pointer hits and scroll limits.
-    fn pin_semantic_caret(&mut self, style: &TextStyle, cache: &mut TextLayoutCache) {
-        self.frame.map.semantic.clone_from(&self.frame.map.visible);
+    fn pin_semantic_selection(&mut self, style: &TextStyle, cache: &mut TextLayoutCache) {
         let pre = self.frame.preedit.as_ref();
         let focus = pre.map_or(self.frame.primary.head, |p| {
             p.adjacent_stop(&self.rope)
                 .map_or(p.anchor_byte, |stop| stop.0)
         });
-        let line = self.rope.byte_to_line(focus);
-        if self.frame.protected || self.viewport.folds().is_line_hidden(line) {
+        let focus = self.frame.visible_endpoint(focus);
+        if self.frame.protected {
             return;
         }
+        let anchor = self.frame.visible_endpoint(self.frame.primary.anchor);
+        self.pin_semantic_endpoint(focus, style, cache);
+        if self.frame.preedit.is_none()
+            && anchor != focus
+            && self.frame.projection.max_runs > 1
+            && anchor.abs_diff(focus) <= self.frame.projection.max_window_bytes
+        {
+            self.pin_semantic_endpoint(anchor, style, cache);
+        }
+    }
+    fn pin_semantic_endpoint(
+        &mut self,
+        focus: usize,
+        style: &TextStyle,
+        cache: &mut TextLayoutCache,
+    ) {
+        let pre = self.frame.preedit.as_ref();
+        let line = self.rope.byte_to_line(focus);
         let Some(mut bytes) = self.rope.line_content_range(line) else {
             return;
         };
@@ -569,7 +639,7 @@ impl EditorView {
         if self
             .frame
             .map
-            .rows()
+            .semantic_rows()
             .any(|s| s.line == line && s.chunk == chunk)
         {
             return;
@@ -1053,7 +1123,7 @@ impl EditorView {
             if primary && f.preedit.is_some() {
                 continue;
             }
-            if let Some(mut caret) = f.byte_rect(r.head, r.affinity) {
+            if let Some(mut caret) = f.byte_rect(f.visible_endpoint(r.head), r.affinity) {
                 if primary {
                     f.caret = Some(caret);
                 }
