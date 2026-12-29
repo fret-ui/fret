@@ -64,9 +64,7 @@ skin ScrubInputSkin(compact: Bool = false, external_invalid: Bool = false) {
         radius: 0px
         when .invalid { border_color: external_invalid ? #0000 : $StudioTokens.status.danger }
     }
-    when .dragging {
-        when !.invalid { border_color: $StudioTokens.border.focus }
-    }
+    when .dragging { when !.invalid { border_color: $StudioTokens.border.focus } }
 }
 
 export(package) component ScrubEditor(

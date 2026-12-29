@@ -331,8 +331,11 @@ export component CollapsibleTrigger(
         slot {
             if !attached {
                 row(w: flex_fit(1)) {
-                    text(label, w: clamp(0dp, .fit, 100%), border_bottom: { width: 1px, color: #00000000 })
-                        @visual_from(&trigger, .hover, .pressed, .disabled) {
+                    text(
+                        label,
+                        w: clamp(0dp, .fit, 100%),
+                        border_bottom: { width: 1px, color: #00000000 },
+                    ) @visual_from(&trigger, .hover, .pressed, .disabled) {
                         when .pressed && !.disabled {
                             color: $AppTokens.text.secondary
                             border_bottom: { width: 1px, color: $AppTokens.text.secondary }

@@ -38,7 +38,11 @@ export fn brand_fill() -> Color = use_brand() ? $AppAccentTokens.accent.primary 
 
 export fn solid_selected() -> Color = use_brand() ? $AppAccentTokens.accent.selected : $AppTokens.accent.solid_selected
 
-export fn solid_selected_edge() -> Color = use_brand() ? mix_color($AppAccentTokens.accent.primary, #FFFFFF, 0.54) : $AppTokens.accent.selection_on_solid
+export fn solid_selected_edge() -> Color = use_brand() ? mix_color(
+    $AppAccentTokens.accent.primary,
+    #FFFFFF,
+    0.54,
+) : $AppTokens.accent.selection_on_solid
 
 export fn solid_ink() -> Color = use_brand() ? #FFFFFF : $AppTokens.text.on_accent
 
