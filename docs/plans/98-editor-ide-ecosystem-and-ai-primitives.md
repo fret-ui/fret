@@ -1,6 +1,6 @@
 # Plan 98 — IDE Code Editor Ecosystem, AI-Native Streaming Primitives & Framework Stress Track
 
-**Status:** In Progress (`98-W0` Completed → `98-W1` Next)
+**Status:** In Progress (`98-W0`, `98-W1` Completed → `98-W2` Next)
 **Depends On:** [Plan 95](./95-editor-ecosystem-fearless-refactor.md) (Phase I Completed on `main`)  
 **Profiling Integration:** Feeds editor-scale workloads into [Plan 97](./97-end-to-end-profiling-and-120hz-performance-hardening.md)  
 **Specs:** [Core Contracts](../contracts.md), [Architecture](../architecture.md), [ADR-0002](../adr/0002-capability-placement.md), [ADR-0011](../adr/0011-host-settled-edits.md), [ADR-0016](../adr/0016-retained-text-editing.md), [ADR-0021](../adr/0021-shared-drawlist.md), [ADR-0030](../adr/0030-live-code-editor-surface-and-viewport-projection.md)

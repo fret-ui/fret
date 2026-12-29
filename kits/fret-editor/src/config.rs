@@ -9,7 +9,7 @@ const DEFAULT_MAX_PASTE_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct EditorViewConfig {
-    /// CSS font family list passed to Parley (defaults to `"monospace"`).
+    /// CSS font family list. Prefers JetBrains Mono, then platform monospace faces.
     pub font_family: String,
     /// Base font size in logical pixels before [`Self::text_scale`] (defaults to `14.0`).
     pub font_size: f32,
@@ -68,7 +68,9 @@ pub struct EditorViewConfig {
 impl Default for EditorViewConfig {
     fn default() -> Self {
         Self {
-            font_family: String::from("monospace"),
+            font_family: String::from(
+                "JetBrains Mono, SF Mono, Cascadia Mono, Menlo, Consolas, monospace",
+            ),
             font_size: 14.0,
             text_scale: 1.0,
             line_height_multiplier: 1.5,

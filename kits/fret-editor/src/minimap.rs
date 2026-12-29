@@ -67,6 +67,7 @@ pub struct OverviewMarker {
     pub line: usize,
     /// Diagnostic severity.
     pub severity: DiagnosticSeverity,
+    ink: Option<[u32; 4]>,
 }
 
 impl OverviewMarker {
@@ -74,7 +75,21 @@ impl OverviewMarker {
     #[inline]
     #[must_use]
     pub const fn new(line: usize, severity: DiagnosticSeverity) -> Self {
-        Self { line, severity }
+        Self {
+            line,
+            severity,
+            ink: None,
+        }
+    }
+    /// Override the default diagnostic tick color for an extension marker.
+    pub fn with_color(mut self, color: Color) -> Self {
+        self.ink = Some(color.to_array().map(f32::to_bits));
+        self
+    }
+    /// Explicit extension ink, if supplied.
+    pub fn color(&self) -> Option<Color> {
+        let [r, g, b, a] = self.ink?.map(f32::from_bits);
+        Some(Color::from_linear(r, g, b, a))
     }
 }
 
@@ -182,10 +197,10 @@ impl MinimapTheme {
             divider: Color::from_srgb8(42, 48, 60, 255),
             code_ink: Color::from_srgb8(142, 156, 178, 128),
             code_ink_dense: Color::from_srgb8(182, 198, 222, 168),
-            slider_fill: Color::from_srgb8(120, 150, 210, 42),
+            slider_fill: Color::from_srgb8(120, 150, 210, 22),
             slider_hover_fill: Color::from_srgb8(130, 165, 230, 68),
             slider_active_fill: Color::from_srgb8(140, 180, 245, 96),
-            slider_border: Color::from_srgb8(150, 185, 245, 90),
+            slider_border: Color::from_srgb8(150, 185, 245, 48),
             error_tick: Color::from_srgb8(248, 102, 114, 235),
             warning_tick: Color::from_srgb8(245, 194, 92, 225),
             info_tick: Color::from_srgb8(110, 188, 250, 210),
@@ -205,10 +220,10 @@ impl MinimapTheme {
             divider: Color::from_srgb8(214, 220, 230, 255),
             code_ink: Color::from_srgb8(82, 96, 118, 115),
             code_ink_dense: Color::from_srgb8(54, 68, 92, 155),
-            slider_fill: Color::from_srgb8(64, 108, 196, 36),
+            slider_fill: Color::from_srgb8(64, 108, 196, 20),
             slider_hover_fill: Color::from_srgb8(64, 108, 196, 58),
             slider_active_fill: Color::from_srgb8(52, 98, 190, 82),
-            slider_border: Color::from_srgb8(52, 98, 190, 88),
+            slider_border: Color::from_srgb8(52, 98, 190, 44),
             error_tick: Color::from_srgb8(216, 48, 62, 235),
             warning_tick: Color::from_srgb8(198, 134, 20, 225),
             info_tick: Color::from_srgb8(36, 120, 218, 210),
@@ -864,11 +879,11 @@ impl MinimapRenderer {
                 continue;
             }
             last_diag_px = py;
-            let color = match marker.severity {
+            let color = marker.color().unwrap_or(match marker.severity {
                 DiagnosticSeverity::Error => input.theme.error_tick,
                 DiagnosticSeverity::Warning => input.theme.warning_tick,
                 DiagnosticSeverity::Info | DiagnosticSeverity::Hint => input.theme.info_tick,
-            };
+            });
             out.push((
                 Rect::new(ruler.x + ruler.width - half_w, y, half_w, 2.5),
                 color.modulate_alpha(opacity),

@@ -634,6 +634,8 @@ fn retirement_revokes_unsynced_composition_all_seats_and_late_proposals() {
     );
 }
 
+#[cfg(test)]
+#[path = "wheel_tests.rs"]
 mod wheel;
 #[test]
 fn stale_accessibility_replacements_never_replay_across_attachment_changes() {

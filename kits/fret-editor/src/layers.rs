@@ -18,8 +18,82 @@ pub enum EditorLayerPass {
     /// Chrome and popups.
     ForegroundOverlay,
 }
+/// A geometry request reported back to the layer that submitted it.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub enum LayerSizing {
+    /// Create or resize an owned reservation.
+    Resize(BlockBand),
+    /// Remove an owned reservation.
+    Remove(BlockOwnerId, BlockId),
+    /// Update the layer's horizontal extent.
+    Width(BlockOwnerId, f32),
+}
+/// Inputs for shaping virtual content. Reservations are applied by the editor
+/// after all extensions have seen the same projection.
+#[derive(Debug)]
+pub struct LayerPreparation<'a> {
+    pub(crate) frame: &'a PreparedViewportSnapshot,
+    pub(crate) config: &'a EditorViewConfig,
+    pub(crate) style: &'a fret_core::text::TextStyle,
+    pub(crate) metrics: [f32; 2],
+    pub(crate) requests: &'a mut Vec<(usize, LayerSizing)>,
+    pub(crate) layer: usize,
+    pub(crate) read_only: bool,
+}
+impl<'a> LayerPreparation<'a> {
+    /// Current band rectangles and scroll position.
+    pub fn snapshot(&self) -> &'a PreparedViewportSnapshot {
+        self.frame
+    }
+    /// Active editor options.
+    pub fn config(&self) -> &'a EditorViewConfig {
+        self.config
+    }
+    /// Normalized display scale used for shaping code.
+    pub fn scale(&self) -> f32 {
+        self.config.effective_scale_factor()
+    }
+    /// Exact text style used by the code paragraphs.
+    pub fn style(&self) -> &'a fret_core::text::TextStyle {
+        self.style
+    }
+    /// Probe advance and line height.
+    pub fn metrics(&self) -> [f32; 2] {
+        self.metrics
+    }
+    /// The final projection may refresh paint caches only. Outstanding sizing
+    /// requests in this phase schedule a follow-up frame.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+    fn request(&mut self, request: LayerSizing) {
+        self.requests.push((self.layer, request));
+    }
+    /// Retire an owned reservation.
+    pub fn remove(&mut self, owner: BlockOwnerId, id: BlockId) {
+        self.request(LayerSizing::Remove(owner, id));
+    }
+    /// Publish a changed intrinsic reservation.
+    pub fn resize(&mut self, band: BlockBand) {
+        self.request(LayerSizing::Resize(band));
+    }
+    /// Publish an owner-scoped horizontal extent.
+    pub fn reserve_width(&mut self, owner: BlockOwnerId, width: f32) {
+        self.request(LayerSizing::Width(owner, width));
+    }
+}
 /// Extension rendered after the built-ins in its declared pass.
 pub trait EditorLayer {
+    /// Refresh bounded virtual content before hit regions and paint are published.
+    fn prepare(
+        &mut self,
+        _frame: &mut LayerPreparation<'_>,
+        _cache: &mut fret_core::text::TextLayoutCache,
+    ) {
+    }
+    /// Called after each sizing attempt. Commit published state only on success.
+    fn sizing_result(&mut self, _request: LayerSizing, _accepted: bool) {}
     /// Stable position within the sandwich.
     fn pass(&self) -> EditorLayerPass;
     /// Emit surface-local pointer targets once when freezing the presentation.

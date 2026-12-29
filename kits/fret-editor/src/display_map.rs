@@ -100,7 +100,7 @@ pub struct BlockBand {
     pub(crate) owner: BlockOwnerId,
     pub(crate) placement: BlockPlacement,
     pub(crate) order: i32,
-    pub(crate) height: f32,
+    pub(crate) height: f64,
     pub(crate) kind: BlockBandKind,
     pub(crate) hide_when_folded: bool,
 }
@@ -112,15 +112,26 @@ impl BlockBand {
         placement: BlockPlacement,
         height: f32,
     ) -> Option<Self> {
-        (height.is_finite() && height >= 0.).then_some(Self {
-            id,
-            owner,
-            placement,
-            height,
-            order: 0,
-            kind: BlockBandKind::Content,
-            hide_when_folded: true,
-        })
+        Self::new_exact(id, owner, placement, height.into())
+    }
+    /// Reserve an exact height without narrowing a coordinator's accumulated deltas.
+    pub fn new_exact(
+        id: BlockId,
+        owner: BlockOwnerId,
+        placement: BlockPlacement,
+        height: f64,
+    ) -> Option<Self> {
+        (0.0..=f64::from(f32::MAX))
+            .contains(&height)
+            .then_some(Self {
+                id,
+                owner,
+                placement,
+                height,
+                order: 0,
+                kind: BlockBandKind::Content,
+                hide_when_folded: true,
+            })
     }
     /// Set stacking priority.
     pub fn with_order(mut self, order: i32) -> Self {
@@ -155,7 +166,7 @@ impl BlockBand {
     }
     /// Reserved pixels.
     pub fn height(&self) -> f32 {
-        self.height
+        self.height as f32
     }
     /// Height category.
     pub fn kind(&self) -> BlockBandKind {
@@ -199,9 +210,37 @@ pub struct RowHeightBreakdown {
     pub(crate) measured: bool,
 }
 impl RowHeightBreakdown {
+    /// Text height before any reservations.
+    pub fn natural_content_f64(&self) -> f64 {
+        self.natural_content
+    }
+    /// Leading intrinsic bands.
+    pub fn content_bands_before_f64(&self) -> f64 {
+        self.content_bands_before
+    }
+    /// Trailing intrinsic bands.
+    pub fn content_bands_after_f64(&self) -> f64 {
+        self.content_bands_after
+    }
+    /// Leading extrinsic padding from all owners.
+    pub fn alignment_padding_before_f64(&self) -> f64 {
+        self.alignment_padding_before
+    }
+    /// Trailing extrinsic padding from all owners.
+    pub fn alignment_padding_after_f64(&self) -> f64 {
+        self.alignment_padding_after
+    }
+    /// Text and intrinsic bands only.
+    pub fn intrinsic_height_f64(&self) -> f64 {
+        self.natural_content + self.content_bands_before + self.content_bands_after
+    }
+    /// Exact projected height including padding.
+    pub fn total_f64(&self) -> f64 {
+        self.total()
+    }
     /// Height an alignment coordinator should use as its input.
     pub fn intrinsic_height(&self) -> f32 {
-        (self.natural_content + self.content_bands_before + self.content_bands_after) as f32
+        self.intrinsic_height_f64() as f32
     }
     pub(crate) fn leading(&self) -> f64 {
         self.content_bands_before + self.alignment_padding_before
@@ -523,7 +562,8 @@ impl TransformMap {
             display: from..end,
         });
     }
-    pub(crate) fn interval(&self, r: Range<usize>) -> Range<usize> {
+    /// Map an absolute source range inside this paragraph to display bytes.
+    pub fn interval(&self, r: Range<usize>) -> Range<usize> {
         self.map(r.start, Bias::Right, false)..self.map(r.end, Bias::Left, false)
     }
 }
@@ -865,6 +905,10 @@ impl std::fmt::Debug for PreparedViewportSnapshot {
     }
 }
 impl PreparedViewportSnapshot {
+    /// Current frozen paint palette.
+    pub fn theme(&self) -> &EditorTheme {
+        &self.theme
+    }
     /// Visible reservations, in paint order.
     pub fn bands(&self) -> &[PreparedBand] {
         &self.bands

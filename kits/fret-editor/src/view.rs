@@ -49,6 +49,39 @@ pub type EditorCommitResult = Result<TransactionOutcome, TransactionError>;
 
 /// Shared single-writer store. Views release the borrow before shaping or painting.
 pub type SharedEditorStore = Rc<RefCell<EditorStore>>;
+/// Weak lifetime and revision fence for extensions retaining deferred actions.
+#[derive(Clone, Debug)]
+pub struct EditorAttachment {
+    life: std::rc::Weak<()>,
+    store: std::rc::Weak<RefCell<EditorStore>>,
+    key: ViewKey,
+    doc: DocumentKey,
+    revision: u64,
+}
+impl EditorAttachment {
+    /// The original view still exists and the live store has the same document revision.
+    pub fn is_current(&self) -> bool {
+        self.life.strong_count() != 0
+            && self.store.upgrade().is_some_and(|s| {
+                s.try_borrow().is_ok_and(|store| {
+                    store
+                        .view(self.key)
+                        .is_some_and(|v| v.document() == self.doc)
+                        && store
+                            .document(self.doc)
+                            .is_some_and(|d| d.revision() == self.revision)
+                })
+            })
+    }
+    /// Check registration ownership, even after an edit invalidates the comparison.
+    pub fn owns(&self, view: &EditorView) -> bool {
+        self.life.ptr_eq(&Rc::downgrade(&view.life))
+    }
+    /// Verify the exact view instance, including independent stores with identical key values.
+    pub fn matches(&self, view: &EditorView) -> bool {
+        self.owns(view) && view.revision == self.revision && self.is_current()
+    }
+}
 enum Grammar {
     Owned(Arc<dyn SyntaxProvider>),
     Static(&'static dyn SyntaxProvider),
@@ -65,6 +98,7 @@ impl std::ops::Deref for Grammar {
 /// A view owns presentation, transient interactions and one generation-checked view handle.
 /// Document edits and undo history are shared through the kernel store.
 pub struct EditorView {
+    life: Rc<()>,
     last_commit_result: Option<EditorCommitResult>,
     detached: bool,
     pending_selection: bool,
@@ -174,6 +208,7 @@ impl EditorView {
         let doc_id = identity.finish();
         viewport.attach_editor(doc_id);
         let mut editor = Self {
+            life: Rc::new(()),
             doc_id,
             pointer: input::PointerState {
                 drag_mode: DragMode::None,
@@ -249,6 +284,16 @@ impl EditorView {
         editor.initialize_target();
         Some(editor)
     }
+    /// Capture this attachment and its synchronized revision.
+    pub fn attachment(&self) -> EditorAttachment {
+        EditorAttachment {
+            life: Rc::downgrade(&self.life),
+            store: Rc::downgrade(&self.store),
+            key: self.key,
+            doc: self.doc,
+            revision: self.revision,
+        }
+    }
     /// Stable document handle in this store.
     pub fn document_key(&self) -> DocumentKey {
         self.doc
@@ -302,7 +347,7 @@ impl EditorView {
     /// Replace paint-only colors.
     pub fn set_theme(&mut self, theme: EditorTheme) {
         self.theme = theme;
-        self.needs_layout = true;
+        self.invalidate_overview_cache();
     }
     /// Replace metrics, invalidating only layout-affecting settings.
     pub fn set_config(&mut self, config: EditorViewConfig) {
@@ -569,7 +614,8 @@ impl EditorView {
         if !self.is_attached() {
             return WakeDemand::Parked;
         }
-        if self.background.pending()
+        if self.work.pending_sizing
+            || self.background.pending()
             || (self.blink.focused
                 && self.config.max_off_viewport_measurements_per_frame > 0
                 && !self.work.queue.0.is_empty())
@@ -676,6 +722,13 @@ impl EditorView {
                 (self.rope().len_bytes() as f64) * f64::from(self.mono_advance.max(4.0))
             };
             let pad = f64::from(self.config.code_padding_left + self.config.code_padding_right);
+            let content_w = self
+                .work
+                .bands
+                .widths
+                .values()
+                .map(|&w| f64::from(w))
+                .fold(content_w, f64::max);
             (content_w + pad - code_w).max(0.0)
         };
         let total_vis = self

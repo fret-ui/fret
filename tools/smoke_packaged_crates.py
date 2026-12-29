@@ -118,6 +118,8 @@ def smoke(root: Path, mode: str, packages: list[dict]) -> None:
 
     assert not (root / "registries").exists()
     cargo("check", "--workspace", "--lib", "--bins")
+    # Check cfg(test) modules and dev dependencies from the published host sources.
+    cargo("check", "-p", "fret-host", "--lib", "--tests")
     # A workspace build can compile a crate with features enabled only by another member.
     for package in packages:
         name = f"{package['name']}@{package['version']}"

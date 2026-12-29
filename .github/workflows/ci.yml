@@ -134,6 +134,9 @@ jobs:
           cargo clippy --locked --manifest-path kits/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path editors/tree-sitter-fret/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-editor-treesitter --no-default-features
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --no-default-features --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view --all-targets -- -D warnings
+          cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features editor-view
           cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
           cargo check --locked --manifest-path fuzz/Cargo.toml --features fuzzing --bins
           cargo check --locked --manifest-path kits/Cargo.toml -p fret-cli --features gpu
@@ -182,7 +185,8 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p fret-syntax -p fret-loader -p fret-compiler -p fret-render -p fret-core -p fret-cpu -p fret-data -p fret-base -p fret-canvas -p fret-inspector -p fret-devtools -p fret-wgpu -p fret-a11y -p fret-driver
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --features vello
           cargo check --locked --target wasm32-unknown-unknown -p fret-wgpu --example embedded_3d_sandbox
-          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-datetime -p fret-dockspace -p fret-dopesheet -p fret-editor -p fret-editor-core -p fret-editor-diff -p fret-game -p fret-graph -p fret-table -p fret-timeline -p fret-grid -p fret-fluent -p fret-tooling -p fret-ui-assets
+          cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-editor-diff --features editor-view
           cargo check --locked --manifest-path kits/Cargo.toml --target wasm32-unknown-unknown -p fret-game --features graph
 
       - name: Check all web player targets
@@ -461,6 +465,11 @@ jobs:
         run: |
           cargo test --locked -p fret-wgpu --test gpu_regressions
 
+      - name: Compare editor diff scenes on CPU and GPU
+        env:
+          FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
+        run: cargo test --locked --manifest-path kits/Cargo.toml -p fret-editor-diff --features gpu-tests --test render gpu_diff_parity
+
       - name: Run registry GPU pixel tests and CPU/GPU parity
         env:
           FRET_GOLDEN_ARTIFACT_DIR: ${{ runner.temp }}/fret-golden-artifacts
@@ -514,42 +523,7 @@ jobs:
 
       - name: Build workspace and companion archives without compiling them
         id: archives
-        run: |
-          cargo package --workspace --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package" \
-            --config 'patch.crates-io.fret-dockspace.path="kits/fret-dockspace"' \
-            --config 'patch.crates-io.fret-driver.path="crates/fret-driver"'
-          # Core crates and sibling kits are unpublished until release; resolve normalized manifests locally.
-          cargo package --manifest-path editors/tree-sitter-fret/Cargo.toml --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package-kits"
-          cargo package --manifest-path kits/Cargo.toml --workspace \
-            --exclude fret-timeline-test-fixtures \
-            --locked --no-verify --target-dir "$CARGO_TARGET_DIR/ci-package-kits" \
-            --config 'patch.crates-io.fret-base.path="crates/fret-base"' \
-            --config 'patch.crates-io.fret-a11y.path="crates/fret-a11y"' \
-            --config 'patch.crates-io.fret-compiler.path="crates/fret-compiler"' \
-            --config 'patch.crates-io.fret-cpu.path="crates/fret-cpu"' \
-            --config 'patch.crates-io.fret-canvas.path="crates/fret-canvas"' \
-            --config 'patch.crates-io.fret-data.path="crates/fret-data"' \
-            --config 'patch.crates-io.fret-devtools.path="crates/fret-devtools"' \
-            --config 'patch.crates-io.fret-core.path="crates/fret-core"' \
-            --config 'patch.crates-io.fret-inspector.path="crates/fret-inspector"' \
-            --config 'patch.crates-io.fret-loader.path="crates/fret-loader"' \
-            --config 'patch.crates-io.fret-render.path="crates/fret-render"' \
-            --config 'patch.crates-io.fret-syntax.path="crates/fret-syntax"' \
-            --config 'patch.crates-io.fret-wgpu.path="crates/fret-wgpu"' \
-            --config 'patch.crates-io.fret-bindgen.path="kits/fret-bindgen"' \
-            --config 'patch.crates-io.fret-datetime.path="kits/fret-datetime"' \
-            --config 'patch.crates-io.fret-derive.path="kits/fret-derive"' \
-            --config 'patch.crates-io.tree-sitter-fret.path="editors/tree-sitter-fret"' \
-            --config 'patch.crates-io.fret-editor-core.path="kits/fret-editor-core"' \
-            --config 'patch.crates-io.fret-editor.path="kits/fret-editor"' \
-            --config 'patch.crates-io.fret-fluent.path="kits/fret-fluent"' \
-            --config 'patch.crates-io.fret-game.path="kits/fret-game"' \
-            --config 'patch.crates-io.fret-graph.path="kits/fret-graph"' \
-            --config 'patch.crates-io.fret-grid.path="kits/fret-grid"' \
-            --config 'patch.crates-io.fret-table.path="kits/fret-table"' \
-            --config 'patch.crates-io.fret-test.path="kits/fret-test"' \
-            --config 'patch.crates-io.fret-tooling.path="kits/fret-tooling"' \
-            --config 'patch.crates-io.fret-ui-assets.path="kits/fret-ui-assets"'
+        run: python3 tools/build_archives.py "$CARGO_TARGET_DIR"
 
       - name: Verify workspace archive contents
         run: python3 tools/check_package.py "$CARGO_TARGET_DIR/ci-package/package" --kits-archive-dir "$CARGO_TARGET_DIR/ci-package-kits/package"

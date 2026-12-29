@@ -723,6 +723,22 @@ impl GoldenRenderer {
         size: [u32; 2],
         scale: f32,
     ) -> Result<Capture, GoldenError> {
+        self.capture_draw_list_with_resolver(
+            list,
+            size,
+            scale,
+            &fret_render::font_resolver(|_| None),
+        )
+    }
+
+    /// Capture a raw list with its matching font scope for paragraph glyphs.
+    pub fn capture_draw_list_with_resolver(
+        &mut self,
+        list: &fret_render::DrawList,
+        size: [u32; 2],
+        scale: f32,
+        fonts: &impl fret_render::FontResolver,
+    ) -> Result<Capture, GoldenError> {
         let [width, height] = size;
         let readback = Rgba8Readback::new(size, &self.device.limits())?;
         let target = self.device.create_texture(&wgpu::TextureDescriptor {
@@ -741,9 +757,14 @@ impl GoldenRenderer {
             height: height as f32,
             scale_factor: scale,
         };
-        let stats = self
-            .renderer
-            .prepare(&mut self.state, &self.queue, list, TARGET, surface)?;
+        let stats = self.renderer.prepare_with_resolver(
+            &mut self.state,
+            &self.queue,
+            list,
+            TARGET,
+            surface,
+            fonts,
+        )?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.renderer.prepare_layers(
             &mut self.state,

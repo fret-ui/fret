@@ -162,6 +162,7 @@ KIT_DEPS: dict[str, set[str]] = {
     "fret-dockspace": {"fret-base", "fret-core", "fret-data", "fret-render"},
     "fret-dopesheet": {"fret-base", "fret-canvas", "fret-core", "fret-data", "fret-render"},
     "fret-editor-core": set(),
+    "fret-editor-diff": {"fret-editor-core", "fret-editor", "fret-core", "fret-render"},
     "fret-editor-treesitter": {"fret-editor-core"},
     "fret-editor": {"fret-editor-core", "fret-core", "fret-render"},
     "fret-fluent": {"fret-core", "fret-data"},
@@ -200,7 +201,7 @@ HOSTLESS_RUNTIME = {
     "fret-compiler",
     "fret-render", "fret-core", "fret-cpu", "fret-data", "fret-dockspace", "fret-dopesheet", "fret-base", "fret-canvas",
     "fret-inspector", "fret-devtools", "fret-datetime", "fret-fluent", "fret-game", "fret-graph",
-    "fret-editor-core", "fret-editor", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
+    "fret-editor-core", "fret-editor", "fret-editor-diff", "fret-editor-treesitter", "fret-grid", "fret-table", "fret-timeline",
 }
 HOSTLESS = HOSTLESS_RUNTIME | {"fret-tooling", "fret-ui-assets", "fret-lsp"}
 RUNTIME_SOURCE_CRATES = HOSTLESS_RUNTIME | {"fret-driver", "fret-wgpu"}
@@ -236,6 +237,7 @@ ALLOWED_EXTERNAL_DEPS = {
     "fret-dopesheet": {"dopesheet", "rustc-hash", "smallvec", "smol_str", "thiserror"},
     "fret-editor": set(),
     "fret-editor-core": {"unicode-segmentation"},
+    "fret-editor-diff": {"unicode-segmentation"},
     "fret-editor-treesitter": {"tree-sitter", "tree-sitter-fret", "streaming-iterator"},
     "fret-driver": {"pollster", "raw-window-handle", "thiserror", "web-time", "wgpu"},
     "fret-graph": {"jellyflow", "rustc-hash", "smol_str"},
@@ -918,7 +920,7 @@ def scratch_tree_uses(tokens: list[tuple[str, int]]) -> Iterator[int]:
 def check_runtime_sources(sources: Mapping[Path, str], errors: list[str]) -> None:
     # Mounted leaves and PaintOverlay borrow host trees. The editor must never own one.
     for path, source in sources.items():
-        if not path.is_relative_to(ROOT / "kits/fret-editor/src"):
+        if not any(path.is_relative_to(ROOT / f"kits/{kit}/src") for kit in ("fret-editor", "fret-editor-diff")):
             continue
         tokens = list(rust_tokens(source))
         for pos in scratch_tree_uses(tokens):
@@ -4512,6 +4514,17 @@ def first_dependency_chain(
 
 
 def check_dependency_closures(cargo: CargoQueries, manifest: str, packages: set[str], errors: list[str]) -> None:
+    if "fret-editor-diff" in packages:
+        for flags in ((), ("--no-default-features",)):
+            tree = cargo.output(
+                "tree", "--locked", *flags, "--manifest-path", manifest,
+                "--package", "fret-editor-diff", "--edges", "normal,build", "--target", "all",
+                "--prefix", "depth", "--format", " {p}",
+            )
+            for line in tree.splitlines():
+                depth, name, _ = line.split(maxsplit=2)
+                if int(depth) and name not in {"fret-editor-core", "unicode-segmentation"}:
+                    errors.append(f"fret-editor-diff {flags}: forbidden headless dependency: {name}")
     if "fret-editor-core" in packages:
         tree = cargo.output(
             "tree", "--locked", "--all-features", "--manifest-path", manifest,

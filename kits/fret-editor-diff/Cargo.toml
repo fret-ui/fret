@@ -1,0 +1,33 @@
+[package]
+name = "fret-editor-diff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Budgeted text diff, three-way merge and optional Fret editor views"
+readme = "README.md"
+exclude = ["/tests/"]
+
+[features]
+default = []
+gpu-tests = ["editor-view", "fret-test/golden"]
+editor-view = ["dep:fret-editor", "dep:fret-core", "dep:fret-render"]
+
+[dependencies]
+fret-editor-core.workspace = true
+unicode-segmentation.workspace = true
+fret-editor = { version = "0.1.0", path = "../fret-editor", optional = true }
+fret-core = { workspace = true, optional = true }
+fret-render = { workspace = true, optional = true }
+
+[dev-dependencies]
+fret-test.workspace = true
+allocation-counter.workspace = true
+fret-cpu.workspace = true
+fret-core = { workspace = true, features = ["bundled-fonts"] }
+png.workspace = true
+
+[lints]
+workspace = true

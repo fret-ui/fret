@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tools.build_archives import patches
 from tools.check_package import CRATES_IO_SOURCE, check_archive, check_workspace, main, publish_layers, version_matches
 
 
@@ -34,6 +35,31 @@ class PackageArchiveTests(unittest.TestCase):
             path = Path(directory) / f"{self.ROOT}.crate"
             path.write_bytes(content)
             check_archive(path, {}, **options)
+
+    def test_archive_patches_follow_normalized_direct_dependencies(self):
+        deps = [
+            {"kind": None, "name": "core", "path": "core", "req": "^1"},
+            {"kind": "dev", "name": "core", "path": "core", "req": "^1"},
+            {"kind": "dev", "name": "editor", "path": "editor", "req": "^1"},
+            {"kind": "dev", "name": "fixture", "path": "fixture", "req": "*"},
+            {"kind": None, "name": "external", "req": "*"},
+        ]
+        self.assertEqual(patches({"dependencies": deps}), [
+            'patch.crates-io.core.path="core"', 'patch.crates-io.editor.path="editor"',
+        ])
+
+    def test_archived_test_modules_are_complete(self):
+        missing = self.archive(extra={"src/lib.rs": b"mod wheel;"})
+        with self.assertRaisesRegex(ValueError, "unresolved Rust module.*wheel"):
+            self.verify(missing)
+        self.verify(self.archive(extra={"src/lib.rs": b"mod wheel;", "src/wheel.rs": b""}))
+
+    def test_archived_test_module_path_override(self):
+        files = {"src/lib.rs": b"#[cfg(test)] mod tests;",
+                 "src/tests.rs": b'#[cfg(test)] #[path = "wheel_tests.rs"] mod wheel;'}
+        with self.assertRaisesRegex(ValueError, "unresolved Rust module.*wheel_tests"):
+            self.verify(self.archive(extra=files))
+        self.verify(self.archive(extra={**files, "src/wheel_tests.rs": b""}))
 
     def test_required_regular_files(self):
         entries = ("src/lib.rs", "build.rs")

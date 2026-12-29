@@ -8,6 +8,7 @@ members = [
     "fret-dopesheet",
     "fret-editor",
     "fret-editor-core",
+    "fret-editor-diff",
     "fret-editor-treesitter",
     "fret-fluent",
     "fret-game",

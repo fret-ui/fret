@@ -35,7 +35,7 @@ REGISTRIES = (
     ("recipes/hud", "fret-ui-hud"),
 )
 LICENSED_KITS = {
-    "fret-datetime", "fret-dockspace", "fret-editor", "fret-editor-treesitter", "tree-sitter-fret", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
+    "fret-datetime", "fret-dockspace", "fret-editor", "fret-editor-diff", "fret-editor-treesitter", "tree-sitter-fret", "fret-fluent", "fret-game", "fret-graph", "fret-lsp",
     "fret-timeline", "fret-tooling", "fret-ui-assets",
 }
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
@@ -77,6 +77,7 @@ def module_children(
     module_dir: PurePosixPath,
     path_dir: PurePosixPath,
     test_only: bool,
+    unresolved: list[str] | None = None,
 ) -> Iterator[tuple[PurePosixPath, PurePosixPath, bool]]:
     """Resolve out-of-line module declarations, including those inside inline modules."""
     tokens = [token for token, _ in rust_tokens(source)]
@@ -120,6 +121,8 @@ def module_children(
                         module_dir / f"{name}.rs", module_dir / name / "mod.rs",
                     )
                     matches = [path for path in candidates if path in sources]
+                    if not matches and unresolved is not None:
+                        unresolved.append(" or ".join(map(str, candidates)))
                     if len(matches) == 1:
                         path = matches[0]
                         if explicit is not None or path.name == "mod.rs":
@@ -140,7 +143,7 @@ def module_children(
     yield from walk(0, len(tokens), module_dir, path_dir, test_only)
 
 
-def test_module_files(sources: dict[PurePosixPath, bytes], entry_files: tuple[str, ...]) -> set[PurePosixPath]:
+def test_module_files(sources: dict[PurePosixPath, bytes], entry_files: tuple[str, ...], unresolved: list[str]) -> set[PurePosixPath]:
     entries = [PurePosixPath(name) for name in entry_files]
     pending = [(path, path.parent, False) for path in entries if path in sources]
     seen = set()
@@ -154,7 +157,7 @@ def test_module_files(sources: dict[PurePosixPath, bytes], entry_files: tuple[st
         path, module_dir, test_only = module
         (tests if test_only else production).add(path)
         source = sources[path].decode("utf-8")
-        pending.extend(module_children(source, sources, module_dir, path.parent, test_only))
+        pending.extend(module_children(source, sources, module_dir, path.parent, test_only, unresolved))
     return tests - production
 
 
@@ -234,8 +237,9 @@ def check_archive(
                 pass
     except (EOFError, OSError, tarfile.TarError, zlib.error) as error:
         raise ValueError(f"{path.name}: invalid archive: {error}") from error
+    unresolved = []
+    allowed = test_module_files(sources, entry_files, unresolved)
     if test_files:
-        allowed = test_module_files(sources, entry_files)
         if allow_test_support_module:
             pending = [(PurePosixPath(name), PurePosixPath(name).parent) for name in entry_files if PurePosixPath(name) in sources]
             seen = set()
@@ -252,6 +256,8 @@ def check_archive(
         stray = sorted(test_files - allowed)
         if stray:
             raise ValueError(f"{path.name}: test path included: {', '.join(map(str, stray))}")
+    if unresolved:
+        raise ValueError(f"{path.name}: unresolved Rust module: {', '.join(unresolved)}")
     missing = sorted(required - found)
     if missing:
         raise ValueError(f"{path.name}: missing {', '.join(missing)}")

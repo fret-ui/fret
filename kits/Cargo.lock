@@ -795,6 +795,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fret-editor-diff"
+version = "0.1.0"
+dependencies = [
+ "allocation-counter",
+ "fret-core",
+ "fret-cpu",
+ "fret-editor",
+ "fret-editor-core",
+ "fret-render",
+ "fret-test",
+ "png",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "fret-editor-treesitter"
 version = "0.1.0"
 dependencies = [

@@ -7,6 +7,9 @@ const LEGACY: BlockOwnerId = BlockOwnerId::new(u64::MAX);
 
 #[derive(Default)]
 pub(super) struct BandIndex {
+    pub widths: BTreeMap<BlockOwnerId, f32>,
+    generation: u64,
+    dirty: std::collections::VecDeque<usize>,
     pub migrated_bands: usize,
     pub reprojected_rows: usize,
     by_id: BTreeMap<BlockId, AnchoredBand>,
@@ -16,6 +19,7 @@ pub(super) struct BandIndex {
     // A fold or line join can project all reservations onto one row. Keep a
     // conservative integer bound so removal of a huge band loses no low bits.
     reserved_pixels: u128,
+    alignment_pixels: f64,
 }
 #[derive(Default)]
 struct LineGroup {
@@ -91,9 +95,9 @@ impl crate::prefix_tree::Key for Order {
 impl crate::prefix_tree::Weight<4> for AnchoredBand {
     fn weight(&self) -> [f64; 4] {
         let mut out = [0.; 4];
-        let i = usize::from(phase(&self.band) >= 2) * 2
+        let i = usize::from(phase(&self.band) >= 3) * 2
             + usize::from(self.band.kind == BlockBandKind::AlignmentPadding);
-        out[i] = self.band.height.into();
+        out[i] = self.band.height;
         out
     }
 }
@@ -113,14 +117,16 @@ struct Stack {
     height: RowHeightBreakdown,
 }
 fn bottom(k: Order, s: [f64; 4], natural: f64) -> f64 {
-    s[0] + s[1] + if k.0 >= 2 { natural + s[2] + s[3] } else { 0. }
+    s[0] + s[1] + if k.0 >= 3 { natural + s[2] + s[3] } else { 0. }
 }
 fn phase(b: &BlockBand) -> u8 {
     match b.placement {
-        BlockPlacement::DocumentStart => 0,
-        BlockPlacement::BeforeLine(_) => 1,
-        BlockPlacement::AfterLine(_) => 2,
-        BlockPlacement::DocumentEnd => 3,
+        // Missing prefix groups precede the first real row and its intrinsic bands.
+        BlockPlacement::DocumentStart if b.kind == BlockBandKind::AlignmentPadding => 0,
+        BlockPlacement::DocumentStart => 1,
+        BlockPlacement::BeforeLine(_) => 2,
+        BlockPlacement::AfterLine(_) => 3,
+        BlockPlacement::DocumentEnd => 4,
     }
 }
 impl Stack {
@@ -145,7 +151,7 @@ impl Stack {
                 |k, s| bottom(k, s, h) <= from,
                 |k, b, s| {
                     let start = bottom(k, s, h);
-                    start < to && emit(b.resolve(), start, start + f64::from(b.band.height))
+                    start < to && emit(b.resolve(), start, start + b.band.height)
                 },
             )
             .1
@@ -176,6 +182,21 @@ fn project(b: BlockBand, folds: &FoldTree, count: usize) -> Option<usize> {
     Some(folds.visible_line_to_doc(folds.doc_line_to_visible(line)))
 }
 impl BandIndex {
+    fn invalidate(&mut self) {
+        self.generation += 1;
+        self.dirty.clear();
+    }
+    pub(super) fn changed(&mut self, line: usize) {
+        self.generation += 1;
+        const JOURNAL: usize = 1024;
+        if self.dirty.capacity() == 0 {
+            self.dirty.reserve_exact(JOURNAL);
+        }
+        if self.dirty.len() == JOURNAL {
+            self.dirty.pop_front();
+        }
+        self.dirty.push_back(line);
+    }
     pub(super) fn leading(&self, line: usize) -> f64 {
         self.rows.get(&line).map_or(0., |s| s.height.leading())
     }
@@ -199,6 +220,7 @@ impl BandIndex {
         h
     }
     pub(super) fn reset_metrics(&mut self, v: &mut VirtualLineViewport) {
+        self.invalidate();
         v.extents_mut().clear_overrides();
         for (&line, stack) in &mut self.rows {
             let row = v.folds().doc_line_to_visible(line);
@@ -213,6 +235,9 @@ impl BandIndex {
             return;
         };
         let row = v.folds().doc_line_to_visible(line);
+        if b.kind == BlockBandKind::AlignmentPadding {
+            self.alignment_pixels += if add { b.height } else { -b.height };
+        }
         let stack = self.rows.entry(line).or_insert_with(|| {
             let natural_content = v.extents().exact(row);
             Stack {
@@ -300,6 +325,7 @@ impl BandIndex {
         revision: u64,
         endings: bool,
     ) {
+        self.invalidate();
         let mut ranges = Vec::new();
         let mut start = 0;
         for (a, b) in changes
@@ -507,7 +533,7 @@ impl BandIndex {
                         if band.owner == LEGACY {
                             f.map
                                 .gaps
-                                .push((BlockSpacer::new(line, band.height).unwrap(), rect));
+                                .push((BlockSpacer::new(line, band.height()).unwrap(), rect));
                         }
                     }
                     true
@@ -529,6 +555,81 @@ pub(super) enum ReadingAnchor {
     },
 }
 impl EditorView {
+    /// Monotonic cursor for natural height, intrinsic reservations and projection changes.
+    pub fn intrinsic_geometry_gen(&self) -> u64 {
+        self.work.bands.generation
+    }
+    /// Changed visible source indices, including offscreen rows. Repeated indices are
+    /// possible. `None` requires a full refresh after a global change or journal rollover.
+    pub fn intrinsic_changes_since(
+        &self,
+        generation: u64,
+    ) -> Option<impl Iterator<Item = usize> + '_> {
+        let index = &self.work.bands;
+        let n = usize::try_from(index.generation.checked_sub(generation)?).ok()?;
+        Some(
+            index
+                .dirty
+                .range(index.dirty.len().checked_sub(n)?..)
+                .copied(),
+        )
+    }
+    /// Exact current geometry, including estimates for unmeasured lines. Hidden
+    /// or out-of-range source lines have no projected row.
+    pub fn row_height_breakdown(&self, line: usize) -> Option<RowHeightBreakdown> {
+        let v = &self.viewport;
+        if line >= self.rope.line_count() || v.folds().is_line_hidden(line) {
+            return None;
+        }
+        Some(self.work.bands.rows.get(&line).map_or_else(
+            || {
+                let row = v.folds().doc_line_to_visible(line);
+                RowHeightBreakdown {
+                    line,
+                    natural_content: v.extents().exact(row),
+                    measured: v.extents().measured(row),
+                    ..Default::default()
+                }
+            },
+            |s| s.height,
+        ))
+    }
+    /// Combined visible row heights excluding alignment reservations from all owners.
+    pub fn intrinsic_document_height(&self) -> f64 {
+        let count = self
+            .viewport
+            .folds()
+            .visible_line_count(self.rope.line_count());
+        self.viewport.extents().total_height(count) - self.work.bands.alignment_pixels
+    }
+    /// Current horizontal reservation of one virtual layer.
+    pub fn owner_min_content_width(&self, owner: BlockOwnerId) -> f32 {
+        self.work
+            .bands
+            .widths
+            .get(&owner)
+            .copied()
+            .unwrap_or_default()
+    }
+    /// Reserve horizontal content for a virtual layer until its bands are cleared.
+    /// Zero releases the reservation. Wrapped views suppress horizontal scrolling.
+    pub fn set_owner_min_content_width(&mut self, owner: BlockOwnerId, width: f32) -> bool {
+        if !width.is_finite() || width < 0. {
+            return false;
+        }
+        let widths = &mut self.work.bands.widths;
+        if widths.get(&owner).copied().unwrap_or_default() == width {
+            return true;
+        }
+        if width == 0. {
+            widths.remove(&owner);
+        } else {
+            widths.insert(owner, width);
+        }
+        self.needs_layout = true;
+        self.clamp_scroll_to_extents();
+        true
+    }
     /// Bands of one owner, in stable ID order. The maximum owner ID is reserved for spacers.
     pub fn block_bands(&self, owner: BlockOwnerId) -> impl Iterator<Item = BlockBand> + '_ {
         self.work
@@ -539,10 +640,65 @@ impl EditorView {
             .flatten()
             .map(|id| self.work.bands.by_id[id].resolve())
     }
+    pub(super) fn admits_band(&self, band: BlockBand) -> bool {
+        let index = &self.work.bands;
+        let old = self.block_band(band.id);
+        band.owner != LEGACY
+            && band.height.is_finite()
+            && band.height >= 0.
+            && !matches!(band.placement, BlockPlacement::BeforeLine(line) | BlockPlacement::AfterLine(line) if line >= self.rope.line_count())
+            && old.is_none_or(|b| b.owner == band.owner)
+            && (index.reserved_pixels - old.map_or(0, |b| b.height.ceil() as u128))
+                .saturating_add(band.height.ceil() as u128)
+                <= f32::MAX as u128
+    }
     /// Insert or update one band. Reject out-of-range anchors and cross-owner ID collisions.
     /// Total reserved pixels must fit one row even after a fold or line join.
     pub fn upsert_block_band(&mut self, band: BlockBand) -> bool {
-        band.owner != LEGACY && self.modify_bands(band.owner, Vec::new(), vec![band])
+        self.admits_band(band) && self.modify_bands(band.owner, Vec::new(), vec![band])
+    }
+    /// Resolve a reservation by ID, including bands outside the viewport.
+    pub fn block_band(&self, id: BlockId) -> Option<BlockBand> {
+        self.work.bands.by_id.get(&id).map(AnchoredBand::resolve)
+    }
+    /// Reservation containing a document-space y coordinate and its exact top.
+    pub fn block_band_at_offset(&self, y: f64) -> Option<(BlockBand, f64)> {
+        let vp = &self.viewport;
+        let count = vp.folds().visible_line_count(self.rope.line_count());
+        let row = vp.extents().line_at_offset(y, count);
+        let stack = self
+            .work
+            .bands
+            .rows
+            .get(&vp.folds().visible_line_to_doc(row))?;
+        let top = vp.extents().line_offset(row);
+        let within = y - top;
+        let mut found = None;
+        stack.visible(within, within.next_up(), |b, start, end| {
+            if start <= within && within < end {
+                found = Some((b, top + start));
+            }
+            false
+        });
+        found
+    }
+    /// Document-space offset of a projected reservation, including offscreen gaps.
+    pub fn block_band_top(&self, id: BlockId) -> Option<f64> {
+        let b = self.block_band(id)?;
+        let folds = self.viewport.folds();
+        let line = project(b, folds, self.rope.line_count())?;
+        let stack = self.work.bands.rows.get(&line)?;
+        Some(
+            self.viewport
+                .extents()
+                .line_offset(folds.doc_line_to_visible(line))
+                + stack.offset(b),
+        )
+    }
+    /// Retire a reservation only if it still belongs to this owner.
+    pub fn remove_owner_block_band(&mut self, owner: BlockOwnerId, id: BlockId) -> bool {
+        self.block_band(id).is_some_and(|b| b.owner == owner)
+            && self.modify_bands(owner, vec![id], Vec::new())
     }
     /// Retire one band by ID.
     pub fn remove_block_band(&mut self, id: BlockId) -> bool {
@@ -559,6 +715,7 @@ impl EditorView {
     /// Remove this owner's reservations only.
     pub fn clear_owner_bands(&mut self, owner: BlockOwnerId) {
         self.replace_owner_bands(owner, Vec::new());
+        self.set_owner_min_content_width(owner, 0.);
     }
     /// Replace legacy before-line gaps. Each source line accepts one legacy gap.
     pub fn set_block_spacers(&mut self, spacers: Vec<BlockSpacer>) -> bool {
@@ -630,20 +787,26 @@ impl EditorView {
         {
             if let Some(line) = project(b, self.viewport.folds(), count) {
                 let row = self.viewport.folds().doc_line_to_visible(line);
-                let total = totals
+                let (total, intrinsic) = totals
                     .entry(line)
-                    .or_insert_with(|| self.viewport.extents().exact(row));
-                *total += sign * f64::from(b.height);
+                    .or_insert_with(|| (self.viewport.extents().exact(row), false));
+                *intrinsic |= b.kind == BlockBandKind::Content;
+                *total += sign * b.height;
             }
         }
         if totals
             .values()
-            .any(|h| !h.is_finite() || *h > f64::from(f32::MAX))
+            .any(|(h, _)| !h.is_finite() || *h > f64::from(f32::MAX))
         {
             return false;
         }
         let anchor = self.reading_anchor();
         let index = &mut self.work.bands;
+        for (line, (_, intrinsic)) in totals {
+            if intrinsic {
+                index.changed(line);
+            }
+        }
         for id in old {
             let b = index.by_id[&id].resolve();
             index.project_one(&mut self.viewport, count, b, false);
@@ -731,7 +894,7 @@ impl EditorView {
                 {
                     v.extents().line_offset(v.folds().doc_line_to_visible(line))
                         + index.rows[&line].offset(b)
-                        + inner_offset.min(b.height.into())
+                        + inner_offset.min(b.height)
                 } else {
                     self.anchor_origin(map(fallback_line))
                 }
@@ -747,6 +910,9 @@ impl EditorView {
         let index = &mut self.work.bands;
         let count = self.rope.line_count();
         let ranges = BandIndex::fold_ranges(v.folds(), &next);
+        if !ranges.is_empty() {
+            index.invalidate();
+        }
         let mut lines = index.affected(ranges);
         if index.sources.contains_key(&usize::MAX)
             && last_header(v.folds(), count) != last_header(&next, count)

@@ -18,6 +18,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boundaries
 
 
+class DiffArtifactTests(unittest.TestCase):
+    def test_gpu_diff_saves_before_pixel_probes(self):
+        source = (check_boundaries.ROOT / "kits/fret-editor-diff/tests/render.rs").read_text()
+        parity = source.split("fn gpu_diff_parity()", 1)[1].split("#[test]", 1)[0]
+        capture = parity.index("gpu.image.save_png(")
+        self.assertLess(parity.index('var_os("FRET_GOLDEN_ARTIFACT_DIR")'), capture)
+        self.assertLess(capture, parity.index("scene.verify(gpu.image.bytes())"))
+        self.assertLess(capture, parity.index("gpu.assert_cpu_parity("))
+
+    def test_gpu_diff_uses_uploaded_golden_directory(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        steps = workflow.split("\n      - ")
+        parity, = (step for step in steps if "--test render gpu_diff_parity" in step)
+        directory = "${{ runner.temp }}/fret-golden-artifacts"
+        self.assertIn(f"FRET_GOLDEN_ARTIFACT_DIR: {directory}", parity)
+        self.assertTrue(any("upload-artifact" in step and directory in step for step in steps))
+
+
 class PlatformNextestTests(unittest.TestCase):
     def test_platform_member_must_join_core_command(self):
         command = "cargo nextest run --locked --profile ci -p fret-core -p fret-host -p fret-platform-linux"
@@ -31,6 +49,16 @@ class PlatformNextestTests(unittest.TestCase):
 
 
 class EditorContractTests(unittest.TestCase):
+    def test_diff_workspace_registration_tracks_consumers(self):
+        root = check_boundaries.ROOT
+        kits = root / "kits"
+        workspace = tomllib.loads((kits / "Cargo.toml").read_text())["workspace"]
+        name = "fret-editor-diff"
+        self.assertIn(name, workspace["members"])
+        if not any("fret-editor-diff.workspace" in p.read_text() for p in kits.glob("*/Cargo.toml")):
+            self.assertNotIn(name, workspace["dependencies"])
+            self.assertNotIn("patch.crates-io.fret-editor-diff.path", (root / ".github/workflows/ci.yml").read_text())
+
     def test_grammar_binding_exception_is_closed(self):
         grammar = Path("editors/tree-sitter-fret")
         original_grammar = check_boundaries.ROOT / grammar
@@ -1939,6 +1967,19 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertIn("disallowed internal dependencies ['fret-base']", stderr)
         self.assertIn("forbidden external dependencies ['winit']", stderr)
 
+    def test_diff_engine_headless_closure(self):
+        root = "fret-editor-diff"
+        errors = []
+        check_boundaries.check_runtime_sources({
+            check_boundaries.ROOT / "kits/fret-editor-diff/src/view.rs": "fn render() { UiTree::new(); }",
+        }, errors)
+        self.assertEqual(len(errors), 1)
+        tree = f"0 {root} v1\n1 fret-editor-core v1\n2 parley v1\n"
+        status, _, stderr, commands = self.report(trees={(root, "all", "normal,build"): tree})
+        self.assertEqual(status, 1)
+        self.assertIn("forbidden headless dependency: parley", stderr)
+        self.assertEqual({"--no-default-features" in c for c in commands if root in c}, {True, False})
+
     def test_editor_kernel_only_admits_unicode_segmentation(self):
         root = "fret-editor-core"
         for dep in ("fret-core", "wgpu", "tree-sitter", "arbitrary-new-dep"):
@@ -2636,7 +2677,7 @@ class BoundaryReportTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("fret-host -> wgpu-core", stderr)
         self.assertIn("fret-settings-starter -> naga", stderr)
-        queries = [command for command in commands if "--no-default-features" in command]
+        queries = [command for command in commands if command[1] == "metadata" and "--no-default-features" in command]
         self.assertEqual(len(queries), 3 * len(check_boundaries.CI_TARGETS))
         self.assertTrue(all("--filter-platform" in command for command in queries))
 
@@ -2713,7 +2754,7 @@ class BoundaryReportTests(unittest.TestCase):
                 self.assertEqual(
                     {command[command.index("--package") + 1] for command in commands
                      if command[1] == "tree" and command[command.index("--edges") + 1] == "normal,build"},
-                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core"},
+                    check_boundaries.MINIMAL_ROOTS | {"fret-lsp", "fret-tooling", "fret-editor-core", "fret-editor-diff"},
                 )
 
     def test_closures_do_not_join_mutually_exclusive_target_edges(self):

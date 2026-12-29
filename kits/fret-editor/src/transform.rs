@@ -420,3 +420,52 @@ fn append_pill(buf: &mut String, hint: &InlayHint) {
         buf.push('\u{202f}');
     }
 }
+
+impl TransformMap {
+    /// Expand one virtual source chunk using the editor's grapheme column and
+    /// tab-stop rules. Return the absolute byte map and continuation column.
+    pub fn expanded_tabs(
+        text: &str,
+        start: usize,
+        mut column: usize,
+        tab_width: usize,
+    ) -> (Self, usize) {
+        let mut map = Self::default();
+        column = map.append_expanded_tabs(text, start, column, tab_width);
+        (map, column)
+    }
+    /// Append a grapheme-aligned virtual fragment in ascending source order.
+    /// Omitted source gaps map to the shared display boundary between fragments.
+    pub fn append_expanded_tabs(
+        &mut self,
+        text: &str,
+        start: usize,
+        mut column: usize,
+        tab_width: usize,
+    ) -> usize {
+        if self.runs.is_empty() {
+            self.start = start;
+        }
+        debug_assert!(self.runs.last().is_none_or(|run| run.doc.end <= start));
+
+        for (i, ch) in grapheme_indices(text) {
+            let from = self.text.len();
+            append_display(&mut self.text, ch, &mut column, tab_width.clamp(1, 16));
+            self.segment(
+                start + i..start + i + ch.len(),
+                if ch == "\t" {
+                    TransformKind::Tab
+                } else {
+                    TransformKind::Text
+                },
+                None,
+                from,
+            );
+        }
+        column
+    }
+    /// Advance a virtual chunk without producing display text.
+    pub fn advance_columns(text: &str, column: usize, tab_width: usize) -> usize {
+        advance_columns(text, column, tab_width.clamp(1, 16))
+    }
+}

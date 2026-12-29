@@ -14,6 +14,7 @@ use transform::{leading_indent_columns, paint_spans, transform};
 #[derive(Default)]
 pub(super) struct LayoutWork {
     column_widths: Vec<f32>,
+    pub pending_sizing: bool,
     style: Option<TextStyle>,
     navigation: ShapedParagraphCache,
     bracket_scratch: BracketScratch,
@@ -93,6 +94,99 @@ impl EditorView {
         bounds: Rect,
         cache: &mut TextLayoutCache,
     ) -> &PreparedViewportSnapshot {
+        self.prepare_pass(bounds, cache, false);
+        if !self.detached {
+            self.work.pending_sizing = false;
+            for _ in 0..2 {
+                self.prepare_layers(cache, false);
+                if !self.needs_layout {
+                    break;
+                }
+                self.reproject(bounds, cache);
+            }
+            self.finish_projection(cache);
+        }
+        &self.frame
+    }
+    fn prepare_layers(&mut self, cache: &mut TextLayoutCache, read_only: bool) {
+        let Some(style) = self.work.style.as_ref() else {
+            return;
+        };
+        let mut requests = Vec::new();
+        let mut context = LayerPreparation {
+            frame: &self.frame,
+            config: &self.config,
+            style,
+            metrics: [self.mono_advance, self.default_line_height],
+            requests: &mut requests,
+            layer: 0,
+            read_only,
+        };
+        for (i, (_, _, layer)) in self.extensions.layers.iter_mut().enumerate() {
+            context.layer = i;
+            layer.prepare(&mut context, cache);
+        }
+        if read_only {
+            // Repeated no-ops and foreign IDs must not keep an idle editor awake.
+            self.work.pending_sizing = requests.iter().any(|(_, request)| match *request {
+                LayerSizing::Resize(b) => self.admits_band(b) && self.block_band(b.id()) != Some(b),
+                LayerSizing::Remove(owner, id) => {
+                    self.block_band(id).is_some_and(|b| b.owner() == owner)
+                }
+                LayerSizing::Width(owner, w) => {
+                    w.is_finite() && w >= 0. && self.owner_min_content_width(owner) != w
+                }
+            });
+            return;
+        }
+        for (i, request) in requests {
+            let accepted = match request {
+                LayerSizing::Resize(b) => self.upsert_block_band(b),
+                LayerSizing::Remove(owner, id) => self.remove_owner_block_band(owner, id),
+                LayerSizing::Width(owner, w) => self.set_owner_min_content_width(owner, w),
+            };
+            self.extensions.layers[i].2.sizing_result(request, accepted);
+        }
+    }
+    fn finish_projection(&mut self, cache: &mut TextLayoutCache) {
+        self.prepare_layers(cache, true);
+        // Pending sizing schedules the next publication. Input still targets this one.
+        self.freeze_hits();
+    }
+    /// Reproject bands without another deferred measurement grant. Visible
+    /// paragraphs always contribute their actual geometry, even on this pass.
+    pub fn reproject_without_new_measurements(
+        &mut self,
+        bounds: Rect,
+        cache: &mut TextLayoutCache,
+    ) -> &PreparedViewportSnapshot {
+        self.reproject(bounds, cache);
+        if !self.detached {
+            self.finish_projection(cache);
+        }
+        &self.frame
+    }
+    fn reproject(&mut self, bounds: Rect, cache: &mut TextLayoutCache) {
+        let old = self.frame.telemetry;
+        self.prepare_pass(bounds, cache, true);
+        let t = &mut self.frame.telemetry;
+        t.alignment_rounds += old.alignment_rounds;
+        t.extent_visits += old.extent_visits;
+        t.visited_bands += old.visited_bands;
+        t.migrated_bands += old.migrated_bands;
+        t.reprojected_rows += old.reprojected_rows;
+        t.paragraph_hits += old.paragraph_hits;
+        t.paragraph_misses += old.paragraph_misses;
+        t.offscreen_measurements += old.offscreen_measurements;
+        t.anchor_compensation_px += old.anchor_compensation_px;
+        self.frame.measured = t.offscreen_measurements;
+    }
+    fn prepare_pass(
+        &mut self,
+        bounds: Rect,
+        cache: &mut TextLayoutCache,
+        frozen: bool,
+    ) -> &PreparedViewportSnapshot {
         self.synchronize();
         let stats = self.frame.stats();
         self.frame.measured = 0;
@@ -126,13 +220,15 @@ impl EditorView {
         self.work.move_tagged.clear();
         self.work.move_tagged.reserve(self.selection.len());
         self.surface_bounds = bounds;
-        self.work.column_widths.clear();
-        self.work.column_widths.extend(
-            self.extensions
-                .columns
-                .iter()
-                .map(|(_, c)| c.width(&self.frame)),
-        );
+        if !frozen {
+            self.work.column_widths.clear();
+            self.work.column_widths.extend(
+                self.extensions
+                    .columns
+                    .iter()
+                    .map(|(_, c)| c.width(&self.frame)),
+            );
+        }
         let style = self
             .work
             .style
@@ -203,9 +299,13 @@ impl EditorView {
         }
         self.frame.map.cache.begin(self.config.max_cached_lines);
         self.frame.measured = 0;
-        let anchor = (!self.work.queue.0.is_empty()).then(|| self.reading_anchor());
+        let anchor = (!frozen && !self.work.queue.0.is_empty()).then(|| self.reading_anchor());
         let mut within_shift = 0.;
-        for _ in 0..self.config.max_off_viewport_measurements_per_frame {
+        for _ in 0..if frozen {
+            0
+        } else {
+            self.config.max_off_viewport_measurements_per_frame
+        } {
             let Some((line, index)) = self.work.queue.0.pop_front() else {
                 break;
             };
@@ -256,6 +356,9 @@ impl EditorView {
                 h.natural_content = natural.into();
                 h.measured = measured;
                 if (h.total(), measured) != prior {
+                    if h.total() != prior.0 {
+                        self.work.bands.changed(line);
+                    }
                     shift += h.total() - prior.0;
                     // Freeze the reading point before either the stack or its
                     // prefix changes, including text above an AfterLine band.
@@ -340,7 +443,6 @@ impl EditorView {
         t.anchor_compensation_px = std::mem::take(&mut self.work.compensation);
         t.offscreen_measurements = self.frame.measured;
         t.layout_generation += 1;
-        self.freeze_hits();
         self.needs_layout = false;
         &self.frame
     }
@@ -449,6 +551,12 @@ impl EditorView {
             .map(|c| c.height)
             .sum::<f32>();
         let measured = self.work.chunks[&line].iter().all(|c| !c.estimated);
+        if self
+            .row_height_breakdown(line)
+            .is_some_and(|old| old.natural_content_f64() != f64::from(h))
+        {
+            self.work.bands.changed(line);
+        }
         let height = self.work.bands.measure(line, h, measured);
         self.viewport
             .extents_mut()
@@ -783,7 +891,11 @@ impl EditorView {
                 .map_or(&[][..], SyntaxPassResult::folds)
                 .binary_search_by_key(&line, |f| f.range.start_line)
                 .is_ok();
-        s.mode = LineWrapMode::Exact;
+        s.mode = if self.config.word_wrap && w.chunks.contains_key(&line) {
+            LineWrapMode::DegradedChunked
+        } else {
+            LineWrapMode::Exact
+        };
         if let Some(c) = w.chunks.get_mut(&line).and_then(|v| v.get_mut(chunk)) {
             c.plain = s.map.runs.iter().all(|r| r.kind == TransformKind::Text);
             c.estimated = false;
@@ -799,9 +911,6 @@ impl EditorView {
                     s.paragraph.width()
                 }
                 .max(1.);
-            if self.config.word_wrap {
-                s.mode = LineWrapMode::DegradedChunked;
-            }
         }
         s.tokens.clone_from(&w.tokens);
         paint_spans(
